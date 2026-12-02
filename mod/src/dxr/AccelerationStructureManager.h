@@ -15,10 +15,9 @@
 namespace vanillart::dxr {
 
 struct BlasBudgetConfig {
-    uint32_t maxBlasBuildsPerFrame      = 6u;
-    uint32_t maxBlasCompactionsPerFrame = 4u;
-    uint64_t maxScratchBytesPerFrame    = 12ull * 1024ull * 1024ull;
-    uint32_t maxTlasInstances           = 16384u;
+    uint32_t maxBlasBuildsPerFrame   = 24u;
+    uint64_t maxScratchBytesPerFrame = 16ull * 1024ull * 1024ull;
+    uint32_t maxTlasInstances        = 16384u;
 };
 
 struct DynamicEntityInstance {
@@ -28,8 +27,8 @@ struct DynamicEntityInstance {
     bool              meshDirty = true;
 };
 
-/// Manages DXR 1.1 Bottom-Level Acceleration Structures (async compute queue with per-frame
-/// build + compaction budgeting) and the per-frame Top-Level Acceleration Structure (TLAS).
+/// Manages DXR 1.1 Bottom-Level Acceleration Structures (budgeted on the direct graphics command
+/// list with triple-buffered staging) and the per-frame Top-Level Acceleration Structure (TLAS).
 class AccelerationStructureManager {
 public:
     AccelerationStructureManager() = default;
@@ -49,10 +48,7 @@ public:
     void UpdateDynamicEntity(const DynamicEntityInstance& entity);
     void RemoveDynamicEntity(uint64_t entityId);
 
-    /// Advances async compute BLAS builds and compactions within the configured per-frame budget.
-    void PumpAsyncCompute(const float cameraPos[3]);
-
-    /// Builds g_SceneTLAS and uploads g_InstanceMetadata on the direct graphics command list.
+    /// Builds budgeted pending BLASes, g_SceneTLAS, and g_InstanceMetadata on the direct command list.
     void BuildTLASOnDirectList(ID3D12GraphicsCommandList* cmdList, const float cameraPos[3]);
 
     [[nodiscard]] bool            IsDXRSupported() const noexcept { return mDxrSupported; }
@@ -65,38 +61,16 @@ public:
     [[nodiscard]] uint32_t        ActiveTlasInstanceCount() const noexcept { return mActiveInstanceCount; }
 
 private:
-    static constexpr uint32_t kAsyncFrameSlots     = 3u;
-    static constexpr uint32_t kMaxPostbuildQueries = 32u;
-
-    struct AsyncFrameSlot {
-        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
-        uint64_t                                       fenceValue = 0u;
-    };
+    static constexpr uint32_t kDirectFrameSlots = 3u;
 
     struct BlasEntry {
-        GeometryClass                          geomClass = GeometryClass::Opaque;
+        GeometryClass                          geomClass   = GeometryClass::Opaque;
         PoolAllocation                         vertAlloc{};
         PoolAllocation                         idxAlloc{};
-        uint32_t                               vertexCount       = 0u;
-        uint32_t                               indexCount        = 0u;
+        uint32_t                               vertexCount = 0u;
+        uint32_t                               indexCount  = 0u;
         float                                  origin[3]{};
-        Microsoft::WRL::ComPtr<ID3D12Resource> uncompactedBlas;
-        Microsoft::WRL::ComPtr<ID3D12Resource> compactedBlas;
-        uint64_t                               buildFenceValue   = 0u;
-        uint64_t                               compactFenceValue = 0u;
-        uint32_t                               postbuildSlot     = UINT32_MAX;
-        bool                                   compacting        = false;
-        bool                                   compacted         = false;
-
-        [[nodiscard]] ID3D12Resource* ActiveResource(uint64_t completedAsyncFence) const noexcept {
-            if (compacted && compactedBlas && completedAsyncFence >= compactFenceValue) {
-                return compactedBlas.Get();
-            }
-            if (uncompactedBlas && completedAsyncFence >= buildFenceValue) {
-                return uncompactedBlas.Get();
-            }
-            return nullptr;
-        }
+        Microsoft::WRL::ComPtr<ID3D12Resource> blasResource;
     };
 
     struct SubchunkRecord {
@@ -128,55 +102,47 @@ private:
         uint64_t                               retireDirectFrame = 0u;
     };
 
-    bool BuildSingleBLAS(
-        const GeometrySliceData& slice,
-        GeometryClass            geomClass,
-        const float              origin[3],
-        uint64_t&                ioScratchOffset,
-        uint64_t                 nextFenceValue,
-        BlasEntry&               outEntry
-    );
-
     void RetireBlasEntry(BlasEntry& entry);
     void ReclaimDirectRetired();
-    void WaitForAsyncIdle() noexcept;
 
     BlasBudgetConfig mConfig{};
     bool             mDxrSupported = false;
 
     Microsoft::WRL::ComPtr<ID3D12Device5>               mDevice5;
-    Microsoft::WRL::ComPtr<ID3D12CommandQueue>          mAsyncQueue;
-    std::array<AsyncFrameSlot, kAsyncFrameSlots>        mAsyncSlots;
-    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4>  mAsyncCmdList;
-    Microsoft::WRL::ComPtr<ID3D12Fence>                 mAsyncFence;
-    HANDLE                                              mAsyncEvent     = nullptr;
-    uint64_t                                            mNextAsyncFence = 1u;
-    uint32_t                                            mAsyncSlotIdx   = 0u;
 
     ChunkGeometryPool                                   mGeometryPool;
-    Microsoft::WRL::ComPtr<ID3D12Resource>              mAsyncScratch;
-    uint64_t                                            mAsyncScratchSize = 0u;
+    Microsoft::WRL::ComPtr<ID3D12Resource>              mBlasScratch;
+    uint64_t                                            mBlasScratchSize = 0u;
 
-    Microsoft::WRL::ComPtr<ID3D12Resource>              mPostbuildUav;
-    Microsoft::WRL::ComPtr<ID3D12Resource>              mPostbuildReadback;
-    uint64_t*                                           mMappedPostbuild = nullptr;
-    uint32_t                                            mPostbuildCursor = 0u;
-
-    // TLAS & instance buffers (direct queue)
+    // TLAS & triple-buffered instance upload buffers (direct queue)
     Microsoft::WRL::ComPtr<ID3D12Resource>              mTlasBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource>              mTlasScratch;
     uint64_t                                            mTlasBufferSize  = 0u;
     uint64_t                                            mTlasScratchSize = 0u;
 
     Microsoft::WRL::ComPtr<ID3D12Resource>              mInstanceDescUpload;
-    D3D12_RAYTRACING_INSTANCE_DESC*                     mMappedInstanceDescs = nullptr;
+    uint8_t*                                            mMappedInstanceDescs = nullptr;
+    uint64_t                                            mInstDescSlotBytes   = 0u;
 
     Microsoft::WRL::ComPtr<ID3D12Resource>              mInstanceMetadataDefault;
     Microsoft::WRL::ComPtr<ID3D12Resource>              mInstanceMetadataUpload;
-    abi::InstanceMetadata*                              mMappedMetadata      = nullptr;
+    uint8_t*                                            mMappedMetadata      = nullptr;
+    uint64_t                                            mMetaSlotBytes       = 0u;
 
     uint32_t                                            mActiveInstanceCount = 0u;
     uint64_t                                            mDirectFrameCounter  = 0u;
+
+    struct QueuedBlasBuild {
+        D3D12_RAYTRACING_GEOMETRY_DESC                       geomDesc{};
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
+        uint64_t                                             scratchOffset = 0ull;
+        ID3D12Resource*                                      blasRes       = nullptr;
+    };
+
+    struct RankedPending {
+        SubchunkKey key;
+        float       distSq;
+    };
 
     std::mutex                                                                mDataMutex;
     std::unordered_map<SubchunkKey, SubchunkRecord, SubchunkKeyHash>          mSubchunks;
@@ -184,6 +150,9 @@ private:
     std::unordered_map<uint64_t, EntityRecord>                                mEntities;
     std::unordered_map<uint64_t, PendingEntityBuild>                          mPendingEntities;
     std::deque<RetiredBlasResource>                                           mRetiredDirect;
+    std::vector<RankedPending>                                                mRankedPendingScratch;
+    std::vector<QueuedBlasBuild>                                              mQueuedBuildsScratch;
+    std::vector<SubchunkKey>                                                  mEvictKeysScratch;
 };
 
 } // namespace vanillart::dxr

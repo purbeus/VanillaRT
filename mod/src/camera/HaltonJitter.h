@@ -40,7 +40,22 @@ class CameraHistoryTracker {
 public:
     CameraHistoryTracker() noexcept;
 
-    /// Updates current unjittered camera state (row-major 4x4 view & proj) and computes inverses/reprojection.
+    /// Updates current unjittered camera state (row-major 4x4 view & proj) without advancing history.
+    void SetCurrentCamera(
+        const float rowMajorView[16],
+        const float rowMajorProjUnjittered[16],
+        const float cameraPosWorld[3],
+        float       nearPlane,
+        float       farPlane,
+        float       fovRadians,
+        float       aspectRatio,
+        bool        depthInverted
+    ) noexcept;
+
+    /// Shifts current frame transforms into previous-frame history once per executed frame.
+    void CommitExecutedFrame() noexcept;
+
+    /// Legacy convenience wrapper: shifts history then sets current camera.
     void UpdateFrame(
         const float rowMajorView[16],
         const float rowMajorProjUnjittered[16],
@@ -77,7 +92,8 @@ public:
         uint32_t             outputWidth,
         uint32_t             outputHeight,
         uint32_t             emissiveLightCount = 0,
-        uint32_t             featureFlags       = abi::kFeatureFlagGI | abi::kFeatureFlagReSTIR | abi::kFeatureFlagSpecular
+        uint32_t             featureFlags       = abi::kFeatureFlagGI | abi::kFeatureFlagReSTIR | abi::kFeatureFlagSpecular | abi::kFeatureFlagTexelSnap,
+        uint32_t             texelGridDensity   = 16u
     ) const noexcept;
 
     [[nodiscard]] const float* View() const noexcept { return mView; }
@@ -111,6 +127,9 @@ private:
     float mViewProj[16]{};
     float mInvViewProj[16]{};
     float mPrevViewProj[16]{};
+    float mRelViewProj[16]{};
+    float mInvRelViewProj[16]{};
+    float mPrevRelViewProj[16]{};
     float mClipToPrevClip[16]{};
     float mPrevClipToClip[16]{};
 
@@ -121,9 +140,9 @@ private:
     float mCameraFwd[3]{0.0f, 0.0f, -1.0f};
 
     float mSunDir[4]{0.42f, 0.80f, 0.42f, 0.00465f};
-    float mSunRadiance[4]{8.5f, 7.8f, 6.9f, 0.80f};
-    float mSkyZenith[4]{0.16f, 0.38f, 0.82f, 0.0f};
-    float mSkyHorizon[4]{0.55f, 0.72f, 0.92f, 0.25f};
+    float mSunRadiance[4]{5.5f, 4.7f, 3.8f, 0.80f};
+    float mSkyZenith[4]{0.045f, 0.14f, 0.48f, 0.0f};
+    float mSkyHorizon[4]{0.22f, 0.42f, 0.72f, 0.25f};
 
     float mNearPlane    = 0.05f;
     float mFarPlane     = 512.0f;

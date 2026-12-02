@@ -19,9 +19,10 @@ static const uint RAY_MASK_WATER  = 0x04u;
 static const uint RAY_MASK_ENTITY = 0x08u;
 
 // Feature toggles (FrameConstants.flags)
-static const uint FEATURE_FLAG_GI       = 1u << 0;
-static const uint FEATURE_FLAG_RESTIR   = 1u << 1;
-static const uint FEATURE_FLAG_SPECULAR = 1u << 2;
+static const uint FEATURE_FLAG_GI         = 1u << 0;
+static const uint FEATURE_FLAG_RESTIR     = 1u << 1;
+static const uint FEATURE_FLAG_SPECULAR   = 1u << 2;
+static const uint FEATURE_FLAG_TEXEL_SNAP = 1u << 3;
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)
@@ -55,11 +56,11 @@ struct DIReservoir {
 // CONTRACT.md §4.1 Root Signature Bindings (space0)
 // ============================================================================
 cbuffer FrameConstantsCB : register(b0, space0) {
-    row_major float4x4 g_ViewProj;
-    row_major float4x4 g_InvViewProj;
-    row_major float4x4 g_PrevViewProj;
-    float4 g_CameraPos;      // xyz = world camera position, w = nearPlane
-    float4 g_PrevCameraPos;  // xyz = previous world camera position, w = farPlane
+    row_major float4x4 g_ViewProj;      // Unjittered camera-relative world -> clip
+    row_major float4x4 g_InvViewProj;   // Unjittered clip -> camera-relative world
+    row_major float4x4 g_PrevViewProj;  // Previous unjittered camera-relative world -> clip
+    float4 g_CameraPos;      // xyz = absolute world camera position, w = nearPlane
+    float4 g_PrevCameraPos;  // xyz = previous absolute world camera position, w = farPlane
     float4 g_SunDir;         // xyz = unit sun/moon vector, w = sunAngularRadiusRad
     float4 g_SunRadiance;    // rgb = linear solar/lunar radiance, w = sunElevationSin
     float4 g_SkyZenith;      // rgb = linear zenith radiance, w = rainStrength
@@ -71,26 +72,27 @@ cbuffer FrameConstantsCB : register(b0, space0) {
     uint   g_EmissiveLightCount;
     uint   g_DepthInverted;
     uint   g_Flags;
-    uint2  g_Pad;
+    uint   g_TexelGridDensity;
+    uint   g_Pad;
 };
 
-RaytracingAccelerationStructure g_SceneTLAS        : register(t0, space0);
-Texture2D<float4>               g_Colortex1        : register(t1, space0);
-Texture2D<float4>               g_Colortex2        : register(t2, space0);
-Texture2D<float2>               g_Colortex4        : register(t3, space0);
-Texture2D<float>                g_DepthTex0        : register(t4, space0);
-ByteAddressBuffer               g_ChunkVertices    : register(t5, space0);
-ByteAddressBuffer               g_ChunkIndices     : register(t6, space0);
-StructuredBuffer<InstanceMetadata> g_InstanceMetadata : register(t7, space0);
-StructuredBuffer<EmissiveLight>    g_EmissiveLights   : register(t8, space0);
-StructuredBuffer<DIReservoir>      g_PrevReservoirs   : register(t9, space0);
-Texture2D<float4>               g_BlockAtlas       : register(t10, space0);
+RaytracingAccelerationStructure    g_SceneTLAS        : register(t0, space0);
+Texture2D<float4>                  g_Colortex1        : register(t1, space0);
+Texture2D<float4>                  g_Colortex2        : register(t2, space0);
+Texture2D<float4>                  g_Colortex3        : register(t3, space0);
+Texture2D<float2>                  g_Colortex4        : register(t4, space0);
+Texture2D<float>                   g_DepthTex0        : register(t5, space0);
+ByteAddressBuffer                  g_ChunkVertices    : register(t6, space0);
+ByteAddressBuffer                  g_ChunkIndices     : register(t7, space0);
+StructuredBuffer<InstanceMetadata> g_InstanceMetadata : register(t8, space0);
+StructuredBuffer<EmissiveLight>    g_EmissiveLights   : register(t9, space0);
+StructuredBuffer<DIReservoir>      g_PrevReservoirs   : register(t10, space0);
+Texture2D<float4>                  g_BlockAtlas       : register(t11, space0);
 
-RWTexture2D<float4>             g_OutColor0        : register(u0, space0);
-RWTexture2D<float4>             g_RWNormalHitDist  : register(u1, space0);
-RWTexture2D<unorm float>        g_OutRoughness     : register(u2, space0);
-RWTexture2D<float>              g_OutSpecHitDist   : register(u3, space0);
-RWStructuredBuffer<DIReservoir> g_CurrReservoirs   : register(u4, space0);
+RWTexture2D<float4>                g_OutColor0        : register(u0, space0);
+RWTexture2D<unorm float>           g_OutRoughness     : register(u1, space0);
+RWTexture2D<float>                 g_OutSpecHitDist   : register(u2, space0);
+RWStructuredBuffer<DIReservoir>    g_CurrReservoirs   : register(u3, space0);
 
 SamplerState g_PointClamp  : register(s0, space0);
 SamplerState g_LinearClamp : register(s1, space0);

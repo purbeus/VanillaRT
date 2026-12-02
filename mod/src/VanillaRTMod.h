@@ -9,19 +9,21 @@ namespace vanillart {
 
 class VanillaRTMod {
 public:
-    explicit VanillaRTMod(ll::mod::NativeMod& self) : mSelf(self) {}
+    explicit VanillaRTMod(ll::mod::NativeMod& self) : mSelf(&self) {}
     ~VanillaRTMod() = default;
 
-    [[nodiscard]] static VanillaRTMod& getInstance();
+    [[nodiscard]] static VanillaRTMod& initInstance(ll::mod::NativeMod& self);
+    [[nodiscard]] static VanillaRTMod* tryGetInstance() noexcept;
 
-    [[nodiscard]] ll::mod::NativeMod& getSelf() const noexcept { return mSelf; }
+    [[nodiscard]] ll::mod::NativeMod& getSelf() const noexcept { return *mSelf; }
+    [[nodiscard]] RuntimeBridge*      getRuntime() const noexcept { return mRuntime.get(); }
 
     bool load();
     bool enable();
     bool disable();
 
 private:
-    ll::mod::NativeMod&            mSelf;
+    ll::mod::NativeMod*            mSelf = nullptr;
     std::unique_ptr<RuntimeBridge> mRuntime;
 };
 

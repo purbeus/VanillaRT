@@ -90,11 +90,14 @@ CameraHistoryTracker::CameraHistoryTracker() noexcept {
     SetIdentity4x4(mViewProj);
     SetIdentity4x4(mInvViewProj);
     SetIdentity4x4(mPrevViewProj);
+    SetIdentity4x4(mRelViewProj);
+    SetIdentity4x4(mInvRelViewProj);
+    SetIdentity4x4(mPrevRelViewProj);
     SetIdentity4x4(mClipToPrevClip);
     SetIdentity4x4(mPrevClipToClip);
 }
 
-void CameraHistoryTracker::UpdateFrame(
+void CameraHistoryTracker::SetCurrentCamera(
     const float rowMajorView[16],
     const float rowMajorProjUnjittered[16],
     const float cameraPosWorld[3],
@@ -104,11 +107,6 @@ void CameraHistoryTracker::UpdateFrame(
     float       aspectRatio,
     bool        depthInverted
 ) noexcept {
-    if (mHasPrevFrame) {
-        std::memcpy(mPrevViewProj, mViewProj, sizeof(mPrevViewProj));
-        std::memcpy(mPrevCameraPos, mCameraPos, sizeof(mPrevCameraPos));
-    }
-
     std::memcpy(mView, rowMajorView, sizeof(mView));
     std::memcpy(mProj, rowMajorProjUnjittered, sizeof(mProj));
     std::memcpy(mCameraPos, cameraPosWorld, sizeof(mCameraPos));
@@ -125,7 +123,7 @@ void CameraHistoryTracker::UpdateFrame(
     const DirectX::XMMATRIX invViewMat = DirectX::XMMatrixInverse(&det, viewMat);
     const DirectX::XMMATRIX invProjMat = DirectX::XMMatrixInverse(&det, projMat);
 
-    // Row-vector convention: world * view * proj
+    // Row-vector convention: world * view * proj (for Streamline sl::Constants)
     const DirectX::XMMATRIX vpMat    = DirectX::XMMatrixMultiply(viewMat, projMat);
     const DirectX::XMMATRIX invVpMat = DirectX::XMMatrixInverse(&det, vpMat);
 
@@ -133,6 +131,19 @@ void CameraHistoryTracker::UpdateFrame(
     StoreRowMajor(mInvProj, invProjMat);
     StoreRowMajor(mViewProj, vpMat);
     StoreRowMajor(mInvViewProj, invVpMat);
+
+    // Camera-relative view matrix (rotation only, zero translation) for RayQuery float32 precision
+    float relView[16]{};
+    std::memcpy(relView, mView, sizeof(relView));
+    relView[12] = 0.0f;
+    relView[13] = 0.0f;
+    relView[14] = 0.0f;
+    relView[15] = 1.0f;
+    const DirectX::XMMATRIX relViewMat   = LoadRowMajor(relView);
+    const DirectX::XMMATRIX relVpMat     = DirectX::XMMatrixMultiply(relViewMat, projMat);
+    const DirectX::XMMATRIX invRelVpMat  = DirectX::XMMatrixInverse(&det, relVpMat);
+    StoreRowMajor(mRelViewProj, relVpMat);
+    StoreRowMajor(mInvRelViewProj, invRelVpMat);
 
     // Extract camera basis vectors from row-major cameraViewToWorld (invViewMat rows)
     DirectX::XMFLOAT4X4 invViewF{};
@@ -152,10 +163,10 @@ void CameraHistoryTracker::UpdateFrame(
 
     if (!mHasPrevFrame) {
         std::memcpy(mPrevViewProj, mViewProj, sizeof(mPrevViewProj));
+        std::memcpy(mPrevRelViewProj, mRelViewProj, sizeof(mPrevRelViewProj));
         std::memcpy(mPrevCameraPos, mCameraPos, sizeof(mPrevCameraPos));
         SetIdentity4x4(mClipToPrevClip);
         SetIdentity4x4(mPrevClipToClip);
-        mHasPrevFrame = true;
     } else {
         const DirectX::XMMATRIX prevVpMat       = LoadRowMajor(mPrevViewProj);
         const DirectX::XMMATRIX clipToPrevMat   = DirectX::XMMatrixMultiply(invVpMat, prevVpMat);
@@ -163,6 +174,33 @@ void CameraHistoryTracker::UpdateFrame(
         StoreRowMajor(mClipToPrevClip, clipToPrevMat);
         StoreRowMajor(mPrevClipToClip, prevToClipMat);
     }
+}
+
+void CameraHistoryTracker::CommitExecutedFrame() noexcept {
+    std::memcpy(mPrevViewProj, mViewProj, sizeof(mPrevViewProj));
+    std::memcpy(mPrevRelViewProj, mRelViewProj, sizeof(mPrevRelViewProj));
+    std::memcpy(mPrevCameraPos, mCameraPos, sizeof(mPrevCameraPos));
+    mHasPrevFrame = true;
+}
+
+void CameraHistoryTracker::UpdateFrame(
+    const float rowMajorView[16],
+    const float rowMajorProjUnjittered[16],
+    const float cameraPosWorld[3],
+    float       nearPlane,
+    float       farPlane,
+    float       fovRadians,
+    float       aspectRatio,
+    bool        depthInverted
+) noexcept {
+    if (mHasPrevFrame) {
+        CommitExecutedFrame();
+    }
+    SetCurrentCamera(
+        rowMajorView, rowMajorProjUnjittered, cameraPosWorld,
+        nearPlane, farPlane, fovRadians, aspectRatio, depthInverted
+    );
+    mHasPrevFrame = true;
 }
 
 void CameraHistoryTracker::SetEnvironment(
@@ -205,11 +243,12 @@ void CameraHistoryTracker::FillFrameConstants(
     uint32_t             outputWidth,
     uint32_t             outputHeight,
     uint32_t             emissiveLightCount,
-    uint32_t             featureFlags
+    uint32_t             featureFlags,
+    uint32_t             texelGridDensity
 ) const noexcept {
-    std::memcpy(out.viewProj, mViewProj, sizeof(out.viewProj));
-    std::memcpy(out.invViewProj, mInvViewProj, sizeof(out.invViewProj));
-    std::memcpy(out.prevViewProj, mPrevViewProj, sizeof(out.prevViewProj));
+    std::memcpy(out.viewProj, mRelViewProj, sizeof(out.viewProj));
+    std::memcpy(out.invViewProj, mInvRelViewProj, sizeof(out.invViewProj));
+    std::memcpy(out.prevViewProj, mPrevRelViewProj, sizeof(out.prevViewProj));
 
     out.cameraPos[0] = mCameraPos[0];
     out.cameraPos[1] = mCameraPos[1];
@@ -237,8 +276,8 @@ void CameraHistoryTracker::FillFrameConstants(
     out.emissiveLightCount = emissiveLightCount;
     out.depthInverted      = mDepthInverted ? 1u : 0u;
     out.flags              = featureFlags;
+    out.texelGridDensity   = texelGridDensity;
     out._pad[0]            = 0u;
-    out._pad[1]            = 0u;
 }
 
 } // namespace vanillart::camera

@@ -4,9 +4,20 @@
 
 #include <cstdint>
 #include <d3d12.h>
+#include <vector>
 #include <wrl/client.h>
 
 namespace vanillart::hook {
+
+struct TrackedArkeStates {
+    D3D12_RESOURCE_STATES colortex0 = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    D3D12_RESOURCE_STATES colortex1 = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    D3D12_RESOURCE_STATES colortex2 = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    D3D12_RESOURCE_STATES colortex3 = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    D3D12_RESOURCE_STATES colortex4 = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    D3D12_RESOURCE_STATES colortex5 = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    D3D12_RESOURCE_STATES depthtex0 = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+};
 
 /// Allocates mod-owned internal-resolution auxiliary UAVs and executes the exact
 /// CONTRACT.md §3.1 D3D12_RESOURCE_BARRIER transitions across Stage A -> B -> C -> D.
@@ -25,6 +36,7 @@ public:
     void TransitionPreDXR(
         ID3D12GraphicsCommandList*     cmdList,
         const abi::ArkeFrameResources& arkeRes,
+        const TrackedArkeStates&       trackedStates,
         ID3D12Resource*                tlasResource
     );
 
@@ -40,7 +52,13 @@ public:
         const abi::ArkeFrameResources& arkeRes
     );
 
-    /// Releases all D3D12 auxiliary buffers cleanly.
+    /// Defers releasing GPU resources for 4 frames so in-flight command lists don't fault.
+    void DeferReleaseResources() noexcept;
+
+    /// Steps deferred release lifetimes once per SwapChain::Present.
+    void TickDeferredReleases() noexcept;
+
+    /// Releases all D3D12 auxiliary buffers cleanly (device shutdown only).
     void ReleaseResources() noexcept;
 
     [[nodiscard]] ID3D12Resource* RoughnessResource() const noexcept { return mRoughnessTex.Get(); }
@@ -62,6 +80,14 @@ private:
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
     };
+
+    TrackedArkeStates mSavedArkeStates{};
+
+    struct DeferredAuxResource {
+        Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+        uint32_t                               framesLeft = 0u;
+    };
+    std::vector<DeferredAuxResource> mDeferredReleases;
 
     uint32_t mCurrReservoirIdx = 0u;
     uint32_t mRenderWidth      = 0u;

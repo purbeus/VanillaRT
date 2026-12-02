@@ -41,7 +41,7 @@ target("vanillart-mod")
             {tools = {"clang_cl"}}
         )
         set_toolchains("clang-cl")
-        add_syslinks("d3d12", "dxgi", "dxguid", "user32")
+        add_syslinks("d3d12", "dxgi", "dxguid")
     end
 
     add_packages("levilamina")

@@ -39,8 +39,14 @@ public:
     StreamlineManager(const StreamlineManager&)            = delete;
     StreamlineManager& operator=(const StreamlineManager&) = delete;
 
-    /// Initializes Streamline SDK prior to D3D12 device/swapchain wrapping.
-    bool Initialize(const std::wstring& pluginDirectory);
+    /// Stores mod plugin directory for deferred initialization outside Windows Loader Lock.
+    void SetPluginDirectory(const std::wstring& pluginDirectory) { mPluginDirectory = pluginDirectory; }
+
+    /// Lazily initializes Streamline SDK once (must be called outside DllMain / Loader Lock).
+    bool EnsureInitialized(void (*logFn)(const char*) = nullptr);
+
+    /// Initializes Streamline SDK prior to D3D12 device attachment.
+    bool Initialize(const std::wstring& pluginDirectory, void (*logFn)(const char*) = nullptr);
 
     /// Binds the native ID3D12Device and verifies DLSS-RR hardware/driver support.
     bool AttachD3D12Device(ID3D12Device* device, IDXGIAdapter* adapter);
@@ -77,9 +83,15 @@ public:
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
     [[nodiscard]] bool IsDeviceAttached() const noexcept { return mDeviceAttached; }
     [[nodiscard]] bool IsDLSSRRSupported() const noexcept { return mDlssRrSupported; }
+    [[nodiscard]] const char* LastErrorStep() const noexcept { return mLastErrorStep; }
+    [[nodiscard]] int LastSlResult() const noexcept { return mLastSlResult; }
 
 private:
+    std::wstring mPluginDirectory;
     sl::DLSSMode mMode            = sl::DLSSMode::eBalanced; // Default for 4K RTX 4070 Super
+    const char*  mLastErrorStep   = "none";
+    int          mLastSlResult    = 0;
+    bool         mInitAttempted   = false;
     bool         mInitialized     = false;
     bool         mDeviceAttached  = false;
     bool         mDlssRrSupported = false;

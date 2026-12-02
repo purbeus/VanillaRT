@@ -5,9 +5,12 @@
 #include "brdf.hlsli"
 #include "ray_helpers.hlsli"
 
+static const uint kNearLightCount = 24u; // lights [0, 24) are the nearest to the camera (sorted on CPU)
+static const uint kHardLightCount = 3u;  // nearest-contribution lights shaded deterministically with hard shadows
+
 float EvalEmissiveTargetPdf(
     EmissiveLight light,
-    float3        worldPos,
+    float3        relPos,
     float3        N,
     float3        V,
     float3        albedo,
@@ -16,21 +19,23 @@ float EvalEmissiveTargetPdf(
     out float3    outContrib
 ) {
     outContrib = 0.0;
-    float3 toLight = light.position - worldPos;
-    float  distSq  = dot(toLight, toLight);
-    float  maxR    = max(light.radius, 0.5);
+    float3 lightRelPos = light.position - g_CameraPos.xyz;
+    float3 toLight     = lightRelPos - relPos;
+    float  distSq      = dot(toLight, toLight);
+    float  maxR        = max(light.radius, 0.5);
     if (distSq > maxR * maxR || distSq < 1e-5) {
         return 0.0;
     }
 
-    float  dist = sqrt(distSq);
-    float3 L    = toLight / dist;
-    float  NdotL = dot(N, L);
+    float  invDist = rsqrt(distSq);
+    float3 L       = toLight * invDist;
+    float  NdotL   = dot(N, L);
     if (NdotL <= 0.0) {
         return 0.0;
     }
 
-    float win   = saturate(1.0 - pow(dist / maxR, 4.0));
+    float r2    = distSq / (maxR * maxR);
+    float win   = saturate(1.0 - r2 * r2);
     float atten = (win * win) / (distSq + 0.35);
     float3 brdf = EvalCookTorranceBRDF(albedo, F0, roughness, N, V, L);
 
@@ -55,10 +60,41 @@ void UpdateReservoir(
     }
 }
 
+// Hard (single-sample, binary) shadow ray. Under TexelSnap, traces deterministically toward
+// the emitter center so 16x16 blocklight shadow edges never flicker on static frames.
+float TraceEmitterVisibility(EmissiveLight sel, float3 rayOrigin, bool hasRealAtlas, inout uint rng) {
+    bool   solidEmitter = (sel.blockTypeId & 0x80000000u) != 0u;
+    float3 target       = sel.position - g_CameraPos.xyz;
+    if ((g_Flags & FEATURE_FLAG_TEXEL_SNAP) == 0u) {
+        float  extent = solidEmitter ? 0.80 : 0.14;
+        float3 jitter = (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * extent;
+        target       += jitter;
+    }
+    float3 toLight   = target - rayOrigin;
+    float  distSq    = max(dot(toLight, toLight), 1e-10);
+    float  invDist   = rsqrt(distSq);
+    float  dist      = rcp(invDist);
+    float3 L         = toLight * invDist;
+    float  maxAxis   = max(max(abs(L.x), abs(L.y)), abs(L.z));
+    float  selfClear = solidEmitter ? (0.52 * rcp(max(maxAxis, 0.5))) : 0.14;
+    if (dist <= selfClear + 0.05) {
+        return 1.0;
+    }
+    return TraceShadowVisibility(
+        rayOrigin,
+        L,
+        0.01,
+        max(dist - selfClear, 0.02),
+        RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
+        hasRealAtlas
+    );
+}
+
+// relPos = (possibly texel-snapped) shading position, rayOrigin = shadow ray origin.
 float3 EvaluateReSTIRDI(
     uint2      px,
     uint2      renderSize,
-    float3     worldPos,
+    float3     relPos,
     float3     rayOrigin,
     float3     N,
     float3     V,
@@ -66,13 +102,14 @@ float3 EvaluateReSTIRDI(
     float3     F0,
     float      roughness,
     float2     motionVec,
+    bool       hasRealAtlas,
     inout uint rng
 ) {
     uint pixelIdx = px.y * renderSize.x + px.x;
 
     DIReservoir r = (DIReservoir)0;
     r.lightIndex  = 0xFFFFFFFFu;
-    r.hitPos      = worldPos;
+    r.hitPos      = relPos;
     r.rngState    = rng;
 
     if (g_EmissiveLightCount == 0u || (g_Flags & FEATURE_FLAG_RESTIR) == 0u) {
@@ -80,82 +117,121 @@ float3 EvaluateReSTIRDI(
         return 0.0;
     }
 
-    // 1. Initial RIS candidate sampling (8 uniform candidates)
-    const uint kCandidates = min(8u, g_EmissiveLightCount);
-    float invSourcePdf = float(g_EmissiveLightCount);
+    float3 finalRadiance = 0.0;
 
-    for (uint i = 0u; i < kCandidates; ++i) {
-        uint candIdx = min((uint)(NextFloat(rng) * (float)g_EmissiveLightCount), g_EmissiveLightCount - 1u);
+    // 1. Deterministic hard-shadowed shading of the top-K contributing near lights
+    uint nearCount = min(g_EmissiveLightCount, kNearLightCount);
+    uint  topIdx[kHardLightCount];
+    float topPdf[kHardLightCount];
+    [unroll] for (uint t = 0u; t < kHardLightCount; ++t) {
+        topIdx[t] = 0xFFFFFFFFu;
+        topPdf[t] = 0.0;
+    }
+
+    for (uint i = 0u; i < nearCount; ++i) {
         float3 dummyContrib;
-        float  pHat = EvalEmissiveTargetPdf(g_EmissiveLights[candIdx], worldPos, N, V, albedo, F0, roughness, dummyContrib);
-        float  w    = pHat * invSourcePdf;
-        UpdateReservoir(r, candIdx, pHat, w, worldPos, rng);
-    }
-
-    r.M = (float)kCandidates;
-    if (r.targetPdf > 1e-6 && r.M > 0.0) {
-        r.weightSum = (r.weightSum / r.M) / r.targetPdf; // Store unbiased weight W temporarily
-    } else {
-        r.weightSum  = 0.0;
-        r.lightIndex = 0xFFFFFFFFu;
-    }
-
-    // 2. Temporal reuse via colortex4 motion vectors (prevUv = currUv + motionVec)
-    float2 currUv = (float2(px) + 0.5) / float2(renderSize);
-    float2 prevUv = currUv + motionVec;
-    if (all(prevUv >= 0.0) && all(prevUv < 1.0)) {
-        int2 prevPx = clamp((int2)(prevUv * float2(renderSize)), int2(0, 0), int2(renderSize) - 1);
-        uint prevIdx = (uint)prevPx.y * renderSize.x + (uint)prevPx.x;
-        DIReservoir prevR = g_PrevReservoirs[prevIdx];
-
-        float3 deltaP = prevR.hitPos - worldPos;
-        if (prevR.lightIndex < g_EmissiveLightCount && prevR.M > 0.0 && dot(deltaP, deltaP) < 0.75) {
-            float prevM = min(prevR.M, 20.0);
-            float3 dummyContrib;
-            float currPHat = EvalEmissiveTargetPdf(g_EmissiveLights[prevR.lightIndex], worldPos, N, V, albedo, F0, roughness, dummyContrib);
-
-            // Combine current reservoir and temporal reservoir
-            DIReservoir combined = (DIReservoir)0;
-            combined.lightIndex  = 0xFFFFFFFFu;
-            combined.hitPos      = worldPos;
-            combined.rngState    = rng;
-
-            float wCurr = r.targetPdf * r.weightSum * r.M;
-            float wPrev = currPHat * prevR.weightSum * prevM;
-
-            UpdateReservoir(combined, r.lightIndex, r.targetPdf, wCurr, worldPos, rng);
-            UpdateReservoir(combined, prevR.lightIndex, currPHat, wPrev, worldPos, rng);
-
-            combined.M = min(r.M + prevM, 20.0);
-            if (combined.targetPdf > 1e-6 && combined.M > 0.0) {
-                combined.weightSum = (combined.weightSum / combined.M) / combined.targetPdf;
-            } else {
-                combined.weightSum  = 0.0;
-                combined.lightIndex = 0xFFFFFFFFu;
+        float  pHat = EvalEmissiveTargetPdf(g_EmissiveLights[i], relPos, N, V, albedo, F0, roughness, dummyContrib);
+        if (pHat <= 1e-6) {
+            continue;
+        }
+        // insertion into sorted top-K
+        uint  curIdx = i;
+        float curPdf = pHat;
+        [unroll] for (uint k = 0u; k < kHardLightCount; ++k) {
+            if (curPdf > topPdf[k]) {
+                uint  si = topIdx[k];
+                float sp = topPdf[k];
+                topIdx[k] = curIdx;
+                topPdf[k] = curPdf;
+                curIdx    = si;
+                curPdf    = sp;
             }
-            r = combined;
         }
     }
 
-    // 3. Final single-ray visibility check
-    float3 finalRadiance = 0.0;
-    if (r.lightIndex < g_EmissiveLightCount && r.weightSum > 0.0) {
-        EmissiveLight sel = g_EmissiveLights[r.lightIndex];
+    [unroll] for (uint h = 0u; h < kHardLightCount; ++h) {
+        if (topIdx[h] == 0xFFFFFFFFu) {
+            continue;
+        }
+        EmissiveLight sel = g_EmissiveLights[topIdx[h]];
         float3 contrib;
-        float  pHat = EvalEmissiveTargetPdf(sel, worldPos, N, V, albedo, F0, roughness, contrib);
+        float  pHat = EvalEmissiveTargetPdf(sel, relPos, N, V, albedo, F0, roughness, contrib);
         if (pHat > 1e-6) {
-            float3 toLight = sel.position - rayOrigin;
-            float  dist    = length(toLight);
-            if (dist > 0.05) {
-                float vis = TraceShadowVisibility(
-                    rayOrigin,
-                    toLight / dist,
-                    0.01,
-                    max(dist - 0.15, 0.02),
-                    RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY
-                );
+            float vis = TraceEmitterVisibility(sel, rayOrigin, hasRealAtlas, rng);
+            finalRadiance += contrib * vis;
+        }
+    }
+
+    // 2. ReSTIR RIS over the remaining (far) lights only
+    if (g_EmissiveLightCount > nearCount) {
+        uint  farCount = g_EmissiveLightCount - nearCount;
+        uint  farK     = min(8u, farCount);
+        float farScale = float(farCount) / float(farK);
+        for (uint j = 0u; j < farK; ++j) {
+            uint candIdx = nearCount + min((uint)(NextFloat(rng) * float(farCount)), farCount - 1u);
+            float3 dummyContrib;
+            float  pHat = EvalEmissiveTargetPdf(g_EmissiveLights[candIdx], relPos, N, V, albedo, F0, roughness, dummyContrib);
+            UpdateReservoir(r, candIdx, pHat, pHat * farScale, relPos, rng);
+        }
+
+        r.M = 1.0;
+        if (r.targetPdf > 1e-6) {
+            r.weightSum = r.weightSum / r.targetPdf;
+        } else {
+            r.weightSum  = 0.0;
+            r.lightIndex = 0xFFFFFFFFu;
+        }
+
+        // Temporal reuse via motion vectors (texel-snapped positions keep this stable)
+        float2 currUv = (float2(px) + 0.5) / float2(renderSize);
+        float2 prevUv = currUv + motionVec;
+        if (all(prevUv >= 0.0) && all(prevUv < 1.0)) {
+            int2 prevPx = clamp((int2)(prevUv * float2(renderSize)), int2(0, 0), int2(renderSize) - 1);
+            uint prevIdx = (uint)prevPx.y * renderSize.x + (uint)prevPx.x;
+            DIReservoir prevR = g_PrevReservoirs[prevIdx];
+
+            float3 prevInCurrRel = prevR.hitPos + (g_PrevCameraPos.xyz - g_CameraPos.xyz);
+            float3 deltaP        = prevInCurrRel - relPos;
+            if (prevR.lightIndex >= nearCount && prevR.lightIndex < g_EmissiveLightCount &&
+                prevR.M > 0.0 && dot(deltaP, deltaP) < 0.75) {
+                float prevM = min(prevR.M, 12.0);
+                float3 dummyContrib;
+                float currPHat = EvalEmissiveTargetPdf(g_EmissiveLights[prevR.lightIndex], relPos, N, V, albedo, F0, roughness, dummyContrib);
+
+                DIReservoir combined = (DIReservoir)0;
+                combined.lightIndex  = 0xFFFFFFFFu;
+                combined.hitPos      = relPos;
+                combined.rngState    = rng;
+
+                float wCurr = r.targetPdf * r.weightSum * r.M;
+                float wPrev = currPHat * prevR.weightSum * prevM;
+
+                UpdateReservoir(combined, r.lightIndex, r.targetPdf, wCurr, relPos, rng);
+                UpdateReservoir(combined, prevR.lightIndex, currPHat, wPrev, relPos, rng);
+
+                // Divide by the UNclamped sample count; clamp only the M stored for the next frame.
+                // (Clamping before dividing made W grow every static frame -> ever-brightening light.)
+                float mTotal = r.M + prevM;
+                if (combined.targetPdf > 1e-6 && mTotal > 0.0) {
+                    combined.weightSum = (combined.weightSum / mTotal) / combined.targetPdf;
+                } else {
+                    combined.weightSum  = 0.0;
+                    combined.lightIndex = 0xFFFFFFFFu;
+                }
+                combined.M = min(mTotal, 12.0);
+                r = combined;
+            }
+        }
+
+        // Final hard shadow ray for the selected far light
+        if (r.lightIndex < g_EmissiveLightCount && r.weightSum > 0.0) {
+            EmissiveLight sel = g_EmissiveLights[r.lightIndex];
+            float3 contrib;
+            float  pHat = EvalEmissiveTargetPdf(sel, relPos, N, V, albedo, F0, roughness, contrib);
+            if (pHat > 1e-6) {
+                float vis = TraceEmitterVisibility(sel, rayOrigin, hasRealAtlas, rng);
                 if (vis > 0.5) {
-                    finalRadiance = contrib * r.weightSum;
+                    finalRadiance += contrib * r.weightSum;
                 } else {
                     r.weightSum = 0.0;
                 }

@@ -115,18 +115,18 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     Shutdown();
     mDevice = device;
 
-    // 1. Root Signature (CONTRACT.md §4.1: b0, t0, t1..t10, u0..u4, static samplers s0..s1)
+    // 1. Root Signature (CONTRACT.md §4.1: b0, t0, t1..t11, u0..u3, static samplers s0..s1)
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     srvRange.NumDescriptors                    = kSrvCount;
-    srvRange.BaseShaderRegister                = 1; // t1..t10
+    srvRange.BaseShaderRegister                = 1; // t1..t11
     srvRange.RegisterSpace                     = 0;
     srvRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
     D3D12_DESCRIPTOR_RANGE uavRange{};
     uavRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
     uavRange.NumDescriptors                    = kUavCount;
-    uavRange.BaseShaderRegister                = 0; // u0..u4
+    uavRange.BaseShaderRegister                = 0; // u0..u3
     uavRange.RegisterSpace                     = 0;
     uavRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 
@@ -331,21 +331,21 @@ void RayQueryLightingPass::Dispatch(
     ID3D12Resource* currRes    = stateTracker.CurrReservoirBuffer() ? stateTracker.CurrReservoirBuffer() : mDummyBuffer.Get();
     ID3D12Resource* atlas      = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
 
-    // SRVs t1..t10 -> descriptor slots 0..9
+    // SRVs t1..t11 -> descriptor slots 0..10
     CreateTexture2DSRV(mDevice.Get(), arkeRes.colortex1, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0));
     CreateTexture2DSRV(mDevice.Get(), arkeRes.colortex2, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(1));
-    CreateTexture2DSRV(mDevice.Get(), arkeRes.colortex4, DXGI_FORMAT_R16G16_FLOAT, cpuAt(2));
-    CreateTexture2DSRV(mDevice.Get(), arkeRes.depthtex0, depthSrvFmt, cpuAt(3));
-    CreateRawBufferSRV(mDevice.Get(), chunkVerts, cpuAt(4));
-    CreateRawBufferSRV(mDevice.Get(), chunkIdx, cpuAt(5));
-    CreateStructuredBufferSRV(mDevice.Get(), instMeta, sizeof(abi::InstanceMetadata), cpuAt(6));
-    CreateStructuredBufferSRV(mDevice.Get(), emitters, sizeof(abi::EmissiveLight), cpuAt(7));
-    CreateStructuredBufferSRV(mDevice.Get(), prevRes, sizeof(abi::DIReservoir), cpuAt(8));
-    CreateTexture2DSRV(mDevice.Get(), atlas, atlas->GetDesc().Format, cpuAt(9));
+    CreateTexture2DSRV(mDevice.Get(), arkeRes.colortex3, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(2));
+    CreateTexture2DSRV(mDevice.Get(), arkeRes.colortex4, DXGI_FORMAT_R16G16_FLOAT, cpuAt(3));
+    CreateTexture2DSRV(mDevice.Get(), arkeRes.depthtex0, depthSrvFmt, cpuAt(4));
+    CreateRawBufferSRV(mDevice.Get(), chunkVerts, cpuAt(5));
+    CreateRawBufferSRV(mDevice.Get(), chunkIdx, cpuAt(6));
+    CreateStructuredBufferSRV(mDevice.Get(), instMeta, sizeof(abi::InstanceMetadata), cpuAt(7));
+    CreateStructuredBufferSRV(mDevice.Get(), emitters, sizeof(abi::EmissiveLight), cpuAt(8));
+    CreateStructuredBufferSRV(mDevice.Get(), prevRes, sizeof(abi::DIReservoir), cpuAt(9));
+    CreateTexture2DSRV(mDevice.Get(), atlas, atlas->GetDesc().Format, cpuAt(10));
 
-    // UAVs u0..u4 -> descriptor slots 10..14
-    CreateTexture2DUAV(mDevice.Get(), arkeRes.colortex0, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(10));
-    CreateTexture2DUAV(mDevice.Get(), arkeRes.colortex3, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(11));
+    // UAVs u0..u3 -> descriptor slots 11..14
+    CreateTexture2DUAV(mDevice.Get(), arkeRes.colortex0, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(11));
     CreateTexture2DUAV(mDevice.Get(), stateTracker.RoughnessResource(), DXGI_FORMAT_R8_UNORM, cpuAt(12));
     CreateTexture2DUAV(mDevice.Get(), stateTracker.SpecHitDistResource(), DXGI_FORMAT_R16_FLOAT, cpuAt(13));
     CreateStructuredBufferUAV(mDevice.Get(), currRes, sizeof(abi::DIReservoir), cpuAt(14));

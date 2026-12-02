@@ -83,24 +83,53 @@ StreamlineManager::~StreamlineManager() {
     Shutdown();
 }
 
-bool StreamlineManager::Initialize(const std::wstring& pluginDirectory) {
+bool StreamlineManager::EnsureInitialized(void (*logFn)(const char*)) {
     if (mInitialized) {
         return true;
     }
-
-#ifdef VANILLART_HAS_STREAMLINE
-    std::wstring dllPath = L"sl.interposer.dll";
-    if (!pluginDirectory.empty()) {
-        std::filesystem::path candidate = std::filesystem::path(pluginDirectory) / L"sl.interposer.dll";
-        if (std::filesystem::exists(candidate)) {
-            dllPath = candidate.wstring();
-        }
-    }
-
-    mInterposerModule = LoadLibraryW(dllPath.c_str());
-    if (!mInterposerModule) {
+    if (mInitAttempted) {
         return false;
     }
+    mInitAttempted = true;
+    return Initialize(mPluginDirectory, logFn);
+}
+
+bool StreamlineManager::Initialize(const std::wstring& pluginDirectory, void (*logFn)(const char*)) {
+    if (mInitialized) {
+        return true;
+    }
+    mInitAttempted = true;
+
+#ifdef VANILLART_HAS_STREAMLINE
+    // Only load sl.interposer.dll from our own mod directory so we never accidentally
+    // bind to an incompatible sl.interposer.dll shipped in the game directory or PATH.
+    if (pluginDirectory.empty()) {
+        if (logFn) logFn("[VanillaRT] Streamline::Initialize empty pluginDirectory");
+        return false;
+    }
+
+    wchar_t dllPath[1024]{};
+    wcsncpy_s(dllPath, pluginDirectory.c_str(), _TRUNCATE);
+    const size_t n = std::wcslen(dllPath);
+    if (n > 0u && dllPath[n - 1u] != L'\\' && dllPath[n - 1u] != L'/') {
+        wcsncat_s(dllPath, L"\\", _TRUNCATE);
+    }
+    wcsncat_s(dllPath, L"sl.interposer.dll", _TRUNCATE);
+
+    if (logFn) logFn("[VanillaRT] Streamline::Initialize checking GetFileAttributesW");
+    const DWORD attrs = GetFileAttributesW(dllPath);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+        if (logFn) logFn("[VanillaRT] Streamline::Initialize sl.interposer.dll absent -> passthrough");
+        return false;
+    }
+
+    if (logFn) logFn("[VanillaRT] Streamline::Initialize calling LoadLibraryExW(sl.interposer.dll)");
+    mInterposerModule = LoadLibraryExW(dllPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!mInterposerModule) {
+        if (logFn) logFn("[VanillaRT] Streamline::Initialize LoadLibraryExW failed");
+        return false;
+    }
+    if (logFn) logFn("[VanillaRT] Streamline::Initialize LoadLibraryExW ok, resolving exports");
 
     const bool coreLoaded =
         LoadProc(mInterposerModule, "slInit", mFnInit) &&
@@ -122,23 +151,16 @@ bool StreamlineManager::Initialize(const std::wstring& pluginDirectory) {
     }
 
     const sl::Feature features[] = { sl::kFeatureDLSS_RR };
-    const wchar_t*    pluginPaths[1]{};
-    uint32_t          numPluginPaths = 0;
-    if (!pluginDirectory.empty()) {
-        pluginPaths[0] = pluginDirectory.c_str();
-        numPluginPaths = 1;
-    }
+    const wchar_t*    pluginPaths[1]{ pluginDirectory.c_str() };
 
     sl::Preferences pref{};
-    pref.showConsole      = false;
-    pref.logLevel         = sl::LogLevel::eDefault;
-    pref.pathsToPlugins   = numPluginPaths > 0 ? pluginPaths : nullptr;
-    pref.numPathsToPlugins = numPluginPaths;
-    pref.flags            = sl::PreferenceFlags::eUseManualHooking |
-                            sl::PreferenceFlags::eUseFrameBasedResourceTagging |
-                            sl::PreferenceFlags::eDisableCLStateTracking |
-                            sl::PreferenceFlags::eAllowOTA |
-                            sl::PreferenceFlags::eLoadDownloadedPlugins;
+    pref.showConsole       = false;
+    pref.logLevel          = sl::LogLevel::eDefault;
+    pref.pathsToPlugins    = pluginPaths;
+    pref.numPathsToPlugins = 1u;
+    pref.flags             = sl::PreferenceFlags::eUseManualHooking |
+                             sl::PreferenceFlags::eUseFrameBasedResourceTagging |
+                             sl::PreferenceFlags::eDisableCLStateTracking;
     pref.featuresToLoad    = features;
     pref.numFeaturesToLoad = static_cast<uint32_t>(std::size(features));
     pref.engine            = sl::EngineType::eCustom;
@@ -146,12 +168,14 @@ bool StreamlineManager::Initialize(const std::wstring& pluginDirectory) {
     pref.projectId         = "7e418f62-9f40-4d06-a5f4-9c4f7f161b01";
     pref.renderAPI         = sl::RenderAPI::eD3D12;
 
+    if (logFn) logFn("[VanillaRT] Streamline::Initialize calling slInit");
     if (SL_FAILED(res, mFnInit(pref, sl::kSDKVersion))) {
-        FreeLibrary(mInterposerModule);
-        mInterposerModule = nullptr;
+        if (logFn) logFn("[VanillaRT] Streamline::Initialize slInit returned failure");
+        mFnInit = nullptr;
         return false;
     }
 
+    if (logFn) logFn("[VanillaRT] Streamline::Initialize slInit succeeded");
     mInitialized = true;
     return true;
 #else
@@ -252,15 +276,30 @@ bool StreamlineManager::Evaluate(
     bool                                resetHistory
 ) {
 #ifdef VANILLART_HAS_STREAMLINE
-    if (!mDlssRrSupported || mMode == sl::DLSSMode::eOff || cmdList == nullptr || !arkeRes.IsComplete()) {
+    mLastErrorStep = "ok";
+    mLastSlResult  = 0;
+
+    if (!mDlssRrSupported) {
+        mLastErrorStep = "not_supported";
+        return false;
+    }
+    if (mMode == sl::DLSSMode::eOff) {
+        mLastErrorStep = "mode_off";
+        return false;
+    }
+    if (cmdList == nullptr || !arkeRes.IsComplete()) {
+        mLastErrorStep = "incomplete_res";
         return false;
     }
     if (roughnessRes == nullptr || specHitDistRes == nullptr) {
+        mLastErrorStep = "null_aux";
         return false;
     }
 
     sl::FrameToken* frameToken = nullptr;
     if (SL_FAILED(res, mFnGetNewFrameToken(frameToken, &frameIndex)) || frameToken == nullptr) {
+        mLastErrorStep = "GetNewFrameToken";
+        mLastSlResult  = static_cast<int>(res);
         return false;
     }
 
@@ -291,12 +330,16 @@ bool StreamlineManager::Evaluate(
     consts.motionVectorsJittered  = sl::Boolean::eFalse;
 
     if (SL_FAILED(res, mFnSetConstants(consts, *frameToken, viewport))) {
+        mLastErrorStep = "SetConstants";
+        mLastSlResult  = static_cast<int>(res);
         return false;
     }
 
     // 2. DLSS-RR feature options (unpacked normal/roughness, HDR, world<->view matrices)
+    const bool isNativeRes = (arkeRes.renderWidth == arkeRes.outputWidth &&
+                              arkeRes.renderHeight == arkeRes.outputHeight);
     sl::DLSSDOptions dlssdOpts{};
-    dlssdOpts.mode                = mMode;
+    dlssdOpts.mode                = isNativeRes ? sl::DLSSMode::eDLAA : mMode;
     dlssdOpts.outputWidth         = arkeRes.outputWidth;
     dlssdOpts.outputHeight        = arkeRes.outputHeight;
     dlssdOpts.preExposure         = 1.0f;
@@ -312,12 +355,15 @@ bool StreamlineManager::Evaluate(
     dlssdOpts.performancePreset   = sl::DLSSDPreset::ePresetF;
 
     if (SL_FAILED(res, mFnDLSSDSetOptions(viewport, dlssdOpts))) {
+        mLastErrorStep = "DLSSDSetOptions";
+        mLastSlResult  = static_cast<int>(res);
         return false;
     }
 
-    // 3. Tag all 8 buffers with exact Barrier-Set-2 D3D12_RESOURCE_STATES
+    // 3. Tag all buffers with exact Barrier-Set-2 D3D12_RESOURCE_STATES
     const sl::Extent internalExtent{ 0u, 0u, arkeRes.renderWidth, arkeRes.renderHeight };
     const sl::Extent nativeExtent{ 0u, 0u, arkeRes.outputWidth, arkeRes.outputHeight };
+    const DXGI_FORMAT depthNativeFormat = arkeRes.depthtex0->GetDesc().Format;
 
     sl::Resource resColorIn = MakeD3D12TextureResource(
         arkeRes.colortex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -336,7 +382,7 @@ bool StreamlineManager::Evaluate(
         arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R16G16_FLOAT);
     sl::Resource resDepth = MakeD3D12TextureResource(
         arkeRes.depthtex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R32_TYPELESS);
+        arkeRes.renderWidth, arkeRes.renderHeight, depthNativeFormat);
     sl::Resource resRoughness = MakeD3D12TextureResource(
         roughnessRes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R8_UNORM);
@@ -360,12 +406,16 @@ bool StreamlineManager::Evaluate(
     };
 
     if (SL_FAILED(res, mFnSetTagForFrame(*frameToken, viewport, tags, static_cast<uint32_t>(std::size(tags)), cmdList))) {
+        mLastErrorStep = "SetTagForFrame";
+        mLastSlResult  = static_cast<int>(res);
         return false;
     }
 
     // 4. Evaluate DLSS-RR on Bedrock's graphics command list
     const sl::BaseStructure* inputs[] = { &viewport };
     if (SL_FAILED(res, mFnEvaluateFeature(sl::kFeatureDLSS_RR, *frameToken, inputs, static_cast<uint32_t>(std::size(inputs)), cmdList))) {
+        mLastErrorStep = "EvaluateFeature";
+        mLastSlResult  = static_cast<int>(res);
         return false;
     }
 
@@ -394,21 +444,13 @@ void StreamlineManager::FreeViewportResources() {
 
 void StreamlineManager::Shutdown() {
 #ifdef VANILLART_HAS_STREAMLINE
-    if (mDeviceAttached) {
-        FreeViewportResources();
-        mDeviceAttached  = false;
-        mDlssRrSupported = false;
-    }
-    if (mInitialized) {
-        if (mFnShutdown != nullptr) {
-            mFnShutdown();
-        }
-        mInitialized = false;
-    }
-    if (mInterposerModule != nullptr) {
-        FreeLibrary(mInterposerModule);
-        mInterposerModule = nullptr;
-    }
+    // During Bedrock process/mod shutdown the D3D12 device may already be destroyed;
+    // avoid FreeViewportResources()/slShutdown() dereferencing stale device state in sl.common.dll.
+    mDeviceAttached  = false;
+    mDlssRrSupported = false;
+    mInitialized     = false;
+    mInitAttempted   = false;
+    mInterposerModule = nullptr;
     mFnInit                   = nullptr;
     mFnShutdown               = nullptr;
     mFnSetD3DDevice           = nullptr;

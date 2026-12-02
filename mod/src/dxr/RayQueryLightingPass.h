@@ -42,9 +42,9 @@ public:
 
 private:
     static constexpr uint32_t kFrameSlots          = 3u;
-    static constexpr uint32_t kSrvCount            = 10u; // t1..t10
-    static constexpr uint32_t kUavCount            = 5u;  // u0..u4
-    static constexpr uint32_t kDescriptorsPerFrame = 16u; // 10 SRVs + 5 UAVs + 1 pad
+    static constexpr uint32_t kSrvCount            = 11u; // t1..t11
+    static constexpr uint32_t kUavCount            = 4u;  // u0..u3
+    static constexpr uint32_t kDescriptorsPerFrame = 16u; // 11 SRVs + 4 UAVs + 1 pad
     static constexpr uint32_t kCbSlotBytes         = 512u; // >= sizeof(abi::FrameConstants) (336B), 256B aligned
 
     Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;

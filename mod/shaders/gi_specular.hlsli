@@ -6,26 +6,89 @@
 #include "sky.hlsli"
 #include "ray_helpers.hlsli"
 
-float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir) {
-    float3 sunDir = normalize(g_SunDir.xyz);
-    float3 bounce = 0.0;
+float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, inout uint rng) {
+    float3 sunDir    = normalize(g_SunDir.xyz);
+    float3 secOrigin = hit.worldPos + hit.worldNormal * 0.04;
+    float3 bounce    = 0.0;
 
     float NdotL = saturate(dot(hit.worldNormal, sunDir));
     if (NdotL > 0.0 && g_SunRadiance.w > -0.05) {
         float vis = TraceShadowVisibility(
-            hit.worldPos + hit.worldNormal * 0.03,
+            secOrigin,
             sunDir,
             0.01,
             256.0,
-            RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY
+            RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
+            hasRealAtlas
         );
         bounce += hit.albedo * (1.0 / PI) * g_SunRadiance.rgb * (NdotL * vis);
     }
 
-    // Approximate sky-ambient wrap on secondary bounce to avoid multi-bounce bias
-    float skyFactor = saturate(hit.worldNormal.y * 0.5 + 0.5);
-    float3 ambSky   = lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, skyFactor) * 0.25;
-    bounce         += hit.albedo * ambSky;
+    // Real sky-visibility RayQuery (prevents sky light leaking into enclosed caves)
+    float3 skyProbeDir = SampleCosineHemisphere(NextFloat2(rng), hit.worldNormal);
+    float  skyVis      = TraceShadowVisibility(
+        secOrigin,
+        skyProbeDir,
+        0.01,
+        96.0,
+        RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
+        hasRealAtlas
+    );
+    bounce += hit.albedo * EvaluateSky(skyProbeDir, false) * (skyVis * 0.55);
+
+    // 1-bounce warm emissive light GI (from nearest active block lights)
+    uint lightProbeCount = min(g_EmissiveLightCount, 8u);
+    if (lightProbeCount > 0u) {
+        float  bestLum    = 0.0;
+        float3 bestContrib = 0.0;
+        float3 bestDir    = 0.0;
+        float  bestDist   = 0.0;
+        float  bestClear  = 0.15;
+
+        for (uint i = 0u; i < lightProbeCount; ++i) {
+            EmissiveLight lgt = g_EmissiveLights[i];
+            float3 toLight = (lgt.position - g_CameraPos.xyz) - secOrigin;
+            float  distSq  = dot(toLight, toLight);
+            float  maxR    = max(lgt.radius, 0.5);
+            if (distSq > maxR * maxR || distSq < 1e-5) {
+                continue;
+            }
+            float  invDist = rsqrt(distSq);
+            float3 lDir    = toLight * invDist;
+            float  ndotlL  = dot(hit.worldNormal, lDir);
+            if (ndotlL <= 0.0) {
+                continue;
+            }
+            float  r2      = distSq / (maxR * maxR);
+            float  win     = saturate(1.0 - r2 * r2);
+            float  atten   = (win * win) / (distSq + 0.35);
+            float3 contrib = lgt.radiance * (atten * ndotlL);
+            float  lum     = Luminance(contrib);
+            if (lum > bestLum) {
+                bestLum     = lum;
+                bestContrib = contrib;
+                bestDir     = lDir;
+                bestDist    = rcp(invDist);
+                bool solidEmitter = (lgt.blockTypeId & 0x80000000u) != 0u;
+                float maxAxis     = max(max(abs(lDir.x), abs(lDir.y)), abs(lDir.z));
+                bestClear         = solidEmitter ? (0.52 * rcp(max(maxAxis, 0.5))) : 0.15;
+            }
+        }
+
+        if (bestLum > 1e-5) {
+            float lVis = (bestDist <= bestClear + 0.05)
+                ? 1.0
+                : TraceShadowVisibility(
+                    secOrigin,
+                    bestDir,
+                    0.01,
+                    max(bestDist - bestClear, 0.02),
+                    RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
+                    hasRealAtlas
+                );
+            bounce += hit.albedo * (1.0 / PI) * bestContrib * lVis;
+        }
+    }
 
     (void)incomingDir;
     return bounce;
@@ -36,18 +99,19 @@ float3 EvaluateDiffuseGI(
     float3     N,
     float3     diffuseAlbedo,
     float3     F0,
+    bool       hasRealAtlas,
     inout uint rng
 ) {
     if ((g_Flags & FEATURE_FLAG_GI) == 0u) {
-        return diffuseAlbedo * lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, saturate(N.y * 0.5 + 0.5)) * 0.25;
+        return 0.0;
     }
 
     float3 bounceDir = SampleCosineHemisphere(NextFloat2(rng), N);
     HitInfo hit;
     float3 incoming = 0.0;
 
-    if (TraceClosestHit(rayOrigin, bounceDir, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hit)) {
-        incoming = ShadeSecondaryHit(hit, bounceDir);
+    if (TraceClosestHit(rayOrigin, bounceDir, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas, hit)) {
+        incoming = ShadeSecondaryHit(hit, bounceDir, hasRealAtlas, rng);
     } else {
         incoming = EvaluateSky(bounceDir, false);
     }
@@ -63,6 +127,7 @@ float3 EvaluateSpecularReflection(
     float3     F0,
     float      linearRoughness,
     uint       matFlags,
+    bool       hasRealAtlas,
     inout uint rng,
     out float  outSpecHitDist
 ) {
@@ -85,9 +150,9 @@ float3 EvaluateSpecularReflection(
 
     HitInfo hit;
     float3 reflected = 0.0;
-    if (TraceClosestHit(rayOrigin, L, 0.01, 192.0, mask, hit)) {
+    if (TraceClosestHit(rayOrigin, L, 0.01, 192.0, mask, hasRealAtlas, hit)) {
         outSpecHitDist = clamp(hit.t, 0.0, 65000.0);
-        reflected      = ShadeSecondaryHit(hit, L);
+        reflected      = ShadeSecondaryHit(hit, L, hasRealAtlas, rng);
     } else {
         outSpecHitDist = 0.0;
         reflected      = EvaluateSky(L, true);

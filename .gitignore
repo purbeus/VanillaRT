@@ -15,3 +15,7 @@ out/
 
 # Vendored third-party SDKs
 third_party/
+
+# Verification captures & raw benchmark CSVs
+.agents/captures/
+.agents/perf/*.csv

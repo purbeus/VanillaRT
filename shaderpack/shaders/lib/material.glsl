@@ -23,8 +23,8 @@ SurfaceMaterial evaluateSurfaceMaterial(
     mat.extraEmissiveTier = 0u;
 
     if (blockId == BLOCK_ID_WATER) {
-        mat.specularF0      = vec3(0.02);
-        mat.linearRoughness = 0.04;
+        mat.specularF0      = vec3(0.03);
+        mat.linearRoughness = 0.05;
         return mat;
     }
     if (blockId == BLOCK_ID_GLASS_ICE) {
@@ -35,9 +35,10 @@ SurfaceMaterial evaluateSurfaceMaterial(
 
     if (hasLabPbr) {
         // LabPBR 1.3: R = perceptual smoothness, G = F0 / metalness, A = emission
+        // Store linear perceptual roughness r in [0.02, 1.0]; brdf.hlsli and DLSS-RR square to r^2.
         float smoothness    = clamp(labPbrSpecular.r, 0.0, 1.0);
         float perceptualR   = 1.0 - smoothness;
-        mat.linearRoughness = clamp(perceptualR * perceptualR, 0.02, 1.0);
+        mat.linearRoughness = clamp(perceptualR, 0.02, 1.0);
 
         float metalOrF0 = labPbrSpecular.g;
         if (metalOrF0 >= (229.5 / 255.0)) {

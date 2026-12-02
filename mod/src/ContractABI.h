@@ -1,10 +1,13 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
 namespace vanillart::abi {
+
+inline constexpr uint32_t kAbiVersion = 2u;
 
 // ============================================================================
 // colortex1.a Material & Emissive Bitfield (8-bit UNORM)
@@ -26,19 +29,20 @@ inline constexpr uint32_t kRayMaskEntity = 0x08u;
 // ============================================================================
 // Feature Toggles (FrameConstants::flags)
 // ============================================================================
-inline constexpr uint32_t kFeatureFlagGI       = 1u << 0;
-inline constexpr uint32_t kFeatureFlagReSTIR   = 1u << 1;
-inline constexpr uint32_t kFeatureFlagSpecular = 1u << 2;
+inline constexpr uint32_t kFeatureFlagGI        = 1u << 0;
+inline constexpr uint32_t kFeatureFlagReSTIR    = 1u << 1;
+inline constexpr uint32_t kFeatureFlagSpecular  = 1u << 2;
+inline constexpr uint32_t kFeatureFlagTexelSnap = 1u << 3;
 
 // ============================================================================
 // C++ / HLSL Shared Structs (Row-Major Matrices, CONTRACT.md §4.2)
 // ============================================================================
 struct alignas(16) FrameConstants {
-    float    viewProj[16];          // Unjittered world -> clip (row-major)
-    float    invViewProj[16];       // Unjittered clip -> world (row-major)
-    float    prevViewProj[16];      // Previous frame unjittered world -> clip
-    float    cameraPos[4];          // xyz = world camera position, w = nearPlane
-    float    prevCameraPos[4];      // xyz = previous world camera position, w = farPlane
+    float    viewProj[16];          // Unjittered camera-relative world -> clip (row-major)
+    float    invViewProj[16];       // Unjittered clip -> camera-relative world (row-major)
+    float    prevViewProj[16];      // Previous frame unjittered camera-relative world -> clip
+    float    cameraPos[4];          // xyz = absolute world camera position, w = nearPlane
+    float    prevCameraPos[4];      // xyz = previous absolute world camera position, w = farPlane
     float    sunDir[4];             // xyz = unit vector toward sun/moon, w = sunAngularRadiusRad
     float    sunRadiance[4];        // rgb = linear direct solar/lunar radiance, w = sunElevationSin
     float    skyZenith[4];          // rgb = linear zenith radiance, w = rainStrength
@@ -49,10 +53,13 @@ struct alignas(16) FrameConstants {
     uint32_t frameIndex;            // Monotonic frame counter
     uint32_t emissiveLightCount;    // Active entries in g_EmissiveLights
     uint32_t depthInverted;         // 1 = reverse-Z (1 near, 0 far), 0 = standard-Z (0 near, 1 far)
-    uint32_t flags;                 // Feature toggles (bit 0: GI, bit 1: ReSTIR, bit 2: Specular)
-    uint32_t _pad[2];               // Pad to 16-byte multiple (total 336 bytes)
+    uint32_t flags;                 // Bit 0: GI, Bit 1: ReSTIR, Bit 2: Specular, Bit 3: Texel-Snapped Lighting (§7)
+    uint32_t texelGridDensity;      // Texels per block for §7 snapping (default 16; 0 = disabled)
+    uint32_t _pad[1];               // Pad to 16-byte multiple (total 336 bytes)
 };
 static_assert(sizeof(FrameConstants) == 336, "FrameConstants ABI mismatch with CONTRACT.md §4.2");
+static_assert(offsetof(FrameConstants, renderSize) == 288, "FrameConstants renderSize offset mismatch");
+static_assert(offsetof(FrameConstants, jitterPx) == 304, "FrameConstants jitterPx offset mismatch");
 
 struct InstanceMetadata {           // 32 bytes (indexed by InstanceID())
     uint32_t vertexByteOffset;      // Byte offset into g_ChunkVertices
@@ -88,8 +95,8 @@ static_assert(sizeof(DIReservoir) == 32, "DIReservoir ABI mismatch with CONTRACT
 enum class FrameBufferSlot : uint32_t {
     Colortex0 = 0, // RGBA16F internal - Noisy HDR radiance (written by DXR CS)
     Colortex1,     // RGBA8   internal - Diffuse albedo + material flags
-    Colortex2,     // RGBA8   internal - Specular F0 + roughness
-    Colortex3,     // RGBA16F internal - World normal + specular hit distance
+    Colortex2,     // RGBA8   internal - Specular F0 + linear perceptual roughness
+    Colortex3,     // RGBA16F internal - Read-only world normal (.rgb)
     Colortex4,     // RG16F   internal - Unjittered D3D12 UV motion vectors
     Colortex5,     // RGBA16F native   - DLSS-RR denoised HDR output
     Depthtex0,     // R32_TYPELESS / D32_FLOAT internal - Hardware depth

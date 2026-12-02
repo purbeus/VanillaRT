@@ -10,15 +10,12 @@ const uint MAT_FLAG_WATER_TRANSMISSIVE = 0x20u;
 const uint MAT_FLAG_FIRST_PERSON_HAND  = 0x40u;
 const uint MAT_FLAG_SKY_UNLIT          = 0x80u;
 
-// Block IDs mapped in block.properties
+// Block IDs mapped in block.properties (10011..10025 -> emissive tiers 1..15)
 const int BLOCK_ID_FOLIAGE_CUTOUT  = 10001;
 const int BLOCK_ID_WATER           = 10002;
 const int BLOCK_ID_GLASS_ICE       = 10003;
-const int BLOCK_ID_EMISSIVE_TIER6  = 10016;
-const int BLOCK_ID_EMISSIVE_TIER9  = 10019;
-const int BLOCK_ID_EMISSIVE_TIER11 = 10021;
-const int BLOCK_ID_EMISSIVE_TIER13 = 10023;
-const int BLOCK_ID_EMISSIVE_TIER15 = 10025;
+const int BLOCK_ID_EMISSIVE_MIN    = 10011;
+const int BLOCK_ID_EMISSIVE_MAX    = 10025;
 const int BLOCK_ID_METALLIC        = 10030;
 
 // Exact IEC 61966-2-1 sRGB EOTF (sRGB -> Linear Rec.709)
@@ -48,11 +45,9 @@ float packMaterialFlags(uint emissiveTier, uint matFlags) {
 }
 
 uint emissiveTierFromBlockId(int blockId) {
-    if (blockId == BLOCK_ID_EMISSIVE_TIER6)  return 6u;
-    if (blockId == BLOCK_ID_EMISSIVE_TIER9)  return 9u;
-    if (blockId == BLOCK_ID_EMISSIVE_TIER11) return 11u;
-    if (blockId == BLOCK_ID_EMISSIVE_TIER13) return 13u;
-    if (blockId == BLOCK_ID_EMISSIVE_TIER15) return 15u;
+    if (blockId >= BLOCK_ID_EMISSIVE_MIN && blockId <= BLOCK_ID_EMISSIVE_MAX) {
+        return uint(blockId - 10010);
+    }
     return 0u;
 }
 

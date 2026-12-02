@@ -49,7 +49,9 @@ float V_SmithGGXCorrelated(float NdotV, float NdotL, float alpha) {
 }
 
 float3 F_Schlick(float cosTheta, float3 F0) {
-    float f = pow(saturate(1.0 - cosTheta), 5.0);
+    float u  = saturate(1.0 - cosTheta);
+    float u2 = u * u;
+    float f  = u2 * u2 * u;
     return F0 + (1.0 - F0) * f;
 }
 
@@ -67,7 +69,9 @@ float3 EvalCookTorranceBRDF(
         return 0.0;
     }
 
-    float3 H     = normalize(V + L);
+    float3 halfSum   = V + L;
+    float  halfLenSq = dot(halfSum, halfSum);
+    float3 H         = (halfLenSq > 1e-6) ? (halfSum * rsqrt(halfLenSq)) : N;
     float  NdotH = saturate(dot(N, H));
     float  VdotH = saturate(dot(V, H));
     float  alpha = max(linearRoughness * linearRoughness, 0.001);

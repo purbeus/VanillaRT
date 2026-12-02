@@ -12,12 +12,20 @@ struct HitInfo {
     uint   instanceFlags;
 };
 
+bool HasRealBlockAtlas() {
+    uint atlasW = 0u;
+    uint atlasH = 0u;
+    g_BlockAtlas.GetDimensions(atlasW, atlasH);
+    return (atlasW > 1u && atlasH > 1u);
+}
+
 float TraceShadowVisibility(
     float3 origin,
     float3 dir,
     float  tMin,
     float  tMax,
-    uint   instanceMask
+    uint   instanceMask,
+    bool   hasRealAtlas
 ) {
     RayDesc ray;
     ray.Origin    = origin;
@@ -25,24 +33,30 @@ float TraceShadowVisibility(
     ray.TMin      = tMin;
     ray.TMax      = tMax;
 
-    RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(g_SceneTLAS, RAY_FLAG_NONE, instanceMask, ray);
+    const uint flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+                       RAY_FLAG_CULL_BACK_FACING_TRIANGLES |
+                       RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(g_SceneTLAS, flags, instanceMask, ray);
 
     while (q.Proceed()) {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            float2 uv;
-            float3 n;
-            FetchHitTriangle(
-                q.CandidateInstanceID(),
-                q.CandidatePrimitiveIndex(),
-                q.CandidateTriangleBarycentrics(),
-                uv,
-                n
-            );
-            float alpha = g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).a;
+            float alpha = 1.0;
+            if (hasRealAtlas) {
+                float2 uv;
+                float3 n;
+                FetchHitTriangle(
+                    q.CandidateInstanceID(),
+                    q.CandidatePrimitiveIndex(),
+                    q.CandidateTriangleBarycentrics(),
+                    uv,
+                    n
+                );
+                alpha = g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).a;
+            }
             if (alpha >= 0.5) {
                 q.CommitNonOpaqueTriangleHit();
-                return 0.0;
+                break;
             }
         }
     }
@@ -56,6 +70,7 @@ bool TraceClosestHit(
     float       tMin,
     float       tMax,
     uint        instanceMask,
+    bool        hasRealAtlas,
     out HitInfo outHit
 ) {
     outHit = (HitInfo)0;
@@ -66,21 +81,24 @@ bool TraceClosestHit(
     ray.TMin      = tMin;
     ray.TMax      = tMax;
 
-    RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(g_SceneTLAS, RAY_FLAG_NONE, instanceMask, ray);
+    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(g_SceneTLAS, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, instanceMask, ray);
 
     while (q.Proceed()) {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            float2 uv;
-            float3 n;
-            FetchHitTriangle(
-                q.CandidateInstanceID(),
-                q.CandidatePrimitiveIndex(),
-                q.CandidateTriangleBarycentrics(),
-                uv,
-                n
-            );
-            float alpha = g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).a;
+            float alpha = 1.0;
+            if (hasRealAtlas) {
+                float2 uv;
+                float3 n;
+                FetchHitTriangle(
+                    q.CandidateInstanceID(),
+                    q.CandidatePrimitiveIndex(),
+                    q.CandidateTriangleBarycentrics(),
+                    uv,
+                    n
+                );
+                alpha = g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).a;
+            }
             if (alpha >= 0.5) {
                 q.CommitNonOpaqueTriangleHit();
             }
@@ -106,12 +124,22 @@ bool TraceClosestHit(
         worldNormal = -worldNormal;
     }
 
+    uint instFlags = g_InstanceMetadata[instId].instanceFlags;
+    float3 fallbackAlbedo = float3(0.32, 0.30, 0.26);
+    if ((instFlags & 1u) != 0u) {
+        fallbackAlbedo = float3(0.14, 0.28, 0.08);
+    } else if ((instFlags & 2u) != 0u) {
+        fallbackAlbedo = float3(0.03, 0.15, 0.22);
+    }
+
     outHit.valid         = true;
     outHit.t             = q.CommittedRayT();
     outHit.worldPos      = origin + dir * outHit.t;
     outHit.worldNormal   = worldNormal;
-    outHit.albedo        = clamp(SrgbToLinear(g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).rgb), 0.02, 0.99);
-    outHit.instanceFlags = g_InstanceMetadata[instId].instanceFlags;
+    outHit.albedo        = hasRealAtlas
+        ? clamp(SrgbToLinear(g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).rgb), 0.02, 0.99)
+        : fallbackAlbedo;
+    outHit.instanceFlags = instFlags;
     return true;
 }
 

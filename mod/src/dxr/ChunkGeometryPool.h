@@ -129,8 +129,13 @@ public:
     void SetSubchunkEmissiveLights(const SubchunkKey& key, std::vector<abi::EmissiveLight> lights);
     void RemoveSubchunkEmissiveLights(const SubchunkKey& key);
 
-    /// Uploads flattened emissive lights to g_EmissiveLights on the direct command list if dirty.
-    void FlushEmissiveLights(ID3D12GraphicsCommandList* cmdList);
+    /// Uploads nearest emissive lights to g_EmissiveLights on the direct command list when dirty or moved.
+    void FlushEmissiveLights(
+        ID3D12GraphicsCommandList* cmdList,
+        const float                cameraPos[3],
+        uint32_t                   slotIndex = 0u,
+        uint32_t                   numSlots  = 1u
+    );
 
     [[nodiscard]] ID3D12Resource* VertexPoolResource() const noexcept { return mVertexPool.Get(); }
     [[nodiscard]] ID3D12Resource* IndexPoolResource() const noexcept { return mIndexPool.Get(); }
@@ -138,6 +143,8 @@ public:
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mActiveEmissiveCount; }
 
 private:
+    static constexpr uint32_t kEmissiveUploadSlots = 3u;
+
     struct RetiredAlloc {
         PoolAllocation vert;
         PoolAllocation idx;
@@ -153,19 +160,28 @@ private:
     uint8_t* mMappedStaging  = nullptr;
     uint8_t* mMappedEmissive = nullptr;
 
-    uint32_t mUploadCapacity     = 0u;
-    uint32_t mUploadCursor       = 0u;
-    uint32_t mUploadSlotLimit    = 0u;
-    uint32_t mMaxEmissiveLights  = 0u;
+    uint32_t mUploadCapacity      = 0u;
+    uint32_t mUploadCursor        = 0u;
+    uint32_t mUploadSlotLimit     = 0u;
+    uint32_t mEmissiveSlotBytes   = 0u;
+    uint32_t mMaxEmissiveLights   = 0u;
     uint32_t mActiveEmissiveCount = 0u;
 
     FreeListAllocator         mVertexAllocator;
     FreeListAllocator         mIndexAllocator;
     std::vector<RetiredAlloc> mRetired;
 
+    struct RankedLight {
+        float              distSq;
+        abi::EmissiveLight light;
+    };
+
     std::mutex mEmissiveMutex;
     std::unordered_map<SubchunkKey, std::vector<abi::EmissiveLight>, SubchunkKeyHash> mSubchunkEmissives;
+    std::vector<RankedLight> mRankedLightsScratch;
     bool       mEmissivesDirty = false;
+    float      mLastEmissiveSortPos[3]{};
+    bool       mHasEmissiveSortPos = false;
 };
 
 } // namespace vanillart::dxr

@@ -61,6 +61,7 @@ void main() {
 
     outColortex1 = vec4(linearAlbedo, packMaterialFlags(mat.extraEmissiveTier, 0u));
     outColortex2 = vec4(mat.specularF0, mat.linearRoughness);
-    outColortex3 = vec4(normalize(vWorldNormal), 0.0);
+    // alpha=1.0 signals RayQuery CS to suppress world-grid texel snap on dynamic moving entities
+    outColortex3 = vec4(normalize(vWorldNormal), 1.0);
     outColortex4 = computeMotionVectorFromClips(currClip, prevClip);
 }

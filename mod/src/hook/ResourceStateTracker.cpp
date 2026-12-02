@@ -7,33 +7,40 @@ namespace vanillart::hook {
 namespace {
 
 void PushTransition(
-    std::vector<D3D12_RESOURCE_BARRIER>& barriers,
-    ID3D12Resource*                      resource,
-    D3D12_RESOURCE_STATES                beforeState,
-    D3D12_RESOURCE_STATES                afterState
-) {
-    if (resource == nullptr || beforeState == afterState) {
+    D3D12_RESOURCE_BARRIER* barriers,
+    uint32_t&               barrierCount,
+    uint32_t                maxBarriers,
+    ID3D12Resource*         resource,
+    D3D12_RESOURCE_STATES   beforeState,
+    D3D12_RESOURCE_STATES   afterState
+) noexcept {
+    if (resource == nullptr || beforeState == afterState || barrierCount >= maxBarriers) {
         return;
     }
-    D3D12_RESOURCE_BARRIER b{};
+    D3D12_RESOURCE_BARRIER& b = barriers[barrierCount++];
+    b                        = {};
     b.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Flags                  = D3D12_RESOURCE_BARRIER_FLAG_NONE;
     b.Transition.pResource   = resource;
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     b.Transition.StateBefore = beforeState;
     b.Transition.StateAfter  = afterState;
-    barriers.push_back(b);
 }
 
-void PushUAV(std::vector<D3D12_RESOURCE_BARRIER>& barriers, ID3D12Resource* resource) {
-    if (resource == nullptr) {
+void PushUAV(
+    D3D12_RESOURCE_BARRIER* barriers,
+    uint32_t&               barrierCount,
+    uint32_t                maxBarriers,
+    ID3D12Resource*         resource
+) noexcept {
+    if (resource == nullptr || barrierCount >= maxBarriers) {
         return;
     }
-    D3D12_RESOURCE_BARRIER b{};
-    b.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    b.Flags         = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    b.UAV.pResource = resource;
-    barriers.push_back(b);
+    D3D12_RESOURCE_BARRIER& b = barriers[barrierCount++];
+    b                        = {};
+    b.Type                   = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    b.Flags                  = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+    b.UAV.pResource          = resource;
 }
 
 bool CreateCommittedTexture2D(
@@ -121,7 +128,7 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
         return true;
     }
 
-    ReleaseResources();
+    DeferReleaseResources();
 
     const uint64_t pixelCount = static_cast<uint64_t>(renderWidth) * static_cast<uint64_t>(renderHeight);
     const uint64_t reservoirBytes = pixelCount * sizeof(abi::DIReservoir);
@@ -160,42 +167,46 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
 void ResourceStateTracker::TransitionPreDXR(
     ID3D12GraphicsCommandList*     cmdList,
     const abi::ArkeFrameResources& arkeRes,
+    const TrackedArkeStates&       trackedStates,
     ID3D12Resource*                tlasResource
 ) {
     if (cmdList == nullptr) {
         return;
     }
 
-    std::vector<D3D12_RESOURCE_BARRIER> barriers;
-    barriers.reserve(12);
+    mSavedArkeStates = trackedStates;
+
+    constexpr uint32_t     kMaxBarriers = 16u;
+    D3D12_RESOURCE_BARRIER barriers[kMaxBarriers]{};
+    uint32_t               barrierCount = 0u;
 
     // Arke G-buffer outputs -> RayQuery CS inputs/outputs
-    PushTransition(barriers, arkeRes.colortex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    PushTransition(barriers, arkeRes.colortex1, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    PushTransition(barriers, arkeRes.colortex2, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    PushTransition(barriers, arkeRes.colortex3, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    PushTransition(barriers, arkeRes.colortex4, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    PushTransition(barriers, arkeRes.depthtex0, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex0, trackedStates.colortex0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex1, trackedStates.colortex1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex2, trackedStates.colortex2, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex3, trackedStates.colortex3, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex4, trackedStates.colortex4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.depthtex0, trackedStates.depthtex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
     // Mod-owned auxiliary buffers
-    PushTransition(barriers, mRoughnessTex.Get(), mRoughnessState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mRoughnessTex.Get(), mRoughnessState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     mRoughnessState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
-    PushTransition(barriers, mSpecHitDistTex.Get(), mSpecHitDistState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mSpecHitDistTex.Get(), mSpecHitDistState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     mSpecHitDistState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
     const uint32_t curr = mCurrReservoirIdx;
     const uint32_t prev = 1u - curr;
-    PushTransition(barriers, mReservoirs[curr].Get(), mReservoirState[curr], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mReservoirs[curr].Get(), mReservoirState[curr], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     mReservoirState[curr] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
-    PushTransition(barriers, mReservoirs[prev].Get(), mReservoirState[prev], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mReservoirs[prev].Get(), mReservoirState[prev], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     mReservoirState[prev] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
-    PushUAV(barriers, tlasResource);
+    PushUAV(barriers, barrierCount, kMaxBarriers, tlasResource);
 
-    if (!barriers.empty()) {
-        cmdList->ResourceBarrier(static_cast<uint32_t>(barriers.size()), barriers.data());
+    if (barrierCount > 0u) {
+        cmdList->ResourceBarrier(barrierCount, barriers);
     }
 }
 
@@ -207,22 +218,22 @@ void ResourceStateTracker::TransitionPreDLSSRR(
         return;
     }
 
-    std::vector<D3D12_RESOURCE_BARRIER> barriers;
-    barriers.reserve(6);
+    constexpr uint32_t     kMaxBarriers = 16u;
+    D3D12_RESOURCE_BARRIER barriers[kMaxBarriers]{};
+    uint32_t               barrierCount = 0u;
 
-    PushTransition(barriers, arkeRes.colortex0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    PushTransition(barriers, arkeRes.colortex3, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-    PushTransition(barriers, mRoughnessTex.Get(), mRoughnessState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mRoughnessTex.Get(), mRoughnessState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     mRoughnessState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
-    PushTransition(barriers, mSpecHitDistTex.Get(), mSpecHitDistState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mSpecHitDistTex.Get(), mSpecHitDistState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     mSpecHitDistState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
-    PushTransition(barriers, arkeRes.colortex5, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex5, mSavedArkeStates.colortex5, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-    if (!barriers.empty()) {
-        cmdList->ResourceBarrier(static_cast<uint32_t>(barriers.size()), barriers.data());
+    if (barrierCount > 0u) {
+        cmdList->ResourceBarrier(barrierCount, barriers);
     }
 }
 
@@ -234,24 +245,61 @@ void ResourceStateTracker::TransitionPreFinal(
         return;
     }
 
-    std::vector<D3D12_RESOURCE_BARRIER> barriers;
-    barriers.reserve(6);
+    constexpr uint32_t     kMaxBarriers = 16u;
+    D3D12_RESOURCE_BARRIER barriers[kMaxBarriers]{};
+    uint32_t               barrierCount = 0u;
 
-    // Native DLSS-RR output -> Pixel Shader Resource for final.fsh
-    PushTransition(barriers, arkeRes.colortex5, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    // Native DLSS-RR output -> Pixel Shader Resource (or saved SRV state) for final.fsh
+    const D3D12_RESOURCE_STATES srvMask =
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const D3D12_RESOURCE_STATES colortex5After =
+        ((mSavedArkeStates.colortex5 & srvMask) != 0)
+            ? mSavedArkeStates.colortex5
+            : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex5, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, colortex5After);
 
-    // Restore Arke G-buffers to expected next-frame RenderTarget / DepthWrite states
-    PushTransition(barriers, arkeRes.colortex1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    PushTransition(barriers, arkeRes.colortex2, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    PushTransition(barriers, arkeRes.colortex3, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    PushTransition(barriers, arkeRes.colortex4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    PushTransition(barriers, arkeRes.depthtex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    // Restore Arke G-buffers to their saved states prior to Stage B
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex0);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex1);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex2, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex2);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex3, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex3);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex4);
+    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.depthtex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.depthtex0);
 
-    if (!barriers.empty()) {
-        cmdList->ResourceBarrier(static_cast<uint32_t>(barriers.size()), barriers.data());
+    if (barrierCount > 0u) {
+        cmdList->ResourceBarrier(barrierCount, barriers);
     }
 
     mCurrReservoirIdx = 1u - mCurrReservoirIdx;
+}
+
+void ResourceStateTracker::DeferReleaseResources() noexcept {
+    constexpr uint32_t kDeferFrames = 4u;
+    if (mRoughnessTex) {
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mRoughnessTex), kDeferFrames });
+    }
+    if (mSpecHitDistTex) {
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mSpecHitDistTex), kDeferFrames });
+    }
+    if (mReservoirs[0]) {
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mReservoirs[0]), kDeferFrames });
+    }
+    if (mReservoirs[1]) {
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mReservoirs[1]), kDeferFrames });
+    }
+    mRenderWidth  = 0u;
+    mRenderHeight = 0u;
+}
+
+void ResourceStateTracker::TickDeferredReleases() noexcept {
+    for (auto it = mDeferredReleases.begin(); it != mDeferredReleases.end();) {
+        if (it->framesLeft > 1u) {
+            --it->framesLeft;
+            ++it;
+        } else {
+            it = mDeferredReleases.erase(it);
+        }
+    }
 }
 
 void ResourceStateTracker::ReleaseResources() noexcept {
@@ -259,6 +307,7 @@ void ResourceStateTracker::ReleaseResources() noexcept {
     mSpecHitDistTex.Reset();
     mReservoirs[0].Reset();
     mReservoirs[1].Reset();
+    mDeferredReleases.clear();
     mRenderWidth  = 0u;
     mRenderHeight = 0u;
 }

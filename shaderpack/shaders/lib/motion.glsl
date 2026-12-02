@@ -8,9 +8,9 @@ uniform mat4 arkePrevUnjitteredProjection;
 uniform vec2 arkeJitterNdc;
 #endif
 
-// Converts OpenGL NDC [-1, 1] (+Y up) -> D3D12 UV [0, 1] (+Y down)
+// Converts OpenGL NDC [-1, 1] (+Y up) -> bottom-up UV [0, 1] matching Arke's OpenGL-backed D3D12 interop textures
 vec2 ndcToD3DUv(vec2 ndc) {
-    return vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    return vec2(ndc.x * 0.5 + 0.5, ndc.y * 0.5 + 0.5);
 }
 
 // Removes Halton sub-pixel jitter from a clip-space coordinate if injected into projection

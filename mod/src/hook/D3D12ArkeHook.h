@@ -1,17 +1,21 @@
 #pragma once
 
 #include "ContractABI.h"
+#include "RuntimeBridge.h"
 #include "camera/HaltonJitter.h"
 #include "dlss/StreamlineManager.h"
 #include "hook/ResourceStateTracker.h"
 
+#include <atomic>
 #include <cstdint>
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
+#include <wrl/client.h>
 
 namespace vanillart::hook {
 
@@ -31,9 +35,10 @@ using RayQueryCallback = std::function<void(
     uint32_t                            frameIndex
 )>;
 
-/// Hooks Bedrock/Arke's D3D12 device, command list, and DXGI swapchain vtables to:
+/// Passively hooks Bedrock/Arke's real D3D12 device, command list, and DXGI swapchain
+/// via LeviLamina's ll::memory::hook (with zero dummy windows or dummy devices) to:
 ///  1. Discover colortex0..5 and depthtex0 by format & resolution.
-///  2. Ensure colortex5 carries D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS for DLSS-RR output.
+///  2. Safely request D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS on RGBA16F RTs with fallback.
 ///  3. Intercept the G-buffer -> final.fsh transition boundary to run Stage B (RayQuery)
 ///     and Stage C (Streamline DLSS-RR) and restore Arke's descriptor heaps/root signature.
 class D3D12ArkeHook {
@@ -42,7 +47,9 @@ public:
 
     bool Install(
         dlss::StreamlineManager* streamline,
-        ResourceStateTracker*    stateTracker
+        ResourceStateTracker*    stateTracker,
+        const PlatformServices&  services,
+        bool                     allowLoadLibrary = false
     );
     void Uninstall();
 
@@ -63,6 +70,25 @@ public:
         bool        depthInverted
     ) noexcept;
 
+    /// Feeds live sun/moon/sky/weather state into CameraHistoryTracker for FrameConstants.
+    void SetEnvironment(
+        const float sunDir[3],
+        float       sunAngularRadiusRad,
+        const float sunRadiance[3],
+        float       sunElevationSin,
+        const float skyZenith[3],
+        float       rainStrength,
+        const float skyHorizon[3],
+        float       timeOfDayNorm
+    ) noexcept;
+
+    void SetTlasStats(uint32_t instCount, uint32_t emissiveCount) noexcept {
+        mActiveTlasInstances = instCount;
+        mActiveEmissiveCount = emissiveCount;
+    }
+
+    static void LogCalibrationLine(const char* line) noexcept;
+
     [[nodiscard]] bool IsInstalled() const noexcept { return mInstalled; }
     [[nodiscard]] ID3D12Device* Device() const noexcept { return mDevice; }
     [[nodiscard]] const abi::ArkeFrameResources& FrameResources() const noexcept { return mFrameRes; }
@@ -73,66 +99,166 @@ private:
     D3D12ArkeHook() = default;
     ~D3D12ArkeHook() { Uninstall(); }
 
-    struct VTablePatch {
-        void** vtable   = nullptr;
-        size_t index    = 0;
-        void*  original = nullptr;
-        void*  detour   = nullptr;
+    struct InstalledHook {
+        void* target = nullptr;
+        void* detour = nullptr;
     };
 
     struct CommandListState {
-        std::vector<ID3D12DescriptorHeap*> descriptorHeaps;
-        ID3D12RootSignature*               graphicsRootSig = nullptr;
-        bool                               gbufferSeenThisFrame = false;
-        bool                               dlssEvaluatedThisFrame = false;
+        std::vector<ID3D12DescriptorHeap*>                   descriptorHeaps;
+        ID3D12RootSignature*                                 graphicsRootSig = nullptr;
+        ID3D12PipelineState*                                 pipelineState   = nullptr;
+        std::unordered_map<UINT, D3D12_GPU_DESCRIPTOR_HANDLE> graphicsRootTables;
+        std::unordered_map<UINT, D3D12_GPU_VIRTUAL_ADDRESS>   graphicsRootCbvs;
     };
 
-    bool PatchVTableSlot(void** vtable, size_t index, void* detour, void** outOriginal);
-    void RestoreAllVTables();
+    struct PerfSampleRow {
+        uint32_t frameIdx     = 0u;
+        double   presentMs    = 0.0;
+        double   tlasMs       = 0.0;
+        double   rayqueryMs   = 0.0;
+        double   dlssRrMs     = 0.0;
+        double   finalMs      = 0.0;
+        double   cpuPreDxrMs  = 0.0;
+        double   cpuDxrMs     = 0.0;
+        double   cpuPresentMs = 0.0;
+    };
 
-    void ClassifyAndTrackResource(ID3D12Resource* res, const D3D12_RESOURCE_DESC& desc);
+    bool InstallSingleHook(void* target, void* detour, void** outOriginal);
+    void LazyHookFactory(IUnknown* factoryUnknown);
+    void LazyHookDevice(ID3D12Device* device);
+    void LazyHookCommandList(ID3D12GraphicsCommandList* cmdList);
+    void LazyHookSwapChain(IDXGISwapChain* swapChain);
+
+    void ClassifyAndTrackResource(
+        ID3D12Resource*            res,
+        const D3D12_RESOURCE_DESC& desc,
+        D3D12_RESOURCE_STATES      initialState = D3D12_RESOURCE_STATE_COMMON
+    );
+    [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE ResolveRtvHandle(
+        const D3D12_CPU_DESCRIPTOR_HANDLE* handles,
+        UINT                               index,
+        BOOL                               isSingleRange
+    ) const noexcept;
     void RegisterRTV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resource* res);
     void RegisterDSV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resource* res);
     void RestoreCommandListState(ID3D12GraphicsCommandList* cmdList, const CommandListState& state);
     void ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList);
+    bool EnsureTimestampResources() noexcept;
+    bool EnsureCaptureResources(
+        const D3D12_RESOURCE_DESC& bbDesc,
+        ID3D12Resource*            c0Res,
+        ID3D12Resource*            c5Res,
+        bool                       needHdr
+    ) noexcept;
+    void ReleaseProfilerAndCaptureResources() noexcept;
+    void PollControlFiles() noexcept;
+    void CaptureFrameBeforePresent() noexcept;
+    void RecordHdrTapCopy(
+        ID3D12GraphicsCommandList* cmdList,
+        ID3D12Resource*            srcRes,
+        D3D12_RESOURCE_STATES      currentState,
+        ID3D12Resource*            readbackBuf,
+        const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint
+    ) noexcept;
 
-    // Detours
+    // Entry-point detours (d3d12.dll & dxgi.dll)
+    static HRESULT WINAPI HookD3D12CreateDevice(
+        IUnknown*         pAdapter,
+        D3D_FEATURE_LEVEL MinimumFeatureLevel,
+        REFIID            riid,
+        void**            ppDevice
+    );
+    static HRESULT WINAPI HookCreateDXGIFactory1(REFIID riid, void** ppFactory);
+    static HRESULT WINAPI HookCreateDXGIFactory2(UINT Flags, REFIID riid, void** ppFactory);
+
+    // Factory detours
+    static HRESULT STDMETHODCALLTYPE HookCreateSwapChain(
+        IDXGIFactory*         self,
+        IUnknown*             pDevice,
+        DXGI_SWAP_CHAIN_DESC* pDesc,
+        IDXGISwapChain**      ppSwapChain
+    );
+    static HRESULT STDMETHODCALLTYPE HookCreateSwapChainForHwnd(
+        IDXGIFactory2*                        self,
+        IUnknown*                             pDevice,
+        HWND                                  hWnd,
+        const DXGI_SWAP_CHAIN_DESC1*          pDesc,
+        const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
+        IDXGIOutput*                          pRestrictToOutput,
+        IDXGISwapChain1**                     ppSwapChain
+    );
+    static HRESULT STDMETHODCALLTYPE HookCreateSwapChainForCoreWindow(
+        IDXGIFactory2*               self,
+        IUnknown*                    pDevice,
+        IUnknown*                    pWindow,
+        const DXGI_SWAP_CHAIN_DESC1* pDesc,
+        IDXGIOutput*                 pRestrictToOutput,
+        IDXGISwapChain1**            ppSwapChain
+    );
+
+    // Device detours
+    static HRESULT STDMETHODCALLTYPE HookCreateCommandList(
+        ID3D12Device*           self,
+        UINT                    nodeMask,
+        D3D12_COMMAND_LIST_TYPE type,
+        ID3D12CommandAllocator* pCommandAllocator,
+        ID3D12PipelineState*    pInitialState,
+        REFIID                  riid,
+        void**                  ppCommandList
+    );
     static HRESULT STDMETHODCALLTYPE HookCreateCommittedResource(
-        ID3D12Device*        self,
+        ID3D12Device*                self,
         const D3D12_HEAP_PROPERTIES* pHeapProperties,
-        D3D12_HEAP_FLAGS     HeapFlags,
-        const D3D12_RESOURCE_DESC* pDesc,
-        D3D12_RESOURCE_STATES InitialResourceState,
-        const D3D12_CLEAR_VALUE* pOptimizedClearValue,
-        REFIID               riidResource,
-        void**               ppvResource
+        D3D12_HEAP_FLAGS             HeapFlags,
+        const D3D12_RESOURCE_DESC*   pDesc,
+        D3D12_RESOURCE_STATES        InitialResourceState,
+        const D3D12_CLEAR_VALUE*     pOptimizedClearValue,
+        REFIID                       riidResource,
+        void**                       ppvResource
     );
-
     static void STDMETHODCALLTYPE HookCreateRenderTargetView(
-        ID3D12Device*                     self,
-        ID3D12Resource*                   pResource,
+        ID3D12Device*                        self,
+        ID3D12Resource*                      pResource,
         const D3D12_RENDER_TARGET_VIEW_DESC* pDesc,
-        D3D12_CPU_DESCRIPTOR_HANDLE       DestDescriptor
+        D3D12_CPU_DESCRIPTOR_HANDLE          DestDescriptor
     );
-
     static void STDMETHODCALLTYPE HookCreateDepthStencilView(
-        ID3D12Device*                      self,
-        ID3D12Resource*                    pResource,
-        const D3D12_DEPTH_STENCIL_VIEW_DESC* pDesc,
-        D3D12_CPU_DESCRIPTOR_HANDLE        DestDescriptor
+        ID3D12Device*                         self,
+        ID3D12Resource*                       pResource,
+        const D3D12_DEPTH_STENCIL_VIEW_DESC*  pDesc,
+        D3D12_CPU_DESCRIPTOR_HANDLE           DestDescriptor
     );
 
-    static void STDMETHODCALLTYPE HookSetDescriptorHeaps(
+    // CommandList & SwapChain detours
+    static void STDMETHODCALLTYPE HookSetPipelineState(
         ID3D12GraphicsCommandList* self,
-        UINT                       NumDescriptorHeaps,
+        ID3D12PipelineState*       pPipelineState
+    );
+    static void STDMETHODCALLTYPE HookResourceBarrier(
+        ID3D12GraphicsCommandList*    self,
+        UINT                          NumBarriers,
+        const D3D12_RESOURCE_BARRIER* pBarriers
+    );
+    static void STDMETHODCALLTYPE HookSetDescriptorHeaps(
+        ID3D12GraphicsCommandList*   self,
+        UINT                         NumDescriptorHeaps,
         ID3D12DescriptorHeap* const* ppDescriptorHeaps
     );
-
     static void STDMETHODCALLTYPE HookSetGraphicsRootSignature(
         ID3D12GraphicsCommandList* self,
         ID3D12RootSignature*       pRootSignature
     );
-
+    static void STDMETHODCALLTYPE HookSetGraphicsRootDescriptorTable(
+        ID3D12GraphicsCommandList*  self,
+        UINT                        RootParameterIndex,
+        D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor
+    );
+    static void STDMETHODCALLTYPE HookSetGraphicsRootConstantBufferView(
+        ID3D12GraphicsCommandList* self,
+        UINT                       RootParameterIndex,
+        D3D12_GPU_VIRTUAL_ADDRESS  BufferLocation
+    );
     static void STDMETHODCALLTYPE HookOMSetRenderTargets(
         ID3D12GraphicsCommandList*         self,
         UINT                               NumRenderTargetDescriptors,
@@ -140,13 +266,11 @@ private:
         BOOL                               RTsSingleHandleToDescriptorRange,
         const D3D12_CPU_DESCRIPTOR_HANDLE* pDepthStencilDescriptor
     );
-
     static HRESULT STDMETHODCALLTYPE HookPresent(
         IDXGISwapChain* self,
         UINT            SyncInterval,
         UINT            Flags
     );
-
     static HRESULT STDMETHODCALLTYPE HookResizeBuffers(
         IDXGISwapChain* self,
         UINT            BufferCount,
@@ -157,26 +281,54 @@ private:
     );
 
     // Originals
-    using FnCreateCommittedResource = decltype(&HookCreateCommittedResource);
-    using FnCreateRenderTargetView  = decltype(&HookCreateRenderTargetView);
-    using FnCreateDepthStencilView  = decltype(&HookCreateDepthStencilView);
-    using FnSetDescriptorHeaps      = decltype(&HookSetDescriptorHeaps);
-    using FnSetGraphicsRootSignature = decltype(&HookSetGraphicsRootSignature);
-    using FnOMSetRenderTargets      = decltype(&HookOMSetRenderTargets);
-    using FnPresent                 = decltype(&HookPresent);
-    using FnResizeBuffers           = decltype(&HookResizeBuffers);
+    using FnD3D12CreateDevice         = decltype(&HookD3D12CreateDevice);
+    using FnCreateDXGIFactory1        = decltype(&HookCreateDXGIFactory1);
+    using FnCreateDXGIFactory2        = decltype(&HookCreateDXGIFactory2);
+    using FnCreateSwapChain           = decltype(&HookCreateSwapChain);
+    using FnCreateSwapChainForHwnd    = decltype(&HookCreateSwapChainForHwnd);
+    using FnCreateSwapChainForCoreWnd = decltype(&HookCreateSwapChainForCoreWindow);
+    using FnCreateCommandList         = decltype(&HookCreateCommandList);
+    using FnCreateCommittedResource   = decltype(&HookCreateCommittedResource);
+    using FnCreateRenderTargetView           = decltype(&HookCreateRenderTargetView);
+    using FnCreateDepthStencilView           = decltype(&HookCreateDepthStencilView);
+    using FnSetPipelineState                 = decltype(&HookSetPipelineState);
+    using FnResourceBarrier                  = decltype(&HookResourceBarrier);
+    using FnSetDescriptorHeaps               = decltype(&HookSetDescriptorHeaps);
+    using FnSetGraphicsRootSignature         = decltype(&HookSetGraphicsRootSignature);
+    using FnSetGraphicsRootDescriptorTable   = decltype(&HookSetGraphicsRootDescriptorTable);
+    using FnSetGraphicsRootConstantBufferView = decltype(&HookSetGraphicsRootConstantBufferView);
+    using FnOMSetRenderTargets               = decltype(&HookOMSetRenderTargets);
+    using FnPresent                          = decltype(&HookPresent);
+    using FnResizeBuffers                    = decltype(&HookResizeBuffers);
 
-    FnCreateCommittedResource  mOrigCreateCommittedResource  = nullptr;
-    FnCreateRenderTargetView   mOrigCreateRenderTargetView   = nullptr;
-    FnCreateDepthStencilView   mOrigCreateDepthStencilView   = nullptr;
-    FnSetDescriptorHeaps       mOrigSetDescriptorHeaps       = nullptr;
-    FnSetGraphicsRootSignature mOrigSetGraphicsRootSignature = nullptr;
-    FnOMSetRenderTargets       mOrigOMSetRenderTargets       = nullptr;
-    FnPresent                  mOrigPresent                  = nullptr;
-    FnResizeBuffers            mOrigResizeBuffers            = nullptr;
+    FnD3D12CreateDevice                 mOrigD3D12CreateDevice                 = nullptr;
+    FnCreateDXGIFactory1                mOrigCreateDXGIFactory1                = nullptr;
+    FnCreateDXGIFactory2                mOrigCreateDXGIFactory2                = nullptr;
+    FnCreateSwapChain                   mOrigCreateSwapChain                   = nullptr;
+    FnCreateSwapChainForHwnd            mOrigCreateSwapChainForHwnd            = nullptr;
+    FnCreateSwapChainForCoreWnd         mOrigCreateSwapChainForCoreWnd         = nullptr;
+    FnCreateCommandList                 mOrigCreateCommandList                 = nullptr;
+    FnCreateCommittedResource           mOrigCreateCommittedResource           = nullptr;
+    FnCreateRenderTargetView            mOrigCreateRenderTargetView            = nullptr;
+    FnCreateDepthStencilView            mOrigCreateDepthStencilView            = nullptr;
+    FnSetPipelineState                  mOrigSetPipelineState                  = nullptr;
+    FnResourceBarrier                   mOrigResourceBarrier                   = nullptr;
+    FnSetDescriptorHeaps                mOrigSetDescriptorHeaps                = nullptr;
+    FnSetGraphicsRootSignature          mOrigSetGraphicsRootSignature          = nullptr;
+    FnSetGraphicsRootDescriptorTable    mOrigSetGraphicsRootDescriptorTable    = nullptr;
+    FnSetGraphicsRootConstantBufferView mOrigSetGraphicsRootConstantBufferView = nullptr;
+    FnOMSetRenderTargets                mOrigOMSetRenderTargets                = nullptr;
+    FnPresent                           mOrigPresent                           = nullptr;
+    FnResizeBuffers                     mOrigResizeBuffers                     = nullptr;
 
-    std::vector<VTablePatch> mPatches;
-    std::mutex               mMutex;
+    std::atomic<bool> mFactoryHooksAttempted{ false };
+    std::atomic<bool> mDeviceHooksAttempted{ false };
+    std::atomic<bool> mCmdListHooksAttempted{ false };
+    std::atomic<bool> mSwapChainHooksAttempted{ false };
+
+    PlatformServices           mServices{};
+    std::vector<InstalledHook> mInstalledHooks;
+    std::mutex                 mMutex;
 
     dlss::StreamlineManager* mStreamline   = nullptr;
     ResourceStateTracker*    mStateTracker = nullptr;
@@ -185,6 +337,7 @@ private:
     RayQueryCallback         mRayQueryCb;
 
     ID3D12Device*            mDevice       = nullptr;
+    ID3D12CommandQueue*      mCommandQueue = nullptr;
     IDXGISwapChain3*         mSwapChain    = nullptr;
     ID3D12Resource*          mTlasResource = nullptr;
 
@@ -192,16 +345,88 @@ private:
     camera::CameraHistoryTracker mCamera{};
     camera::JitterSample         mCurrJitter{};
 
-    std::unordered_map<SIZE_T, ID3D12Resource*>               mRtvToResource;
-    std::unordered_map<SIZE_T, ID3D12Resource*>               mDsvToResource;
+    std::unordered_map<SIZE_T, ID3D12Resource*>                      mRtvToResource;
+    std::unordered_map<SIZE_T, ID3D12Resource*>                      mDsvToResource;
+    std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES>       mTrackedResourceStates;
     std::unordered_map<ID3D12GraphicsCommandList*, CommandListState> mCmdListStates;
-    std::vector<ID3D12Resource*>                              mSwapchainBackbuffers;
+    std::vector<ID3D12Resource*>                                     mSwapchainBackbuffers;
+    std::vector<ID3D12Resource*>                                     mArkeRgba16fTargets;
 
-    uint32_t mFrameIndex       = 0u;
-    bool     mInstalled        = false;
-    bool     mDeviceAttached   = false;
-    bool     mDeviceReadyFired = false;
-    bool     mResetDlssHistory = true;
+    // Frame-level G-buffer/DLSS-RR state (survives nvoglv64 command-list splits)
+    ID3D12Resource* mLastRgba16fToSrv       = nullptr;
+    bool            mGbufferSeenThisFrame   = false;
+    bool            mDlssEvaluatedThisFrame = false;
+
+    // Ring-buffered GPU timestamp profiler (CONTRACT.md §3.2.6)
+    static constexpr uint32_t kTimestampRingSlots = 4u;
+    static constexpr uint32_t kQueriesPerSlot     = 8u;
+    Microsoft::WRL::ComPtr<ID3D12QueryHeap> mTimestampHeap;
+    Microsoft::WRL::ComPtr<ID3D12Resource>  mTimestampReadback;
+    UINT64                                  mGpuTimestampFreq    = 0ull;
+    uint32_t                                mTimestampWriteIdx   = 0u;
+    uint32_t                                mActiveTsSlot        = 0u;
+    ID3D12GraphicsCommandList*              mActiveTsCmdList     = nullptr;
+    bool                                    mActiveTsFrameValid  = false;
+    bool                                    mTsSlotExecuted[kTimestampRingSlots]{};
+    bool                                    mTsSlotHasFinal[kTimestampRingSlots]{};
+    uint32_t                                mTsSlotFrameIdx[kTimestampRingSlots]{};
+    LARGE_INTEGER                           mQpcFreq{};
+    LARGE_INTEGER                           mPrevPresentQpc{};
+    bool                                    mHasPrevQpc = false;
+
+    // Headless perf benchmark state (image capture disabled)
+    bool                       mBenchActive       = false;
+    uint32_t                   mBenchTargetFrames = 0u;
+    std::string                mBenchCsvPath;
+    std::vector<PerfSampleRow> mBenchRows;
+    double                     mLastCpuPreDxrMs   = 0.0;
+    double                     mLastCpuDxrMs      = 0.0;
+    double                     mLastCpuPresentMs  = 0.0;
+
+    // Non-invasive swapchain + optional HDR tap capture state (CONTRACT.md §3.2.5)
+    bool                                    mCaptureActive       = false;
+    bool                                    mCaptureDumpHdr      = false;
+    uint32_t                                mCaptureTargetFrames = 0u;
+    uint32_t                                mCaptureWrittenCount = 0u;
+    bool                                    mHdrCopiedThisFrame  = false;
+    std::string                             mCaptureOutDir;
+    Microsoft::WRL::ComPtr<ID3D12CommandAllocator>    mCaptureAllocator;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> mCaptureCmdList;
+    Microsoft::WRL::ComPtr<ID3D12Fence>               mCaptureFence;
+    HANDLE                                            mCaptureFenceEvent = nullptr;
+    UINT64                                            mCaptureFenceVal   = 0ull;
+    Microsoft::WRL::ComPtr<ID3D12Resource>            mCaptureReadback;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT                mCaptureFootprint{};
+    uint64_t                                          mCaptureReadbackBytes = 0ull;
+    Microsoft::WRL::ComPtr<ID3D12Resource>            mHdrReadbackC0;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT                mHdrFootprintC0{};
+    uint64_t                                          mHdrBytesC0 = 0ull;
+    Microsoft::WRL::ComPtr<ID3D12Resource>            mHdrReadbackC5;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT                mHdrFootprintC5{};
+    uint64_t                                          mHdrBytesC5 = 0ull;
+
+    UINT     mRtvDescriptorSize   = 0u;
+    uint32_t mFrameIndex          = 0u;
+    uint32_t mFramesSinceCamera   = 0u;
+    uint32_t mTriggerCount        = 0u;
+    uint32_t mSkipLogCount        = 0u;
+    uint32_t mDlssFailLogCount    = 0u;
+    uint32_t mActiveTlasInstances = 0u;
+    uint32_t mActiveEmissiveCount = 0u;
+    uint32_t mCalibTextureCount   = 0u;
+    uint32_t mCalibLinesInFrame = 0u;
+    bool     mInstalled         = false;
+    bool     mDeviceAttached    = false;
+    bool     mDeviceReadyFired  = false;
+    bool     mResetDlssHistory  = true;
+    bool     mCameraUpdated     = false;
+    bool     mLastDlssOk        = false;
+    bool     mCalibCameraLogged = false;
+    bool     mCalibCapturing    = false;
+    bool     mCalibFrameDone    = false;
+    bool     mCalibExecLogged   = false;
+    bool     mCalibTlasLogged   = false;
+    bool     mDeviceRemovedLogged = false;
 };
 
 } // namespace vanillart::hook

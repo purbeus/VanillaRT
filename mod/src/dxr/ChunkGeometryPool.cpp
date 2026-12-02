@@ -136,16 +136,17 @@ bool ChunkGeometryPool::Initialize(
     Shutdown();
 
     constexpr uint32_t kStagingBytes = 16u * 1024u * 1024u;
-    const uint32_t     emissiveBytes = maxEmissiveLights * sizeof(abi::EmissiveLight);
+    const uint32_t     emissiveBytes = AlignUp(maxEmissiveLights * sizeof(abi::EmissiveLight), 256u);
+    const uint64_t     emissiveUploadBytes = static_cast<uint64_t>(kEmissiveUploadSlots) * emissiveBytes;
 
-    // Vertex/Index pools stay in COMMON so cross-queue async copy + direct RayQuery SRVs
-    // rely on clean D3D12 buffer promotion/decay fenced by readyFenceValue.
+    // Vertex/Index pools stay in NON_PIXEL_SHADER_RESOURCE between frames and transition
+    // cleanly to COPY_DEST -> NON_PIXEL_SHADER_RESOURCE on the Direct command list.
     const bool ok =
-        CreatePoolBuffer(device, vertexPoolBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, mVertexPool) &&
-        CreatePoolBuffer(device, indexPoolBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, mIndexPool) &&
+        CreatePoolBuffer(device, vertexPoolBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mVertexPool) &&
+        CreatePoolBuffer(device, indexPoolBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mIndexPool) &&
         CreatePoolBuffer(device, kStagingBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, mUploadStaging) &&
         CreatePoolBuffer(device, emissiveBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mEmissiveBuffer) &&
-        CreatePoolBuffer(device, emissiveBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, mEmissiveUpload);
+        CreatePoolBuffer(device, emissiveUploadBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, mEmissiveUpload);
 
     if (!ok) {
         Shutdown();
@@ -162,6 +163,7 @@ bool ChunkGeometryPool::Initialize(
     mUploadCapacity      = kStagingBytes;
     mUploadCursor        = 0u;
     mUploadSlotLimit     = kStagingBytes;
+    mEmissiveSlotBytes   = emissiveBytes;
     mMaxEmissiveLights   = maxEmissiveLights;
     mActiveEmissiveCount = 0u;
     mVertexAllocator.Reset(vertexPoolBytes);
@@ -189,11 +191,15 @@ void ChunkGeometryPool::Shutdown() noexcept {
     {
         std::lock_guard<std::mutex> lock(mEmissiveMutex);
         mSubchunkEmissives.clear();
-        mEmissivesDirty = false;
+        mRankedLightsScratch.clear();
+        mEmissivesDirty     = false;
+        mHasEmissiveSortPos = false;
     }
 
     mUploadCapacity      = 0u;
     mUploadCursor        = 0u;
+    mUploadSlotLimit     = 0u;
+    mEmissiveSlotBytes   = 0u;
     mMaxEmissiveLights   = 0u;
     mActiveEmissiveCount = 0u;
 }
@@ -204,7 +210,7 @@ void ChunkGeometryPool::BeginStagingSlot(uint32_t slotIndex, uint32_t numSlots) 
         mUploadSlotLimit = 0u;
         return;
     }
-    const uint32_t sliceSize = AlignUp(mUploadCapacity / numSlots, 16u);
+    const uint32_t sliceSize = (mUploadCapacity / numSlots) & ~15u;
     const uint32_t start     = std::min(slotIndex * sliceSize, mUploadCapacity);
     mUploadCursor            = start;
     mUploadSlotLimit         = std::min(start + sliceSize, mUploadCapacity);
@@ -296,33 +302,72 @@ void ChunkGeometryPool::RemoveSubchunkEmissiveLights(const SubchunkKey& key) {
     }
 }
 
-void ChunkGeometryPool::FlushEmissiveLights(ID3D12GraphicsCommandList* cmdList) {
-    if (cmdList == nullptr || mMappedEmissive == nullptr || !mEmissiveBuffer || !mEmissiveUpload) {
+void ChunkGeometryPool::FlushEmissiveLights(
+    ID3D12GraphicsCommandList* cmdList,
+    const float                cameraPos[3],
+    uint32_t                   slotIndex,
+    uint32_t                   numSlots
+) {
+    if (cmdList == nullptr || mMappedEmissive == nullptr || !mEmissiveBuffer || !mEmissiveUpload ||
+        mEmissiveSlotBytes == 0u) {
         return;
     }
+
+    const float camX = (cameraPos != nullptr) ? cameraPos[0] : 0.0f;
+    const float camY = (cameraPos != nullptr) ? cameraPos[1] : 0.0f;
+    const float camZ = (cameraPos != nullptr) ? cameraPos[2] : 0.0f;
+
+    const uint32_t slot = (numSlots > 0u) ? (slotIndex % kEmissiveUploadSlots) : 0u;
+    const uint64_t uploadOffset = static_cast<uint64_t>(slot) * mEmissiveSlotBytes;
 
     uint32_t count = 0u;
     {
         std::lock_guard<std::mutex> lock(mEmissiveMutex);
-        if (!mEmissivesDirty) {
+        const float dxMove = camX - mLastEmissiveSortPos[0];
+        const float dyMove = camY - mLastEmissiveSortPos[1];
+        const float dzMove = camZ - mLastEmissiveSortPos[2];
+        const bool  movedEnough =
+            !mHasEmissiveSortPos ||
+            (dxMove * dxMove + dyMove * dyMove + dzMove * dzMove) > 16.0f;
+
+        if (!mEmissivesDirty && (mSubchunkEmissives.empty() || !movedEnough)) {
             return;
         }
 
-        auto* dst = reinterpret_cast<abi::EmissiveLight*>(mMappedEmissive);
+        mRankedLightsScratch.clear();
+        constexpr float kMaxLightDistSq = 96.0f * 96.0f;
+
         for (const auto& [key, list] : mSubchunkEmissives) {
             (void)key;
             for (const auto& light : list) {
-                if (count >= mMaxEmissiveLights) {
-                    break;
+                const float dx = light.position[0] - camX;
+                const float dy = light.position[1] - camY;
+                const float dz = light.position[2] - camZ;
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 <= kMaxLightDistSq) {
+                    mRankedLightsScratch.push_back(RankedLight{ d2, light });
                 }
-                dst[count++] = light;
-            }
-            if (count >= mMaxEmissiveLights) {
-                break;
             }
         }
-        mActiveEmissiveCount = count;
-        mEmissivesDirty      = false;
+
+        std::sort(mRankedLightsScratch.begin(), mRankedLightsScratch.end(), [](const RankedLight& a, const RankedLight& b) {
+            return a.distSq < b.distSq;
+        });
+
+        const uint32_t cap = std::min<uint32_t>(mMaxEmissiveLights, 512u);
+        count              = static_cast<uint32_t>(std::min<size_t>(mRankedLightsScratch.size(), cap));
+
+        auto* dst = reinterpret_cast<abi::EmissiveLight*>(mMappedEmissive + uploadOffset);
+        for (uint32_t i = 0u; i < count; ++i) {
+            dst[i] = mRankedLightsScratch[i].light;
+        }
+
+        mActiveEmissiveCount    = count;
+        mEmissivesDirty         = false;
+        mHasEmissiveSortPos     = true;
+        mLastEmissiveSortPos[0] = camX;
+        mLastEmissiveSortPos[1] = camY;
+        mLastEmissiveSortPos[2] = camZ;
     }
 
     if (count == 0u) {
@@ -339,7 +384,7 @@ void ChunkGeometryPool::FlushEmissiveLights(ID3D12GraphicsCommandList* cmdList) 
 
     cmdList->CopyBufferRegion(
         mEmissiveBuffer.Get(), 0,
-        mEmissiveUpload.Get(), 0,
+        mEmissiveUpload.Get(), uploadOffset,
         static_cast<uint64_t>(count) * sizeof(abi::EmissiveLight)
     );
 

@@ -1,9 +1,48 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace vanillart {
+
+struct alignas(4) BridgeChunkVertex {
+    float    position[3]{};
+    float    uv[2]{};
+    uint32_t packedNormalFlags = 0u;
+};
+static_assert(sizeof(BridgeChunkVertex) == 24, "BridgeChunkVertex must match ChunkVertex (24 bytes)");
+
+struct alignas(16) BridgeEmissiveLight {
+    float    position[3]{};
+    float    radius = 12.0f;
+    float    radiance[3]{};
+    uint32_t blockTypeId = 0u;
+};
+static_assert(sizeof(BridgeEmissiveLight) == 32, "BridgeEmissiveLight must match abi::EmissiveLight (32 bytes)");
+
+struct BridgeSubchunkMesh {
+    int32_t                          cx = 0;
+    int32_t                          cy = 0;
+    int32_t                          cz = 0;
+    float                            origin[3]{};
+    std::vector<BridgeChunkVertex>   opaqueVerts;
+    std::vector<uint32_t>            opaqueIdx;
+    std::vector<BridgeChunkVertex>   cutoutVerts;
+    std::vector<uint32_t>            cutoutIdx;
+    std::vector<BridgeChunkVertex>   waterVerts;
+    std::vector<uint32_t>            waterIdx;
+    std::vector<BridgeEmissiveLight> emissiveLights;
+};
+
+struct PlatformServices {
+    int  (*installHook)(void* target, void* detour, void** outOriginal, bool suspendThreads) = nullptr;
+    bool (*removeHook)(void* target, void* detour, bool suspendThreads) = nullptr;
+    void (*logInfo)(const char* msg)  = nullptr;
+    void (*logWarn)(const char* msg)  = nullptr;
+    void (*logError)(const char* msg) = nullptr;
+};
 
 struct RuntimeDiagnostics {
     bool streamlineInitialized = false;
@@ -19,9 +58,35 @@ public:
     RuntimeBridge(const RuntimeBridge&)            = delete;
     RuntimeBridge& operator=(const RuntimeBridge&) = delete;
 
-    RuntimeDiagnostics Load(const std::wstring& modDirectory);
+    RuntimeDiagnostics Load(const std::wstring& modDirectory, const PlatformServices& services);
     bool               Enable();
     void               Disable();
+
+    void UpdateCamera(
+        const float rowMajorView[16],
+        const float rowMajorProjUnjittered[16],
+        const float cameraPosWorld[3],
+        float       nearPlane,
+        float       farPlane,
+        float       fovRadians,
+        float       aspectRatio,
+        bool        depthInverted
+    ) noexcept;
+
+    void SetEnvironment(
+        const float sunDir[3],
+        float       sunAngularRadiusRad,
+        const float sunRadiance[3],
+        float       sunElevationSin,
+        const float skyZenith[3],
+        float       rainStrength,
+        const float skyHorizon[3],
+        float       timeOfDayNorm
+    ) noexcept;
+
+    void SubmitSubchunkMesh(BridgeSubchunkMesh&& mesh);
+    void RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz);
+    void LogCalibrationLine(const char* line) noexcept;
 
 private:
     struct Impl;

@@ -1,25 +1,77 @@
 #include "hook/D3D12ArkeHook.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <wrl/client.h>
 
 namespace vanillart::hook {
 
 namespace {
 
-constexpr size_t kIdxDeviceCreateRTV              = 20;
-constexpr size_t kIdxDeviceCreateDSV              = 21;
-constexpr size_t kIdxDeviceCreateCommitted        = 29;
-constexpr size_t kIdxCmdListSetDescriptorHeaps    = 28;
-constexpr size_t kIdxCmdListSetGraphicsRootSig    = 30;
-constexpr size_t kIdxCmdListOMSetRenderTargets    = 46;
-constexpr size_t kIdxSwapChainPresent             = 8;
-constexpr size_t kIdxSwapChainResizeBuffers       = 13;
+constexpr size_t kIdxFactoryCreateSwapChain            = 10;
+constexpr size_t kIdxFactoryCreateSwapChainForHwnd     = 15;
+constexpr size_t kIdxFactoryCreateSwapChainForCoreWnd  = 16;
 
-LRESULT CALLBACK DummyWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+constexpr size_t kIdxDeviceCreateCommandList           = 12;
+constexpr size_t kIdxDeviceCreateRTV                   = 20;
+constexpr size_t kIdxDeviceCreateDSV                   = 21;
+constexpr size_t kIdxDeviceCreateCommitted             = 27;
+
+constexpr size_t kIdxCmdListSetPipelineState            = 25;
+constexpr size_t kIdxCmdListResourceBarrier            = 26;
+constexpr size_t kIdxCmdListSetDescriptorHeaps         = 28;
+constexpr size_t kIdxCmdListSetGraphicsRootSig         = 30;
+constexpr size_t kIdxCmdListSetGraphicsRootDescTable   = 32;
+constexpr size_t kIdxCmdListSetGraphicsRootCbv         = 38;
+constexpr size_t kIdxCmdListOMSetRenderTargets         = 46;
+
+constexpr size_t kIdxSwapChainPresent                  = 8;
+constexpr size_t kIdxSwapChainResizeBuffers            = 13;
+
+std::atomic<bool> g_CalibLogInitialized{ false };
+
+void WriteCalibrationLine(const char* line) noexcept {
+    wchar_t tempDir[MAX_PATH]{};
+    const DWORD len = GetTempPathW(MAX_PATH, tempDir);
+    if (len == 0u || len >= MAX_PATH - 40u) {
+        return;
+    }
+    wchar_t logPath[MAX_PATH]{};
+    wcsncpy_s(logPath, tempDir, _TRUNCATE);
+    wcsncat_s(logPath, L"vanillart_calibration.log", _TRUNCATE);
+
+    const bool truncate = !g_CalibLogInitialized.exchange(true);
+    HANDLE hFile = CreateFileW(
+        logPath,
+        truncate ? GENERIC_WRITE : FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        truncate ? CREATE_ALWAYS : OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+    );
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    DWORD written = 0;
+    if (line != nullptr) {
+        WriteFile(hFile, line, static_cast<DWORD>(std::strlen(line)), &written, nullptr);
+    }
+    const char crlf[] = "\r\n";
+    WriteFile(hFile, crlf, 2u, &written, nullptr);
+    FlushFileBuffers(hFile);
+    CloseHandle(hFile);
 }
+
+thread_local int g_InternalCallDepth = 0;
+
+struct ScopedInternalGuard {
+    ScopedInternalGuard() noexcept { ++g_InternalCallDepth; }
+    ~ScopedInternalGuard() noexcept { --g_InternalCallDepth; }
+};
 
 bool IsSwapchainBuffer(const std::vector<ID3D12Resource*>& backbuffers, ID3D12Resource* res) noexcept {
     return res != nullptr &&
@@ -33,146 +85,210 @@ D3D12ArkeHook& D3D12ArkeHook::Instance() noexcept {
     return instance;
 }
 
-bool D3D12ArkeHook::PatchVTableSlot(void** vtable, size_t index, void* detour, void** outOriginal) {
-    if (vtable == nullptr || detour == nullptr || outOriginal == nullptr) {
+bool D3D12ArkeHook::InstallSingleHook(void* target, void* detour, void** outOriginal) {
+    if (target == nullptr || detour == nullptr || outOriginal == nullptr || mServices.installHook == nullptr) {
         return false;
     }
 
-    // Avoid double-patching the same slot
-    for (const auto& patch : mPatches) {
-        if (patch.vtable == vtable && patch.index == index) {
-            return true;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        for (const auto& existing : mInstalledHooks) {
+            if (existing.target == target && existing.detour == detour) {
+                return true;
+            }
         }
     }
 
-    DWORD oldProtect = 0;
-    if (!VirtualProtect(&vtable[index], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect)) {
+    const int rc = mServices.installHook(target, detour, outOriginal, false);
+    if (rc != 0) {
         return false;
     }
 
-    *outOriginal  = vtable[index];
-    vtable[index] = detour;
-
-    DWORD unused = 0;
-    VirtualProtect(&vtable[index], sizeof(void*), oldProtect, &unused);
-
-    mPatches.push_back(VTablePatch{ vtable, index, *outOriginal, detour });
+    std::lock_guard<std::mutex> lock(mMutex);
+    mInstalledHooks.push_back(InstalledHook{ target, detour });
     return true;
-}
-
-void D3D12ArkeHook::RestoreAllVTables() {
-    for (auto it = mPatches.rbegin(); it != mPatches.rend(); ++it) {
-        DWORD oldProtect = 0;
-        if (VirtualProtect(&it->vtable[it->index], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProtect)) {
-            it->vtable[it->index] = it->original;
-            DWORD unused = 0;
-            VirtualProtect(&it->vtable[it->index], sizeof(void*), oldProtect, &unused);
-        }
-    }
-    mPatches.clear();
 }
 
 bool D3D12ArkeHook::Install(
     dlss::StreamlineManager* streamline,
-    ResourceStateTracker*    stateTracker
+    ResourceStateTracker*    stateTracker,
+    const PlatformServices&  services,
+    bool                     allowLoadLibrary
 ) {
-    std::lock_guard<std::mutex> lock(mMutex);
-    if (mInstalled) {
-        return true;
+    if (services.installHook == nullptr || services.removeHook == nullptr) {
+        return false;
     }
 
     mStreamline   = streamline;
     mStateTracker = stateTracker;
+    mServices     = services;
 
-    WNDCLASSEXW wc{};
-    wc.cbSize        = sizeof(wc);
-    wc.lpfnWndProc   = DummyWndProc;
-    wc.hInstance     = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"VanillaRTDummyD3D12Wnd";
-    RegisterClassExW(&wc);
-
-    HWND hwnd = CreateWindowExW(
-        0, wc.lpszClassName, L"VanillaRT", WS_OVERLAPPEDWINDOW,
-        0, 0, 64, 64, nullptr, nullptr, wc.hInstance, nullptr
-    );
-    if (hwnd == nullptr) {
-        UnregisterClassW(wc.lpszClassName, wc.hInstance);
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
-    Microsoft::WRL::ComPtr<ID3D12Device> device;
-    Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
-    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
-    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> cmdList;
-    Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain1;
-
-    bool ok = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
-              SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)));
-
-    if (ok) {
-        D3D12_COMMAND_QUEUE_DESC qDesc{};
-        qDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        ok = SUCCEEDED(device->CreateCommandQueue(&qDesc, IID_PPV_ARGS(&queue))) &&
-             SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))) &&
-             SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&cmdList)));
-    }
-
-    if (ok) {
-        DXGI_SWAP_CHAIN_DESC1 scDesc{};
-        scDesc.Width              = 64;
-        scDesc.Height             = 64;
-        scDesc.Format             = DXGI_FORMAT_R8G8B8A8_UNORM;
-        scDesc.SampleDesc.Count   = 1;
-        scDesc.BufferUsage        = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        scDesc.BufferCount        = 2;
-        scDesc.SwapEffect         = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        ok = SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain1));
-    }
-
-    if (ok) {
-        void** deviceVtbl  = *reinterpret_cast<void***>(device.Get());
-        void** cmdListVtbl = *reinterpret_cast<void***>(cmdList.Get());
-        void** swapVtbl    = *reinterpret_cast<void***>(swapChain1.Get());
-
-        ok = PatchVTableSlot(deviceVtbl,  kIdxDeviceCreateRTV,           reinterpret_cast<void*>(&HookCreateRenderTargetView),  reinterpret_cast<void**>(&mOrigCreateRenderTargetView)) &&
-             PatchVTableSlot(deviceVtbl,  kIdxDeviceCreateDSV,           reinterpret_cast<void*>(&HookCreateDepthStencilView),  reinterpret_cast<void**>(&mOrigCreateDepthStencilView)) &&
-             PatchVTableSlot(deviceVtbl,  kIdxDeviceCreateCommitted,     reinterpret_cast<void*>(&HookCreateCommittedResource), reinterpret_cast<void**>(&mOrigCreateCommittedResource)) &&
-             PatchVTableSlot(cmdListVtbl, kIdxCmdListSetDescriptorHeaps, reinterpret_cast<void*>(&HookSetDescriptorHeaps),      reinterpret_cast<void**>(&mOrigSetDescriptorHeaps)) &&
-             PatchVTableSlot(cmdListVtbl, kIdxCmdListSetGraphicsRootSig, reinterpret_cast<void*>(&HookSetGraphicsRootSignature), reinterpret_cast<void**>(&mOrigSetGraphicsRootSignature)) &&
-             PatchVTableSlot(cmdListVtbl, kIdxCmdListOMSetRenderTargets, reinterpret_cast<void*>(&HookOMSetRenderTargets),      reinterpret_cast<void**>(&mOrigOMSetRenderTargets)) &&
-             PatchVTableSlot(swapVtbl,    kIdxSwapChainPresent,          reinterpret_cast<void*>(&HookPresent),                 reinterpret_cast<void**>(&mOrigPresent)) &&
-             PatchVTableSlot(swapVtbl,    kIdxSwapChainResizeBuffers,    reinterpret_cast<void*>(&HookResizeBuffers),           reinterpret_cast<void**>(&mOrigResizeBuffers));
-    }
-
-    if (!ok) {
-        RestoreAllVTables();
-    } else {
+    if (mOrigD3D12CreateDevice != nullptr &&
+        mOrigCreateDXGIFactory1 != nullptr &&
+        mOrigCreateDXGIFactory2 != nullptr) {
         mInstalled = true;
+        return true;
     }
 
-    DestroyWindow(hwnd);
-    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    if (mServices.logInfo) mServices.logInfo("[VanillaRT] D3D12ArkeHook::Install begin");
+
+    HMODULE d3d12Mod = GetModuleHandleW(L"d3d12.dll");
+    if (d3d12Mod == nullptr && allowLoadLibrary) {
+        d3d12Mod = LoadLibraryW(L"d3d12.dll");
+    }
+    HMODULE dxgiMod = GetModuleHandleW(L"dxgi.dll");
+    if (dxgiMod == nullptr && allowLoadLibrary) {
+        dxgiMod = LoadLibraryW(L"dxgi.dll");
+    }
+
+    void* pD3D12CreateDevice  = d3d12Mod ? reinterpret_cast<void*>(GetProcAddress(d3d12Mod, "D3D12CreateDevice")) : nullptr;
+    void* pCreateDXGIFactory1 = dxgiMod ? reinterpret_cast<void*>(GetProcAddress(dxgiMod, "CreateDXGIFactory1")) : nullptr;
+    void* pCreateDXGIFactory2 = dxgiMod ? reinterpret_cast<void*>(GetProcAddress(dxgiMod, "CreateDXGIFactory2")) : nullptr;
+
+    bool anyHooked = mInstalled;
+    if (pD3D12CreateDevice != nullptr && mOrigD3D12CreateDevice == nullptr) {
+        if (mServices.logInfo) mServices.logInfo("[VanillaRT] Hooking D3D12CreateDevice");
+        anyHooked |= InstallSingleHook(pD3D12CreateDevice, reinterpret_cast<void*>(&HookD3D12CreateDevice), reinterpret_cast<void**>(&mOrigD3D12CreateDevice));
+    }
+    if (pCreateDXGIFactory1 != nullptr && mOrigCreateDXGIFactory1 == nullptr) {
+        if (mServices.logInfo) mServices.logInfo("[VanillaRT] Hooking CreateDXGIFactory1");
+        anyHooked |= InstallSingleHook(pCreateDXGIFactory1, reinterpret_cast<void*>(&HookCreateDXGIFactory1), reinterpret_cast<void**>(&mOrigCreateDXGIFactory1));
+    }
+    if (pCreateDXGIFactory2 != nullptr && mOrigCreateDXGIFactory2 == nullptr) {
+        if (mServices.logInfo) mServices.logInfo("[VanillaRT] Hooking CreateDXGIFactory2");
+        anyHooked |= InstallSingleHook(pCreateDXGIFactory2, reinterpret_cast<void*>(&HookCreateDXGIFactory2), reinterpret_cast<void**>(&mOrigCreateDXGIFactory2));
+    }
+
+    if (mServices.logInfo) mServices.logInfo("[VanillaRT] D3D12ArkeHook::Install end");
+
+    mInstalled = anyHooked;
     return mInstalled;
 }
 
 void D3D12ArkeHook::Uninstall() {
-    std::lock_guard<std::mutex> lock(mMutex);
-    if (!mInstalled) {
+    ReleaseProfilerAndCaptureResources();
+
+    std::vector<InstalledHook> toRemove;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!mInstalled) {
+            return;
+        }
+        toRemove = std::move(mInstalledHooks);
+        mInstalledHooks.clear();
+        mRtvToResource.clear();
+        mDsvToResource.clear();
+        mTrackedResourceStates.clear();
+        mCmdListStates.clear();
+        mSwapchainBackbuffers.clear();
+        mArkeRgba16fTargets.clear();
+        mFrameRes               = {};
+        mDevice                 = nullptr;
+        mCommandQueue           = nullptr;
+        mSwapChain              = nullptr;
+        mTlasResource           = nullptr;
+        mLastRgba16fToSrv       = nullptr;
+        mGbufferSeenThisFrame   = false;
+        mDlssEvaluatedThisFrame = false;
+        mRtvDescriptorSize      = 0u;
+        mFramesSinceCamera      = 0u;
+        mCalibTextureCount      = 0u;
+        mCalibLinesInFrame      = 0u;
+        mDeviceAttached         = false;
+        mDeviceReadyFired       = false;
+        mCameraUpdated          = false;
+        mLastDlssOk             = false;
+        mCalibCameraLogged      = false;
+        mCalibCapturing         = false;
+        mCalibFrameDone         = false;
+        mCalibExecLogged        = false;
+        mInstalled              = false;
+    }
+
+    if (mServices.removeHook != nullptr) {
+        for (auto it = toRemove.rbegin(); it != toRemove.rend(); ++it) {
+            mServices.removeHook(it->target, it->detour, false);
+        }
+    }
+
+    mFactoryHooksAttempted.store(false);
+    mDeviceHooksAttempted.store(false);
+    mCmdListHooksAttempted.store(false);
+    mSwapChainHooksAttempted.store(false);
+}
+
+void D3D12ArkeHook::LazyHookFactory(IUnknown* factoryUnknown) {
+    if (factoryUnknown == nullptr || mFactoryHooksAttempted.exchange(true)) {
         return;
     }
-    RestoreAllVTables();
-    mRtvToResource.clear();
-    mDsvToResource.clear();
-    mCmdListStates.clear();
-    mSwapchainBackbuffers.clear();
-    mFrameRes         = {};
-    mDevice           = nullptr;
-    mSwapChain        = nullptr;
-    mTlasResource     = nullptr;
-    mDeviceAttached   = false;
-    mDeviceReadyFired = false;
-    mInstalled        = false;
+
+    Microsoft::WRL::ComPtr<IDXGIFactory2> factory2;
+    if (SUCCEEDED(factoryUnknown->QueryInterface(IID_PPV_ARGS(&factory2)))) {
+        void** vtbl = *reinterpret_cast<void***>(factory2.Get());
+        InstallSingleHook(vtbl[kIdxFactoryCreateSwapChain], reinterpret_cast<void*>(&HookCreateSwapChain), reinterpret_cast<void**>(&mOrigCreateSwapChain));
+        InstallSingleHook(vtbl[kIdxFactoryCreateSwapChainForHwnd], reinterpret_cast<void*>(&HookCreateSwapChainForHwnd), reinterpret_cast<void**>(&mOrigCreateSwapChainForHwnd));
+        InstallSingleHook(vtbl[kIdxFactoryCreateSwapChainForCoreWnd], reinterpret_cast<void*>(&HookCreateSwapChainForCoreWindow), reinterpret_cast<void**>(&mOrigCreateSwapChainForCoreWnd));
+        if (mServices.logInfo != nullptr) {
+            mServices.logInfo("VanillaRT: DXGI factory swapchain hooks installed");
+        }
+    } else {
+        mFactoryHooksAttempted.store(false);
+    }
+}
+
+void D3D12ArkeHook::LazyHookDevice(ID3D12Device* device) {
+    if (device == nullptr || mDeviceHooksAttempted.exchange(true)) {
+        return;
+    }
+
+    mRtvDescriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+    void** vtbl = *reinterpret_cast<void***>(device);
+    InstallSingleHook(vtbl[kIdxDeviceCreateCommandList], reinterpret_cast<void*>(&HookCreateCommandList), reinterpret_cast<void**>(&mOrigCreateCommandList));
+    InstallSingleHook(vtbl[kIdxDeviceCreateRTV], reinterpret_cast<void*>(&HookCreateRenderTargetView), reinterpret_cast<void**>(&mOrigCreateRenderTargetView));
+    InstallSingleHook(vtbl[kIdxDeviceCreateDSV], reinterpret_cast<void*>(&HookCreateDepthStencilView), reinterpret_cast<void**>(&mOrigCreateDepthStencilView));
+    InstallSingleHook(vtbl[kIdxDeviceCreateCommitted], reinterpret_cast<void*>(&HookCreateCommittedResource), reinterpret_cast<void**>(&mOrigCreateCommittedResource));
+
+    if (mServices.logInfo != nullptr) {
+        mServices.logInfo("VanillaRT: ID3D12Device hooks installed");
+    }
+}
+
+void D3D12ArkeHook::LazyHookCommandList(ID3D12GraphicsCommandList* cmdList) {
+    if (cmdList == nullptr || mCmdListHooksAttempted.exchange(true)) {
+        return;
+    }
+
+    void** vtbl = *reinterpret_cast<void***>(cmdList);
+    InstallSingleHook(vtbl[kIdxCmdListSetPipelineState], reinterpret_cast<void*>(&HookSetPipelineState), reinterpret_cast<void**>(&mOrigSetPipelineState));
+    InstallSingleHook(vtbl[kIdxCmdListResourceBarrier], reinterpret_cast<void*>(&HookResourceBarrier), reinterpret_cast<void**>(&mOrigResourceBarrier));
+    InstallSingleHook(vtbl[kIdxCmdListSetDescriptorHeaps], reinterpret_cast<void*>(&HookSetDescriptorHeaps), reinterpret_cast<void**>(&mOrigSetDescriptorHeaps));
+    InstallSingleHook(vtbl[kIdxCmdListSetGraphicsRootSig], reinterpret_cast<void*>(&HookSetGraphicsRootSignature), reinterpret_cast<void**>(&mOrigSetGraphicsRootSignature));
+    InstallSingleHook(vtbl[kIdxCmdListSetGraphicsRootDescTable], reinterpret_cast<void*>(&HookSetGraphicsRootDescriptorTable), reinterpret_cast<void**>(&mOrigSetGraphicsRootDescriptorTable));
+    InstallSingleHook(vtbl[kIdxCmdListSetGraphicsRootCbv], reinterpret_cast<void*>(&HookSetGraphicsRootConstantBufferView), reinterpret_cast<void**>(&mOrigSetGraphicsRootConstantBufferView));
+    InstallSingleHook(vtbl[kIdxCmdListOMSetRenderTargets], reinterpret_cast<void*>(&HookOMSetRenderTargets), reinterpret_cast<void**>(&mOrigOMSetRenderTargets));
+
+    if (mServices.logInfo != nullptr) {
+        mServices.logInfo("VanillaRT: ID3D12GraphicsCommandList hooks installed");
+    }
+}
+
+void D3D12ArkeHook::LazyHookSwapChain(IDXGISwapChain* swapChain) {
+    if (swapChain == nullptr || mSwapChainHooksAttempted.exchange(true)) {
+        return;
+    }
+
+    void** vtbl = *reinterpret_cast<void***>(swapChain);
+    InstallSingleHook(vtbl[kIdxSwapChainPresent], reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&mOrigPresent));
+    InstallSingleHook(vtbl[kIdxSwapChainResizeBuffers], reinterpret_cast<void*>(&HookResizeBuffers), reinterpret_cast<void**>(&mOrigResizeBuffers));
+
+    if (mServices.logInfo != nullptr) {
+        mServices.logInfo("VanillaRT: IDXGISwapChain Present/ResizeBuffers hooks installed");
+    }
+}
+
+void D3D12ArkeHook::LogCalibrationLine(const char* line) noexcept {
+    WriteCalibrationLine(line);
 }
 
 void D3D12ArkeHook::UpdateCamera(
@@ -185,60 +301,156 @@ void D3D12ArkeHook::UpdateCamera(
     float       aspectRatio,
     bool        depthInverted
 ) noexcept {
-    mCamera.UpdateFrame(
-        rowMajorView, rowMajorProjUnjittered, cameraPosWorld,
-        nearPlane, farPlane, fovRadians, aspectRatio, depthInverted
+    bool shouldLogCam = false;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mCamera.SetCurrentCamera(
+            rowMajorView, rowMajorProjUnjittered, cameraPosWorld,
+            nearPlane, farPlane, fovRadians, aspectRatio, depthInverted
+        );
+        mCameraUpdated = true;
+        if (!mCalibCameraLogged) {
+            mCalibCameraLogged = true;
+            shouldLogCam       = true;
+        }
+    }
+
+    if (shouldLogCam) {
+        char buf[640]{};
+        std::snprintf(
+            buf, sizeof(buf),
+            "[CAM] pos=(%.3f,%.3f,%.3f) near=%.4f far=%.2f fov=%.4f aspect=%.4f invZ=%d "
+            "view=[%.3f,%.3f,%.3f,%.3f; %.3f,%.3f,%.3f,%.3f; %.3f,%.3f,%.3f,%.3f; %.3f,%.3f,%.3f,%.3f] "
+            "proj=[%.3f,%.3f,%.3f,%.3f; %.3f,%.3f,%.3f,%.3f; %.3f,%.3f,%.3f,%.3f; %.3f,%.3f,%.3f,%.3f]",
+            cameraPosWorld[0], cameraPosWorld[1], cameraPosWorld[2],
+            nearPlane, farPlane, fovRadians, aspectRatio, depthInverted ? 1 : 0,
+            rowMajorView[0], rowMajorView[1], rowMajorView[2], rowMajorView[3],
+            rowMajorView[4], rowMajorView[5], rowMajorView[6], rowMajorView[7],
+            rowMajorView[8], rowMajorView[9], rowMajorView[10], rowMajorView[11],
+            rowMajorView[12], rowMajorView[13], rowMajorView[14], rowMajorView[15],
+            rowMajorProjUnjittered[0], rowMajorProjUnjittered[1], rowMajorProjUnjittered[2], rowMajorProjUnjittered[3],
+            rowMajorProjUnjittered[4], rowMajorProjUnjittered[5], rowMajorProjUnjittered[6], rowMajorProjUnjittered[7],
+            rowMajorProjUnjittered[8], rowMajorProjUnjittered[9], rowMajorProjUnjittered[10], rowMajorProjUnjittered[11],
+            rowMajorProjUnjittered[12], rowMajorProjUnjittered[13], rowMajorProjUnjittered[14], rowMajorProjUnjittered[15]
+        );
+        WriteCalibrationLine(buf);
+    }
+}
+
+void D3D12ArkeHook::SetEnvironment(
+    const float sunDir[3],
+    float       sunAngularRadiusRad,
+    const float sunRadiance[3],
+    float       sunElevationSin,
+    const float skyZenith[3],
+    float       rainStrength,
+    const float skyHorizon[3],
+    float       timeOfDayNorm
+) noexcept {
+    std::lock_guard<std::mutex> lock(mMutex);
+    mCamera.SetEnvironment(
+        sunDir, sunAngularRadiusRad, sunRadiance, sunElevationSin,
+        skyZenith, rainStrength, skyHorizon, timeOfDayNorm
     );
 }
 
-void D3D12ArkeHook::ClassifyAndTrackResource(ID3D12Resource* res, const D3D12_RESOURCE_DESC& desc) {
-    if (res == nullptr || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) {
+D3D12_CPU_DESCRIPTOR_HANDLE D3D12ArkeHook::ResolveRtvHandle(
+    const D3D12_CPU_DESCRIPTOR_HANDLE* handles,
+    UINT                               index,
+    BOOL                               isSingleRange
+) const noexcept {
+    if (handles == nullptr) {
+        return D3D12_CPU_DESCRIPTOR_HANDLE{ 0 };
+    }
+    if (!isSingleRange) {
+        return handles[index];
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE h = handles[0];
+    h.ptr += static_cast<SIZE_T>(index) * static_cast<SIZE_T>(mRtvDescriptorSize);
+    return h;
+}
+
+void D3D12ArkeHook::ClassifyAndTrackResource(
+    ID3D12Resource*            res,
+    const D3D12_RESOURCE_DESC& desc,
+    D3D12_RESOURCE_STATES      initialState
+) {
+    if (res == nullptr || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || !mCameraUpdated) {
         return;
     }
 
     const uint32_t w = static_cast<uint32_t>(desc.Width);
     const uint32_t h = desc.Height;
-
-    // Native swapchain resolution RGBA16F render target -> colortex5 (DLSS-RR output)
-    if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
-        (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0 &&
-        mFrameRes.outputWidth > 0u && w == mFrameRes.outputWidth && h == mFrameRes.outputHeight) {
-        mFrameRes.colortex5 = res;
+    if (w < 640u || h < 360u || w == h) {
         return;
     }
 
-    // Internal render resolution targets (colortex0..4, depthtex0)
     const bool isRT = (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0;
     const bool isDS = (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) != 0;
     if (!isRT && !isDS) {
         return;
     }
 
-    if (mFrameRes.renderWidth == 0u && isRT &&
-        (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
-        (mFrameRes.outputWidth == 0u || w <= mFrameRes.outputWidth)) {
+    const bool isMainColorFmt =
+        (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
+         desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM ||
+         desc.Format == DXGI_FORMAT_R16G16_FLOAT);
+
+    // Replace any pre-world QueryOptimalSettings guess once Arke's actual in-world RTs appear
+    if (isRT && isMainColorFmt && initialState == D3D12_RESOURCE_STATE_RENDER_TARGET &&
+        (mFrameRes.outputWidth == 0u || w <= mFrameRes.outputWidth) &&
+        ((mFrameRes.colortex1 == nullptr && mFrameRes.colortex4 == nullptr) ||
+         (desc.Format == DXGI_FORMAT_R16G16_FLOAT && mFrameRes.colortex4 == nullptr))) {
         mFrameRes.renderWidth  = w;
         mFrameRes.renderHeight = h;
+    }
+
+    // Native swapchain resolution RGBA16F render target -> colortex5 (when render != output)
+    if (isRT && desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+        initialState == D3D12_RESOURCE_STATE_RENDER_TARGET &&
+        mFrameRes.renderWidth > 0u && mFrameRes.outputWidth > 0u &&
+        mFrameRes.renderWidth != mFrameRes.outputWidth &&
+        w == mFrameRes.outputWidth && h == mFrameRes.outputHeight) {
+        mFrameRes.colortex5 = res;
+        return;
     }
 
     if (w != mFrameRes.renderWidth || h != mFrameRes.renderHeight) {
         return;
     }
 
-    if (isDS && (desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_D32_FLOAT)) {
-        mFrameRes.depthtex0 = res;
-    } else if (desc.Format == DXGI_FORMAT_R16G16_FLOAT) {
+    const bool isDepthFmt =
+        (desc.Format == DXGI_FORMAT_R32_TYPELESS ||
+         desc.Format == DXGI_FORMAT_D32_FLOAT ||
+         desc.Format == DXGI_FORMAT_R24G8_TYPELESS ||
+         desc.Format == DXGI_FORMAT_D24_UNORM_S8_UINT);
+
+    if (isDS && isDepthFmt) {
+        if (mFrameRes.depthtex0 == nullptr || initialState == D3D12_RESOURCE_STATE_DEPTH_WRITE) {
+            mFrameRes.depthtex0 = res;
+        }
+    } else if (isRT && desc.Format == DXGI_FORMAT_R16G16_FLOAT) {
         mFrameRes.colortex4 = res;
-    } else if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+    } else if (isRT && desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+               initialState == D3D12_RESOURCE_STATE_RENDER_TARGET) {
+        if (mFrameRes.colortex0 == res || mFrameRes.colortex3 == res || mFrameRes.colortex5 == res) {
+            return;
+        }
         if (mFrameRes.colortex0 == nullptr) {
             mFrameRes.colortex0 = res;
-        } else if (mFrameRes.colortex3 == nullptr && mFrameRes.colortex0 != res) {
+        } else if (mFrameRes.colortex3 == nullptr) {
             mFrameRes.colortex3 = res;
+        } else if (mFrameRes.colortex5 == nullptr) {
+            mFrameRes.colortex5 = res;
         }
-    } else if (desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+    } else if (isRT && desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM &&
+               initialState == D3D12_RESOURCE_STATE_RENDER_TARGET) {
+        if (mFrameRes.colortex1 == res || mFrameRes.colortex2 == res) {
+            return;
+        }
         if (mFrameRes.colortex1 == nullptr) {
             mFrameRes.colortex1 = res;
-        } else if (mFrameRes.colortex2 == nullptr && mFrameRes.colortex1 != res) {
+        } else if (mFrameRes.colortex2 == nullptr) {
             mFrameRes.colortex2 = res;
         }
     }
@@ -249,7 +461,10 @@ void D3D12ArkeHook::RegisterRTV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resour
         return;
     }
     mRtvToResource[handle.ptr] = res;
-    ClassifyAndTrackResource(res, res->GetDesc());
+    auto it = mTrackedResourceStates.find(res);
+    const D3D12_RESOURCE_STATES st =
+        (it != mTrackedResourceStates.end()) ? it->second : D3D12_RESOURCE_STATE_COMMON;
+    ClassifyAndTrackResource(res, res->GetDesc(), st);
 }
 
 void D3D12ArkeHook::RegisterDSV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resource* res) {
@@ -257,13 +472,17 @@ void D3D12ArkeHook::RegisterDSV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resour
         return;
     }
     mDsvToResource[handle.ptr] = res;
-    ClassifyAndTrackResource(res, res->GetDesc());
+    auto it = mTrackedResourceStates.find(res);
+    const D3D12_RESOURCE_STATES st =
+        (it != mTrackedResourceStates.end()) ? it->second : D3D12_RESOURCE_STATE_COMMON;
+    ClassifyAndTrackResource(res, res->GetDesc(), st);
 }
 
 void D3D12ArkeHook::RestoreCommandListState(ID3D12GraphicsCommandList* cmdList, const CommandListState& state) {
     if (cmdList == nullptr) {
         return;
     }
+    ScopedInternalGuard guard;
     if (!state.descriptorHeaps.empty() && mOrigSetDescriptorHeaps != nullptr) {
         mOrigSetDescriptorHeaps(
             cmdList,
@@ -271,53 +490,944 @@ void D3D12ArkeHook::RestoreCommandListState(ID3D12GraphicsCommandList* cmdList, 
             state.descriptorHeaps.data()
         );
     }
+    if (state.pipelineState != nullptr && mOrigSetPipelineState != nullptr) {
+        mOrigSetPipelineState(cmdList, state.pipelineState);
+    }
     if (state.graphicsRootSig != nullptr && mOrigSetGraphicsRootSignature != nullptr) {
         mOrigSetGraphicsRootSignature(cmdList, state.graphicsRootSig);
+        if (mOrigSetGraphicsRootDescriptorTable != nullptr) {
+            for (const auto& [paramIdx, gpuHandle] : state.graphicsRootTables) {
+                mOrigSetGraphicsRootDescriptorTable(cmdList, paramIdx, gpuHandle);
+            }
+        }
+        if (mOrigSetGraphicsRootConstantBufferView != nullptr) {
+            for (const auto& [paramIdx, gpuAddr] : state.graphicsRootCbvs) {
+                mOrigSetGraphicsRootConstantBufferView(cmdList, paramIdx, gpuAddr);
+            }
+        }
     }
 }
 
 void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList) {
-    if (cmdList == nullptr || mStateTracker == nullptr || mStreamline == nullptr) {
-        return;
-    }
-    if (!mFrameRes.IsComplete()) {
-        return;
-    }
-    if (!mStateTracker->EnsureAuxiliaryResources(mDevice, mFrameRes.renderWidth, mFrameRes.renderHeight)) {
+    if (cmdList == nullptr || mStateTracker == nullptr || mStreamline == nullptr || mDevice == nullptr) {
         return;
     }
 
-    // Pre-DXR: Pump async BLAS compute budget and build per-frame TLAS before Barrier Set 1
+    LARGE_INTEGER dxrQpcStart{};
+    QueryPerformanceCounter(&dxrQpcStart);
+
+    abi::ArkeFrameResources      res{};
+    TrackedArkeStates            trackedStates{};
+    camera::CameraHistoryTracker camSnap{};
+    ID3D12Resource*              tlas         = nullptr;
+    camera::JitterSample         jitter{};
+    uint32_t                     frameIdx     = 0u;
+    bool                         resetHist    = false;
+    bool                         logOnce      = false;
+    bool                         doCaptureHdr = false;
+    bool                         logSkip      = false;
+
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        ++mTriggerCount;
+        res = mFrameRes;
+        if (!res.IsComplete()) {
+            return;
+        }
+
+        auto stateOf = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES fallback) noexcept {
+            auto it = mTrackedResourceStates.find(r);
+            return (it != mTrackedResourceStates.end()) ? it->second : fallback;
+        };
+        trackedStates.colortex0 = stateOf(res.colortex0, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        trackedStates.colortex1 = stateOf(res.colortex1, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        trackedStates.colortex2 = stateOf(res.colortex2, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        trackedStates.colortex3 = stateOf(res.colortex3, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        trackedStates.colortex4 = stateOf(res.colortex4, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        trackedStates.colortex5 = stateOf(res.colortex5, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        trackedStates.depthtex0 = stateOf(res.depthtex0, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+
+        camSnap      = mCamera;
+        tlas         = mTlasResource;
+        jitter       = mCurrJitter;
+        frameIdx     = mFrameIndex;
+        resetHist    = mResetDlssHistory;
+        doCaptureHdr = (mCaptureActive && mCaptureDumpHdr && mCaptureWrittenCount < 2u);
+        logOnce      = !mCalibExecLogged;
+        if (logOnce) {
+            mCalibExecLogged = true;
+        }
+        logSkip = (mSkipLogCount < 8u);
+    }
+
+    const D3D12_RESOURCE_DESC descC0 = res.colortex0->GetDesc();
+    const D3D12_RESOURCE_DESC descC1 = res.colortex1->GetDesc();
+    const D3D12_RESOURCE_DESC descC2 = res.colortex2->GetDesc();
+    const D3D12_RESOURCE_DESC descC3 = res.colortex3->GetDesc();
+    const D3D12_RESOURCE_DESC descC4 = res.colortex4->GetDesc();
+    const D3D12_RESOURCE_DESC descC5 = res.colortex5->GetDesc();
+    const D3D12_RESOURCE_DESC descD0 = res.depthtex0->GetDesc();
+    const bool dimsMatch =
+        (descC0.Width == res.renderWidth && descC0.Height == res.renderHeight) &&
+        (descC1.Width == res.renderWidth && descC1.Height == res.renderHeight) &&
+        (descC2.Width == res.renderWidth && descC2.Height == res.renderHeight) &&
+        (descC3.Width == res.renderWidth && descC3.Height == res.renderHeight) &&
+        (descC4.Width == res.renderWidth && descC4.Height == res.renderHeight) &&
+        (descD0.Width == res.renderWidth && descD0.Height == res.renderHeight) &&
+        (descC5.Width == res.outputWidth && descC5.Height == res.outputHeight);
+    if (!dimsMatch) {
+        if (logSkip) {
+            std::lock_guard<std::mutex> lock(mMutex);
+            ++mSkipLogCount;
+            char sb[256]{};
+            std::snprintf(
+                sb, sizeof(sb),
+                "[EXEC_SKIP_DIMS] render=%ux%u out=%ux%u c0=%llux%u c5=%llux%u",
+                res.renderWidth, res.renderHeight, res.outputWidth, res.outputHeight,
+                static_cast<unsigned long long>(descC0.Width), descC0.Height,
+                static_cast<unsigned long long>(descC5.Width), descC5.Height
+            );
+            WriteCalibrationLine(sb);
+        }
+        return;
+    }
+
+    const bool c0HasUav = (descC0.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+    const bool c5HasUav = (descC5.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+    if (!c0HasUav || !c5HasUav) {
+        if (logSkip) {
+            std::lock_guard<std::mutex> lock(mMutex);
+            ++mSkipLogCount;
+            char skipBuf[512]{};
+            std::snprintf(
+                skipBuf, sizeof(skipBuf),
+                "[EXEC_SKIP] missing UAV flag c0=%p(fmt=%u,flags=0x%X,uav=%d) "
+                "c5=%p(fmt=%u,flags=0x%X,uav=%d) c1=%p c2=%p c3=%p c4=%p d0=%p",
+                static_cast<void*>(res.colortex0), static_cast<unsigned>(descC0.Format),
+                static_cast<unsigned>(descC0.Flags), c0HasUav ? 1 : 0,
+                static_cast<void*>(res.colortex5), static_cast<unsigned>(descC5.Format),
+                static_cast<unsigned>(descC5.Flags), c5HasUav ? 1 : 0,
+                static_cast<void*>(res.colortex1), static_cast<void*>(res.colortex2),
+                static_cast<void*>(res.colortex3), static_cast<void*>(res.colortex4),
+                static_cast<void*>(res.depthtex0)
+            );
+            WriteCalibrationLine(skipBuf);
+        }
+        return;
+    }
+
+    ScopedInternalGuard guard;
+
+    if (!mStateTracker->EnsureAuxiliaryResources(mDevice, res.renderWidth, res.renderHeight)) {
+        return;
+    }
+
+    EnsureTimestampResources();
+    if (doCaptureHdr) {
+        if (!EnsureCaptureResources(res.colortex5->GetDesc(), res.colortex0, res.colortex5, true)) {
+            doCaptureHdr = false;
+        }
+    }
+
+    const bool     doTs   = (mTimestampHeap != nullptr && mTimestampReadback != nullptr && mGpuTimestampFreq > 0ull);
+    const uint32_t tsSlot = mTimestampWriteIdx % kTimestampRingSlots;
+    const uint32_t tsBase = tsSlot * kQueriesPerSlot;
+
+    if (doTs) {
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 0u);
+    }
+
+    // Pre-DXR: Build budgeted pending BLASes and per-frame TLAS before Barrier Set 1
+    uint32_t activeTlas    = 0u;
+    uint32_t activeEmit    = 0u;
+    double   cpuPreDxrMs   = 0.0;
     if (mPreDxrCb) {
-        mPreDxrCb(cmdList, mCamera);
+        LARGE_INTEGER preQpc0{}, preQpc1{}, qpcFreq{};
+        QueryPerformanceFrequency(&qpcFreq);
+        QueryPerformanceCounter(&preQpc0);
+        mPreDxrCb(cmdList, camSnap);
+        QueryPerformanceCounter(&preQpc1);
+        if (qpcFreq.QuadPart > 0) {
+            cpuPreDxrMs =
+                static_cast<double>(preQpc1.QuadPart - preQpc0.QuadPart) * 1000.0 /
+                static_cast<double>(qpcFreq.QuadPart);
+        }
+        std::lock_guard<std::mutex> lock(mMutex);
+        tlas       = mTlasResource;
+        activeTlas = mActiveTlasInstances;
+        activeEmit = mActiveEmissiveCount;
+    }
+
+    if (doTs) {
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 1u);
     }
 
     // Barrier Set 1: G-Buffer outputs -> DXR RayQuery inputs/outputs (+ TLAS UAV barrier)
-    mStateTracker->TransitionPreDXR(cmdList, mFrameRes, mTlasResource);
+    mStateTracker->TransitionPreDXR(cmdList, res, trackedStates, tlas);
 
-    // Stage B: RayQuery cs_6_5 compute pass (hooked by Phase 3/5)
+    // Stage B: RayQuery cs_6_5 compute pass
     if (mRayQueryCb) {
-        mRayQueryCb(cmdList, mFrameRes, *mStateTracker, mCamera, mCurrJitter, mFrameIndex);
+        mRayQueryCb(cmdList, res, *mStateTracker, camSnap, jitter, frameIdx);
     }
 
     // Barrier Set 2: UAVs -> NON_PIXEL_SHADER_RESOURCE, colortex5 -> UNORDERED_ACCESS
-    mStateTracker->TransitionPreDLSSRR(cmdList, mFrameRes);
+    mStateTracker->TransitionPreDLSSRR(cmdList, res);
+
+    if (doCaptureHdr && mHdrReadbackC0) {
+        RecordHdrTapCopy(
+            cmdList, res.colortex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            mHdrReadbackC0.Get(), mHdrFootprintC0
+        );
+    }
+
+    if (doTs) {
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 2u);
+    }
 
     // Stage C: NVIDIA Streamline DLSS-RR evaluation
-    mStreamline->Evaluate(
+    const bool dlssOk = mStreamline->Evaluate(
         cmdList,
-        mFrameRes,
+        res,
         mStateTracker->RoughnessResource(),
         mStateTracker->SpecHitDistResource(),
-        mCamera,
-        mCurrJitter,
-        mFrameIndex,
-        mResetDlssHistory
+        camSnap,
+        jitter,
+        frameIdx,
+        resetHist
     );
-    mResetDlssHistory = false;
 
-    // Barrier Set 3: colortex5 -> PIXEL_SHADER_RESOURCE and restore Arke G-buffers
-    mStateTracker->TransitionPreFinal(cmdList, mFrameRes);
+    if (!dlssOk && res.renderWidth == res.outputWidth && res.renderHeight == res.outputHeight) {
+        D3D12_RESOURCE_BARRIER toCopy[2]{};
+        toCopy[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        toCopy[0].Transition.pResource   = res.colortex0;
+        toCopy[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        toCopy[0].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        toCopy[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        toCopy[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        toCopy[1].Transition.pResource   = res.colortex5;
+        toCopy[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        toCopy[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        toCopy[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+        cmdList->ResourceBarrier(2u, toCopy);
+
+        cmdList->CopyResource(res.colortex5, res.colortex0);
+
+        D3D12_RESOURCE_BARRIER fromCopy[2] = { toCopy[0], toCopy[1] };
+        std::swap(fromCopy[0].Transition.StateBefore, fromCopy[0].Transition.StateAfter);
+        std::swap(fromCopy[1].Transition.StateBefore, fromCopy[1].Transition.StateAfter);
+        cmdList->ResourceBarrier(2u, fromCopy);
+    }
+
+    // Barrier Set 3: colortex5 -> PIXEL_SHADER_RESOURCE (or saved SRV state) and restore Arke G-buffers
+    mStateTracker->TransitionPreFinal(cmdList, res);
+
+    if (doTs) {
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 3u);
+        cmdList->ResolveQueryData(
+            mTimestampHeap.Get(),
+            D3D12_QUERY_TYPE_TIMESTAMP,
+            tsBase,
+            4u,
+            mTimestampReadback.Get(),
+            static_cast<UINT64>(tsBase) * sizeof(uint64_t)
+        );
+    }
+
+    const D3D12_RESOURCE_STATES srvMask =
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const D3D12_RESOURCE_STATES colortex5After =
+        ((trackedStates.colortex5 & srvMask) != 0)
+            ? trackedStates.colortex5
+            : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+    if (doCaptureHdr && mHdrReadbackC5) {
+        RecordHdrTapCopy(
+            cmdList, res.colortex5, colortex5After,
+            mHdrReadbackC5.Get(), mHdrFootprintC5
+        );
+        mHdrCopiedThisFrame = true;
+    }
+
+    LARGE_INTEGER dxrQpcEnd{}, dxrQpcFreq{};
+    QueryPerformanceFrequency(&dxrQpcFreq);
+    QueryPerformanceCounter(&dxrQpcEnd);
+    const double cpuDxrMs =
+        (dxrQpcFreq.QuadPart > 0)
+            ? (static_cast<double>(dxrQpcEnd.QuadPart - dxrQpcStart.QuadPart) * 1000.0 /
+               static_cast<double>(dxrQpcFreq.QuadPart))
+            : 0.0;
+
+    bool logFirstTlas = false;
+    bool logDlssFail  = false;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mLastCpuPreDxrMs = cpuPreDxrMs;
+        mLastCpuDxrMs    = cpuDxrMs;
+        mCamera.CommitExecutedFrame();
+        mResetDlssHistory = false;
+        mLastDlssOk       = dlssOk;
+        if (!dlssOk && mDlssFailLogCount < 8u) {
+            ++mDlssFailLogCount;
+            logDlssFail = true;
+        }
+        if (activeTlas > 0u && !mCalibTlasLogged) {
+            mCalibTlasLogged = true;
+            logFirstTlas     = true;
+        }
+        mTrackedResourceStates[res.colortex5] = colortex5After;
+        if (doTs) {
+            mTsSlotExecuted[tsSlot] = true;
+            mTsSlotHasFinal[tsSlot] = false;
+            mTsSlotFrameIdx[tsSlot] = frameIdx;
+            mActiveTsSlot           = tsSlot;
+            mActiveTsCmdList        = cmdList;
+            mActiveTsFrameValid     = true;
+        }
+    }
+
+    if (logDlssFail) {
+        char fbBuf[256]{};
+        std::snprintf(
+            fbBuf, sizeof(fbBuf),
+            "[DLSS_FALLBACK] frame=%u step=%s slRes=%d",
+            frameIdx, mStreamline->LastErrorStep(), mStreamline->LastSlResult()
+        );
+        WriteCalibrationLine(fbBuf);
+    }
+
+    if (logFirstTlas) {
+        char tlasBuf[256]{};
+        std::snprintf(
+            tlasBuf, sizeof(tlasBuf),
+            "[EXEC_TLAS] frame=%u tlas=%u emit=%u dlssOk=%d slStep=%s slRes=%d",
+            frameIdx,
+            activeTlas,
+            activeEmit,
+            dlssOk ? 1 : 0,
+            mStreamline->LastErrorStep(),
+            mStreamline->LastSlResult()
+        );
+        WriteCalibrationLine(tlasBuf);
+    }
+
+    if (logOnce) {
+        char execBuf[768]{};
+        std::snprintf(
+            execBuf, sizeof(execBuf),
+            "[EXEC] tid=%lu render=%ux%u out=%ux%u dlssOk=%d slStep=%s slRes=%d "
+            "c0=%p(0x%X) c1=%p(0x%X) c2=%p(0x%X) c3=%p(0x%X) c4=%p(0x%X) c5=%p(0x%X) d0=%p(0x%X)",
+            static_cast<unsigned long>(GetCurrentThreadId()),
+            res.renderWidth, res.renderHeight, res.outputWidth, res.outputHeight, dlssOk ? 1 : 0,
+            mStreamline->LastErrorStep(), mStreamline->LastSlResult(),
+            static_cast<void*>(res.colortex0), static_cast<unsigned>(trackedStates.colortex0),
+            static_cast<void*>(res.colortex1), static_cast<unsigned>(trackedStates.colortex1),
+            static_cast<void*>(res.colortex2), static_cast<unsigned>(trackedStates.colortex2),
+            static_cast<void*>(res.colortex3), static_cast<unsigned>(trackedStates.colortex3),
+            static_cast<void*>(res.colortex4), static_cast<unsigned>(trackedStates.colortex4),
+            static_cast<void*>(res.colortex5), static_cast<unsigned>(trackedStates.colortex5),
+            static_cast<void*>(res.depthtex0), static_cast<unsigned>(trackedStates.depthtex0)
+        );
+        WriteCalibrationLine(execBuf);
+    }
+}
+
+void D3D12ArkeHook::ReleaseProfilerAndCaptureResources() noexcept {
+    std::lock_guard<std::mutex> lock(mMutex);
+    mCaptureActive        = false;
+    mCaptureDumpHdr       = false;
+    mHdrCopiedThisFrame   = false;
+    mBenchActive          = false;
+    mActiveTsFrameValid   = false;
+    mActiveTsCmdList      = nullptr;
+    for (uint32_t i = 0u; i < kTimestampRingSlots; ++i) {
+        mTsSlotExecuted[i] = false;
+        mTsSlotHasFinal[i] = false;
+    }
+
+    mTimestampHeap.Reset();
+    mTimestampReadback.Reset();
+    mGpuTimestampFreq = 0ull;
+
+    mCaptureCmdList.Reset();
+    mCaptureAllocator.Reset();
+    mCaptureFence.Reset();
+    if (mCaptureFenceEvent != nullptr) {
+        CloseHandle(mCaptureFenceEvent);
+        mCaptureFenceEvent = nullptr;
+    }
+    mCaptureReadback.Reset();
+    mCaptureReadbackBytes = 0ull;
+    mHdrReadbackC0.Reset();
+    mHdrBytesC0 = 0ull;
+    mHdrReadbackC5.Reset();
+    mHdrBytesC5 = 0ull;
+}
+
+bool D3D12ArkeHook::EnsureTimestampResources() noexcept {
+    if (mTimestampHeap && mTimestampReadback && mGpuTimestampFreq > 0ull) {
+        return true;
+    }
+    if (mDevice == nullptr || mCommandQueue == nullptr) {
+        return false;
+    }
+
+    UINT64 freq = 0ull;
+    if (FAILED(mCommandQueue->GetTimestampFrequency(&freq)) || freq == 0ull) {
+        return false;
+    }
+
+    D3D12_QUERY_HEAP_DESC qhDesc{};
+    qhDesc.Type     = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    qhDesc.Count    = kTimestampRingSlots * kQueriesPerSlot;
+    qhDesc.NodeMask = 0u;
+    Microsoft::WRL::ComPtr<ID3D12QueryHeap> heap;
+    if (FAILED(mDevice->CreateQueryHeap(&qhDesc, IID_PPV_ARGS(&heap)))) {
+        return false;
+    }
+
+    D3D12_HEAP_PROPERTIES rbHeap{};
+    rbHeap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rbDesc{};
+    rbDesc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rbDesc.Width            = static_cast<UINT64>(kTimestampRingSlots * kQueriesPerSlot) * sizeof(uint64_t);
+    rbDesc.Height           = 1u;
+    rbDesc.DepthOrArraySize = 1u;
+    rbDesc.MipLevels        = 1u;
+    rbDesc.SampleDesc.Count = 1u;
+    rbDesc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> rbBuf;
+    if (FAILED(mDevice->CreateCommittedResource(
+            &rbHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rbBuf)))) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mMutex);
+    mGpuTimestampFreq  = freq;
+    mTimestampHeap     = std::move(heap);
+    mTimestampReadback = std::move(rbBuf);
+    return true;
+}
+
+bool D3D12ArkeHook::EnsureCaptureResources(
+    const D3D12_RESOURCE_DESC& bbDesc,
+    ID3D12Resource*            c0Res,
+    ID3D12Resource*            c5Res,
+    bool                       needHdr
+) noexcept {
+    if (mDevice == nullptr || mCommandQueue == nullptr) {
+        return false;
+    }
+
+    if (!mCaptureAllocator) {
+        if (FAILED(mDevice->CreateCommandAllocator(
+                D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&mCaptureAllocator)))) {
+            return false;
+        }
+    }
+    if (!mCaptureCmdList) {
+        if (FAILED(mDevice->CreateCommandList(
+                0u, D3D12_COMMAND_LIST_TYPE_DIRECT, mCaptureAllocator.Get(),
+                nullptr, IID_PPV_ARGS(&mCaptureCmdList)))) {
+            return false;
+        }
+        mCaptureCmdList->Close();
+    }
+    if (!mCaptureFence) {
+        if (FAILED(mDevice->CreateFence(0ull, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&mCaptureFence)))) {
+            return false;
+        }
+        mCaptureFenceVal = 0ull;
+    }
+    if (mCaptureFenceEvent == nullptr) {
+        mCaptureFenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (mCaptureFenceEvent == nullptr) {
+            return false;
+        }
+    }
+
+    auto makeReadback = [&](
+        ID3D12Resource*                         srcRes,
+        const D3D12_RESOURCE_DESC&              srcDesc,
+        Microsoft::WRL::ComPtr<ID3D12Resource>& outBuf,
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT&     outFootprint,
+        uint64_t&                               outBytes
+    ) noexcept -> bool {
+        (void)srcRes;
+        UINT64 totalBytes = 0ull;
+        mDevice->GetCopyableFootprints(&srcDesc, 0u, 1u, 0ull, &outFootprint, nullptr, nullptr, &totalBytes);
+        if (totalBytes == 0ull) {
+            return false;
+        }
+        if (outBuf && outBytes >= totalBytes) {
+            return true;
+        }
+        D3D12_HEAP_PROPERTIES rbHeap{};
+        rbHeap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC rbDesc{};
+        rbDesc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rbDesc.Width            = totalBytes;
+        rbDesc.Height           = 1u;
+        rbDesc.DepthOrArraySize = 1u;
+        rbDesc.MipLevels        = 1u;
+        rbDesc.SampleDesc.Count = 1u;
+        rbDesc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(mDevice->CreateCommittedResource(
+                &rbHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                IID_PPV_ARGS(outBuf.ReleaseAndGetAddressOf())))) {
+            outBytes = 0ull;
+            return false;
+        }
+        outBytes = totalBytes;
+        return true;
+    };
+
+    if (!needHdr) {
+        return makeReadback(nullptr, bbDesc, mCaptureReadback, mCaptureFootprint, mCaptureReadbackBytes);
+    }
+
+    bool ok = true;
+    if (c0Res != nullptr) {
+        ok &= makeReadback(c0Res, c0Res->GetDesc(), mHdrReadbackC0, mHdrFootprintC0, mHdrBytesC0);
+    }
+    if (c5Res != nullptr) {
+        ok &= makeReadback(c5Res, c5Res->GetDesc(), mHdrReadbackC5, mHdrFootprintC5, mHdrBytesC5);
+    }
+    return ok;
+}
+
+void D3D12ArkeHook::RecordHdrTapCopy(
+    ID3D12GraphicsCommandList*                cmdList,
+    ID3D12Resource*                           srcRes,
+    D3D12_RESOURCE_STATES                     currentState,
+    ID3D12Resource*                           readbackBuf,
+    const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint
+) noexcept {
+    if (cmdList == nullptr || srcRes == nullptr || readbackBuf == nullptr || footprint.Footprint.Width == 0u) {
+        return;
+    }
+    D3D12_RESOURCE_BARRIER toCopy{};
+    toCopy.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toCopy.Transition.pResource   = srcRes;
+    toCopy.Transition.Subresource = 0u;
+    toCopy.Transition.StateBefore = currentState;
+    toCopy.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    if (currentState != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+        cmdList->ResourceBarrier(1u, &toCopy);
+    }
+
+    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+    srcLoc.pResource        = srcRes;
+    srcLoc.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    srcLoc.SubresourceIndex = 0u;
+
+    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+    dstLoc.pResource       = readbackBuf;
+    dstLoc.Type            = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dstLoc.PlacedFootprint = footprint;
+
+    cmdList->CopyTextureRegion(&dstLoc, 0u, 0u, 0u, &srcLoc, nullptr);
+
+    if (currentState != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+        std::swap(toCopy.Transition.StateBefore, toCopy.Transition.StateAfter);
+        cmdList->ResourceBarrier(1u, &toCopy);
+    }
+}
+
+void D3D12ArkeHook::PollControlFiles() noexcept {
+    static constexpr const char* kCaptureTrigger =
+        "C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\.agents\\captures\\trigger_capture.txt";
+    static constexpr const char* kBenchTrigger =
+        "C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\.agents\\perf\\trigger_bench.txt";
+
+    // Prefer benchmark or capture one at a time so captures never skew perf CSVs.
+    {
+        std::ifstream fin(kCaptureTrigger);
+        if (fin.is_open()) {
+            std::string line;
+            std::getline(fin, line);
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) {
+                line.pop_back();
+            }
+            const size_t p1 = line.find('|');
+            if (p1 != std::string::npos) {
+                const size_t p2       = line.find('|', p1 + 1u);
+                std::string  outDir   = line.substr(0u, p1);
+                std::string  cntStr   = (p2 != std::string::npos) ? line.substr(p1 + 1u, p2 - p1 - 1u) : line.substr(p1 + 1u);
+                std::string  hdrStr   = (p2 != std::string::npos) ? line.substr(p2 + 1u) : "0";
+                const uint32_t frames = static_cast<uint32_t>(std::max(2, std::atoi(cntStr.c_str())));
+                const bool     hdr    = (std::atoi(hdrStr.c_str()) != 0);
+
+                std::error_code ec;
+                std::filesystem::create_directories(outDir, ec);
+                if (hdr) {
+                    std::filesystem::create_directories(outDir + "\\hdr", ec);
+                }
+
+                std::lock_guard<std::mutex> lock(mMutex);
+                mCaptureOutDir       = std::move(outDir);
+                mCaptureTargetFrames = frames;
+                mCaptureWrittenCount = 0u;
+                mCaptureDumpHdr      = hdr;
+                mHdrCopiedThisFrame  = false;
+                mCaptureActive       = true;
+                return;
+            }
+        }
+    }
+
+    {
+        std::ifstream fin(kBenchTrigger);
+        if (fin.is_open()) {
+            std::string line;
+            std::getline(fin, line);
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) {
+                line.pop_back();
+            }
+            const size_t p1 = line.find('|');
+            if (p1 != std::string::npos) {
+                std::string    csvPath = line.substr(0u, p1);
+                const uint32_t frames  = static_cast<uint32_t>(std::max(30, std::atoi(line.substr(p1 + 1u).c_str())));
+                std::error_code ec;
+                std::filesystem::create_directories(std::filesystem::path(csvPath).parent_path(), ec);
+
+                std::lock_guard<std::mutex> lock(mMutex);
+                mBenchCsvPath      = std::move(csvPath);
+                mBenchTargetFrames = frames;
+                mBenchRows.clear();
+                mBenchRows.reserve(frames);
+                mBenchActive = true;
+            }
+        }
+    }
+}
+
+void D3D12ArkeHook::CaptureFrameBeforePresent() noexcept {
+    if (mDevice == nullptr || mCommandQueue == nullptr || mSwapChain == nullptr || mSwapchainBackbuffers.empty()) {
+        return;
+    }
+    const UINT bbIdx = mSwapChain->GetCurrentBackBufferIndex();
+    if (bbIdx >= mSwapchainBackbuffers.size()) {
+        return;
+    }
+    ID3D12Resource* bb = mSwapchainBackbuffers[bbIdx];
+    if (bb == nullptr) {
+        return;
+    }
+
+    const D3D12_RESOURCE_DESC bbDesc = bb->GetDesc();
+    ScopedInternalGuard       guard;
+    if (!EnsureCaptureResources(bbDesc, nullptr, nullptr, false)) {
+        return;
+    }
+
+    if (FAILED(mCaptureAllocator->Reset()) || FAILED(mCaptureCmdList->Reset(mCaptureAllocator.Get(), nullptr))) {
+        return;
+    }
+
+    D3D12_RESOURCE_BARRIER toCopy{};
+    toCopy.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toCopy.Transition.pResource   = bb;
+    toCopy.Transition.Subresource = 0u;
+    toCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+    toCopy.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    mCaptureCmdList->ResourceBarrier(1u, &toCopy);
+
+    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+    srcLoc.pResource        = bb;
+    srcLoc.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    srcLoc.SubresourceIndex = 0u;
+
+    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+    dstLoc.pResource       = mCaptureReadback.Get();
+    dstLoc.Type            = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dstLoc.PlacedFootprint = mCaptureFootprint;
+
+    mCaptureCmdList->CopyTextureRegion(&dstLoc, 0u, 0u, 0u, &srcLoc, nullptr);
+
+    toCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    toCopy.Transition.StateAfter  = D3D12_RESOURCE_STATE_PRESENT;
+    mCaptureCmdList->ResourceBarrier(1u, &toCopy);
+    if (FAILED(mCaptureCmdList->Close())) {
+        return;
+    }
+
+    ID3D12CommandList* lists[1] = { mCaptureCmdList.Get() };
+    mCommandQueue->ExecuteCommandLists(1u, lists);
+    const UINT64 fenceTarget = ++mCaptureFenceVal;
+    if (FAILED(mCommandQueue->Signal(mCaptureFence.Get(), fenceTarget))) {
+        return;
+    }
+    if (mCaptureFence->GetCompletedValue() < fenceTarget) {
+        mCaptureFence->SetEventOnCompletion(fenceTarget, mCaptureFenceEvent);
+        WaitForSingleObject(mCaptureFenceEvent, 2000u);
+    }
+
+    const uint32_t w         = mCaptureFootprint.Footprint.Width;
+    const uint32_t h         = mCaptureFootprint.Footprint.Height;
+    const uint32_t srcPitch  = mCaptureFootprint.Footprint.RowPitch;
+    const bool     isBgra    = (bbDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
+                                bbDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+    const bool     is10Bit   = (bbDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
+
+    const D3D12_RANGE rbRange{ 0u, static_cast<SIZE_T>(mCaptureReadbackBytes) };
+    const D3D12_RANGE emptyWrite{ 0u, 0u };
+    uint8_t*          mapped = nullptr;
+    if (SUCCEEDED(mCaptureReadback->Map(0u, &rbRange, reinterpret_cast<void**>(&mapped))) && mapped != nullptr) {
+        const uint32_t bmpStride  = (w * 3u + 3u) & ~3u;
+        const uint32_t pixBytes   = bmpStride * h;
+        const uint32_t fileBytes  = 54u + pixBytes;
+        std::vector<uint8_t> bmp(fileBytes, 0u);
+
+        bmp[0] = 'B';
+        bmp[1] = 'M';
+        std::memcpy(&bmp[2], &fileBytes, 4u);
+        const uint32_t offBits = 54u;
+        std::memcpy(&bmp[10], &offBits, 4u);
+        const uint32_t hdrSize = 40u;
+        std::memcpy(&bmp[14], &hdrSize, 4u);
+        const int32_t bw = static_cast<int32_t>(w);
+        const int32_t bh = static_cast<int32_t>(h);
+        std::memcpy(&bmp[18], &bw, 4u);
+        std::memcpy(&bmp[22], &bh, 4u);
+        const uint16_t planes = 1u;
+        const uint16_t bpp    = 24u;
+        std::memcpy(&bmp[26], &planes, 2u);
+        std::memcpy(&bmp[28], &bpp, 2u);
+        std::memcpy(&bmp[34], &pixBytes, 4u);
+
+        for (uint32_t y = 0u; y < h; ++y) {
+            const uint8_t* srcRow = mapped + static_cast<size_t>(y) * srcPitch;
+            uint8_t*       dstRow = bmp.data() + 54u + static_cast<size_t>(h - 1u - y) * bmpStride;
+            if (is10Bit) {
+                const uint32_t* p32 = reinterpret_cast<const uint32_t*>(srcRow);
+                for (uint32_t x = 0u; x < w; ++x) {
+                    const uint32_t v = p32[x];
+                    dstRow[x * 3u + 2u] = static_cast<uint8_t>((v & 0x3FFu) >> 2u);
+                    dstRow[x * 3u + 1u] = static_cast<uint8_t>(((v >> 10u) & 0x3FFu) >> 2u);
+                    dstRow[x * 3u + 0u] = static_cast<uint8_t>(((v >> 20u) & 0x3FFu) >> 2u);
+                }
+            } else if (isBgra) {
+                for (uint32_t x = 0u; x < w; ++x) {
+                    dstRow[x * 3u + 0u] = srcRow[x * 4u + 0u];
+                    dstRow[x * 3u + 1u] = srcRow[x * 4u + 1u];
+                    dstRow[x * 3u + 2u] = srcRow[x * 4u + 2u];
+                }
+            } else {
+                for (uint32_t x = 0u; x < w; ++x) {
+                    dstRow[x * 3u + 0u] = srcRow[x * 4u + 2u];
+                    dstRow[x * 3u + 1u] = srcRow[x * 4u + 1u];
+                    dstRow[x * 3u + 2u] = srcRow[x * 4u + 0u];
+                }
+            }
+        }
+        mCaptureReadback->Unmap(0u, &emptyWrite);
+
+        char fname[64]{};
+        std::snprintf(fname, sizeof(fname), "\\frame_%04u.bmp", mCaptureWrittenCount);
+        std::ofstream fout(mCaptureOutDir + fname, std::ios::binary | std::ios::trunc);
+        if (fout.is_open()) {
+            fout.write(reinterpret_cast<const char*>(bmp.data()), static_cast<std::streamsize>(bmp.size()));
+        }
+    }
+
+    if (mHdrCopiedThisFrame) {
+        auto writeHdrFile = [&](
+            ID3D12Resource*                           rb,
+            const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& fp,
+            uint64_t                                  bytes,
+            const char*                               prefix
+        ) noexcept {
+            if (rb == nullptr || bytes == 0u || fp.Footprint.Width == 0u) {
+                return;
+            }
+            const D3D12_RANGE hdrRange{ 0u, static_cast<SIZE_T>(bytes) };
+            uint8_t*          ptr = nullptr;
+            if (SUCCEEDED(rb->Map(0u, &hdrRange, reinterpret_cast<void**>(&ptr))) && ptr != nullptr) {
+                const uint32_t tightRow = fp.Footprint.Width * 8u; // RGBA16F
+                char           hdrName[96]{};
+                std::snprintf(hdrName, sizeof(hdrName), "\\hdr\\%s_%04u.f16", prefix, mCaptureWrittenCount);
+                std::ofstream hout(mCaptureOutDir + hdrName, std::ios::binary | std::ios::trunc);
+                if (hout.is_open()) {
+                    for (uint32_t row = 0u; row < fp.Footprint.Height; ++row) {
+                        hout.write(
+                            reinterpret_cast<const char*>(ptr + static_cast<size_t>(row) * fp.Footprint.RowPitch),
+                            static_cast<std::streamsize>(tightRow)
+                        );
+                    }
+                }
+                rb->Unmap(0u, &emptyWrite);
+            }
+        };
+        writeHdrFile(mHdrReadbackC0.Get(), mHdrFootprintC0, mHdrBytesC0, "colortex0");
+        writeHdrFile(mHdrReadbackC5.Get(), mHdrFootprintC5, mHdrBytesC5, "colortex5");
+        mHdrCopiedThisFrame = false;
+    }
+
+    ++mCaptureWrittenCount;
+    if (mCaptureWrittenCount >= mCaptureTargetFrames) {
+        std::error_code ec;
+        std::filesystem::remove(
+            "C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\.agents\\captures\\trigger_capture.txt", ec
+        );
+        std::ofstream df(mCaptureOutDir + "\\capture.done", std::ios::trunc);
+        if (df.is_open()) {
+            df << "frames=" << mCaptureWrittenCount << "\n";
+        }
+        mCaptureActive = false;
+    }
+}
+
+HRESULT WINAPI D3D12ArkeHook::HookD3D12CreateDevice(
+    IUnknown*         pAdapter,
+    D3D_FEATURE_LEVEL MinimumFeatureLevel,
+    REFIID            riid,
+    void**            ppDevice
+) {
+    auto& hook = Instance();
+    const HRESULT hr = hook.mOrigD3D12CreateDevice(pAdapter, MinimumFeatureLevel, riid, ppDevice);
+    if (SUCCEEDED(hr) && ppDevice != nullptr && *ppDevice != nullptr && g_InternalCallDepth == 0) {
+        if (pAdapter != nullptr) {
+            Microsoft::WRL::ComPtr<IDXGIObject> dxgiObj;
+            if (SUCCEEDED(pAdapter->QueryInterface(IID_PPV_ARGS(&dxgiObj)))) {
+                Microsoft::WRL::ComPtr<IDXGIFactory2> fac2;
+                if (SUCCEEDED(dxgiObj->GetParent(IID_PPV_ARGS(&fac2)))) {
+                    hook.LazyHookFactory(fac2.Get());
+                }
+            }
+        }
+        if (riid == __uuidof(ID3D12Device)) {
+            hook.LazyHookDevice(static_cast<ID3D12Device*>(*ppDevice));
+        } else {
+            Microsoft::WRL::ComPtr<ID3D12Device> dev;
+            if (SUCCEEDED(static_cast<IUnknown*>(*ppDevice)->QueryInterface(IID_PPV_ARGS(&dev)))) {
+                hook.LazyHookDevice(dev.Get());
+            }
+        }
+    }
+    return hr;
+}
+
+HRESULT WINAPI D3D12ArkeHook::HookCreateDXGIFactory1(REFIID riid, void** ppFactory) {
+    auto& hook = Instance();
+    const HRESULT hr = hook.mOrigCreateDXGIFactory1(riid, ppFactory);
+    if (SUCCEEDED(hr) && ppFactory != nullptr && *ppFactory != nullptr && g_InternalCallDepth == 0) {
+        hook.LazyHookFactory(static_cast<IUnknown*>(*ppFactory));
+    }
+    return hr;
+}
+
+HRESULT WINAPI D3D12ArkeHook::HookCreateDXGIFactory2(UINT Flags, REFIID riid, void** ppFactory) {
+    auto& hook = Instance();
+    const HRESULT hr = hook.mOrigCreateDXGIFactory2(Flags, riid, ppFactory);
+    if (SUCCEEDED(hr) && ppFactory != nullptr && *ppFactory != nullptr && g_InternalCallDepth == 0) {
+        hook.LazyHookFactory(static_cast<IUnknown*>(*ppFactory));
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChain(
+    IDXGIFactory*         self,
+    IUnknown*             pDevice,
+    DXGI_SWAP_CHAIN_DESC* pDesc,
+    IDXGISwapChain**      ppSwapChain
+) {
+    auto& hook = Instance();
+    if (pDevice != nullptr && hook.mCommandQueue == nullptr && g_InternalCallDepth == 0) {
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> cq;
+        if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&cq))) &&
+            cq->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            hook.mCommandQueue = cq.Get();
+        }
+    }
+    const HRESULT hr = hook.mOrigCreateSwapChain(self, pDevice, pDesc, ppSwapChain);
+    if (SUCCEEDED(hr) && ppSwapChain != nullptr && *ppSwapChain != nullptr && g_InternalCallDepth == 0) {
+        hook.LazyHookSwapChain(*ppSwapChain);
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChainForHwnd(
+    IDXGIFactory2*                         self,
+    IUnknown*                              pDevice,
+    HWND                                   hWnd,
+    const DXGI_SWAP_CHAIN_DESC1*           pDesc,
+    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc,
+    IDXGIOutput*                           pRestrictToOutput,
+    IDXGISwapChain1**                      ppSwapChain
+) {
+    auto& hook = Instance();
+    if (pDevice != nullptr && hook.mCommandQueue == nullptr && g_InternalCallDepth == 0) {
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> cq;
+        if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&cq))) &&
+            cq->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            hook.mCommandQueue = cq.Get();
+        }
+    }
+    const HRESULT hr = hook.mOrigCreateSwapChainForHwnd(
+        self, pDevice, hWnd, pDesc, pFullscreenDesc, pRestrictToOutput, ppSwapChain
+    );
+    if (SUCCEEDED(hr) && ppSwapChain != nullptr && *ppSwapChain != nullptr && g_InternalCallDepth == 0) {
+        hook.LazyHookSwapChain(*ppSwapChain);
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChainForCoreWindow(
+    IDXGIFactory2*               self,
+    IUnknown*                    pDevice,
+    IUnknown*                    pWindow,
+    const DXGI_SWAP_CHAIN_DESC1* pDesc,
+    IDXGIOutput*                 pRestrictToOutput,
+    IDXGISwapChain1**            ppSwapChain
+) {
+    auto& hook = Instance();
+    if (pDevice != nullptr && hook.mCommandQueue == nullptr && g_InternalCallDepth == 0) {
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> cq;
+        if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&cq))) &&
+            cq->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            hook.mCommandQueue = cq.Get();
+        }
+    }
+    const HRESULT hr = hook.mOrigCreateSwapChainForCoreWnd(
+        self, pDevice, pWindow, pDesc, pRestrictToOutput, ppSwapChain
+    );
+    if (SUCCEEDED(hr) && ppSwapChain != nullptr && *ppSwapChain != nullptr && g_InternalCallDepth == 0) {
+        hook.LazyHookSwapChain(*ppSwapChain);
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommandList(
+    ID3D12Device*           self,
+    UINT                    nodeMask,
+    D3D12_COMMAND_LIST_TYPE type,
+    ID3D12CommandAllocator* pCommandAllocator,
+    ID3D12PipelineState*    pInitialState,
+    REFIID                  riid,
+    void**                  ppCommandList
+) {
+    auto& hook = Instance();
+    const HRESULT hr = hook.mOrigCreateCommandList(
+        self, nodeMask, type, pCommandAllocator, pInitialState, riid, ppCommandList
+    );
+    if (SUCCEEDED(hr) && type == D3D12_COMMAND_LIST_TYPE_DIRECT &&
+        ppCommandList != nullptr && *ppCommandList != nullptr && g_InternalCallDepth == 0) {
+        if (riid == __uuidof(ID3D12GraphicsCommandList)) {
+            hook.LazyHookCommandList(static_cast<ID3D12GraphicsCommandList*>(*ppCommandList));
+        } else {
+            Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> cl;
+            if (SUCCEEDED(static_cast<IUnknown*>(*ppCommandList)->QueryInterface(IID_PPV_ARGS(&cl)))) {
+                hook.LazyHookCommandList(cl.Get());
+            }
+        }
+    }
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommittedResource(
@@ -331,31 +1441,104 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommittedResource(
     void**                       ppvResource
 ) {
     auto& hook = Instance();
-    D3D12_RESOURCE_DESC modifiedDesc{};
-    const D3D12_RESOURCE_DESC* effectiveDesc = pDesc;
+    if (g_InternalCallDepth > 0) {
+        return hook.mOrigCreateCommittedResource(
+            self, pHeapProperties, HeapFlags, pDesc,
+            InitialResourceState, pOptimizedClearValue, riidResource, ppvResource
+        );
+    }
 
-    if (pDesc != nullptr &&
+    D3D12_RESOURCE_DESC        modifiedDesc{};
+    const D3D12_RESOURCE_DESC* effectiveDesc = pDesc;
+    bool                       triedAddUav   = false;
+
+    if (pHeapProperties != nullptr && pHeapProperties->Type == D3D12_HEAP_TYPE_DEFAULT &&
+        pDesc != nullptr &&
         pDesc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
         pDesc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
-        (pDesc->Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0) {
-        // Ensure colortex0, colortex3, and colortex5 all allow UAV access for RayQuery & DLSS-RR.
+        pDesc->SampleDesc.Count == 1u &&
+        (pDesc->Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0 &&
+        (pDesc->Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0 &&
+        (pDesc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0) {
+        // Ensure colortex0 and colortex5 allow UAV access for RayQuery & DLSS-RR.
         modifiedDesc = *pDesc;
         modifiedDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         effectiveDesc = &modifiedDesc;
+        triedAddUav   = true;
     }
 
-    const HRESULT hr = hook.mOrigCreateCommittedResource(
+    HRESULT hr = hook.mOrigCreateCommittedResource(
         self, pHeapProperties, HeapFlags, effectiveDesc,
         InitialResourceState, pOptimizedClearValue, riidResource, ppvResource
     );
 
+    if (FAILED(hr) && triedAddUav) {
+        effectiveDesc = pDesc;
+        hr = hook.mOrigCreateCommittedResource(
+            self, pHeapProperties, HeapFlags, pDesc,
+            InitialResourceState, pOptimizedClearValue, riidResource, ppvResource
+        );
+    }
+
     if (SUCCEEDED(hr) && ppvResource != nullptr && *ppvResource != nullptr && effectiveDesc != nullptr) {
-        std::lock_guard<std::mutex> lock(hook.mMutex);
-        if (hook.mDevice == nullptr) {
-            hook.mDevice = self;
-        }
+        ID3D12Resource* createdRes = nullptr;
         if (riidResource == __uuidof(ID3D12Resource)) {
-            hook.ClassifyAndTrackResource(static_cast<ID3D12Resource*>(*ppvResource), *effectiveDesc);
+            createdRes = static_cast<ID3D12Resource*>(*ppvResource);
+        }
+
+        if (createdRes != nullptr) {
+            const bool isTex2D = (effectiveDesc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D);
+            const bool isRtOrDs = ((effectiveDesc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
+                                                            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0);
+            bool shouldLogTex = false;
+            {
+                std::lock_guard<std::mutex> lock(hook.mMutex);
+                if (isTex2D && effectiveDesc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+                    (effectiveDesc->Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0 &&
+                    InitialResourceState == D3D12_RESOURCE_STATE_RENDER_TARGET &&
+                    effectiveDesc->Width >= 640ull && effectiveDesc->Height >= 360u &&
+                    effectiveDesc->Width != effectiveDesc->Height) {
+                    if (!hook.mArkeRgba16fTargets.empty()) {
+                        const D3D12_RESOURCE_DESC frontDesc = hook.mArkeRgba16fTargets.front()->GetDesc();
+                        if (frontDesc.Width != effectiveDesc->Width || frontDesc.Height != effectiveDesc->Height) {
+                            hook.mArkeRgba16fTargets.clear();
+                        }
+                    }
+                    if (std::find(hook.mArkeRgba16fTargets.begin(), hook.mArkeRgba16fTargets.end(), createdRes) ==
+                        hook.mArkeRgba16fTargets.end()) {
+                        if (hook.mArkeRgba16fTargets.size() >= 16u) {
+                            hook.mArkeRgba16fTargets.erase(hook.mArkeRgba16fTargets.begin());
+                        }
+                        hook.mArkeRgba16fTargets.push_back(createdRes);
+                    }
+                }
+                hook.ClassifyAndTrackResource(createdRes, *effectiveDesc, InitialResourceState);
+                if (isTex2D && isRtOrDs) {
+                    hook.mTrackedResourceStates[createdRes] = InitialResourceState;
+                    if (hook.mCalibTextureCount < 256u) {
+                        ++hook.mCalibTextureCount;
+                        shouldLogTex = true;
+                    }
+                }
+            }
+            if (shouldLogTex) {
+                char buf[288]{};
+                std::snprintf(
+                    buf, sizeof(buf),
+                    "[TEX] res=%p %llux%u fmt=%u flags=0x%X initState=0x%X heap=%u msaa=%u addUav=%d hr=0x%08lX",
+                    static_cast<void*>(createdRes),
+                    static_cast<unsigned long long>(effectiveDesc->Width),
+                    effectiveDesc->Height,
+                    static_cast<unsigned>(effectiveDesc->Format),
+                    static_cast<unsigned>(effectiveDesc->Flags),
+                    static_cast<unsigned>(InitialResourceState),
+                    pHeapProperties ? static_cast<unsigned>(pHeapProperties->Type) : 99u,
+                    effectiveDesc->SampleDesc.Count,
+                    triedAddUav ? 1 : 0,
+                    static_cast<unsigned long>(hr)
+                );
+                WriteCalibrationLine(buf);
+            }
         }
     }
     return hr;
@@ -370,11 +1553,10 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookCreateRenderTargetView(
     auto& hook = Instance();
     hook.mOrigCreateRenderTargetView(self, pResource, pDesc, DestDescriptor);
 
-    std::lock_guard<std::mutex> lock(hook.mMutex);
-    if (hook.mDevice == nullptr) {
-        hook.mDevice = self;
+    if (g_InternalCallDepth == 0 && pResource != nullptr) {
+        std::lock_guard<std::mutex> lock(hook.mMutex);
+        hook.RegisterRTV(DestDescriptor, pResource);
     }
-    hook.RegisterRTV(DestDescriptor, pResource);
 }
 
 void STDMETHODCALLTYPE D3D12ArkeHook::HookCreateDepthStencilView(
@@ -386,11 +1568,74 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookCreateDepthStencilView(
     auto& hook = Instance();
     hook.mOrigCreateDepthStencilView(self, pResource, pDesc, DestDescriptor);
 
-    std::lock_guard<std::mutex> lock(hook.mMutex);
-    if (hook.mDevice == nullptr) {
-        hook.mDevice = self;
+    if (g_InternalCallDepth == 0 && pResource != nullptr) {
+        std::lock_guard<std::mutex> lock(hook.mMutex);
+        hook.RegisterDSV(DestDescriptor, pResource);
     }
-    hook.RegisterDSV(DestDescriptor, pResource);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookResourceBarrier(
+    ID3D12GraphicsCommandList*    self,
+    UINT                          NumBarriers,
+    const D3D12_RESOURCE_BARRIER* pBarriers
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0 && pBarriers != nullptr && NumBarriers > 0u) {
+        std::lock_guard<std::mutex> lock(hook.mMutex);
+        for (UINT i = 0; i < NumBarriers; ++i) {
+            if (pBarriers[i].Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
+                continue;
+            }
+            const auto& tr = pBarriers[i].Transition;
+            if (tr.pResource == nullptr) {
+                continue;
+            }
+            auto it = hook.mTrackedResourceStates.find(tr.pResource);
+            if (it != hook.mTrackedResourceStates.end()) {
+                if (tr.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES || tr.Subresource == 0u) {
+                    it->second = tr.StateAfter;
+                }
+                const D3D12_RESOURCE_STATES srvMask =
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                if (tr.StateBefore == D3D12_RESOURCE_STATE_RENDER_TARGET &&
+                    (tr.StateAfter & srvMask) != 0 &&
+                    tr.pResource != hook.mFrameRes.colortex3 &&
+                    std::find(hook.mArkeRgba16fTargets.begin(), hook.mArkeRgba16fTargets.end(), tr.pResource) !=
+                        hook.mArkeRgba16fTargets.end()) {
+                    hook.mLastRgba16fToSrv = tr.pResource;
+                }
+                if (hook.mCalibCapturing && hook.mCalibLinesInFrame < 600u) {
+                    ++hook.mCalibLinesInFrame;
+                    char buf[192]{};
+                    std::snprintf(
+                        buf, sizeof(buf),
+                        "[BARRIER] cmd=%p res=%p sub=%u 0x%X->0x%X",
+                        static_cast<void*>(self),
+                        static_cast<void*>(tr.pResource),
+                        tr.Subresource,
+                        static_cast<unsigned>(tr.StateBefore),
+                        static_cast<unsigned>(tr.StateAfter)
+                    );
+                    WriteCalibrationLine(buf);
+                }
+            }
+        }
+    }
+    if (hook.mOrigResourceBarrier != nullptr) {
+        hook.mOrigResourceBarrier(self, NumBarriers, pBarriers);
+    }
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookSetPipelineState(
+    ID3D12GraphicsCommandList* self,
+    ID3D12PipelineState*       pPipelineState
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0) {
+        std::lock_guard<std::mutex> lock(hook.mMutex);
+        hook.mCmdListStates[self].pipelineState = pPipelineState;
+    }
+    hook.mOrigSetPipelineState(self, pPipelineState);
 }
 
 void STDMETHODCALLTYPE D3D12ArkeHook::HookSetDescriptorHeaps(
@@ -399,7 +1644,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetDescriptorHeaps(
     ID3D12DescriptorHeap* const* ppDescriptorHeaps
 ) {
     auto& hook = Instance();
-    {
+    if (g_InternalCallDepth == 0) {
         std::lock_guard<std::mutex> lock(hook.mMutex);
         auto& state = hook.mCmdListStates[self];
         state.descriptorHeaps.clear();
@@ -415,11 +1660,40 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetGraphicsRootSignature(
     ID3D12RootSignature*       pRootSignature
 ) {
     auto& hook = Instance();
-    {
+    if (g_InternalCallDepth == 0) {
         std::lock_guard<std::mutex> lock(hook.mMutex);
-        hook.mCmdListStates[self].graphicsRootSig = pRootSignature;
+        auto& st           = hook.mCmdListStates[self];
+        st.graphicsRootSig = pRootSignature;
+        st.graphicsRootTables.clear();
+        st.graphicsRootCbvs.clear();
     }
     hook.mOrigSetGraphicsRootSignature(self, pRootSignature);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookSetGraphicsRootDescriptorTable(
+    ID3D12GraphicsCommandList*  self,
+    UINT                        RootParameterIndex,
+    D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0) {
+        std::lock_guard<std::mutex> lock(hook.mMutex);
+        hook.mCmdListStates[self].graphicsRootTables[RootParameterIndex] = BaseDescriptor;
+    }
+    hook.mOrigSetGraphicsRootDescriptorTable(self, RootParameterIndex, BaseDescriptor);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookSetGraphicsRootConstantBufferView(
+    ID3D12GraphicsCommandList* self,
+    UINT                       RootParameterIndex,
+    D3D12_GPU_VIRTUAL_ADDRESS  BufferLocation
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0) {
+        std::lock_guard<std::mutex> lock(hook.mMutex);
+        hook.mCmdListStates[self].graphicsRootCbvs[RootParameterIndex] = BufferLocation;
+    }
+    hook.mOrigSetGraphicsRootConstantBufferView(self, RootParameterIndex, BufferLocation);
 }
 
 void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
@@ -430,54 +1704,280 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
     const D3D12_CPU_DESCRIPTOR_HANDLE* pDepthStencilDescriptor
 ) {
     auto& hook = Instance();
-    bool  triggerPostGBuffer = false;
+    if (g_InternalCallDepth > 0) {
+        hook.mOrigOMSetRenderTargets(
+            self, NumRenderTargetDescriptors, pRenderTargetDescriptors,
+            RTsSingleHandleToDescriptorRange, pDepthStencilDescriptor
+        );
+        return;
+    }
+
+    bool             triggerPostGBuffer = false;
     CommandListState savedState{};
 
     {
         std::lock_guard<std::mutex> lock(hook.mMutex);
         auto& clState = hook.mCmdListStates[self];
 
-        // Detect Arke's multi-RT G-buffer pass (colortex1..4 + depthtex0)
-        if (NumRenderTargetDescriptors >= 4u && pRenderTargetDescriptors != nullptr && !RTsSingleHandleToDescriptorRange) {
-            for (UINT i = 0; i < NumRenderTargetDescriptors; ++i) {
-                auto it = hook.mRtvToResource.find(pRenderTargetDescriptors[i].ptr);
-                if (it == hook.mRtvToResource.end() || it->second == nullptr) {
-                    continue;
-                }
-                const D3D12_RESOURCE_DESC d = it->second->GetDesc();
-                if (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM) {
-                    if (hook.mFrameRes.colortex1 == nullptr) {
-                        hook.mFrameRes.colortex1 = it->second;
-                    } else if (hook.mFrameRes.colortex2 == nullptr && hook.mFrameRes.colortex1 != it->second) {
-                        hook.mFrameRes.colortex2 = it->second;
+        if (hook.mRtvDescriptorSize == 0u && hook.mDevice != nullptr) {
+            hook.mRtvDescriptorSize = hook.mDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        }
+
+        if (hook.mCalibCapturing && hook.mCalibLinesInFrame < 600u) {
+            ++hook.mCalibLinesInFrame;
+            char line[512]{};
+            int  pos = std::snprintf(
+                line, sizeof(line),
+                "[OMSetRT] cmd=%p numRT=%u single=%d",
+                static_cast<void*>(self),
+                NumRenderTargetDescriptors,
+                RTsSingleHandleToDescriptorRange ? 1 : 0
+            );
+            if (pRenderTargetDescriptors != nullptr) {
+                const UINT logCount = std::min<UINT>(NumRenderTargetDescriptors, 8u);
+                for (UINT i = 0; i < logCount && pos > 0 && static_cast<size_t>(pos) < sizeof(line) - 64u; ++i) {
+                    const D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle =
+                        hook.ResolveRtvHandle(pRenderTargetDescriptors, i, RTsSingleHandleToDescriptorRange);
+                    auto            it  = hook.mRtvToResource.find(rtvHandle.ptr);
+                    ID3D12Resource* res = (it != hook.mRtvToResource.end()) ? it->second : nullptr;
+                    if (res != nullptr) {
+                        const D3D12_RESOURCE_DESC d = res->GetDesc();
+                        auto stIt = hook.mTrackedResourceStates.find(res);
+                        const unsigned st = (stIt != hook.mTrackedResourceStates.end()) ? static_cast<unsigned>(stIt->second) : 0xFFFFFFFFu;
+                        const bool isBB = IsSwapchainBuffer(hook.mSwapchainBackbuffers, res);
+                        pos += std::snprintf(
+                            line + pos, sizeof(line) - static_cast<size_t>(pos),
+                            " RT%u(%p %llux%u f=%u st=0x%X bb=%d)",
+                            i, static_cast<void*>(res),
+                            static_cast<unsigned long long>(d.Width), d.Height,
+                            static_cast<unsigned>(d.Format), st, isBB ? 1 : 0
+                        );
+                    } else {
+                        pos += std::snprintf(
+                            line + pos, sizeof(line) - static_cast<size_t>(pos),
+                            " RT%u(untracked ptr=0x%llX)",
+                            i, static_cast<unsigned long long>(rtvHandle.ptr)
+                        );
                     }
-                } else if (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-                    hook.mFrameRes.colortex3 = it->second;
-                } else if (d.Format == DXGI_FORMAT_R16G16_FLOAT) {
-                    hook.mFrameRes.colortex4 = it->second;
-                }
-                if (hook.mFrameRes.renderWidth == 0u) {
-                    hook.mFrameRes.renderWidth  = static_cast<uint32_t>(d.Width);
-                    hook.mFrameRes.renderHeight = d.Height;
                 }
             }
+            if (pDepthStencilDescriptor != nullptr && pos > 0 && static_cast<size_t>(pos) < sizeof(line) - 48u) {
+                auto            dit  = hook.mDsvToResource.find(pDepthStencilDescriptor->ptr);
+                ID3D12Resource* dsvR = (dit != hook.mDsvToResource.end()) ? dit->second : nullptr;
+                if (dsvR != nullptr) {
+                    const D3D12_RESOURCE_DESC dd = dsvR->GetDesc();
+                    auto stIt = hook.mTrackedResourceStates.find(dsvR);
+                    const unsigned st = (stIt != hook.mTrackedResourceStates.end()) ? static_cast<unsigned>(stIt->second) : 0xFFFFFFFFu;
+                    std::snprintf(
+                        line + pos, sizeof(line) - static_cast<size_t>(pos),
+                        " DSV(%p %llux%u f=%u st=0x%X)",
+                        static_cast<void*>(dsvR),
+                        static_cast<unsigned long long>(dd.Width), dd.Height,
+                        static_cast<unsigned>(dd.Format), st
+                    );
+                } else {
+                    std::snprintf(
+                        line + pos, sizeof(line) - static_cast<size_t>(pos),
+                        " DSV(untracked ptr=0x%llX)",
+                        static_cast<unsigned long long>(pDepthStencilDescriptor->ptr)
+                    );
+                }
+            }
+            WriteCalibrationLine(line);
+        }
+
+        // Detect Arke's multi-RT G-buffer pass (colortex1..4 + depthtex0) only while in-world
+        if (hook.mCameraUpdated && NumRenderTargetDescriptors >= 4u && pRenderTargetDescriptors != nullptr) {
+            const UINT count = std::min<UINT>(NumRenderTargetDescriptors, 8u);
+            ID3D12Resource* rts[8]{};
+            for (UINT i = 0; i < count; ++i) {
+                const D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle =
+                    hook.ResolveRtvHandle(pRenderTargetDescriptors, i, RTsSingleHandleToDescriptorRange);
+                auto it = hook.mRtvToResource.find(rtvHandle.ptr);
+                rts[i] = (it != hook.mRtvToResource.end()) ? it->second : nullptr;
+            }
+
+            bool matchedExact = false;
+            if (NumRenderTargetDescriptors == 4u && rts[0] && rts[1] && rts[2] && rts[3]) {
+                const D3D12_RESOURCE_DESC d0 = rts[0]->GetDesc();
+                const D3D12_RESOURCE_DESC d1 = rts[1]->GetDesc();
+                const D3D12_RESOURCE_DESC d2 = rts[2]->GetDesc();
+                const D3D12_RESOURCE_DESC d3 = rts[3]->GetDesc();
+                if (d0.Format == DXGI_FORMAT_R8G8B8A8_UNORM &&
+                    d1.Format == DXGI_FORMAT_R8G8B8A8_UNORM &&
+                    d2.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+                    d3.Format == DXGI_FORMAT_R16G16_FLOAT) {
+                    matchedExact                = true;
+                    hook.mFrameRes.colortex1    = rts[0];
+                    hook.mFrameRes.colortex2    = rts[1];
+                    hook.mFrameRes.colortex3    = rts[2];
+                    hook.mFrameRes.colortex4    = rts[3];
+                    hook.mFrameRes.renderWidth  = static_cast<uint32_t>(d0.Width);
+                    hook.mFrameRes.renderHeight = d0.Height;
+
+                    // Reconcile colortex0 and colortex5 from RGBA16F ping-pong pairs ([c0_m, c0_a, c3_m, c3_a, c5_m, c5_a])
+                    size_t c3Idx = hook.mArkeRgba16fTargets.size();
+                    for (size_t k = 0; k < hook.mArkeRgba16fTargets.size(); ++k) {
+                        if (hook.mArkeRgba16fTargets[k] == hook.mFrameRes.colortex3) {
+                            c3Idx = k;
+                            break;
+                        }
+                    }
+
+                    ID3D12Resource* c0Cand = nullptr;
+                    ID3D12Resource* c5Cand = nullptr;
+                    for (size_t k = 0; k < hook.mArkeRgba16fTargets.size(); ++k) {
+                        ID3D12Resource* cand = hook.mArkeRgba16fTargets[k];
+                        if (cand == nullptr || cand == hook.mFrameRes.colortex3) {
+                            continue;
+                        }
+                        if (c3Idx < hook.mArkeRgba16fTargets.size() && k >= c3Idx) {
+                            continue;
+                        }
+                        const D3D12_RESOURCE_DESC cd = cand->GetDesc();
+                        if (cd.Width >= 640ull && cd.Height >= 360u && cd.Width != cd.Height &&
+                            static_cast<uint32_t>(cd.Width) == hook.mFrameRes.renderWidth &&
+                            cd.Height == hook.mFrameRes.renderHeight) {
+                            c0Cand = cand;
+                            break;
+                        }
+                    }
+                    if (c0Cand == nullptr) {
+                        for (ID3D12Resource* cand : hook.mArkeRgba16fTargets) {
+                            if (cand == nullptr || cand == hook.mFrameRes.colortex3) {
+                                continue;
+                            }
+                            const D3D12_RESOURCE_DESC cd = cand->GetDesc();
+                            if (static_cast<uint32_t>(cd.Width) == hook.mFrameRes.renderWidth &&
+                                cd.Height == hook.mFrameRes.renderHeight) {
+                                c0Cand = cand;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (c3Idx < hook.mArkeRgba16fTargets.size() && c3Idx + 2u < hook.mArkeRgba16fTargets.size()) {
+                        ID3D12Resource* mainC5 = hook.mArkeRgba16fTargets[c3Idx + 2u];
+                        if (mainC5 != nullptr && mainC5 != hook.mFrameRes.colortex3 && mainC5 != c0Cand) {
+                            const D3D12_RESOURCE_DESC cd = mainC5->GetDesc();
+                            if (hook.mFrameRes.outputWidth == 0u ||
+                                (static_cast<uint32_t>(cd.Width) == hook.mFrameRes.outputWidth &&
+                                 cd.Height == hook.mFrameRes.outputHeight)) {
+                                c5Cand = mainC5;
+                            }
+                        }
+                    }
+                    if (c5Cand == nullptr) {
+                        for (size_t k = 0; k < hook.mArkeRgba16fTargets.size(); ++k) {
+                            if (c3Idx < hook.mArkeRgba16fTargets.size() && (k <= c3Idx || k == c3Idx + 1u)) {
+                                continue;
+                            }
+                            ID3D12Resource* cand = hook.mArkeRgba16fTargets[k];
+                            if (cand == nullptr || cand == hook.mFrameRes.colortex3 || cand == c0Cand) {
+                                continue;
+                            }
+                            const D3D12_RESOURCE_DESC cd = cand->GetDesc();
+                            if (hook.mFrameRes.outputWidth == 0u ||
+                                (static_cast<uint32_t>(cd.Width) == hook.mFrameRes.outputWidth &&
+                                 cd.Height == hook.mFrameRes.outputHeight)) {
+                                c5Cand = cand;
+                                break;
+                            }
+                        }
+                    }
+                    if (c0Cand != nullptr) {
+                        hook.mFrameRes.colortex0 = c0Cand;
+                    }
+                    if (c5Cand != nullptr && hook.mFrameRes.colortex5 == nullptr) {
+                        hook.mFrameRes.colortex5 = c5Cand;
+                    }
+                }
+            }
+
+            if (!matchedExact) {
+                for (UINT i = 0; i < count; ++i) {
+                    if (rts[i] == nullptr) {
+                        continue;
+                    }
+                    const D3D12_RESOURCE_DESC d = rts[i]->GetDesc();
+                    if (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+                        if (hook.mFrameRes.colortex1 == nullptr) {
+                            hook.mFrameRes.colortex1 = rts[i];
+                        } else if (hook.mFrameRes.colortex2 == nullptr && hook.mFrameRes.colortex1 != rts[i]) {
+                            hook.mFrameRes.colortex2 = rts[i];
+                        }
+                    } else if (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+                        hook.mFrameRes.colortex3 = rts[i];
+                    } else if (d.Format == DXGI_FORMAT_R16G16_FLOAT) {
+                        hook.mFrameRes.colortex4 = rts[i];
+                    }
+                    if (hook.mFrameRes.renderWidth == 0u) {
+                        hook.mFrameRes.renderWidth  = static_cast<uint32_t>(d.Width);
+                        hook.mFrameRes.renderHeight = d.Height;
+                    }
+                }
+            }
+
             if (pDepthStencilDescriptor != nullptr) {
                 auto dit = hook.mDsvToResource.find(pDepthStencilDescriptor->ptr);
-                if (dit != hook.mDsvToResource.end()) {
+                if (dit != hook.mDsvToResource.end() && dit->second != nullptr) {
                     hook.mFrameRes.depthtex0 = dit->second;
                 }
             }
-            clState.gbufferSeenThisFrame = true;
+            hook.mGbufferSeenThisFrame = true;
         }
-        // Detect transition from G-buffer pass -> final.fsh (single swapchain RTV, no depth)
-        else if (clState.gbufferSeenThisFrame && !clState.dlssEvaluatedThisFrame &&
-                 NumRenderTargetDescriptors == 1u && pRenderTargetDescriptors != nullptr) {
-            auto it = hook.mRtvToResource.find(pRenderTargetDescriptors[0].ptr);
+        // Optional post-final.fsh timestamp bracket on subsequent RT switch of the same command list
+        else if (hook.mDlssEvaluatedThisFrame && hook.mActiveTsFrameValid &&
+                 self == hook.mActiveTsCmdList && !hook.mTsSlotHasFinal[hook.mActiveTsSlot] &&
+                 hook.mTimestampHeap && hook.mTimestampReadback) {
+            const uint32_t tsSlot = hook.mActiveTsSlot;
+            const uint32_t qIdx   = tsSlot * kQueriesPerSlot + 4u;
+            self->EndQuery(hook.mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, qIdx);
+            self->ResolveQueryData(
+                hook.mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, qIdx, 1u,
+                hook.mTimestampReadback.Get(), static_cast<UINT64>(qIdx) * sizeof(uint64_t)
+            );
+            hook.mTsSlotHasFinal[tsSlot] = true;
+        }
+        // Detect transition from G-buffer pass -> final.fsh (single full-res non-colortex RT, no DSV)
+        if (hook.mGbufferSeenThisFrame && !hook.mDlssEvaluatedThisFrame &&
+            NumRenderTargetDescriptors == 1u && pRenderTargetDescriptors != nullptr &&
+            pDepthStencilDescriptor == nullptr) {
+            const D3D12_CPU_DESCRIPTOR_HANDLE rt0Handle =
+                hook.ResolveRtvHandle(pRenderTargetDescriptors, 0u, RTsSingleHandleToDescriptorRange);
+            auto it = hook.mRtvToResource.find(rt0Handle.ptr);
             ID3D12Resource* target = (it != hook.mRtvToResource.end()) ? it->second : nullptr;
-            if (IsSwapchainBuffer(hook.mSwapchainBackbuffers, target)) {
-                clState.dlssEvaluatedThisFrame = true;
-                savedState                     = clState;
-                triggerPostGBuffer             = true;
+            const bool isArkeColorTex =
+                (target == hook.mFrameRes.colortex0 ||
+                 target == hook.mFrameRes.colortex1 ||
+                 target == hook.mFrameRes.colortex2 ||
+                 target == hook.mFrameRes.colortex3 ||
+                 target == hook.mFrameRes.colortex4 ||
+                 target == hook.mFrameRes.colortex5);
+            if (target != nullptr && !isArkeColorTex) {
+                const D3D12_RESOURCE_DESC td = target->GetDesc();
+                const bool isFullOutputTarget =
+                    IsSwapchainBuffer(hook.mSwapchainBackbuffers, target) ||
+                    (hook.mFrameRes.outputWidth > 0u &&
+                     static_cast<uint32_t>(td.Width) == hook.mFrameRes.outputWidth &&
+                     td.Height == hook.mFrameRes.outputHeight);
+                if (isFullOutputTarget) {
+                    if (hook.mLastRgba16fToSrv != nullptr &&
+                        hook.mLastRgba16fToSrv != hook.mFrameRes.colortex3 &&
+                        hook.mLastRgba16fToSrv != hook.mFrameRes.colortex0) {
+                        const D3D12_RESOURCE_DESC ld = hook.mLastRgba16fToSrv->GetDesc();
+                        if (hook.mFrameRes.outputWidth > 0u &&
+                            static_cast<uint32_t>(ld.Width) == hook.mFrameRes.outputWidth &&
+                            ld.Height == hook.mFrameRes.outputHeight &&
+                            ld.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+                            (ld.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0) {
+                            hook.mFrameRes.colortex5 = hook.mLastRgba16fToSrv;
+                        }
+                    }
+                    hook.mDlssEvaluatedThisFrame = true;
+                    savedState                   = clState;
+                    triggerPostGBuffer           = true;
+                }
             }
         }
     }
@@ -499,14 +1999,53 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     UINT            Flags
 ) {
     auto& hook = Instance();
+    if (g_InternalCallDepth > 0) {
+        return hook.mOrigPresent(self, SyncInterval, Flags);
+    }
+
+    bool                needAttachStreamline = false;
+    bool                needQueryOptimal     = false;
+    uint32_t            optOutW              = 0u;
+    uint32_t            optOutH              = 0u;
     DeviceReadyCallback readyCbToInvoke;
-    ID3D12Device*       deviceForReadyCb = nullptr;
+    ID3D12Device*       deviceForReadyCb     = nullptr;
+    bool                shouldCapture        = false;
+    bool                shouldPoll           = false;
+    double              presentMs            = 0.0;
+    uint32_t            curFrameIdx          = 0u;
+    bool                tsReadyToRead        = false;
+    uint32_t            tsReadSlot           = 0u;
+    bool                tsHasFinal           = false;
+    UINT64              tsFreq               = 0ull;
+    ID3D12Resource*     tsRbRes              = nullptr;
+
+    LARGE_INTEGER nowQpc{};
+    QueryPerformanceCounter(&nowQpc);
+
     {
         std::lock_guard<std::mutex> lock(hook.mMutex);
+
+        if (hook.mQpcFreq.QuadPart == 0) {
+            QueryPerformanceFrequency(&hook.mQpcFreq);
+        }
+        if (hook.mHasPrevQpc && hook.mQpcFreq.QuadPart > 0) {
+            presentMs =
+                static_cast<double>(nowQpc.QuadPart - hook.mPrevPresentQpc.QuadPart) * 1000.0 /
+                static_cast<double>(hook.mQpcFreq.QuadPart);
+        }
+        hook.mPrevPresentQpc = nowQpc;
+        hook.mHasPrevQpc     = true;
 
         if (hook.mSwapChain == nullptr) {
             self->QueryInterface(IID_PPV_ARGS(&hook.mSwapChain));
         }
+        if (hook.mDevice == nullptr && hook.mSwapChain != nullptr) {
+            Microsoft::WRL::ComPtr<ID3D12Device> swapDev;
+            if (SUCCEEDED(hook.mSwapChain->GetDevice(IID_PPV_ARGS(&swapDev)))) {
+                hook.mDevice = swapDev.Get();
+            }
+        }
+
         if (hook.mSwapChain != nullptr) {
             DXGI_SWAP_CHAIN_DESC1 scDesc{};
             if (SUCCEEDED(hook.mSwapChain->GetDesc1(&scDesc))) {
@@ -529,31 +2068,67 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         }
 
         if (!hook.mDeviceAttached && hook.mDevice != nullptr && hook.mStreamline != nullptr) {
-            Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDev;
-            Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-            if (hook.mSwapChain != nullptr) {
-                Microsoft::WRL::ComPtr<IDXGIFactory> fac;
-                if (SUCCEEDED(hook.mSwapChain->GetParent(IID_PPV_ARGS(&fac)))) {
-                    fac->EnumAdapters(0, &adapter);
-                }
-            }
-            hook.mStreamline->AttachD3D12Device(hook.mDevice, adapter.Get());
             hook.mDeviceAttached = true;
-
+            needAttachStreamline = true;
             if (hook.mFrameRes.outputWidth > 0u && hook.mFrameRes.renderWidth == 0u) {
-                hook.mStreamline->QueryOptimalSettings(
-                    hook.mFrameRes.outputWidth, hook.mFrameRes.outputHeight,
-                    hook.mFrameRes.renderWidth, hook.mFrameRes.renderHeight
-                );
+                needQueryOptimal = true;
+                optOutW          = hook.mFrameRes.outputWidth;
+                optOutH          = hook.mFrameRes.outputHeight;
             }
         }
 
         ++hook.mFrameIndex;
-        const uint32_t rw = hook.mFrameRes.renderWidth > 0u ? hook.mFrameRes.renderWidth : hook.mFrameRes.outputWidth;
-        const uint32_t rh = hook.mFrameRes.renderHeight > 0u ? hook.mFrameRes.renderHeight : hook.mFrameRes.outputHeight;
-        hook.mCurrJitter = camera::ComputeHaltonJitter(
-            hook.mFrameIndex, rw, rh, hook.mFrameRes.outputWidth
-        );
+        curFrameIdx = hook.mFrameIndex;
+        if (hook.mCameraUpdated) {
+            ++hook.mFramesSinceCamera;
+        }
+        if (hook.mRtvDescriptorSize == 0u && hook.mDevice != nullptr) {
+            hook.mRtvDescriptorSize = hook.mDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        }
+        if (hook.mFrameIndex == 1u && hook.mServices.logInfo != nullptr) {
+            hook.mServices.logInfo("VanillaRT: first SwapChain::Present observed");
+        }
+        if (hook.mCalibCapturing) {
+            char summary[512]{};
+            std::snprintf(
+                summary, sizeof(summary),
+                "[FRAME_SUMMARY] frame=%u out=%ux%u render=%ux%u "
+                "c0=%p c1=%p c2=%p c3=%p c4=%p c5=%p d0=%p complete=%d camUpd=%d trig=%u dlssOk=%d tlas=%u emit=%u",
+                hook.mFrameIndex,
+                hook.mFrameRes.outputWidth, hook.mFrameRes.outputHeight,
+                hook.mFrameRes.renderWidth, hook.mFrameRes.renderHeight,
+                static_cast<void*>(hook.mFrameRes.colortex0),
+                static_cast<void*>(hook.mFrameRes.colortex1),
+                static_cast<void*>(hook.mFrameRes.colortex2),
+                static_cast<void*>(hook.mFrameRes.colortex3),
+                static_cast<void*>(hook.mFrameRes.colortex4),
+                static_cast<void*>(hook.mFrameRes.colortex5),
+                static_cast<void*>(hook.mFrameRes.depthtex0),
+                hook.mFrameRes.IsComplete() ? 1 : 0,
+                hook.mCameraUpdated ? 1 : 0,
+                hook.mTriggerCount,
+                hook.mLastDlssOk ? 1 : 0,
+                hook.mActiveTlasInstances,
+                hook.mActiveEmissiveCount
+            );
+            WriteCalibrationLine(summary);
+            hook.mCalibCapturing = false;
+            hook.mCalibFrameDone = true;
+        } else if (!hook.mCalibFrameDone && hook.mCameraUpdated && hook.mFramesSinceCamera == 60u) {
+            hook.mCalibCapturing    = true;
+            hook.mCalibLinesInFrame = 0u;
+            char hdr[160]{};
+            std::snprintf(
+                hdr, sizeof(hdr),
+                "[FRAME_BEGIN] frame=%u trigger=inWorld60 out=%ux%u render=%ux%u",
+                hook.mFrameIndex,
+                hook.mFrameRes.outputWidth, hook.mFrameRes.outputHeight,
+                hook.mFrameRes.renderWidth, hook.mFrameRes.renderHeight
+            );
+            WriteCalibrationLine(hdr);
+        }
+        // Zero jitter until projection-matrix jitter injection is active in Bedrock/Arke
+        hook.mCurrJitter = camera::JitterSample{};
 
         if (!hook.mDeviceReadyFired && hook.mDevice != nullptr && hook.mDeviceReadyCb) {
             hook.mDeviceReadyFired = true;
@@ -561,18 +2136,205 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             deviceForReadyCb       = hook.mDevice;
         }
 
-        for (auto& [cl, st] : hook.mCmdListStates) {
-            (void)cl;
-            st.gbufferSeenThisFrame   = false;
-            st.dlssEvaluatedThisFrame = false;
+        if (hook.mActiveTsFrameValid) {
+            ++hook.mTimestampWriteIdx;
+            hook.mActiveTsFrameValid = false;
+            hook.mActiveTsCmdList    = nullptr;
+        }
+        if (hook.mTimestampWriteIdx >= 3u && hook.mTimestampReadback && hook.mGpuTimestampFreq > 0ull) {
+            const uint32_t candidate = (hook.mTimestampWriteIdx - 3u) % kTimestampRingSlots;
+            if (hook.mTsSlotExecuted[candidate]) {
+                tsReadyToRead                  = true;
+                tsReadSlot                     = candidate;
+                tsHasFinal                     = hook.mTsSlotHasFinal[candidate];
+                tsFreq                         = hook.mGpuTimestampFreq;
+                tsRbRes                        = hook.mTimestampReadback.Get();
+                hook.mTsSlotExecuted[candidate] = false;
+                hook.mTsSlotHasFinal[candidate] = false;
+            }
+        }
+
+        shouldCapture = hook.mCaptureActive;
+        shouldPoll    = (!hook.mCaptureActive && !hook.mBenchActive && (hook.mFrameIndex % 15u == 0u));
+
+        hook.mLastRgba16fToSrv       = nullptr;
+        hook.mGbufferSeenThisFrame   = false;
+        hook.mDlssEvaluatedThisFrame = false;
+    }
+
+    // Flush completed GPU timestamp ring slot from 3 frames ago (zero stalls) and record benchmark CSV
+    double tlasMs     = 0.0;
+    double rayqueryMs = 0.0;
+    double dlssRrMs   = 0.0;
+    double finalMs    = 0.0;
+    if (tsReadyToRead && tsRbRes != nullptr && tsFreq > 0ull) {
+        const uint32_t    qBase = tsReadSlot * kQueriesPerSlot;
+        const D3D12_RANGE rbRange{
+            static_cast<SIZE_T>(qBase) * sizeof(uint64_t),
+            static_cast<SIZE_T>(qBase + 5u) * sizeof(uint64_t)
+        };
+        const D3D12_RANGE emptyWrite{ 0u, 0u };
+        uint64_t*         tsPtr = nullptr;
+        if (SUCCEEDED(tsRbRes->Map(0u, &rbRange, reinterpret_cast<void**>(&tsPtr))) && tsPtr != nullptr) {
+            const uint64_t* q      = tsPtr + qBase;
+            const double    toMs   = 1000.0 / static_cast<double>(tsFreq);
+            if (q[1] >= q[0]) tlasMs     = static_cast<double>(q[1] - q[0]) * toMs;
+            if (q[2] >= q[1]) rayqueryMs = static_cast<double>(q[2] - q[1]) * toMs;
+            if (q[3] >= q[2]) dlssRrMs   = static_cast<double>(q[3] - q[2]) * toMs;
+            if (tsHasFinal && q[4] >= q[3]) {
+                finalMs = static_cast<double>(q[4] - q[3]) * toMs;
+            }
+            tsRbRes->Unmap(0u, &emptyWrite);
+        }
+    }
+
+    if (presentMs > 0.0 && hook.mBenchActive) {
+        std::vector<PerfSampleRow> flushRows;
+        std::string                flushPath;
+        {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            if (hook.mBenchActive) {
+                hook.mBenchRows.push_back(PerfSampleRow{
+                    curFrameIdx,
+                    presentMs,
+                    tlasMs,
+                    rayqueryMs,
+                    dlssRrMs,
+                    finalMs,
+                    hook.mLastCpuPreDxrMs,
+                    hook.mLastCpuDxrMs,
+                    hook.mLastCpuPresentMs
+                });
+                if (hook.mBenchRows.size() >= hook.mBenchTargetFrames) {
+                    flushRows          = std::move(hook.mBenchRows);
+                    flushPath          = hook.mBenchCsvPath;
+                    hook.mBenchRows.clear();
+                    hook.mBenchActive  = false;
+                }
+            }
+            hook.mLastCpuPreDxrMs  = 0.0;
+            hook.mLastCpuDxrMs     = 0.0;
+            hook.mLastCpuPresentMs = 0.0;
+        }
+        if (!flushRows.empty() && !flushPath.empty()) {
+            std::ofstream csvOut(flushPath, std::ios::trunc);
+            if (csvOut.is_open()) {
+                csvOut << "frame_idx,present_ms,tlas_ms,rayquery_ms,dlss_rr_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms\n";
+                char rowBuf[256]{};
+                for (const PerfSampleRow& r : flushRows) {
+                    std::snprintf(
+                        rowBuf, sizeof(rowBuf), "%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                        r.frameIdx, r.presentMs, r.tlasMs, r.rayqueryMs, r.dlssRrMs, r.finalMs,
+                        r.cpuPreDxrMs, r.cpuDxrMs, r.cpuPresentMs
+                    );
+                    csvOut << rowBuf;
+                }
+            }
+            std::error_code ec;
+            std::filesystem::remove(
+                "C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\.agents\\perf\\trigger_bench.txt", ec
+            );
+            std::ofstream doneF(flushPath + ".done", std::ios::trunc);
+            if (doneF.is_open()) {
+                doneF << "rows=" << flushRows.size() << "\n";
+            }
+        }
+    }
+
+    if (shouldCapture) {
+        hook.CaptureFrameBeforePresent();
+    } else if (shouldPoll) {
+        hook.PollControlFiles();
+    }
+
+    if (needAttachStreamline && hook.mStreamline != nullptr && hook.mDevice != nullptr) {
+        ScopedInternalGuard guard;
+        if (hook.mStreamline->EnsureInitialized(hook.mServices.logInfo)) {
+            Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+            if (hook.mSwapChain != nullptr) {
+                Microsoft::WRL::ComPtr<IDXGIFactory> fac;
+                if (SUCCEEDED(hook.mSwapChain->GetParent(IID_PPV_ARGS(&fac)))) {
+                    fac->EnumAdapters(0, &adapter);
+                }
+            }
+            if (hook.mStreamline->AttachD3D12Device(hook.mDevice, adapter.Get())) {
+                if (hook.mServices.logInfo) {
+                    hook.mServices.logInfo("[VanillaRT] Streamline DLSS-RR attached to D3D12 device");
+                }
+            } else if (hook.mServices.logWarn) {
+                hook.mServices.logWarn("[VanillaRT] Streamline DLSS-RR not supported or AttachD3D12Device failed");
+            }
+        }
+        if (needQueryOptimal) {
+            uint32_t rw = 0u;
+            uint32_t rh = 0u;
+            hook.mStreamline->QueryOptimalSettings(optOutW, optOutH, rw, rh);
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            if (hook.mFrameRes.renderWidth == 0u) {
+                hook.mFrameRes.renderWidth  = rw;
+                hook.mFrameRes.renderHeight = rh;
+            }
         }
     }
 
     if (readyCbToInvoke && deviceForReadyCb != nullptr) {
+        ScopedInternalGuard guard;
         readyCbToInvoke(deviceForReadyCb);
     }
 
-    return hook.mOrigPresent(self, SyncInterval, Flags);
+    if (hook.mStateTracker != nullptr) {
+        hook.mStateTracker->TickDeferredReleases();
+    }
+
+    LARGE_INTEGER presQpc0{}, presQpc1{};
+    QueryPerformanceCounter(&presQpc0);
+    const HRESULT hr = hook.mOrigPresent(self, SyncInterval, Flags);
+    QueryPerformanceCounter(&presQpc1);
+    {
+        std::lock_guard<std::mutex> lock(hook.mMutex);
+        if (hook.mQpcFreq.QuadPart > 0) {
+            hook.mLastCpuPresentMs =
+                static_cast<double>(presQpc1.QuadPart - presQpc0.QuadPart) * 1000.0 /
+                static_cast<double>(hook.mQpcFreq.QuadPart);
+        }
+    }
+    if (FAILED(hr)) {
+        bool     shouldLog = false;
+        uint32_t frameIdx  = 0u;
+        uint32_t tlasCnt   = 0u;
+        uint32_t emitCnt   = 0u;
+        HRESULT  reason    = S_OK;
+        {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            if (!hook.mDeviceRemovedLogged) {
+                hook.mDeviceRemovedLogged = true;
+                shouldLog                 = true;
+                frameIdx                  = hook.mFrameIndex;
+                tlasCnt                   = hook.mActiveTlasInstances;
+                emitCnt                   = hook.mActiveEmissiveCount;
+                if (hook.mDevice != nullptr) {
+                    reason = hook.mDevice->GetDeviceRemovedReason();
+                }
+            }
+        }
+        if (shouldLog) {
+            char errBuf[256]{};
+            std::snprintf(
+                errBuf, sizeof(errBuf),
+                "[PRESENT_ERR] hr=0x%08lX reason=0x%08lX frame=%u tlas=%u emit=%u",
+                static_cast<unsigned long>(hr),
+                static_cast<unsigned long>(reason),
+                frameIdx,
+                tlasCnt,
+                emitCnt
+            );
+            WriteCalibrationLine(errBuf);
+            if (hook.mServices.logError != nullptr) {
+                hook.mServices.logError(errBuf);
+            }
+        }
+    }
+    return hr;
 }
 
 HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
@@ -584,28 +2346,46 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
     UINT            SwapChainFlags
 ) {
     auto& hook = Instance();
-    {
-        std::lock_guard<std::mutex> lock(hook.mMutex);
-        hook.mSwapchainBackbuffers.clear();
-        hook.mFrameRes.colortex5    = nullptr;
-        hook.mFrameRes.outputWidth  = Width;
-        hook.mFrameRes.outputHeight = Height;
-        hook.mResetDlssHistory      = true;
-        hook.mCamera.InvalidateHistory();
-        if (hook.mStreamline != nullptr) {
-            hook.mStreamline->FreeViewportResources();
-            if (Width > 0u && Height > 0u) {
-                hook.mStreamline->QueryOptimalSettings(
-                    Width, Height, hook.mFrameRes.renderWidth, hook.mFrameRes.renderHeight
-                );
-            }
+    if (g_InternalCallDepth > 0) {
+        return hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
+    }
+
+    const HRESULT hr = hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
+    if (SUCCEEDED(hr)) {
+        {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            hook.mSwapchainBackbuffers.clear();
+            hook.mArkeRgba16fTargets.clear();
+            hook.mCmdListStates.clear();
+            hook.mFrameRes.colortex0    = nullptr;
+            hook.mFrameRes.colortex1    = nullptr;
+            hook.mFrameRes.colortex2    = nullptr;
+            hook.mFrameRes.colortex3    = nullptr;
+            hook.mFrameRes.colortex4    = nullptr;
+            hook.mFrameRes.colortex5    = nullptr;
+            hook.mFrameRes.depthtex0    = nullptr;
+            hook.mFrameRes.renderWidth  = 0u;
+            hook.mFrameRes.renderHeight = 0u;
+            hook.mFrameRes.outputWidth  = Width;
+            hook.mFrameRes.outputHeight = Height;
+            hook.mResetDlssHistory       = true;
+            hook.mLastRgba16fToSrv       = nullptr;
+            hook.mGbufferSeenThisFrame   = false;
+            hook.mDlssEvaluatedThisFrame = false;
+            hook.mCaptureReadback.Reset();
+            hook.mCaptureReadbackBytes   = 0ull;
+            hook.mHdrReadbackC0.Reset();
+            hook.mHdrBytesC0             = 0ull;
+            hook.mHdrReadbackC5.Reset();
+            hook.mHdrBytesC5             = 0ull;
+            hook.mCamera.InvalidateHistory();
         }
         if (hook.mStateTracker != nullptr) {
-            hook.mStateTracker->ReleaseResources();
+            hook.mStateTracker->DeferReleaseResources();
         }
     }
 
-    return hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
+    return hr;
 }
 
 } // namespace vanillart::hook
