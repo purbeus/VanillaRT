@@ -1,0 +1,70 @@
+#ifndef VANILLART_MATERIAL_GLSL
+#define VANILLART_MATERIAL_GLSL
+
+#include "common.glsl"
+
+struct SurfaceMaterial {
+    vec3 specularF0;
+    float linearRoughness;
+    uint extraEmissiveTier;
+};
+
+// Decodes LabPBR 1.3 specular/normal textures when present, or applies clean
+// vanilla-PBR material defaults tailored for DLSS-RR and DXR RayQuery.
+SurfaceMaterial evaluateSurfaceMaterial(
+    vec3 linearAlbedo,
+    vec4 labPbrSpecular,
+    int  blockId,
+    bool hasLabPbr
+) {
+    SurfaceMaterial mat;
+    mat.specularF0        = vec3(0.04);
+    mat.linearRoughness   = 0.78;
+    mat.extraEmissiveTier = 0u;
+
+    if (blockId == BLOCK_ID_WATER) {
+        mat.specularF0      = vec3(0.02);
+        mat.linearRoughness = 0.04;
+        return mat;
+    }
+    if (blockId == BLOCK_ID_GLASS_ICE) {
+        mat.specularF0      = vec3(0.035);
+        mat.linearRoughness = 0.06;
+        return mat;
+    }
+
+    if (hasLabPbr) {
+        // LabPBR 1.3: R = perceptual smoothness, G = F0 / metalness, A = emission
+        float smoothness    = clamp(labPbrSpecular.r, 0.0, 1.0);
+        float perceptualR   = 1.0 - smoothness;
+        mat.linearRoughness = clamp(perceptualR * perceptualR, 0.02, 1.0);
+
+        float metalOrF0 = labPbrSpecular.g;
+        if (metalOrF0 >= (229.5 / 255.0)) {
+            mat.specularF0 = clamp(linearAlbedo, vec3(0.04), vec3(0.98));
+        } else {
+            mat.specularF0 = vec3(clamp(metalOrF0, 0.02, 0.25));
+        }
+
+        if (labPbrSpecular.a < (254.5 / 255.0) && labPbrSpecular.a > (1.0 / 255.0)) {
+            mat.extraEmissiveTier = uint(clamp(round(labPbrSpecular.a * 15.0), 1.0, 15.0));
+        }
+        return mat;
+    }
+
+    // Vanilla material classification fallbacks
+    if (blockId == BLOCK_ID_FOLIAGE_CUTOUT) {
+        mat.specularF0      = vec3(0.03);
+        mat.linearRoughness = 0.68;
+    } else if (blockId == BLOCK_ID_METALLIC) {
+        mat.specularF0      = mix(vec3(0.04), linearAlbedo, 0.85);
+        mat.linearRoughness = 0.22;
+    } else if (emissiveTierFromBlockId(blockId) > 0u) {
+        mat.specularF0      = vec3(0.04);
+        mat.linearRoughness = 0.45;
+    }
+
+    return mat;
+}
+
+#endif // VANILLART_MATERIAL_GLSL

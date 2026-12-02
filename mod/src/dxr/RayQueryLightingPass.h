@@ -1,0 +1,65 @@
+#pragma once
+
+#include "ContractABI.h"
+#include "camera/HaltonJitter.h"
+#include "dxr/AccelerationStructureManager.h"
+#include "hook/ResourceStateTracker.h"
+
+#include <cstdint>
+#include <d3d12.h>
+#include <wrl/client.h>
+
+namespace vanillart::dxr {
+
+/// Owns the D3D12 compute root signature, cs_6_5 RayQuery PSO, shader-visible
+/// descriptor ring, and FrameConstants CBV ring for Stage B lighting dispatch.
+class RayQueryLightingPass {
+public:
+    RayQueryLightingPass() = default;
+    ~RayQueryLightingPass() { Shutdown(); }
+
+    RayQueryLightingPass(const RayQueryLightingPass&)            = delete;
+    RayQueryLightingPass& operator=(const RayQueryLightingPass&) = delete;
+
+    bool Initialize(ID3D12Device* device);
+    void Shutdown() noexcept;
+
+    /// Optionally binds the active terrain block atlas texture (t10).
+    void SetBlockAtlasResource(ID3D12Resource* atlas) noexcept { mBlockAtlasOverride = atlas; }
+
+    /// Binds CONTRACT.md §4.1 resources and dispatches rayquery_lighting.hlsl ([numthreads(8,8,1)]).
+    void Dispatch(
+        ID3D12GraphicsCommandList*          cmdList,
+        const abi::ArkeFrameResources&      arkeRes,
+        const hook::ResourceStateTracker&   stateTracker,
+        const AccelerationStructureManager& asManager,
+        const camera::CameraHistoryTracker& camera,
+        const camera::JitterSample&         jitter,
+        uint32_t                            frameIndex
+    );
+
+    [[nodiscard]] bool IsReady() const noexcept { return mInitialized; }
+
+private:
+    static constexpr uint32_t kFrameSlots          = 3u;
+    static constexpr uint32_t kSrvCount            = 10u; // t1..t10
+    static constexpr uint32_t kUavCount            = 5u;  // u0..u4
+    static constexpr uint32_t kDescriptorsPerFrame = 16u; // 10 SRVs + 5 UAVs + 1 pad
+    static constexpr uint32_t kCbSlotBytes         = 512u; // >= sizeof(abi::FrameConstants) (336B), 256B aligned
+
+    Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature>  mRootSignature;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mPipelineState;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mDescriptorHeap;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mFrameConstantsUpload;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mDummyBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mFallbackAtlas;
+
+    ID3D12Resource* mBlockAtlasOverride  = nullptr;
+    uint8_t*        mMappedFrameConstants = nullptr;
+    uint32_t        mDescriptorSize       = 0u;
+    uint32_t        mSlotCursor           = 0u;
+    bool            mInitialized          = false;
+};
+
+} // namespace vanillart::dxr

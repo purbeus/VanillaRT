@@ -1,0 +1,17 @@
+# Build artifacts & caches
+.xmake/
+build/
+bin/
+out/
+.vs/
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.dll
+*.cso
+*.spv
+
+# Vendored third-party SDKs
+third_party/

@@ -1,0 +1,11 @@
+{
+  "name": "vanillart-mod",
+  "entry": "vanillart-mod.dll",
+  "type": "native",
+  "version": "0.1.0",
+  "description": "DXR 1.1 RayQuery lighting and NVIDIA DLSS Ray Reconstruction companion mod for Arke on LeviLamina.",
+  "authors": [
+    "VanillaRT"
+  ],
+  "dependencies": []
+}

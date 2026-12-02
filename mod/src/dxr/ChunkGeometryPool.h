@@ -1,0 +1,171 @@
+#pragma once
+
+#include "ContractABI.h"
+
+#include <cstdint>
+#include <d3d12.h>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+#include <wrl/client.h>
+
+namespace vanillart::dxr {
+
+struct alignas(4) ChunkVertex {
+    float    position[3];
+    float    uv[2];
+    uint32_t packedNormalFlags; // snorm8/octahedral normal (low 24 bits) + material flags (high 8 bits)
+};
+static_assert(sizeof(ChunkVertex) == 24, "ChunkVertex stride must be 24 bytes");
+
+struct SubchunkKey {
+    int32_t cx = 0;
+    int32_t cy = 0;
+    int32_t cz = 0;
+
+    bool operator==(const SubchunkKey& rhs) const noexcept = default;
+};
+
+struct SubchunkKeyHash {
+    size_t operator()(const SubchunkKey& k) const noexcept {
+        uint64_t h = static_cast<uint64_t>(static_cast<uint32_t>(k.cx));
+        h = (h * 0x9E3779B97F4A7C15ull) ^ static_cast<uint64_t>(static_cast<uint32_t>(k.cy));
+        h = (h * 0x9E3779B97F4A7C15ull) ^ static_cast<uint64_t>(static_cast<uint32_t>(k.cz));
+        return static_cast<size_t>(h ^ (h >> 32));
+    }
+};
+
+enum class GeometryClass : uint32_t {
+    Opaque = 0,
+    Cutout = 1,
+    Water  = 2,
+    Entity = 3
+};
+
+struct GeometrySliceData {
+    std::vector<ChunkVertex> vertices;
+    std::vector<uint32_t>    indices;
+
+    [[nodiscard]] bool Empty() const noexcept {
+        return vertices.empty() || indices.empty();
+    }
+};
+
+struct SubchunkMeshData {
+    float                          chunkOrigin[3]{};
+    GeometrySliceData              opaque;
+    GeometrySliceData              cutout;
+    GeometrySliceData              water;
+    std::vector<abi::EmissiveLight> emissiveLights;
+};
+
+struct PoolAllocation {
+    uint32_t byteOffset = 0u;
+    uint32_t byteSize   = 0u;
+
+    [[nodiscard]] bool Valid() const noexcept { return byteSize > 0u; }
+};
+
+/// 16-byte aligned first-fit free-list allocator with adjacent block coalescing.
+class FreeListAllocator {
+public:
+    void Reset(uint32_t totalBytes);
+    [[nodiscard]] PoolAllocation Allocate(uint32_t requestedBytes, uint32_t alignment = 16u);
+    void Free(PoolAllocation alloc);
+
+    [[nodiscard]] uint32_t Capacity() const noexcept { return mCapacity; }
+    [[nodiscard]] uint32_t UsedBytes() const noexcept { return mUsedBytes; }
+
+private:
+    struct Block {
+        uint32_t offset = 0u;
+        uint32_t size   = 0u;
+    };
+
+    std::vector<Block> mFreeBlocks;
+    uint32_t           mCapacity  = 0u;
+    uint32_t           mUsedBytes = 0u;
+};
+
+/// Manages GPU-resident pooled vertex/index buffers (g_ChunkVertices, g_ChunkIndices)
+/// and the active emissive block light buffer (g_EmissiveLights).
+class ChunkGeometryPool {
+public:
+    ChunkGeometryPool() = default;
+    ~ChunkGeometryPool() { Shutdown(); }
+
+    ChunkGeometryPool(const ChunkGeometryPool&)            = delete;
+    ChunkGeometryPool& operator=(const ChunkGeometryPool&) = delete;
+
+    bool Initialize(
+        ID3D12Device* device,
+        uint32_t      vertexPoolBytes   = 64u * 1024u * 1024u,
+        uint32_t      indexPoolBytes    = 32u * 1024u * 1024u,
+        uint32_t      maxEmissiveLights = 16384u
+    );
+    void Shutdown() noexcept;
+
+    /// Selects the active ring partition for the current async frame slot (prevents CPU/GPU staging races).
+    void BeginStagingSlot(uint32_t slotIndex, uint32_t numSlots) noexcept;
+
+    /// Sub-allocates vertex/index slices and records CopyBufferRegion onto cmdList.
+    bool AllocateAndStage(
+        ID3D12GraphicsCommandList* cmdList,
+        const void*                vertData,
+        uint32_t                   vertBytes,
+        const void*                idxData,
+        uint32_t                   idxBytes,
+        PoolAllocation&            outVertAlloc,
+        PoolAllocation&            outIdxAlloc
+    );
+
+    /// Schedules freed pool ranges to be reclaimed once completedFenceValue >= retireFenceValue.
+    void DeferFree(PoolAllocation vertAlloc, PoolAllocation idxAlloc, uint64_t retireFenceValue);
+
+    /// Reclaims all deferred frees whose retireFenceValue has completed on the GPU.
+    void ReclaimRetired(uint64_t completedFenceValue);
+
+    /// Updates emissive block lights owned by a subchunk (thread-safe).
+    void SetSubchunkEmissiveLights(const SubchunkKey& key, std::vector<abi::EmissiveLight> lights);
+    void RemoveSubchunkEmissiveLights(const SubchunkKey& key);
+
+    /// Uploads flattened emissive lights to g_EmissiveLights on the direct command list if dirty.
+    void FlushEmissiveLights(ID3D12GraphicsCommandList* cmdList);
+
+    [[nodiscard]] ID3D12Resource* VertexPoolResource() const noexcept { return mVertexPool.Get(); }
+    [[nodiscard]] ID3D12Resource* IndexPoolResource() const noexcept { return mIndexPool.Get(); }
+    [[nodiscard]] ID3D12Resource* EmissiveLightsResource() const noexcept { return mEmissiveBuffer.Get(); }
+    [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mActiveEmissiveCount; }
+
+private:
+    struct RetiredAlloc {
+        PoolAllocation vert;
+        PoolAllocation idx;
+        uint64_t       retireFenceValue = 0u;
+    };
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> mVertexPool;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mIndexPool;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mUploadStaging;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mEmissiveBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mEmissiveUpload;
+
+    uint8_t* mMappedStaging  = nullptr;
+    uint8_t* mMappedEmissive = nullptr;
+
+    uint32_t mUploadCapacity     = 0u;
+    uint32_t mUploadCursor       = 0u;
+    uint32_t mUploadSlotLimit    = 0u;
+    uint32_t mMaxEmissiveLights  = 0u;
+    uint32_t mActiveEmissiveCount = 0u;
+
+    FreeListAllocator         mVertexAllocator;
+    FreeListAllocator         mIndexAllocator;
+    std::vector<RetiredAlloc> mRetired;
+
+    std::mutex mEmissiveMutex;
+    std::unordered_map<SubchunkKey, std::vector<abi::EmissiveLight>, SubchunkKeyHash> mSubchunkEmissives;
+    bool       mEmissivesDirty = false;
+};
+
+} // namespace vanillart::dxr

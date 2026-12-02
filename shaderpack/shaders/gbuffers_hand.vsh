@@ -1,0 +1,18 @@
+#version 330 compatibility
+#extension GL_GOOGLE_include_directive : enable
+
+uniform mat4 gbufferModelViewInverse;
+
+out vec2 vTexCoord;
+out vec4 vColor;
+out vec3 vWorldNormal;
+
+void main() {
+    vec4 viewPos = gl_ModelViewMatrix * gl_Vertex;
+
+    vTexCoord    = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
+    vColor       = gl_Color;
+    vWorldNormal = normalize(mat3(gbufferModelViewInverse) * (gl_NormalMatrix * gl_Normal));
+
+    gl_Position = gl_ProjectionMatrix * viewPos;
+}

@@ -1,0 +1,127 @@
+#pragma once
+
+#include <cstdint>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+
+namespace vanillart::abi {
+
+// ============================================================================
+// colortex1.a Material & Emissive Bitfield (8-bit UNORM)
+// ============================================================================
+inline constexpr uint32_t kMatEmissiveTierMask     = 0x0Fu;
+inline constexpr uint32_t kMatFlagFoliageCutout     = 0x10u;
+inline constexpr uint32_t kMatFlagWaterTransmissive = 0x20u;
+inline constexpr uint32_t kMatFlagFirstPersonHand   = 0x40u;
+inline constexpr uint32_t kMatFlagSkyUnlit          = 0x80u;
+
+// ============================================================================
+// DXR 1.1 Instance Masks
+// ============================================================================
+inline constexpr uint32_t kRayMaskOpaque = 0x01u;
+inline constexpr uint32_t kRayMaskCutout = 0x02u;
+inline constexpr uint32_t kRayMaskWater  = 0x04u;
+inline constexpr uint32_t kRayMaskEntity = 0x08u;
+
+// ============================================================================
+// Feature Toggles (FrameConstants::flags)
+// ============================================================================
+inline constexpr uint32_t kFeatureFlagGI       = 1u << 0;
+inline constexpr uint32_t kFeatureFlagReSTIR   = 1u << 1;
+inline constexpr uint32_t kFeatureFlagSpecular = 1u << 2;
+
+// ============================================================================
+// C++ / HLSL Shared Structs (Row-Major Matrices, CONTRACT.md §4.2)
+// ============================================================================
+struct alignas(16) FrameConstants {
+    float    viewProj[16];          // Unjittered world -> clip (row-major)
+    float    invViewProj[16];       // Unjittered clip -> world (row-major)
+    float    prevViewProj[16];      // Previous frame unjittered world -> clip
+    float    cameraPos[4];          // xyz = world camera position, w = nearPlane
+    float    prevCameraPos[4];      // xyz = previous world camera position, w = farPlane
+    float    sunDir[4];             // xyz = unit vector toward sun/moon, w = sunAngularRadiusRad
+    float    sunRadiance[4];        // rgb = linear direct solar/lunar radiance, w = sunElevationSin
+    float    skyZenith[4];          // rgb = linear zenith radiance, w = rainStrength
+    float    skyHorizon[4];         // rgb = linear horizon radiance, w = timeOfDayNorm
+    uint32_t renderSize[2];         // Internal render width, height
+    uint32_t outputSize[2];         // Native swapchain width, height
+    float    jitterPx[2];           // Halton (2,3) offset in pixels [-0.5, +0.5)
+    uint32_t frameIndex;            // Monotonic frame counter
+    uint32_t emissiveLightCount;    // Active entries in g_EmissiveLights
+    uint32_t depthInverted;         // 1 = reverse-Z (1 near, 0 far), 0 = standard-Z (0 near, 1 far)
+    uint32_t flags;                 // Feature toggles (bit 0: GI, bit 1: ReSTIR, bit 2: Specular)
+    uint32_t _pad[2];               // Pad to 16-byte multiple (total 336 bytes)
+};
+static_assert(sizeof(FrameConstants) == 336, "FrameConstants ABI mismatch with CONTRACT.md §4.2");
+
+struct InstanceMetadata {           // 32 bytes (indexed by InstanceID())
+    uint32_t vertexByteOffset;      // Byte offset into g_ChunkVertices
+    uint32_t indexByteOffset;       // Byte offset into g_ChunkIndices
+    uint32_t vertexStrideBytes;     // Vertex stride (e.g., 24 bytes: pos3f, uv2f, normal_flags4u8)
+    uint32_t instanceFlags;         // Bit 0: cutout foliage, Bit 1: water, Bit 2: entity
+    float    chunkOrigin[3];        // World-space origin of subchunk / entity
+    uint32_t _pad;
+};
+static_assert(sizeof(InstanceMetadata) == 32, "InstanceMetadata ABI mismatch with CONTRACT.md §4.2");
+
+struct EmissiveLight {              // 32 bytes
+    float    position[3];           // World-space block center
+    float    radius;                // Effective attenuation radius in blocks
+    float    radiance[3];           // Linear HDR emission color * power
+    uint32_t blockTypeId;           // Material / emitter classification
+};
+static_assert(sizeof(EmissiveLight) == 32, "EmissiveLight ABI mismatch with CONTRACT.md §4.2");
+
+struct DIReservoir {                // 32 bytes per pixel
+    uint32_t lightIndex;            // Index into g_EmissiveLights (0xFFFFFFFF = invalid)
+    float    targetPdf;             // Selected sample target luminance p_hat
+    float    weightSum;             // Reservoir W_sum / final unbiased weight W
+    float    M;                     // Confidence weight (capped at M_max = 20)
+    float    hitPos[3];             // World-space sample point for visibility/Jacobian check
+    uint32_t rngState;              // Per-pixel PCG/XORShift seed
+};
+static_assert(sizeof(DIReservoir) == 32, "DIReservoir ABI mismatch with CONTRACT.md §4.2");
+
+// ============================================================================
+// Arke / Iris Render Targets Discovered via D3D12 Hooking
+// ============================================================================
+enum class FrameBufferSlot : uint32_t {
+    Colortex0 = 0, // RGBA16F internal - Noisy HDR radiance (written by DXR CS)
+    Colortex1,     // RGBA8   internal - Diffuse albedo + material flags
+    Colortex2,     // RGBA8   internal - Specular F0 + roughness
+    Colortex3,     // RGBA16F internal - World normal + specular hit distance
+    Colortex4,     // RG16F   internal - Unjittered D3D12 UV motion vectors
+    Colortex5,     // RGBA16F native   - DLSS-RR denoised HDR output
+    Depthtex0,     // R32_TYPELESS / D32_FLOAT internal - Hardware depth
+    Count
+};
+
+struct ArkeFrameResources {
+    ID3D12Resource* colortex0 = nullptr;
+    ID3D12Resource* colortex1 = nullptr;
+    ID3D12Resource* colortex2 = nullptr;
+    ID3D12Resource* colortex3 = nullptr;
+    ID3D12Resource* colortex4 = nullptr;
+    ID3D12Resource* colortex5 = nullptr;
+    ID3D12Resource* depthtex0 = nullptr;
+
+    uint32_t renderWidth  = 0;
+    uint32_t renderHeight = 0;
+    uint32_t outputWidth  = 0;
+    uint32_t outputHeight = 0;
+
+    [[nodiscard]] bool IsComplete() const noexcept {
+        return colortex0 != nullptr && colortex1 != nullptr && colortex2 != nullptr &&
+               colortex3 != nullptr && colortex4 != nullptr && colortex5 != nullptr &&
+               depthtex0 != nullptr && renderWidth > 0 && renderHeight > 0 &&
+               outputWidth > 0 && outputHeight > 0;
+    }
+
+    [[nodiscard]] bool HasGBuffersReady() const noexcept {
+        return colortex1 != nullptr && colortex2 != nullptr && colortex3 != nullptr &&
+               colortex4 != nullptr && depthtex0 != nullptr && renderWidth > 0 &&
+               renderHeight > 0;
+    }
+};
+
+} // namespace vanillart::abi

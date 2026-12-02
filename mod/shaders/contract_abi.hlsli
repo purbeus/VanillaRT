@@ -1,0 +1,152 @@
+#ifndef VANILLART_CONTRACT_ABI_HLSLI
+#define VANILLART_CONTRACT_ABI_HLSLI
+
+// ============================================================================
+// CONTRACT.md §2.3 Material & Emissive Flags
+// ============================================================================
+static const uint MAT_EMISSIVE_TIER_MASK      = 0x0Fu;
+static const uint MAT_FLAG_FOLIAGE_CUTOUT     = 0x10u;
+static const uint MAT_FLAG_WATER_TRANSMISSIVE = 0x20u;
+static const uint MAT_FLAG_FIRST_PERSON_HAND  = 0x40u;
+static const uint MAT_FLAG_SKY_UNLIT          = 0x80u;
+
+// ============================================================================
+// CONTRACT.md §4.3 DXR 1.1 Instance Masks
+// ============================================================================
+static const uint RAY_MASK_OPAQUE = 0x01u;
+static const uint RAY_MASK_CUTOUT = 0x02u;
+static const uint RAY_MASK_WATER  = 0x04u;
+static const uint RAY_MASK_ENTITY = 0x08u;
+
+// Feature toggles (FrameConstants.flags)
+static const uint FEATURE_FLAG_GI       = 1u << 0;
+static const uint FEATURE_FLAG_RESTIR   = 1u << 1;
+static const uint FEATURE_FLAG_SPECULAR = 1u << 2;
+
+// ============================================================================
+// CONTRACT.md §4.2 Shared Structs (32 bytes each)
+// ============================================================================
+struct InstanceMetadata {
+    uint   vertexByteOffset;
+    uint   indexByteOffset;
+    uint   vertexStrideBytes;
+    uint   instanceFlags;
+    float3 chunkOrigin;
+    uint   _pad;
+};
+
+struct EmissiveLight {
+    float3 position;
+    float  radius;
+    float3 radiance;
+    uint   blockTypeId;
+};
+
+struct DIReservoir {
+    uint   lightIndex;
+    float  targetPdf;
+    float  weightSum;
+    float  M;
+    float3 hitPos;
+    uint   rngState;
+};
+
+// ============================================================================
+// CONTRACT.md §4.1 Root Signature Bindings (space0)
+// ============================================================================
+cbuffer FrameConstantsCB : register(b0, space0) {
+    row_major float4x4 g_ViewProj;
+    row_major float4x4 g_InvViewProj;
+    row_major float4x4 g_PrevViewProj;
+    float4 g_CameraPos;      // xyz = world camera position, w = nearPlane
+    float4 g_PrevCameraPos;  // xyz = previous world camera position, w = farPlane
+    float4 g_SunDir;         // xyz = unit sun/moon vector, w = sunAngularRadiusRad
+    float4 g_SunRadiance;    // rgb = linear solar/lunar radiance, w = sunElevationSin
+    float4 g_SkyZenith;      // rgb = linear zenith radiance, w = rainStrength
+    float4 g_SkyHorizon;     // rgb = linear horizon radiance, w = timeOfDayNorm
+    uint2  g_RenderSize;
+    uint2  g_OutputSize;
+    float2 g_JitterPx;
+    uint   g_FrameIndex;
+    uint   g_EmissiveLightCount;
+    uint   g_DepthInverted;
+    uint   g_Flags;
+    uint2  g_Pad;
+};
+
+RaytracingAccelerationStructure g_SceneTLAS        : register(t0, space0);
+Texture2D<float4>               g_Colortex1        : register(t1, space0);
+Texture2D<float4>               g_Colortex2        : register(t2, space0);
+Texture2D<float2>               g_Colortex4        : register(t3, space0);
+Texture2D<float>                g_DepthTex0        : register(t4, space0);
+ByteAddressBuffer               g_ChunkVertices    : register(t5, space0);
+ByteAddressBuffer               g_ChunkIndices     : register(t6, space0);
+StructuredBuffer<InstanceMetadata> g_InstanceMetadata : register(t7, space0);
+StructuredBuffer<EmissiveLight>    g_EmissiveLights   : register(t8, space0);
+StructuredBuffer<DIReservoir>      g_PrevReservoirs   : register(t9, space0);
+Texture2D<float4>               g_BlockAtlas       : register(t10, space0);
+
+RWTexture2D<float4>             g_OutColor0        : register(u0, space0);
+RWTexture2D<float4>             g_RWNormalHitDist  : register(u1, space0);
+RWTexture2D<unorm float>        g_OutRoughness     : register(u2, space0);
+RWTexture2D<float>              g_OutSpecHitDist   : register(u3, space0);
+RWStructuredBuffer<DIReservoir> g_CurrReservoirs   : register(u4, space0);
+
+SamplerState g_PointClamp  : register(s0, space0);
+SamplerState g_LinearClamp : register(s1, space0);
+
+// ============================================================================
+// Shared Decoding & Hit Geometry Helpers
+// ============================================================================
+float3 SrgbToLinear(float3 c) {
+    float3 safeC = max(c, 0.0);
+    float3 low   = safeC / 12.92;
+    float3 high  = pow((safeC + 0.055) / 1.055, 2.4);
+    return select((safeC <= 0.04045), low, high);
+}
+
+float EmissiveRadianceMultiplier(uint tier) {
+    if (tier == 0u) return 0.0;
+    float norm = float(tier) / 15.0;
+    return lerp(0.8, 12.0, norm * norm);
+}
+
+float3 UnpackNormalFrom24Bit(uint packed) {
+    int nx = (int)(packed << 24) >> 24;
+    int ny = (int)(packed << 16) >> 24;
+    int nz = (int)(packed << 8)  >> 24;
+    float3 n = float3((float)nx, (float)ny, (float)nz);
+    return (dot(n, n) > 1e-6) ? normalize(n) : float3(0.0, 1.0, 0.0);
+}
+
+void FetchHitTriangle(
+    uint       instanceId,
+    uint       primIndex,
+    float2     bary,
+    out float2 outUv,
+    out float3 outNormal
+) {
+    InstanceMetadata meta = g_InstanceMetadata[instanceId];
+    uint idxBase = meta.indexByteOffset + primIndex * 12u;
+    uint3 idx = g_ChunkIndices.Load3(idxBase);
+
+    uint stride = max(meta.vertexStrideBytes, 24u);
+    uint v0Off  = meta.vertexByteOffset + idx.x * stride;
+    uint v1Off  = meta.vertexByteOffset + idx.y * stride;
+    uint v2Off  = meta.vertexByteOffset + idx.z * stride;
+
+    float2 uv0 = asfloat(g_ChunkVertices.Load2(v0Off + 12u));
+    float2 uv1 = asfloat(g_ChunkVertices.Load2(v1Off + 12u));
+    float2 uv2 = asfloat(g_ChunkVertices.Load2(v2Off + 12u));
+
+    float3 n0 = UnpackNormalFrom24Bit(g_ChunkVertices.Load(v0Off + 20u));
+    float3 n1 = UnpackNormalFrom24Bit(g_ChunkVertices.Load(v1Off + 20u));
+    float3 n2 = UnpackNormalFrom24Bit(g_ChunkVertices.Load(v2Off + 20u));
+
+    float w0 = 1.0 - bary.x - bary.y;
+    outUv     = uv0 * w0 + uv1 * bary.x + uv2 * bary.y;
+    float3 n  = n0 * w0 + n1 * bary.x + n2 * bary.y;
+    outNormal = (dot(n, n) > 1e-6) ? normalize(n) : float3(0.0, 1.0, 0.0);
+}
+
+#endif // VANILLART_CONTRACT_ABI_HLSLI
