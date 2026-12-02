@@ -1,5 +1,7 @@
 #include "VanillaRTMod.h"
 
+#define LL_MEMORY_OPERATORS
+#include <ll/api/memory/MemoryOperators.h>
 #include <ll/api/mod/RegisterHelper.h>
 
 namespace vanillart {
