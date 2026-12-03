@@ -6,7 +6,7 @@
 #include "ray_helpers.hlsli"
 
 static const uint  kHardLightCount = 4u;   // Top-4 deterministic + 1 RIS inside local Light Grid cell
-static const uint  kMaxCellScan    = 32u;  // CONTRACT.md §4.4: max lights per 8x8x8 world cell
+static const uint  kMaxCellScan    = 128u; // CONTRACT.md §4.4: max lights per 8x8x8 world cell
 static const float kMaxTemporalM   = 12.0; // CONTRACT.md §4.4: clamp ONLY M, never W
 
 bool LookupLightGridCell(float3 worldPos, out LightGridCell outCell) {
@@ -166,7 +166,7 @@ float3 EvaluateReSTIRDI(
     }
 
     LightGridCell cell;
-    if (!LookupLightGridCell(relPos + g_CameraPos.xyz, cell)) {
+    if (!LookupLightGridCell(rayOrigin + g_CameraPos.xyz, cell)) {
         g_CurrReservoirs[pixelIdx] = r;
         return 0.0;
     }

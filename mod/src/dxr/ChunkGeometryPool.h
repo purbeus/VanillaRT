@@ -101,7 +101,7 @@ public:
         ID3D12Device* device,
         uint32_t      vertexPoolBytes   = 256u * 1024u * 1024u,
         uint32_t      indexPoolBytes    = 128u * 1024u * 1024u,
-        uint32_t      maxEmissiveLights = 4096u
+        uint32_t      maxEmissiveLights = 16384u
     );
     void Shutdown() noexcept;
 
@@ -157,8 +157,8 @@ private:
     static constexpr uint32_t kLightGridDim         = 32u;
     static constexpr uint32_t kLightGridCellSize    = 8u;
     static constexpr uint32_t kLightGridTotalCells  = kLightGridDim * kLightGridDim * kLightGridDim;
-    static constexpr uint32_t kMaxLightsPerCell     = 64u;
-    static constexpr uint32_t kMaxLightGridIndices  = 1048576u;
+    static constexpr uint32_t kMaxLightsPerCell     = 128u;
+    static constexpr uint32_t kMaxLightGridIndices  = 2097152u;
 
     struct RetiredAlloc {
         PoolAllocation vert;

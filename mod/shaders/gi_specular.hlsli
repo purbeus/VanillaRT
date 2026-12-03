@@ -45,7 +45,7 @@ float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, ino
         if (all(cell >= 0) && all(cell < int3(g_LightGridDims))) {
             uint cellIdx = (uint(cell.z) * g_LightGridDims.y + uint(cell.y)) * g_LightGridDims.x + uint(cell.x);
             LightGridCell c = g_LightGridCells[cellIdx];
-            uint cnt = min(c.count, 32u);
+            uint cnt = min(c.count, 128u);
             float3 localEmit = 0.0;
             for (uint i = 0u; i < cnt; ++i) {
                 uint lIdx = g_LightGridIndices[c.offset + i];

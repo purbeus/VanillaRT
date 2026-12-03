@@ -76,11 +76,11 @@ All bindings reside in `space0`.
 | **Param 1** | Root SRV (AS) | `t0` | `RaytracingAccelerationStructure g_SceneTLAS` |
 | **Param 2** | SRV Descriptor Table (`t1..t13`) | `t1..t5` | `g_Colortex1..4`, `g_DepthTex0` (internal-res guides) |
 | | | `t6..t8` | `g_ChunkVertices`, `g_ChunkIndices`, `g_InstanceMetadata` |
-| | | `t9` | `StructuredBuffer<EmissiveLight> g_EmissiveLights` (stable-slot pool, cap `4096`) |
+| | | `t9` | `StructuredBuffer<EmissiveLight> g_EmissiveLights` (stable-slot pool, cap `16384`) |
 | | | `t10` | `StructuredBuffer<DIReservoir> g_PrevReservoirs` |
 | | | `t11` | `Texture2D<float4> g_BlockAtlas` |
 | | | **`t12`** | **`StructuredBuffer<LightGridCell> g_LightGridCells`** (`32x32x32 = 32,768` cells, 256 KB) |
-| | | **`t13`** | **`StructuredBuffer<uint> g_LightGridIndices`** (cap `524,288` uint32s, 2 MB) |
+| | | **`t13`** | **`StructuredBuffer<uint> g_LightGridIndices`** (cap `2,097,152` uint32s, 8 MB) |
 | **Param 3** | UAV Descriptor Table (`u0..u3`) | `u0..u3` | `g_OutColor0`, `g_OutRoughness`, `g_OutSpecHitDist`, `g_CurrReservoirs` |
 | **Static Samplers** | Point Clamp / Linear Clamp | `s0`, `s1` | `g_PointClamp`, `g_LinearClamp` |
 
@@ -117,7 +117,7 @@ All matrices are row-major and camera-relative. `cameraPos.xyz` and `prevCameraP
   - `radius`: **Effective influence radius** in world blocks (distance where the smooth attenuation window reaches `0.0`, typically `6..18` blocks; `0.0` marks a freed/inactive slot).
   - `radiance[3]`: Linear HDR emission color * power.
   - `blockTypeId`: Bit 31 = `solidEmitterFlag` (§4.5); bits 0..30 = block ID.
-- `LightGridCell` (8 bytes): `offset` (start index in `g_LightGridIndices`), `count` (overlapping emitter count, <= 32).
+- `LightGridCell` (8 bytes): `offset` (start index in `g_LightGridIndices`), `count` (overlapping emitter count, <= 128).
 - `DIReservoir` (32 bytes):
   - `lightIndex`: Stable slot index into `g_EmissiveLights` (`0xFFFFFFFF` = invalid).
   - `targetPdf`: Selected sample target luminance p_hat.
@@ -135,11 +135,11 @@ All matrices are row-major and camera-relative. `cameraPos.xyz` and `prevCameraP
 ### 4.4 World-Space 3D Light Grid & Reservoir Semantics (v2.1)
 - **Symmetric 3D Coverage:** `32 x 32 x 32` cells x `8` blocks/cell = **256 x 256 x 256 blocks** (`+/-128` blocks on X, Y, and Z), matching `R_emitter = 128` identically in all three axes. `lightGridOrigin` snaps to multiples of `8` blocks so cell borders never swim.
 - **Outside-Grid Behavior:** Pixels or 1-bounce GI hits outside `[lightGridOrigin, lightGridOrigin + lightGridDims * cellSize)` evaluate `0` local emissive blocklight (no fallback global linear scan) and continue sun/moon direct lighting + sky ambient/GI normally.
-- **Stable Slot Allocation & Camera-Independent Overflow Policy:**
-  - `g_EmissiveLights` uses a **stable free-list slot allocator** (cap `kMaxEmissiveLights = 4096`) so active lights keep their `lightIndex` across frames until unloaded or broken.
-  - If >4096 emitters exist within the grid volume, overflow drops by **lowest emissive power** (`Luminance(radiance) * radius^2`), tie-broken by **stable world-space block coordinate hash** — **never** by camera distance.
-  - Each active emitter is binned into every cell overlapped by `[pos - radius, pos + radius]`. Per-cell capacity is `kMaxLightsPerCell = 32`; if a cell exceeds 32 lights, it retains the top 32 ranked by **cell-center contribution** (`Luminance(radiance) / (distSqToCellCenter + 0.35)`), tie-broken by stable world-space block coordinate hash.
-  - Flattened index pool capacity is `kMaxLightGridIndices = 524,288` (2 MB). If total binned indices exceed capacity, remaining cells truncate cleanly at the pool limit and log `[LIGHTGRID_OVERFLOW]` once per crossing.
+- **Stable Slot Allocation & Overflow Policy:**
+  - `g_EmissiveLights` uses a **stable free-list slot allocator** (cap `kMaxEmissiveLights = 16384`) so active lights keep their `lightIndex` across frames until unloaded or broken.
+  - If >16384 emitters exist within the grid volume, overflow retains highest `power / (distSqToCam + 256.0)` (`Luminance(radiance) * radius^2`), tie-broken by **stable world-space block coordinate hash**, preventing massive distant builds from evicting nearby lanterns/torches.
+  - Each active emitter is binned into every cell overlapped by `[pos - radius, pos + radius]`. Per-cell capacity is `kMaxLightsPerCell = 128`; if a cell exceeds 128 lights, it retains the top 128 ranked by **cell-AABB contribution** (`Luminance(radiance) / (distSqToCellAABB + 0.35)`), tie-broken by stable world-space block coordinate hash.
+  - Flattened index pool capacity is `kMaxLightGridIndices = 2,097,152` (8 MB). If total binned indices exceed capacity, remaining cells truncate cleanly at the pool limit and log `[LIGHTGRID_OVERFLOW]` once per crossing.
 - **Reservoir Rules (No W Clamping):**
   - Clamp **only** `M <= 12.0`. **Never** clamp `W` (no `min(W, 3.5)` or equivalent).
   - **Temporal Reuse Validation:** Before merging `prevR`, validate: (1) `(g_Flags & FEATURE_FLAG_RESET_RESERVOIRS) == 0`, (2) `prevR.lightIndex < g_EmissiveLightCount` and `g_EmissiveLights[prevR.lightIndex].radius > 0.0`, (3) `prevR.lightIndex` is present in the current pixel's `LightGridCell` list, and (4) `dot(deltaP, deltaP) < 0.75`.
@@ -163,7 +163,7 @@ R_emitter <= R_stream and R_evict >= R_stream + 96 blocks.
 - **Per-Pixel Ray Budget Gate (worst-case <= 6 rays/pixel):**
   - **Sky Early-Out:** `WaveActiveAllTrue` sky check exits the wave with **0 rays**.
   - **Direct Sun/Moon:** **0 rays** when `dot(N, sunDir) <= 0.0`, else **1 shadow ray**.
-  - **Local Emissive DI (Light Grid):** Scan up to `min(cell.count, 32)` candidates; shade top **2 deterministic hard-shadowed lights** (2 shadow rays) + **1 ReSTIR RIS light** over remaining cell candidates (1 shadow ray) = **max 3 DI shadow rays/pixel**.
+  - **Local Emissive DI (Light Grid):** Scan up to `min(cell.count, 128)` candidates; shade top **4 deterministic hard-shadowed lights** (4 shadow rays) + **1 ReSTIR RIS light** over remaining cell candidates (1 shadow ray) = **max 5 DI shadow rays/pixel**.
   - **1-Bounce Diffuse GI:** **1 bounce ray/pixel** (`FEATURE_FLAG_GI`); bounce hit evaluates sun shadow (0–1 ray if `N_hit·L > 0`) + local Light Grid unshadowed emissive lookup (0 extra rays).
   - **Specular Reflections:** **0 rays** when `roughness > 0.65`, else **1 GGX reflection ray/pixel** (`FEATURE_FLAG_SPEC`).
 - **Mandatory HLSL Coding Invariants:**

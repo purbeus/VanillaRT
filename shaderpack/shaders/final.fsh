@@ -288,16 +288,15 @@ vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
 #else
     const int modeGlyph = 27502; // D (DLAA)
 #endif
-    const int glyphs[11] = int[11](
+    const int glyphs[10] = int[10](
         23402, // V
         27565, // R
         29842, // T
         0,     // space
         24557, // M
-        29391, // 3
+        23497, // 4
         2,     // .
-        11415, // 1
-        29330, // 7
+        31599, // 0
         0,     // space
         modeGlyph
     );
@@ -305,7 +304,7 @@ vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
     const float scale = 3.0;
     const float padX  = 14.0;
     const float padY  = 14.0;
-    const float textW = 43.0 * scale;
+    const float textW = 39.0 * scale;
     const float textH = 5.0 * scale;
 
     vec2 topRight = vec2(viewWidth - padX - textW, viewHeight - padY - textH);
@@ -320,7 +319,7 @@ vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
         int gy   = 4 - int(floor(local.y / scale));
         int ch   = gx / 4;
         int colX = gx - ch * 4;
-        if (ch >= 0 && ch < 11 && colX < 3) {
+        if (ch >= 0 && ch < 10 && colX < 3) {
             int bit = (4 - gy) * 3 + (2 - colX);
             if (((glyphs[ch] >> bit) & 1) != 0) {
                 col = vec3(0.95, 0.98, 1.0);

@@ -895,6 +895,7 @@ bool CanFenceOrWallConnect(const Block& blk, uint8_t cls) noexcept {
 }
 
 uint8_t ResolveBlockEmissionFallback(std::string_view name) noexcept {
+    if (name.find("unlit_") != std::string_view::npos) return 0u;
     if (name.find("with_berries") != std::string_view::npos) return 14u;
     if (name.find("sea_lantern") != std::string_view::npos ||
         name.find("glowstone") != std::string_view::npos ||
@@ -1022,8 +1023,12 @@ bool TryBuildEmissiveLight(
         blk.getBlockType().getLightEmission(blk).mValue,
         blk.mCachedComponentData->mEmissiveBrightness->mValue
     );
-    if (em == 0u && typeName.find("with_berries") != std::string_view::npos) {
-        em = 14u;
+    if (em == 0u) {
+        em = ResolveBlockEmissionFallback(typeName);
+        if (em > 0u && typeName.find("campfire") != std::string_view::npos &&
+            GetStateInt(GetBlockStatesTag(blk), "extinguished", 0) != 0) {
+            em = 0u;
+        }
     }
     if (em == 0u) {
         return false;
@@ -1350,10 +1355,13 @@ bool BuildSubchunkMeshFromChunk(
                         // Allowlisted procedural shadow-caster geometry for composite non-full emitters only.
                         // Full-body emitters (end_rod, portal, fire, conduit, amethyst, sea_pickle, etc.)
                         // intentionally emit NO opaque BLAS box so their blocklight never self-occludes.
-                        const uint8_t emVal = std::max(
+                        uint8_t emVal = std::max(
                             pBlk->getBlockType().getLightEmission(*pBlk).mValue,
                             pBlk->mCachedComponentData->mEmissiveBrightness->mValue
                         );
+                        if (emVal == 0u) {
+                            emVal = ResolveBlockEmissionFallback(pBlk->getTypeName());
+                        }
                         if (emVal > 0u) {
                             const std::string_view eName     = pBlk->getTypeName();
                             const bool             isTorch   = (eName.find("torch") != std::string_view::npos);
@@ -1465,7 +1473,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         sLastCenterCx = pcx;
         sLastCenterCz = pcz;
         std::lock_guard<std::mutex> lk(g_StreamerMutex);
-        // Prune keys beyond 14 chunks (224 blocks, safely inside ASManager's 300-block eviction radius)
+        // Prune keys beyond 13 chunks (208 blocks XZ, strictly inside ASManager's 256-block 3D eviction radius)
         // so returning to previously visited builds always re-streams evicted ceiling/wall BLASes.
         for (auto it = g_StreamedSubchunks.begin(); it != g_StreamedSubchunks.end();) {
             const uint64_t k  = *it;
@@ -1473,7 +1481,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
             const int32_t  sz = static_cast<int32_t>(static_cast<uint32_t>(k >> 16u) & 0xFFFFFFu) - 0x100000;
             const int32_t  dx = sx - pcx;
             const int32_t  dz = sz - pcz;
-            if (dx * dx + dz * dz > 15 * 15) {
+            if (dx * dx + dz * dz > 13 * 13) {
                 it = g_StreamedSubchunks.erase(it);
             } else {
                 ++it;

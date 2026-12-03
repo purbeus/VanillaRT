@@ -461,16 +461,32 @@ void ChunkGeometryPool::FlushEmissiveLights(
                     light.position[2] + r < minZ || light.position[2] - r >= maxZ) {
                     continue;
                 }
-                const int32_t  bx   = static_cast<int32_t>(std::floor(light.position[0]));
-                const int32_t  by   = static_cast<int32_t>(std::floor(light.position[1]));
-                const int32_t  bz   = static_cast<int32_t>(std::floor(light.position[2]));
-                const uint64_t bkey = packBlockKey(bx, by, bz);
-                const float    lum  = 0.2126f * light.radiance[0] + 0.7152f * light.radiance[1] + 0.0722f * light.radiance[2];
-                mCandidatesScratch.push_back(CandidateLight{ bkey, splitMix64(bkey), lum * r * r, light });
+                const int32_t  bx     = static_cast<int32_t>(std::floor(light.position[0]));
+                const int32_t  by     = static_cast<int32_t>(std::floor(light.position[1]));
+                const int32_t  bz     = static_cast<int32_t>(std::floor(light.position[2]));
+                const uint64_t bkey   = packBlockKey(bx, by, bz);
+                const float    lum    = 0.2126f * light.radiance[0] + 0.7152f * light.radiance[1] + 0.0722f * light.radiance[2];
+                const float    cdx    = light.position[0] - camX;
+                const float    cdy    = light.position[1] - camY;
+                const float    cdz    = light.position[2] - camZ;
+                const float    distSq = cdx * cdx + cdy * cdy + cdz * cdz;
+                const float    score  = (lum * r * r) / (distSq + 256.0f);
+                mCandidatesScratch.push_back(CandidateLight{ bkey, splitMix64(bkey), score, light });
             }
         }
 
         if (mCandidatesScratch.size() > mMaxEmissiveLights) {
+            static bool sEmitCapLogged = false;
+            if (!sEmitCapLogged) {
+                sEmitCapLogged = true;
+                char cBuf[160]{};
+                std::snprintf(
+                    cBuf, sizeof(cBuf),
+                    "[LIGHTGRID_EMIT_CAP] candidates=%zu cap=%u",
+                    mCandidatesScratch.size(), mMaxEmissiveLights
+                );
+                hook::D3D12ArkeHook::LogCalibrationLine(cBuf);
+            }
             std::partial_sort(
                 mCandidatesScratch.begin(),
                 mCandidatesScratch.begin() + static_cast<ptrdiff_t>(mMaxEmissiveLights),
@@ -558,24 +574,29 @@ void ChunkGeometryPool::FlushEmissiveLights(
         auto* dstIndices = reinterpret_cast<uint32_t*>(mMappedLightGridIndices + ixUploadOff);
 
         bool overflowed = false;
+        size_t maxCellBucket = 0u;
         for (uint32_t cellIdx = 0u; cellIdx < kLightGridTotalCells; ++cellIdx) {
             auto& bucket = mCellBuckets[cellIdx];
             if (bucket.empty()) {
                 dstCells[cellIdx] = abi::LightGridCell{ totalGridIndices, 0u };
                 continue;
             }
+            maxCellBucket = std::max(maxCellBucket, bucket.size());
             if (bucket.size() > kMaxLightsPerCell) {
                 const uint32_t cx = cellIdx % kLightGridDim;
                 const uint32_t cy = (cellIdx / kLightGridDim) % kLightGridDim;
                 const uint32_t cz = cellIdx / (kLightGridDim * kLightGridDim);
-                const float ccx = minX + (static_cast<float>(cx) + 0.5f) * static_cast<float>(kCellSz);
-                const float ccy = minY + (static_cast<float>(cy) + 0.5f) * static_cast<float>(kCellSz);
-                const float ccz = minZ + (static_cast<float>(cz) + 0.5f) * static_cast<float>(kCellSz);
+                const float cMinX = minX + static_cast<float>(cx * kCellSz);
+                const float cMinY = minY + static_cast<float>(cy * kCellSz);
+                const float cMinZ = minZ + static_cast<float>(cz * kCellSz);
+                const float cMaxX = cMinX + static_cast<float>(kCellSz);
+                const float cMaxY = cMinY + static_cast<float>(kCellSz);
+                const float cMaxZ = cMinZ + static_cast<float>(kCellSz);
                 auto scoreSlot = [&](uint32_t s) noexcept -> float {
                     const abi::EmissiveLight& l = mSlotLights[s];
-                    const float dx = l.position[0] - ccx;
-                    const float dy = l.position[1] - ccy;
-                    const float dz = l.position[2] - ccz;
+                    const float dx = std::max({ cMinX - l.position[0], 0.0f, l.position[0] - cMaxX });
+                    const float dy = std::max({ cMinY - l.position[1], 0.0f, l.position[1] - cMaxY });
+                    const float dz = std::max({ cMinZ - l.position[2], 0.0f, l.position[2] - cMaxZ });
                     const float lum = 0.2126f * l.radiance[0] + 0.7152f * l.radiance[1] + 0.0722f * l.radiance[2];
                     return lum / (dx * dx + dy * dy + dz * dz + 0.35f);
                 };
@@ -605,9 +626,29 @@ void ChunkGeometryPool::FlushEmissiveLights(
             }
         }
 
+        if (maxCellBucket > kMaxLightsPerCell) {
+            static bool sCellCapLogged = false;
+            if (!sCellCapLogged) {
+                sCellCapLogged = true;
+                char bBuf[160]{};
+                std::snprintf(
+                    bBuf, sizeof(bBuf),
+                    "[LIGHTGRID_CELL_CAP] maxBucket=%zu cap=%u",
+                    maxCellBucket, kMaxLightsPerCell
+                );
+                hook::D3D12ArkeHook::LogCalibrationLine(bBuf);
+            }
+        }
+
         if (overflowed && !mOverflowLogged) {
             mOverflowLogged = true;
-            hook::D3D12ArkeHook::LogCalibrationLine("[LIGHTGRID_OVERFLOW] truncated g_LightGridIndices at 1048576");
+            char oBuf[160]{};
+            std::snprintf(
+                oBuf, sizeof(oBuf),
+                "[LIGHTGRID_OVERFLOW] truncated g_LightGridIndices at %u",
+                kMaxLightGridIndices
+            );
+            hook::D3D12ArkeHook::LogCalibrationLine(oBuf);
         }
 
         const bool wasDirty  = mEmissivesDirty;
