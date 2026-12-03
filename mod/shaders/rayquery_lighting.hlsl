@@ -12,7 +12,7 @@ float3 ReconstructRelPos(uint2 px, float depth) {
     float2 ndc          = float2(unjitteredUv.x * 2.0 - 1.0, unjitteredUv.y * 2.0 - 1.0);
     float4 clip         = float4(ndc, depth, 1.0);
     float4 rel          = mul(clip, g_InvViewProj);
-    return rel.xyz * rcp(max(abs(rel.w), 1e-6)) * sign(rel.w);
+    return rel.xyz * rcp(max(abs(rel.w), 1e-6)) * ((rel.w >= 0.0) ? 1.0 : -1.0);
 }
 
 bool IsFarSkyDepth(float depth) {
@@ -121,7 +121,7 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
                 sunDir,
                 0.25,
                 256.0,
-                RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
+                RAY_MASK_OPAQUE | RAY_MASK_CUTOUT,
                 hasRealAtlas
               )
             : 0.0;
@@ -130,7 +130,7 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
             float3(0.0, 1.0, 0.0),
             0.25,
             96.0,
-            RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
+            RAY_MASK_OPAQUE | RAY_MASK_CUTOUT,
             hasRealAtlas
         );
         float3 handLit    = EvalEmissiveSurfaceRadiance(emissiveTier, albedo)
@@ -159,40 +159,45 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
         N = -N;
     }
 
-    // Distance-scaled normal + view bias to prevent self-intersection across quantized 24-bit depth (quadratic with distance)
+    // Distance-scaled normal + view bias to prevent self-intersection across quantized 24-bit depth
     float  bias      = max(0.025, viewDist * 0.0008 + viewDist * viewDist * 0.000015);
     float3 rayOrigin = relPos + N * bias + V * max(0.012, viewDist * 0.0004);
 
+    // Uncorrelated per-pixel RNG so DLSS-RR denoises GI/penumbrae cleanly before post-DLSS 16x16 texel snap
     uint rng = InitRng(px, g_FrameIndex);
 
     // 2. Revox self-emission + minimal pitch-dark cave floor
     float3 radiance = EvalEmissiveSurfaceRadiance(emissiveTier, albedo) + albedo * 0.0012;
 
-    // 3. Direct sun/moon lighting with soft solar disk shadow RayQuery (texel-snapped origin for blocky shadows;
-    //    suppressed on dynamic entities so moving mobs never exhibit world-grid swimming)
+    // 3. World-locked 16x16 texel-snapped ray origin & view vector for crisp direct sun, ReSTIR DI & GI geometry
     bool   isFoliage   = (matFlags & MAT_FLAG_FOLIAGE_CUTOUT) != 0u;
     float3 blockRelPos = relPos;
     float3 blockOrigin = rayOrigin;
-    bool   snapBlock   = ((g_Flags & FEATURE_FLAG_TEXEL_SNAP) != 0u) &&
-                         (g_TexelGridDensity > 0u) &&
-                         !isDynamicEntity &&
-                         IsAxisAlignedNormal(N) &&
-                         ((matFlags & (MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE)) == 0u);
+    float3 blockV      = V;
+
+    bool snapBlock = ((g_Flags & FEATURE_FLAG_TEXEL_SNAP) != 0u) &&
+                     (g_TexelGridDensity > 0u) &&
+                     !isDynamicEntity &&
+                     IsAxisAlignedNormal(N) &&
+                     ((matFlags & (MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE)) == 0u);
     if (snapBlock) {
-        blockRelPos = SnapToTexel(relPos, N, viewDist, float(g_TexelGridDensity));
-        blockOrigin = blockRelPos + N * bias;
+        blockRelPos     = SnapToTexel(relPos, N, viewDist, float(g_TexelGridDensity));
+        float blockDist = max(length(-blockRelPos), 1e-4);
+        blockV          = (-blockRelPos) * rcp(blockDist);
+        float blockBias = max(0.025, blockDist * 0.0008 + blockDist * blockDist * 0.000015);
+        blockOrigin     = blockRelPos + N * blockBias;
     }
 
-    // Exclude RAY_MASK_CUTOUT when tracing from foliage so voxel leaf cubes never self-blackout canopies;
-    // opaque terrain/ground still receives crisp RAY_MASK_CUTOUT tree shadows.
-    uint sunMask = isFoliage
-        ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY)
-        : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
+    // Exclude RAY_MASK_CUTOUT from foliage rays and RAY_MASK_ENTITY from dynamic-entity rays
+    uint sunMask = RAY_MASK_OPAQUE;
+    if (!isFoliage)       sunMask |= RAY_MASK_CUTOUT;
+    if (!isDynamicEntity) sunMask |= RAY_MASK_ENTITY;
 
     float NdotSun = dot(N, sunDir);
     float sunVis  = 1.0;
     if (hasCelestial) {
-        float3 shadowDir = SampleSolarDiskDir(sunDir, g_SunDir.w, NextFloat2(rng));
+        float  shadowSunRad = max(g_SunDir.w, 0.00465) * 4.5;
+        float3 shadowDir    = SampleSolarDiskDir(sunDir, shadowSunRad, NextFloat2(rng));
         sunVis = TraceShadowVisibility(
             blockOrigin,
             shadowDir,
@@ -203,10 +208,9 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
         );
 
         if (NdotSun > 0.0) {
-            radiance += g_SunRadiance.rgb * sunVis * EvalCookTorranceBRDF(albedo, F0, roughness, N, V, sunDir);
+            radiance += g_SunRadiance.rgb * sunVis * EvalCookTorranceBRDF(albedo, F0, roughness, N, blockV, sunDir);
         }
         if (isFoliage) {
-            // Thin foliage subsurface wrap + forward-scattered backlit translucency
             float backWrap   = saturate(-NdotSun * 0.65 + 0.35);
             float viewSun    = saturate(dot(-V, sunDir));
             float fwdScatter = viewSun * viewSun * viewSun;
@@ -216,13 +220,13 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
         }
     }
 
-    // 4. ReSTIR DI for voxel emissive block lights (rebased to camera-relative coords inside)
-    radiance += EvaluateReSTIRDI(px, g_RenderSize, blockRelPos, blockOrigin, N, V, albedo, F0, roughness, mvec, hasRealAtlas, rng);
+    // 4. ReSTIR DI for voxel emissive block lights (texel-snapped origin + uncorrelated far-light RNG)
+    radiance += EvaluateReSTIRDI(px, g_RenderSize, blockRelPos, blockOrigin, N, blockV, albedo, F0, roughness, mvec, hasRealAtlas, rng);
 
-    // 5. 1-bounce diffuse GI sharing world-locked texel-snapped origin (CONTRACT.md §7.2)
-    radiance += EvaluateDiffuseGI(blockOrigin, N, albedo, F0, isFoliage, hasRealAtlas, rng);
+    // 5. Path-traced diffuse GI (uncorrelated per-pixel hemisphere sampling for optimal DLSS-RR convergence)
+    radiance += EvaluateDiffuseGI(blockOrigin, N, albedo, F0, sunMask, hasRealAtlas, rng);
 
-    // 6. 1-bounce GGX importance-sampled specular reflection + hit distance
+    // 6. 1-bounce GGX importance-sampled specular reflection + hit distance (smooth per-pixel for water/mirrors)
     float  specHitDist = 0.0;
     float3 specRefl    = EvaluateSpecularReflection(rayOrigin, N, V, F0, roughness, matFlags, hasRealAtlas, rng, specHitDist);
     if ((matFlags & MAT_FLAG_WATER_TRANSMISSIVE) != 0u) {

@@ -6,7 +6,7 @@
 #include "ray_helpers.hlsli"
 
 static const uint kNearLightCount = 24u; // lights [0, 24) are the nearest to the camera (sorted on CPU)
-static const uint kHardLightCount = 3u;  // nearest-contribution lights shaded deterministically with hard shadows
+static const uint kHardLightCount = 8u;  // nearest-contribution lights shaded deterministically with soft penumbra
 
 float EvalEmissiveTargetPdf(
     EmissiveLight light,
@@ -60,31 +60,64 @@ void UpdateReservoir(
     }
 }
 
-// Hard (single-sample, binary) shadow ray. Under TexelSnap, traces deterministically toward
-// the emitter center so 16x16 blocklight shadow edges never flicker on static frames.
+// Calibrated area-light shadow ray: disk-jittered inside emitter bounds so DLSS-RR denoises a smooth
+// ~3-texel penumbra that post-DLSS 16x16 texel snapping quantizes into ~3 gradual shadow steps.
 float TraceEmitterVisibility(EmissiveLight sel, float3 rayOrigin, bool hasRealAtlas, inout uint rng) {
     bool   solidEmitter = (sel.blockTypeId & 0x80000000u) != 0u;
-    float3 target       = sel.position - g_CameraPos.xyz;
-    if ((g_Flags & FEATURE_FLAG_TEXEL_SNAP) == 0u) {
-        float  extent = solidEmitter ? 0.80 : 0.14;
-        float3 jitter = (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * extent;
-        target       += jitter;
+    float3 center       = sel.position - g_CameraPos.xyz;
+    float3 toCenter     = center - rayOrigin;
+    float  centerDistSq = max(dot(toCenter, toCenter), 1e-10);
+    float3 centerDir    = toCenter * rsqrt(centerDistSq);
+
+    float2 u     = NextFloat2(rng);
+    float  diskR = (solidEmitter ? 0.10 : 0.07) * sqrt(u.x);
+    float  sPhi, cPhi;
+    sincos(2.0 * PI * u.y, sPhi, cPhi);
+    float3 T, B;
+    BuildONB(centerDir, T, B);
+    float3 offset = (T * cPhi + B * sPhi) * diskR;
+    if (solidEmitter) {
+        offset = clamp(offset, -0.42, 0.42);
     }
-    float3 toLight   = target - rayOrigin;
-    float  distSq    = max(dot(toLight, toLight), 1e-10);
-    float  invDist   = rsqrt(distSq);
-    float  dist      = rcp(invDist);
-    float3 L         = toLight * invDist;
-    float  maxAxis   = max(max(abs(L.x), abs(L.y)), abs(L.z));
-    float  selfClear = solidEmitter ? (0.52 * rcp(max(maxAxis, 0.5))) : 0.14;
-    if (dist <= selfClear + 0.05) {
-        return 1.0;
+    float3 target = center + offset;
+
+    float3 toLight = target - rayOrigin;
+    float  distSq  = max(dot(toLight, toLight), 1e-10);
+    float  invDist = rsqrt(distSq);
+    float  dist    = rcp(invDist);
+    float3 L       = toLight * invDist;
+
+    float tMax;
+    if (solidEmitter) {
+        // Exact analytical ray-entry distance to emitter's [-0.51, +0.51]^3 cube prevents
+        // both emitter self-shadowing and leaking through adjacent occluding walls.
+        float3 safeL = float3(
+            abs(L.x) > 1e-6 ? L.x : (L.x >= 0.0 ? 1e-6 : -1e-6),
+            abs(L.y) > 1e-6 ? L.y : (L.y >= 0.0 ? 1e-6 : -1e-6),
+            abs(L.z) > 1e-6 ? L.z : (L.z >= 0.0 ? 1e-6 : -1e-6)
+        );
+        float3 invL   = rcp(safeL);
+        float3 t0     = (center - 0.51 - rayOrigin) * invL;
+        float3 t1     = (center + 0.51 - rayOrigin) * invL;
+        float3 tNear  = min(t0, t1);
+        float  tEnter = max(max(tNear.x, tNear.y), tNear.z);
+        if (tEnter <= 0.03) {
+            return 1.0;
+        }
+        tMax = max(tEnter - 0.015, 0.02);
+    } else {
+        const float selfClear = 0.14;
+        if (dist <= selfClear + 0.05) {
+            return 1.0;
+        }
+        tMax = max(dist - selfClear, 0.02);
     }
+
     return TraceShadowVisibility(
         rayOrigin,
         L,
         0.01,
-        max(dist - selfClear, 0.02),
+        tMax,
         RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
         hasRealAtlas
     );
@@ -165,7 +198,7 @@ float3 EvaluateReSTIRDI(
     // 2. ReSTIR RIS over the remaining (far) lights only
     if (g_EmissiveLightCount > nearCount) {
         uint  farCount = g_EmissiveLightCount - nearCount;
-        uint  farK     = min(8u, farCount);
+        uint  farK     = min(24u, farCount);
         float farScale = float(farCount) / float(farK);
         for (uint j = 0u; j < farK; ++j) {
             uint candIdx = nearCount + min((uint)(NextFloat(rng) * float(farCount)), farCount - 1u);
@@ -231,7 +264,7 @@ float3 EvaluateReSTIRDI(
             if (pHat > 1e-6) {
                 float vis = TraceEmitterVisibility(sel, rayOrigin, hasRealAtlas, rng);
                 if (vis > 0.5) {
-                    finalRadiance += contrib * r.weightSum;
+                    finalRadiance += contrib * min(r.weightSum, 6.0);
                 } else {
                     r.weightSum = 0.0;
                 }

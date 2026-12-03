@@ -1,0 +1,7 @@
+option.DLSS_MODE=DLSS Ray Reconstruction
+option.DLSS_MODE.comment=Selects NVIDIA DLSS-RR quality mode from Ultra Performance (3.0x) to native DLAA (1.0x).
+value.DLSS_MODE.0=Ultra Performance
+value.DLSS_MODE.1=Performance
+value.DLSS_MODE.2=Balanced
+value.DLSS_MODE.3=Quality
+value.DLSS_MODE.4=DLAA

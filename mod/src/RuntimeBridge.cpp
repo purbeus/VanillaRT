@@ -175,6 +175,85 @@ void RuntimeBridge::RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz) {
     mImpl->asManager.RemoveSubchunk(dxr::SubchunkKey{ cx, cy, cz });
 }
 
+namespace {
+
+const dxr::GeometrySliceData& GetUnitEntityCubeSlice() {
+    static const dxr::GeometrySliceData kCube = []() {
+        dxr::GeometrySliceData slice{};
+        static constexpr float kFaceNorms[6][3] = {
+            {  0.0f,  1.0f,  0.0f }, // +Y
+            {  0.0f, -1.0f,  0.0f }, // -Y
+            {  1.0f,  0.0f,  0.0f }, // +X
+            { -1.0f,  0.0f,  0.0f }, // -X
+            {  0.0f,  0.0f,  1.0f }, // +Z
+            {  0.0f,  0.0f, -1.0f }, // -Z
+        };
+        static constexpr float kFaceCorners[6][4][3] = {
+            { {0,1,0}, {0,1,1}, {1,1,1}, {1,1,0} }, // +Y
+            { {0,0,0}, {1,0,0}, {1,0,1}, {0,0,1} }, // -Y
+            { {1,0,0}, {1,1,0}, {1,1,1}, {1,0,1} }, // +X
+            { {0,0,1}, {0,1,1}, {0,1,0}, {0,0,0} }, // -X
+            { {1,0,1}, {1,1,1}, {0,1,1}, {0,0,1} }, // +Z
+            { {0,0,0}, {0,1,0}, {1,1,0}, {1,0,0} }, // -Z
+        };
+        static constexpr float kQuadUv[4][2] = { {0,0}, {0,1}, {1,1}, {1,0} };
+        slice.vertices.reserve(24u);
+        slice.indices.reserve(36u);
+        for (int d = 0; d < 6; ++d) {
+            const uint32_t base = static_cast<uint32_t>(slice.vertices.size());
+            const auto sx = static_cast<int8_t>(kFaceNorms[d][0] * 127.0f);
+            const auto sy = static_cast<int8_t>(kFaceNorms[d][1] * 127.0f);
+            const auto sz = static_cast<int8_t>(kFaceNorms[d][2] * 127.0f);
+            const uint32_t pnf =
+                static_cast<uint32_t>(static_cast<uint8_t>(sx)) |
+                (static_cast<uint32_t>(static_cast<uint8_t>(sy)) << 8u) |
+                (static_cast<uint32_t>(static_cast<uint8_t>(sz)) << 16u) |
+                (3u << 24u);
+            for (int c = 0; c < 4; ++c) {
+                dxr::ChunkVertex v{};
+                v.position[0]       = kFaceCorners[d][c][0];
+                v.position[1]       = kFaceCorners[d][c][1];
+                v.position[2]       = kFaceCorners[d][c][2];
+                v.uv[0]             = kQuadUv[c][0];
+                v.uv[1]             = kQuadUv[c][1];
+                v.packedNormalFlags = pnf;
+                slice.vertices.push_back(v);
+            }
+            slice.indices.push_back(base + 0u);
+            slice.indices.push_back(base + 1u);
+            slice.indices.push_back(base + 2u);
+            slice.indices.push_back(base + 0u);
+            slice.indices.push_back(base + 2u);
+            slice.indices.push_back(base + 3u);
+        }
+        return slice;
+    }();
+    return kCube;
+}
+
+} // namespace
+
+void RuntimeBridge::UpdateDynamicEntity(uint64_t entityId, const float transform3x4[12], bool meshDirty) {
+    if (!mImpl || transform3x4 == nullptr) {
+        return;
+    }
+    dxr::DynamicEntityInstance inst{};
+    inst.entityId  = entityId;
+    inst.meshDirty = meshDirty;
+    std::memcpy(inst.worldTransform3x4, transform3x4, sizeof(inst.worldTransform3x4));
+    if (meshDirty) {
+        inst.mesh = GetUnitEntityCubeSlice();
+    }
+    mImpl->asManager.UpdateDynamicEntity(inst);
+}
+
+void RuntimeBridge::RemoveDynamicEntity(uint64_t entityId) {
+    if (!mImpl) {
+        return;
+    }
+    mImpl->asManager.RemoveDynamicEntity(entityId);
+}
+
 void RuntimeBridge::LogCalibrationLine(const char* line) noexcept {
     hook::D3D12ArkeHook::LogCalibrationLine(line);
 }

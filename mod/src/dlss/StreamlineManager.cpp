@@ -247,10 +247,11 @@ void StreamlineManager::QueryOptimalSettings(
         opts.outputHeight        = outputHeight;
         opts.colorBuffersHDR     = sl::Boolean::eTrue;
         opts.normalRoughnessMode = sl::DLSSDNormalRoughnessMode::eUnpacked;
-        opts.balancedPreset      = sl::DLSSDPreset::ePresetF;
-        opts.performancePreset   = sl::DLSSDPreset::ePresetF;
-        opts.qualityPreset       = sl::DLSSDPreset::ePresetF;
-        opts.dlaaPreset          = sl::DLSSDPreset::ePresetF;
+        opts.ultraPerformancePreset = sl::DLSSDPreset::ePresetF;
+        opts.balancedPreset         = sl::DLSSDPreset::ePresetF;
+        opts.performancePreset      = sl::DLSSDPreset::ePresetF;
+        opts.qualityPreset          = sl::DLSSDPreset::ePresetF;
+        opts.dlaaPreset             = sl::DLSSDPreset::ePresetF;
 
         sl::DLSSDOptimalSettings settings{};
         if (mFnDLSSDGetOptimalSettings(opts, settings) == sl::Result::eOk &&
@@ -349,10 +350,11 @@ bool StreamlineManager::Evaluate(
     dlssdOpts.worldToCameraView   = ToSlFloat4x4(cam.View());
     dlssdOpts.cameraViewToWorld   = ToSlFloat4x4(cam.InvView());
     dlssdOpts.alphaUpscalingEnabled = sl::Boolean::eFalse;
-    dlssdOpts.dlaaPreset          = sl::DLSSDPreset::ePresetF;
-    dlssdOpts.qualityPreset       = sl::DLSSDPreset::ePresetF;
-    dlssdOpts.balancedPreset      = sl::DLSSDPreset::ePresetF;
-    dlssdOpts.performancePreset   = sl::DLSSDPreset::ePresetF;
+    dlssdOpts.dlaaPreset             = sl::DLSSDPreset::ePresetF;
+    dlssdOpts.qualityPreset          = sl::DLSSDPreset::ePresetF;
+    dlssdOpts.balancedPreset         = sl::DLSSDPreset::ePresetF;
+    dlssdOpts.performancePreset      = sl::DLSSDPreset::ePresetF;
+    dlssdOpts.ultraPerformancePreset = sl::DLSSDPreset::ePresetF;
 
     if (SL_FAILED(res, mFnDLSSDSetOptions(viewport, dlssdOpts))) {
         mLastErrorStep = "DLSSDSetOptions";

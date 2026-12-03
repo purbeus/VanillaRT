@@ -8,7 +8,7 @@ float CloudHash2(float2 cell) {
     return frac(sin(h) * 43758.5453123);
 }
 
-// Smooth 2D value noise evaluated at integer cloud-cell centers for cohesive Complementary Reimagined cloud banks
+// Smooth 2D value noise evaluated strictly at integer cloud-cell centers for cohesive Complementary Reimagined cloud banks
 float CloudValueNoise(float2 p) {
     float2 i = floor(p);
     float2 f = p - i;
@@ -31,7 +31,6 @@ struct CloudLayerParams {
     float  cellSize;
     float  macroScale;
     float  detailScale;
-    float  heightTiers;  // 4.0 = stepped 3D cumulus puffs, 1.0 = uniform thin wispy deck
     float  driftSpeed;
     float  baseThresh;
     float  rainThresh;
@@ -91,11 +90,13 @@ float3 EvaluateSingleCloudDeck(
         return 0.0;
     }
 
-    float  thresh = lerp(lp.baseThresh, lp.rainThresh, rainStrength);
-    float  slabH  = max(lp.topY - lp.bottomY, 1.0);
-    float2 drift  = float2(timeOfDayNorm * lp.driftSpeed, timeOfDayNorm * (lp.driftSpeed * 0.12));
+    (void)timeOfDayNorm;
+    float  thresh    = lerp(lp.baseThresh, lp.rainThresh, rainStrength);
+    float  slabH     = max(lp.topY - lp.bottomY, 1.0);
+    float  cloudTime = float(g_FrameIndex & 0xFFFFFFu) * 0.008;
+    float2 drift     = float2(cloudTime * lp.driftSpeed, cloudTime * (lp.driftSpeed * 0.14));
 
-    // 2D XZ DDA through the 3D stepped-height cloud slab [bottomY, topY]
+    // Strict 2D grid DDA through uniform-thickness 3D cubic slab [bottomY, topY] (zero fine steps)
     float2 gridScale = lp.cellAspect * rcp(lp.cellSize);
     float2 p0        = (g_CameraPos.xz + dir.xz * tStart + drift) * gridScale;
     float2 dGrid     = dir.xz * gridScale;
@@ -112,67 +113,37 @@ float3 EvaluateSingleCloudDeck(
         (dGrid.y >= 0.0 ? (1.0 - fracP.y) : fracP.y) * invD.y
     );
 
-    bool   hit        = false;
-    float  tHit       = tStart;
-    float3 hitNormal  = entryNormal;
-    float  hitColBot  = lp.bottomY;
-    float  hitColTop  = lp.topY;
-    float  tCellStart = tStart;
+    bool   hit       = false;
+    float  tHit      = tStart;
+    float3 hitNormal = entryNormal;
 
-    [loop]
-    for (int i = 0; i < 24; ++i) {
-        float tStepNext = min(tNext.x, tNext.y);
-        float tCellExit = min(tStart + tStepNext, tEnd);
-
-        float dens = SampleCloudCell(cell, lp);
-        if (dens > thresh) {
-            float colBot = lp.bottomY;
-            float colTop = lp.topY;
-            if (lp.heightTiers > 1.5) {
-                float excess   = saturate((dens - thresh) * rcp(max(1.0 - thresh, 0.05)));
-                float tierFrac = max(1.0, floor(excess * lp.heightTiers + 0.999)) * rcp(lp.heightTiers);
-                // Puffy stepped 3D cumulus column: slightly recessed edges, thick full-height core
-                colBot = lp.bottomY + (1.0 - tierFrac) * (slabH * 0.22);
-                colTop = lp.bottomY + lerp(0.36, 1.0, tierFrac) * slabH;
+    if (SampleCloudCell(cell, lp) > thresh) {
+        hit = true;
+    } else {
+        [loop]
+        for (int i = 0; i < 24; ++i) {
+            float tStep;
+            if (tNext.x < tNext.y) {
+                tStep      = tNext.x;
+                tNext.x   += invD.x;
+                cell.x    += stepI.x;
+                hitNormal  = float3(-float(stepI.x), 0.0, 0.0);
+            } else {
+                tStep      = tNext.y;
+                tNext.y   += invD.y;
+                cell.y    += stepI.y;
+                hitNormal  = float3(0.0, 0.0, -float(stepI.y));
             }
 
-            float y0  = camY + dir.y * tCellStart;
-            float y1  = camY + dir.y * tCellExit;
-            float yLo = min(y0, y1);
-            float yHi = max(y0, y1);
-
-            if (yHi >= colBot && yLo <= colTop) {
-                if (y0 >= colBot && y0 <= colTop) {
-                    tHit      = tCellStart;
-                    hitNormal = entryNormal;
-                } else if (y0 < colBot) {
-                    tHit      = (colBot - camY) * rcp(max(dir.y, 1e-5));
-                    hitNormal = float3(0.0, -1.0, 0.0);
-                } else {
-                    tHit      = (colTop - camY) * rcp(min(dir.y, -1e-5));
-                    hitNormal = float3(0.0, 1.0, 0.0);
-                }
-                hitColBot = colBot;
-                hitColTop = colTop;
-                hit       = true;
+            float tCurr = tStart + tStep;
+            if (tCurr >= tEnd) {
                 break;
             }
-        }
-
-        if (tCellExit >= tEnd) {
-            break;
-        }
-
-        if (tNext.x < tNext.y) {
-            tCellStart  = tStart + tNext.x;
-            tNext.x    += invD.x;
-            cell.x     += stepI.x;
-            entryNormal = float3(-float(stepI.x), 0.0, 0.0);
-        } else {
-            tCellStart  = tStart + tNext.y;
-            tNext.y    += invD.y;
-            cell.y     += stepI.y;
-            entryNormal = float3(0.0, 0.0, -float(stepI.y));
+            if (SampleCloudCell(cell, lp) > thresh) {
+                hit  = true;
+                tHit = tCurr;
+                break;
+            }
         }
     }
 
@@ -181,9 +152,9 @@ float3 EvaluateSingleCloudDeck(
     }
 
     float hitY       = camY + dir.y * tHit;
-    float heightFrac = saturate((hitY - hitColBot) * rcp(max(hitColTop - hitColBot, 1.0)));
+    float heightFrac = saturate((hitY - lp.bottomY) * rcp(slabH));
 
-    // Use true sun azimuth even during late twilight (when g_SunDir flips to moon at sy = -0.06)
+    // Neighbor occlusion toward sun + perimeter edge detection for crisp Complementary Reimagined cloud lighting
     float  sunElev    = g_SunRadiance.w;
     float2 lightHoriz = (dot(sunDir.xz, sunDir.xz) > 1e-6) ? normalize(sunDir.xz) : float2(1.0, 0.0);
     int2   sunStep    = int2(round(lightHoriz.x), round(lightHoriz.y));
@@ -191,7 +162,15 @@ float3 EvaluateSingleCloudDeck(
     float  occFar     = step(thresh, SampleCloudCell(cell + sunStep * 2, lp));
     float  selfShad   = saturate(occNear * 0.55 + occFar * 0.45);
 
-    // Smooth day -> twilight -> night weights (no step at sy = -0.05)
+    // Count occupied 4-neighbors to softly brighten exposed perimeter blocks on undersides
+    float nbOcc =
+        step(thresh, SampleCloudCell(cell + int2( 1,  0), lp)) +
+        step(thresh, SampleCloudCell(cell + int2(-1,  0), lp)) +
+        step(thresh, SampleCloudCell(cell + int2( 0,  1), lp)) +
+        step(thresh, SampleCloudCell(cell + int2( 0, -1), lp));
+    float edgeExposure = saturate(1.0 - nbOcc * 0.25);
+
+    // Smooth day -> twilight -> night weights
     float dayWeight = smoothstep(-0.16, 0.22, sunElev);
     float twilight  = smoothstep(-0.18, 0.02, sunElev) * (1.0 - smoothstep(0.02, 0.24, sunElev));
 
@@ -203,22 +182,17 @@ float3 EvaluateSingleCloudDeck(
     float3 cloudTop = (lerp(nightTop, dayTop, dayWeight) + twiTint * 0.55) * lerp(1.0, 0.52, rainStrength);
     float3 cloudBot = skyUnder * lerp(1.0, 0.58, rainStrength);
 
-    // High-contrast 3D Complementary Reimagined face shading:
-    // Underside (-Y) is cool shaded blue-grey; vertical side walls are always noticeably brighter
-    // with distinct X/Z directional contrast + strong bottom-to-top volumetric gradient.
+    // Clean cubic 3D face shading: cool flat underside, bright sunlit vertical cube walls, full-bright top
     float sideSun  = saturate(dot(hitNormal.xz, lightHoriz) * 0.5 + 0.5);
-    float axisBias = abs(hitNormal.x) * 0.10;
+    float axisBias = abs(hitNormal.x) * 0.08;
     float litFactor;
     if (hitNormal.y > 0.5) {
         litFactor = 1.0;
     } else if (hitNormal.y < -0.5) {
-        // Underside: darker in thick cloud core, slightly softer at thin outer tiers
-        float thinRim = saturate((hitColBot - lp.bottomY) * rcp(slabH * 0.22 + 1e-4));
-        litFactor     = lerp(0.16, 0.34, (1.0 - selfShad * 0.65) * 0.6 + thinRim * 0.4);
+        litFactor = lerp(0.18, 0.40, (1.0 - selfShad * 0.65) * 0.55 + edgeExposure * 0.45);
     } else {
-        // Vertical 3D side wall: unmistakable volumetric ramp from shaded base to bright top
-        float wallBase = lerp(0.46, 0.92, sideSun * (1.0 - selfShad * 0.32)) + axisBias;
-        litFactor      = saturate(lerp(wallBase * 0.66, wallBase * 1.10, heightFrac));
+        float wallBase = lerp(0.46, 0.92, sideSun * (1.0 - selfShad * 0.30)) + axisBias;
+        litFactor      = saturate(lerp(wallBase * 0.68, wallBase * 1.08, heightFrac));
     }
 
     float3 litCol = lerp(cloudBot, cloudTop, litFactor);
@@ -235,9 +209,9 @@ float3 EvaluateSingleCloudDeck(
     return max(litCol, 0.0);
 }
 
-// Two-layer Complementary Reimagined-style 3D volumetric cube clouds
-// Lower cumulus deck: large, thick stepped 3D puffs (y=[192,224])
-// Upper wispy deck: thin, elongated wispy clouds topping out at topY=324 (y=[318,324])
+// Two-layer Complementary Reimagined-style 3D cubic clouds:
+// Lower cumulus deck: strict 16x16x16 block cubes (y=[192,208], flat bottom & flat top)
+// Upper wispy deck:   strict 6-block tall thin wispy slabs topping at topY=324 (y=[318,324])
 float3 EvaluateBlockyClouds(
     float3    dir,
     float3    sunDir,
@@ -247,13 +221,12 @@ float3 EvaluateBlockyClouds(
 ) {
     CloudLayerParams lowerDeck;
     lowerDeck.bottomY     = 192.0;
-    lowerDeck.topY        = 224.0;
-    lowerDeck.cellSize    = 14.0;
-    lowerDeck.macroScale  = 0.11;
-    lowerDeck.detailScale = 0.28;
-    lowerDeck.heightTiers = 4.0;
-    lowerDeck.driftSpeed  = 220.0;
-    lowerDeck.baseThresh  = 0.55;
+    lowerDeck.topY        = 208.0;
+    lowerDeck.cellSize    = 16.0;
+    lowerDeck.macroScale  = 0.12;
+    lowerDeck.detailScale = 0.30;
+    lowerDeck.driftSpeed  = 1.65;
+    lowerDeck.baseThresh  = 0.56;
     lowerDeck.rainThresh  = 0.36;
     lowerDeck.baseAlpha   = 0.94;
     lowerDeck.rainAlpha   = 0.97;
@@ -266,16 +239,15 @@ float3 EvaluateBlockyClouds(
     upperDeck.topY        = 324.0;
     upperDeck.cellSize    = 12.0;
     upperDeck.macroScale  = 0.14;
-    upperDeck.detailScale = 0.38;
-    upperDeck.heightTiers = 1.0;
-    upperDeck.driftSpeed  = 130.0;
+    upperDeck.detailScale = 0.36;
+    upperDeck.driftSpeed  = 0.80;
     upperDeck.baseThresh  = 0.67;
     upperDeck.rainThresh  = 0.49;
     upperDeck.baseAlpha   = 0.34;
     upperDeck.rainAlpha   = 0.48;
     upperDeck.maxDist     = 2600.0;
     upperDeck.fadeDist    = 1300.0;
-    upperDeck.cellAspect  = float2(0.45, 1.95);
+    upperDeck.cellAspect  = float2(0.50, 1.80);
 
     float  aLower = 0.0, tLower = 1e9;
     float  aUpper = 0.0, tUpper = 1e9;
@@ -298,7 +270,7 @@ float3 EvaluateBlockyClouds(
     return (frontCol * frontA + backCol * (remA * backA)) * rcp(totalA);
 }
 
-// Analytic sky dome with smooth Rayleigh/twilight horizon gradient + Mie halo + two-layer 3D volumetric clouds
+// Analytic sky dome with smooth Rayleigh/twilight horizon gradient + Mie halo + two-layer 3D cubic clouds
 float3 EvaluateSky(float3 rayDir, bool includeSunDisk) {
     float3 dir    = normalize(rayDir);
     float3 sunDir = normalize(g_SunDir.xyz);
@@ -312,7 +284,6 @@ float3 EvaluateSky(float3 rayDir, bool includeSunDisk) {
     float rainAtten    = 1.0 - rainStrength * 0.65;
     float sunElev      = g_SunRadiance.w;
 
-    // Smooth twilight horizon band pinned to true sun azimuth (never jumps 180 deg when g_SunDir flips to moon)
     float  twilightWeight = smoothstep(-0.18, 0.02, sunElev) * (1.0 - smoothstep(0.02, 0.24, sunElev)) * rainAtten;
     float3 trueSunHoriz   = (sunElev < -0.06) ? float3(-sunDir.x, 0.0, -sunDir.z) : float3(sunDir.x, 0.0, sunDir.z);
     float  sunAzimuthGlow = saturate(dot(normalize(float3(dir.x, 0.0, dir.z) + 1e-5), normalize(trueSunHoriz + 1e-5)) * 0.5 + 0.5);

@@ -25,7 +25,7 @@ float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, ino
         bounce += hit.albedo * (1.0 / PI) * g_SunRadiance.rgb * (NdotL * vis);
     }
 
-    // Real sky-visibility RayQuery (prevents sky light leaking into enclosed caves)
+    // Real sky-visibility RayQuery (prevents sky light leaking into enclosed caves/underground halls)
     float3 skyProbeDir = SampleCosineHemisphere(NextFloat2(rng), hit.worldNormal);
     float  skyVis      = TraceShadowVisibility(
         secOrigin,
@@ -38,62 +38,93 @@ float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, ino
     outSkyVis = skyVis;
     bounce   += hit.albedo * EvaluateSky(skyProbeDir, false) * (skyVis * 0.55);
 
-    // 1-bounce warm emissive light GI (from nearest active block lights)
-    uint lightProbeCount = min(g_EmissiveLightCount, 8u);
-    if (lightProbeCount > 0u) {
-        float  bestLum     = 0.0;
-        float3 bestContrib = 0.0;
-        float3 bestDir     = 0.0;
-        float  bestDist    = 0.0;
-        float  bestClear   = 0.15;
+    // Phase C: Stratified reservoir-sampled emissive bounce across up to 128 active block lights
+    // (8 nearest deterministic + 8 stochastic far lights -> 1 shadow ray, even lighting in large sea-lantern halls)
+    uint totalLights = min(g_EmissiveLightCount, 128u);
+    if (totalLights > 0u) {
+        uint  nearCount = min(totalLights, 8u);
+        uint  farCount  = totalLights - nearCount;
+        float farScale  = (farCount > 8u) ? (float(farCount) * 0.125) : 1.0;
+        uint  farSteps  = min(farCount, 8u);
 
-        for (uint i = 0u; i < lightProbeCount; ++i) {
-            EmissiveLight lgt = g_EmissiveLights[i];
+        float  wSum       = 0.0;
+        float  selLum     = 0.0;
+        float3 selContrib = 0.0;
+        float3 selDir     = 0.0;
+        float  selDist    = 0.0;
+        float  selClear   = 0.15;
+
+        [loop]
+        for (uint stepIdx = 0u; stepIdx < nearCount + farSteps; ++stepIdx) {
+            float2 uRand = NextFloat2(rng);
+            uint   lIdx  = stepIdx;
+            float  scale = 1.0;
+
+            if (stepIdx >= nearCount) {
+                if (farCount > 8u) {
+                    lIdx  = nearCount + min(uint(uRand.x * float(farCount)), farCount - 1u);
+                    scale = farScale;
+                } else {
+                    lIdx  = stepIdx;
+                    scale = 1.0;
+                }
+            }
+
+            EmissiveLight lgt = g_EmissiveLights[lIdx];
             float3 toLight = (lgt.position - g_CameraPos.xyz) - secOrigin;
             float  distSq  = dot(toLight, toLight);
             float  maxR    = max(lgt.radius, 0.5);
             if (distSq > maxR * maxR || distSq < 1e-5) {
                 continue;
             }
+
             float  invDist = rsqrt(distSq);
             float3 lDir    = toLight * invDist;
             float  ndotlL  = dot(hit.worldNormal, lDir);
             if (ndotlL <= 0.0) {
                 continue;
             }
-            float  r2      = distSq / (maxR * maxR);
+
+            float  r2      = distSq * rcp(maxR * maxR);
             float  win     = saturate(1.0 - r2 * r2);
-            float  atten   = (win * win) / (distSq + 0.35);
+            float  atten   = (win * win) * rcp(distSq + 0.35);
             float3 contrib = lgt.radiance * (atten * ndotlL);
             float  lum     = Luminance(contrib);
-            if (lum > bestLum) {
-                bestLum     = lum;
-                bestContrib = contrib;
-                bestDir     = lDir;
-                bestDist    = rcp(invDist);
+            float  w       = lum * scale;
+            if (w <= 1e-6) {
+                continue;
+            }
+
+            wSum += w;
+            if (uRand.y * wSum < w) {
+                selLum     = max(lum, 1e-5);
+                selContrib = contrib;
+                selDir     = lDir;
+                selDist    = rcp(invDist);
                 bool solidEmitter = (lgt.blockTypeId & 0x80000000u) != 0u;
                 float maxAxis     = max(max(abs(lDir.x), abs(lDir.y)), abs(lDir.z));
-                bestClear         = solidEmitter ? (0.52 * rcp(max(maxAxis, 0.5))) : 0.15;
+                selClear          = solidEmitter ? (0.52 * rcp(max(maxAxis, 0.5))) : 0.15;
             }
         }
 
-        if (bestLum > 1e-5) {
-            float lVis = (bestDist <= bestClear + 0.05)
+        if (wSum > 1e-5 && selLum > 0.0) {
+            float lVis = (selDist <= selClear + 0.05)
                 ? 1.0
                 : TraceShadowVisibility(
                     secOrigin,
-                    bestDir,
+                    selDir,
                     0.01,
-                    max(bestDist - bestClear, 0.02),
+                    max(selDist - selClear, 0.02),
                     RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
                     hasRealAtlas
                 );
-            bounce += hit.albedo * (1.0 / PI) * bestContrib * lVis;
+            float weightBoost = min(wSum * rcp(selLum), 3.0);
+            bounce += hit.albedo * (1.15 / PI) * selContrib * (weightBoost * lVis);
         }
     }
 
     (void)incomingDir;
-    return bounce;
+    return min(bounce, 8.0);
 }
 
 float3 EvaluateDiffuseGI(
@@ -101,18 +132,13 @@ float3 EvaluateDiffuseGI(
     float3     N,
     float3     diffuseAlbedo,
     float3     F0,
-    bool       isFoliage,
+    uint       giMask,
     bool       hasRealAtlas,
     inout uint rng
 ) {
     if ((g_Flags & FEATURE_FLAG_GI) == 0u) {
         return 0.0;
     }
-
-    // Omit RAY_MASK_CUTOUT when tracing from foliage so leaves cannot self-trap inside voxel leaf cubes
-    uint giMask = isFoliage
-        ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY)
-        : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
 
     float3  bounceDir0 = SampleCosineHemisphere(NextFloat2(rng), N);
     HitInfo hit0;
@@ -122,7 +148,7 @@ float3 EvaluateDiffuseGI(
     if (TraceClosestHit(rayOrigin, bounceDir0, 0.01, 64.0, giMask, hasRealAtlas, hit0)) {
         incoming = ShadeSecondaryHit(hit0, bounceDir0, hasRealAtlas, rng, skyVis0);
 
-        // Enclosed cave (skyVis == 0): trace a 2nd hemisphere sample (32-block indoor radius) to halve GI variance
+        // Enclosed cave/interior (skyVis == 0): trace a 2nd hemisphere sample (32-block indoor radius) to halve GI variance
         if (skyVis0 <= 0.0) {
             float3  bounceDir1 = SampleCosineHemisphere(NextFloat2(rng), N);
             HitInfo hit1;

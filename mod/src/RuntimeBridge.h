@@ -86,6 +86,8 @@ public:
 
     void SubmitSubchunkMesh(BridgeSubchunkMesh&& mesh);
     void RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz);
+    void UpdateDynamicEntity(uint64_t entityId, const float transform3x4[12], bool meshDirty);
+    void RemoveDynamicEntity(uint64_t entityId);
     void LogCalibrationLine(const char* line) noexcept;
 
 private:

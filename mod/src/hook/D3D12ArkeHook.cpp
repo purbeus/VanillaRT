@@ -1,7 +1,11 @@
 #include "hook/D3D12ArkeHook.h"
 
 #include <algorithm>
+#include "dxr/GBufferDownsamplePass.h"
+
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -94,6 +98,106 @@ std::deque<PendingCameraFrame> g_PendingCamQueue;
 camera::CameraHistoryTracker   g_LatchedGbufferCamera{};
 bool                           g_HasLatchedGbufferCamera = false;
 int                            g_CamPopLogCount          = 0;
+
+dxr::GBufferDownsamplePass     g_DownsamplePass;
+FILETIME                       g_LastDlssOptWrite{};
+bool                           g_HasDlssOptWrite         = false;
+uint32_t                       g_DlssPollCounter         = 0u;
+sl::DLSSMode                   g_LoggedDlssMode          = sl::DLSSMode::eCount;
+uint32_t                       g_LoggedRenderW           = 0u;
+uint32_t                       g_LoggedRenderH           = 0u;
+uint32_t                       g_ReloadCooldownFrames    = 0u;
+
+const char* DlssModeName(sl::DLSSMode m) noexcept {
+    switch (m) {
+    case sl::DLSSMode::eUltraPerformance: return "UltraPerformance";
+    case sl::DLSSMode::eMaxPerformance:   return "Performance";
+    case sl::DLSSMode::eBalanced:         return "Balanced";
+    case sl::DLSSMode::eMaxQuality:       return "Quality";
+    case sl::DLSSMode::eDLAA:             return "DLAA";
+    default:                              return "Off";
+    }
+}
+
+void FlushCommandQueueIdle(ID3D12Device* device, ID3D12CommandQueue* queue) noexcept {
+    if (device == nullptr || queue == nullptr) {
+        return;
+    }
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+    if (FAILED(device->CreateFence(0ull, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) {
+        return;
+    }
+    HANDLE evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (evt == nullptr) {
+        return;
+    }
+    if (SUCCEEDED(queue->Signal(fence.Get(), 1ull)) &&
+        SUCCEEDED(fence->SetEventOnCompletion(1ull, evt))) {
+        WaitForSingleObject(evt, 2000u);
+    }
+    CloseHandle(evt);
+}
+
+
+bool PollDlssModeFromShaderpackTxt(dlss::StreamlineManager* slMgr) noexcept {
+    if (slMgr == nullptr) {
+        return false;
+    }
+    if (g_DlssPollCounter++ % 30u != 0u) {
+        return false;
+    }
+    const std::wstring& modDir = slMgr->PluginDirectory();
+    if (modDir.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    const std::filesystem::path optPath =
+        std::filesystem::path(modDir).parent_path() / L"arke" / L"shaderpacks" / L"shaderpack.txt";
+
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(optPath.c_str(), GetFileExInfoStandard, &fad)) {
+        return false;
+    }
+    if (g_HasDlssOptWrite &&
+        fad.ftLastWriteTime.dwLowDateTime == g_LastDlssOptWrite.dwLowDateTime &&
+        fad.ftLastWriteTime.dwHighDateTime == g_LastDlssOptWrite.dwHighDateTime) {
+        return false;
+    }
+    g_LastDlssOptWrite = fad.ftLastWriteTime;
+    g_HasDlssOptWrite  = true;
+
+    std::ifstream in(optPath);
+    if (!in.is_open()) {
+        return false;
+    }
+
+    int parsed = -1;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("DLSS_MODE=", 0) == 0) {
+            parsed = std::atoi(line.c_str() + 10);
+            break;
+        }
+    }
+    if (parsed < 0) {
+        return false;
+    }
+
+    sl::DLSSMode newMode = sl::DLSSMode::eBalanced;
+    switch (parsed) {
+    case 0: newMode = sl::DLSSMode::eUltraPerformance; break;
+    case 1: newMode = sl::DLSSMode::eMaxPerformance;   break;
+    case 2: newMode = sl::DLSSMode::eBalanced;         break;
+    case 3: newMode = sl::DLSSMode::eMaxQuality;       break;
+    case 4: newMode = sl::DLSSMode::eDLAA;             break;
+    default: newMode = sl::DLSSMode::eBalanced;        break;
+    }
+
+    if (newMode != slMgr->QualityMode()) {
+        slMgr->SetQualityMode(newMode);
+    }
+    return true;
+}
 
 } // namespace
 
@@ -209,6 +313,9 @@ void D3D12ArkeHook::Uninstall() {
         mDlssEvaluatedThisFrame   = false;
         g_HasLatchedGbufferCamera = false;
         g_PendingCamQueue.clear();
+        g_DownsamplePass.Shutdown();
+        g_HasDlssOptWrite = false;
+        g_LoggedDlssMode  = sl::DLSSMode::eCount;
         mRtvDescriptorSize      = 0u;
         mFramesSinceCamera      = 0u;
         mCalibTextureCount      = 0u;
@@ -565,6 +672,10 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
 
     {
         std::lock_guard<std::mutex> lock(mMutex);
+        if (g_ReloadCooldownFrames > 0u) {
+            --g_ReloadCooldownFrames;
+            return;
+        }
         ++mTriggerCount;
         res = mFrameRes;
         if (!res.IsComplete()) {
@@ -654,13 +765,61 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
 
     ScopedInternalGuard guard;
 
-    if (!mStateTracker->EnsureAuxiliaryResources(mDevice, res.renderWidth, res.renderHeight)) {
+    uint32_t scaledW = res.renderWidth;
+    uint32_t scaledH = res.renderHeight;
+    const sl::DLSSMode activeMode = mStreamline ? mStreamline->QualityMode() : sl::DLSSMode::eDLAA;
+    if (mStreamline != nullptr && mStreamline->IsDLSSRRSupported() && activeMode != sl::DLSSMode::eDLAA) {
+        mStreamline->QueryOptimalSettings(res.outputWidth, res.outputHeight, scaledW, scaledH);
+        scaledW = std::clamp(scaledW & ~1u, 16u, res.renderWidth);
+        scaledH = std::clamp(scaledH & ~1u, 16u, res.renderHeight);
+    }
+
+    bool useScaled =
+        (scaledW < res.renderWidth || scaledH < res.renderHeight) &&
+        mStreamline != nullptr && mStreamline->IsDLSSRRSupported();
+    if (useScaled) {
+        if (!mStateTracker->EnsureScaledResources(mDevice, scaledW, scaledH) ||
+            !g_DownsamplePass.Initialize(mDevice)) {
+            useScaled = false;
+        }
+    }
+
+    abi::ArkeFrameResources execRes = res;
+    if (useScaled) {
+        execRes.colortex0    = mStateTracker->ScaledColor0();
+        execRes.colortex1    = mStateTracker->ScaledColor1();
+        execRes.colortex2    = mStateTracker->ScaledColor2();
+        execRes.colortex3    = mStateTracker->ScaledColor3();
+        execRes.colortex4    = mStateTracker->ScaledColor4();
+        execRes.depthtex0    = mStateTracker->ScaledDepth();
+        execRes.renderWidth  = scaledW;
+        execRes.renderHeight = scaledH;
+    }
+
+    if (activeMode != g_LoggedDlssMode ||
+        execRes.renderWidth != g_LoggedRenderW ||
+        execRes.renderHeight != g_LoggedRenderH) {
+        g_LoggedDlssMode = activeMode;
+        g_LoggedRenderW  = execRes.renderWidth;
+        g_LoggedRenderH  = execRes.renderHeight;
+        char modeBuf[192]{};
+        std::snprintf(
+            modeBuf, sizeof(modeBuf),
+            "[DLSS_MODE] mode=%s scaled=%d render=%ux%u out=%ux%u",
+            DlssModeName(activeMode), useScaled ? 1 : 0,
+            execRes.renderWidth, execRes.renderHeight,
+            execRes.outputWidth, execRes.outputHeight
+        );
+        WriteCalibrationLine(modeBuf);
+    }
+
+    if (!mStateTracker->EnsureAuxiliaryResources(mDevice, execRes.renderWidth, execRes.renderHeight)) {
         return;
     }
 
     EnsureTimestampResources();
     if (doCaptureHdr) {
-        if (!EnsureCaptureResources(res.colortex5->GetDesc(), res.colortex0, res.colortex5, true)) {
+        if (!EnsureCaptureResources(res.colortex5->GetDesc(), execRes.colortex0, res.colortex5, true)) {
             doCaptureHdr = false;
         }
     }
@@ -698,20 +857,29 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 1u);
     }
 
-    // Barrier Set 1: G-Buffer outputs -> DXR RayQuery inputs/outputs (+ TLAS UAV barrier)
-    mStateTracker->TransitionPreDXR(cmdList, res, trackedStates, tlas);
+    // Barrier Set 1: G-Buffer outputs -> Downsample / DXR RayQuery inputs/outputs (+ TLAS UAV barrier)
+    mStateTracker->TransitionPreDXR(cmdList, res, trackedStates, tlas, useScaled);
 
-    // Stage B: RayQuery cs_6_5 compute pass
+    if (useScaled) {
+        g_DownsamplePass.Dispatch(
+            cmdList, res, *mStateTracker,
+            res.renderWidth, res.renderHeight,
+            execRes.renderWidth, execRes.renderHeight
+        );
+        mStateTracker->TransitionPostDownsample(cmdList);
+    }
+
+    // Stage B: RayQuery cs_6_5 compute pass (at internal DLSS render resolution)
     if (mRayQueryCb) {
-        mRayQueryCb(cmdList, res, *mStateTracker, camSnap, jitter, frameIdx);
+        mRayQueryCb(cmdList, execRes, *mStateTracker, camSnap, jitter, frameIdx);
     }
 
     // Barrier Set 2: UAVs -> NON_PIXEL_SHADER_RESOURCE, colortex5 -> UNORDERED_ACCESS
-    mStateTracker->TransitionPreDLSSRR(cmdList, res);
+    mStateTracker->TransitionPreDLSSRR(cmdList, execRes);
 
     if (doCaptureHdr && mHdrReadbackC0) {
         RecordHdrTapCopy(
-            cmdList, res.colortex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            cmdList, execRes.colortex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             mHdrReadbackC0.Get(), mHdrFootprintC0
         );
     }
@@ -720,10 +888,10 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 2u);
     }
 
-    // Stage C: NVIDIA Streamline DLSS-RR evaluation
+    // Stage C: NVIDIA Streamline DLSS-RR evaluation (upscales internal -> native colortex5)
     const bool dlssOk = mStreamline->Evaluate(
         cmdList,
-        res,
+        execRes,
         mStateTracker->RoughnessResource(),
         mStateTracker->SpecHitDistResource(),
         camSnap,
@@ -732,7 +900,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         resetHist
     );
 
-    if (!dlssOk && res.renderWidth == res.outputWidth && res.renderHeight == res.outputHeight) {
+    if (!dlssOk && execRes.renderWidth == execRes.outputWidth && execRes.renderHeight == execRes.outputHeight) {
         D3D12_RESOURCE_BARRIER toCopy[2]{};
         toCopy[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         toCopy[0].Transition.pResource   = res.colortex0;
@@ -2225,6 +2393,25 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         hook.mDlssEvaluatedThisFrame = false;
     }
 
+    if (PollDlssModeFromShaderpackTxt(hook.mStreamline)) {
+        ID3D12Device*       dev = nullptr;
+        ID3D12CommandQueue* q   = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            dev                    = hook.mDevice;
+            q                      = hook.mCommandQueue;
+            hook.mResetDlssHistory = true;
+            g_ReloadCooldownFrames = 8u;
+        }
+        FlushCommandQueueIdle(dev, q);
+        if (hook.mStreamline != nullptr) {
+            hook.mStreamline->FreeViewportResources();
+        }
+        if (hook.mStateTracker != nullptr) {
+            hook.mStateTracker->DeferReleaseScaledResources();
+        }
+    }
+
     // Flush completed GPU timestamp ring slot from 3 frames ago (zero stalls) and record benchmark CSV
     double tlasMs     = 0.0;
     double rayqueryMs = 0.0;
@@ -2437,6 +2624,9 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             hook.mDlssEvaluatedThisFrame = false;
             g_HasLatchedGbufferCamera    = false;
             g_PendingCamQueue.clear();
+            if (hook.mStateTracker != nullptr) {
+                hook.mStateTracker->DeferReleaseScaledResources();
+            }
             hook.mCaptureReadback.Reset();
             hook.mCaptureReadbackBytes   = 0ull;
             hook.mHdrReadbackC0.Reset();

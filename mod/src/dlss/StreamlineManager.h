@@ -79,6 +79,7 @@ public:
 
     void SetQualityMode(sl::DLSSMode mode) noexcept { mMode = mode; }
     [[nodiscard]] sl::DLSSMode QualityMode() const noexcept { return mMode; }
+    [[nodiscard]] const std::wstring& PluginDirectory() const noexcept { return mPluginDirectory; }
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
     [[nodiscard]] bool IsDeviceAttached() const noexcept { return mDeviceAttached; }

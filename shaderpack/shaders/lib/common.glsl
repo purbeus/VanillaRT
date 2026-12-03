@@ -1,6 +1,9 @@
 #ifndef VANILLART_COMMON_GLSL
 #define VANILLART_COMMON_GLSL
 
+// DLSS Ray Reconstruction Mode: 0=Ultra Performance, 1=Performance, 2=Balanced, 3=Quality, 4=DLAA
+#define DLSS_MODE 2 // [0 1 2 3 4]
+
 // ============================================================================
 // CONTRACT.md §2.3 Material & Emissive Bitfield (colortex1.a, 8-bit UNORM)
 // ============================================================================

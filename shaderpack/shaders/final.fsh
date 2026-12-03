@@ -5,6 +5,8 @@
 
 // Toggle top-right build verification badge (1 = show, 0 = hide)
 #define SHOW_VERSION_OVERLAY 1
+// Option A: Post-DLSS-RR demodulated world-space 16x16 texel snap (1 = enabled, 0 = raw DLSS-RR)
+#define ENABLE_POST_DLSS_TEXEL_SNAP 1
 
 /*
 const int colortex0Format = RGBA16F;
@@ -15,8 +17,20 @@ const int colortex4Format = RG16F;
 const int colortex5Format = RGBA16F;
 */
 
-// Native-resolution DLSS-RR denoised linear HDR output (CONTRACT.md §2.2)
+// Native-resolution DLSS-RR denoised linear HDR output + G-buffer guides (CONTRACT.md §2.2)
+uniform sampler2D colortex1;
+uniform sampler2D colortex2;
+uniform sampler2D colortex3;
 uniform sampler2D colortex5;
+uniform sampler2D depthtex0;
+
+uniform mat4  gbufferModelView;
+uniform mat4  gbufferModelViewInverse;
+uniform mat4  gbufferProjection;
+uniform mat4  gbufferProjectionInverse;
+uniform vec3  cameraPosition;
+uniform float near;
+uniform float far;
 uniform float viewWidth;
 uniform float viewHeight;
 
@@ -27,6 +41,167 @@ layout(location = 0) out vec4 outColor;
 float luminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
+
+#if ENABLE_POST_DLSS_TEXEL_SNAP
+float nonZeroSign(float x) {
+    return (x >= 0.0) ? 1.0 : -1.0;
+}
+
+void getDepthNdcRange(out float nearNdcZ, out float farNdcZ) {
+    if (near > 1e-4 && far > near) {
+        vec4 cNear = gbufferProjection * vec4(0.0, 0.0, -near, 1.0);
+        vec4 cFar  = gbufferProjection * vec4(0.0, 0.0, -far,  1.0);
+        nearNdcZ   = cNear.z / max(abs(cNear.w), 1e-6) * nonZeroSign(cNear.w);
+        farNdcZ    = cFar.z  / max(abs(cFar.w),  1e-6) * nonZeroSign(cFar.w);
+    } else if (abs(gbufferProjection[3][2]) < 0.075) {
+        nearNdcZ = 0.0;
+        farNdcZ  = 1.0;
+    } else {
+        nearNdcZ = -1.0;
+        farNdcZ  =  1.0;
+    }
+}
+
+vec3 reconstructFeetPos(vec2 uv, float depth, float nearNdcZ, float farNdcZ) {
+    float ndcZ   = mix(nearNdcZ, farNdcZ, depth);
+    vec4  clip   = vec4(uv * 2.0 - 1.0, ndcZ, 1.0);
+    vec4  viewH  = gbufferProjectionInverse * clip;
+    vec3  viewP  = viewH.xyz / max(abs(viewH.w), 1e-6) * nonZeroSign(viewH.w);
+    return (gbufferModelViewInverse * vec4(viewP, 1.0)).xyz;
+}
+
+// Re-quantizes DLSS-RR denoised irradiance onto Minecraft's 16x16 world-space block texel grid
+// while preserving crisp native albedo, reflections, entities, hand, foliage, water, and emissives.
+vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
+    ivec2 gbufSize = textureSize(colortex1, 0);
+    ivec2 outSize  = textureSize(colortex5, 0);
+    if (gbufSize.x <= 1 || gbufSize.y <= 1) {
+        return hdrHere;
+    }
+
+    ivec2 herePx = clamp(ivec2(floor(uv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
+    vec4  col1   = texelFetch(colortex1, herePx, 0);
+    vec4  col2   = texelFetch(colortex2, herePx, 0);
+    vec4  col3   = texelFetch(colortex3, herePx, 0);
+    float depth  = texelFetch(depthtex0, herePx, 0).r;
+
+    float nearNdcZ, farNdcZ;
+    getDepthNdcRange(nearNdcZ, farNdcZ);
+    bool isFarSky = (nearNdcZ > farNdcZ) ? (depth <= 1e-6) : (depth >= 1.0 - 1e-6);
+
+    uint packedFlags  = uint(round(col1.a * 255.0));
+    uint emissiveTier = packedFlags & MAT_EMISSIVE_TIER_MASK;
+    uint matFlags     = packedFlags & ~MAT_EMISSIVE_TIER_MASK;
+
+    // Skip sky, hand, foliage, water, emissives, and dynamic entities (col3.a > 0.5)
+    const uint kSkipFlags = MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND |
+                            MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE;
+    if (isFarSky || emissiveTier > 0u || (matFlags & kSkipFlags) != 0u || col3.a > 0.5) {
+        return hdrHere;
+    }
+
+    float nLenSq = dot(col3.rgb, col3.rgb);
+    if (nLenSq < 1e-5) {
+        return hdrHere;
+    }
+    vec3 N = col3.rgb * inversesqrt(nLenSq);
+
+    // Only snap axis-aligned block faces (keeps angled/curved geometry smooth)
+    vec3 absN = abs(N);
+    if (max(absN.x, max(absN.y, absN.z)) <= 0.95) {
+        return hdrHere;
+    }
+
+    // Fade out on smooth/metallic reflectors so mirror reflections stay unpixelated
+    float f0Max       = max(col2.r, max(col2.g, col2.b));
+    float matteWeight = smoothstep(0.28, 0.55, col2.a) * (1.0 - smoothstep(0.12, 0.35, f0Max));
+    if (matteWeight <= 0.01) {
+        return hdrHere;
+    }
+
+    vec3  feetPos  = reconstructFeetPos(uv, depth, nearNdcZ, farNdcZ);
+    float viewDist = length(feetPos);
+    float distFade = 1.0 - smoothstep(28.0, 48.0, viewDist);
+    if (distFade <= 0.01 || viewDist <= 1e-4) {
+        return hdrHere;
+    }
+
+    vec3  V         = -feetPos / viewDist;
+    float grazeFade = smoothstep(0.05, 0.14, abs(dot(N, V)));
+    float weight    = matteWeight * distFade * grazeFade;
+    if (weight <= 0.01) {
+        return hdrHere;
+    }
+
+    // CONTRACT.md §7.1: Branchless world-locked 16x16 tangent-plane texel center
+    vec3  camFrac = fract(cameraPosition);
+    vec3  pFrac   = camFrac + feetPos;
+    float isX     = step(absN.y, absN.x) * step(absN.z, absN.x);
+    float isY     = (1.0 - isX) * step(absN.z, absN.y);
+    float isZ     = 1.0 - isX - isY;
+    vec3  mask    = vec3(1.0 - isX, 1.0 - isY, 1.0 - isZ);
+
+    const float D       = 16.0;
+    const float invD    = 1.0 / 16.0;
+    vec3  snappedFrac   = (floor(pFrac * D) + 0.5) * invD;
+    vec3  delta         = (snappedFrac - pFrac) * mask;
+    float maxDisp       = 0.70710678 * invD;
+    float dispSq        = dot(delta, delta);
+    float over          = step(maxDisp * maxDisp, dispSq);
+    float clampScale    = mix(1.0, maxDisp * inversesqrt(max(dispSq, 1e-12)), over);
+    vec3  snappedFeet   = feetPos + delta * clampScale;
+
+    // Project snapped world texel center back to screen UV
+    vec4 snapView = gbufferModelView * vec4(snappedFeet, 1.0);
+    vec4 snapClip = gbufferProjection * snapView;
+    if (snapClip.w <= 1e-4) {
+        return hdrHere;
+    }
+    vec2 snapUv = (snapClip.xy / snapClip.w) * 0.5 + 0.5;
+    if (any(lessThan(snapUv, vec2(0.001))) || any(greaterThan(snapUv, vec2(0.999)))) {
+        return hdrHere;
+    }
+
+    // Validate snapped sample lies on the exact same unoccluded static block plane
+    ivec2 snapGbufPx = clamp(ivec2(floor(snapUv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
+    vec4  col1Snap   = texelFetch(colortex1, snapGbufPx, 0);
+    vec4  col3Snap   = texelFetch(colortex3, snapGbufPx, 0);
+    float depthSnap  = texelFetch(depthtex0, snapGbufPx, 0).r;
+
+    uint packedSnap = uint(round(col1Snap.a * 255.0));
+    if ((packedSnap & MAT_EMISSIVE_TIER_MASK) > 0u ||
+        (packedSnap & kSkipFlags) != 0u ||
+        col3Snap.a > 0.5) {
+        return hdrHere;
+    }
+
+    float nSnapLenSq = dot(col3Snap.rgb, col3Snap.rgb);
+    if (nSnapLenSq < 1e-5) {
+        return hdrHere;
+    }
+    vec3 NSnap = col3Snap.rgb * inversesqrt(nSnapLenSq);
+    if (dot(NSnap, N) < 0.96) {
+        return hdrHere;
+    }
+
+    vec3  feetSnapActual = reconstructFeetPos(snapUv, depthSnap, nearNdcZ, farNdcZ);
+    float planeErr       = abs(dot(feetSnapActual - feetPos, N));
+    float centerErr      = length(feetSnapActual - snappedFeet);
+    if (planeErr > 0.035 || centerErr > 0.09) {
+        return hdrHere;
+    }
+
+    // Fetch DLSS-RR denoised radiance at the snapped texel center & re-modulate with native pixel albedo
+    ivec2 snapOutPx  = clamp(ivec2(floor(snapUv * vec2(outSize))), ivec2(0), outSize - 1);
+    vec3  hdrSnap    = max(texelFetch(colortex5, snapOutPx, 0).rgb, vec3(0.0));
+    vec3  albedoHere = clamp(col1.rgb,     vec3(0.02), vec3(0.99));
+    vec3  albedoSnap = clamp(col1Snap.rgb, vec3(0.02), vec3(0.99));
+    vec3  ratio      = clamp(albedoHere / max(albedoSnap, vec3(0.03)), vec3(0.25), vec3(4.0));
+    vec3  snappedHdr = hdrSnap * ratio;
+
+    return mix(hdrHere, snappedHdr, weight);
+}
+#endif
 
 vec3 sampleBloomKaris(vec2 uv, vec2 texel) {
     const vec2 offsets[12] = vec2[12](
@@ -96,23 +271,37 @@ float interleavedGradientNoise(vec2 pixelCoord) {
 }
 
 #if SHOW_VERSION_OVERLAY
-// Crisp 3x5 bitmap font overlay in top-right corner ("VRT M3.4")
+// Crisp 3x5 bitmap font overlay in top-right corner ("VRT M3.14 U/P/B/Q/D")
 vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
-    const int glyphs[8] = int[8](
+#if DLSS_MODE == 0
+    const int modeGlyph = 23407; // U (Ultra Performance)
+#elif DLSS_MODE == 1
+    const int modeGlyph = 31716; // P (Performance)
+#elif DLSS_MODE == 2
+    const int modeGlyph = 27566; // B (Balanced)
+#elif DLSS_MODE == 3
+    const int modeGlyph = 31609; // Q (Quality)
+#else
+    const int modeGlyph = 27502; // D (DLAA)
+#endif
+    const int glyphs[11] = int[11](
         23402, // V
         27565, // R
         29842, // T
         0,     // space
         24557, // M
-        29391, // 3
+        23497, // 4
         2,     // .
-        23497  // 4
+        11415, // 1
+        29391, // 3
+        0,     // space
+        modeGlyph
     );
 
     const float scale = 3.0;
     const float padX  = 14.0;
     const float padY  = 14.0;
-    const float textW = 31.0 * scale;
+    const float textW = 43.0 * scale;
     const float textH = 5.0 * scale;
 
     vec2 topRight = vec2(viewWidth - padX - textW, viewHeight - padY - textH);
@@ -127,7 +316,7 @@ vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
         int gy   = 4 - int(floor(local.y / scale));
         int ch   = gx / 4;
         int colX = gx - ch * 4;
-        if (ch >= 0 && ch < 8 && colX < 3) {
+        if (ch >= 0 && ch < 11 && colX < 3) {
             int bit = (4 - gy) * 3 + (2 - colX);
             if (((glyphs[ch] >> bit) & 1) != 0) {
                 col = vec3(0.95, 0.98, 1.0);
@@ -141,6 +330,10 @@ vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
 void main() {
     vec2 texel = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
     vec3 hdr   = max(texture(colortex5, vTexCoord).rgb, vec3(0.0));
+
+#if ENABLE_POST_DLSS_TEXEL_SNAP
+    hdr = applyPostDlssTexelSnap(vTexCoord, hdr);
+#endif
 
     // Karis-weighted bloom + locked calibrated exposure (prevents panning brightness flicker)
     vec3 bloom = sampleBloomKaris(vTexCoord, texel);

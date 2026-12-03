@@ -449,10 +449,9 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                 if (pIt == mPendingSubchunks.end()) {
                     continue;
                 }
-                const PendingSubchunkBuild pending = std::move(pIt->second);
+                PendingSubchunkBuild pending = std::move(pIt->second);
                 mPendingSubchunks.erase(pIt);
 
-                auto& rec = mSubchunks[pending.key];
                 const GeometrySliceData* slices[3] = {
                     &pending.mesh.opaque,
                     &pending.mesh.cutout,
@@ -464,18 +463,47 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     GeometryClass::Water
                 };
 
+                const size_t   queuedStart  = mQueuedBuildsScratch.size();
+                const uint64_t scratchStart = scratchOffset;
+                std::array<BlasEntry, 3> newSlices{};
+                std::array<bool, 3>      newHas{};
+                uint32_t                 localBuilds = 0u;
+                bool                     allStaged   = true;
+
                 for (size_t i = 0; i < 3; ++i) {
-                    if (rec.hasSlice[i]) {
-                        RetireBlasEntry(rec.slices[i]);
-                        rec.hasSlice[i] = false;
-                    }
                     if (!slices[i]->Empty()) {
-                        if (stageSlice(*slices[i], classes[i], pending.mesh.chunkOrigin, rec.slices[i])) {
-                            rec.hasSlice[i] = true;
-                            ++buildsDone;
+                        if (stageSlice(*slices[i], classes[i], pending.mesh.chunkOrigin, newSlices[i])) {
+                            newHas[i] = true;
+                            ++localBuilds;
+                        } else {
+                            allStaged = false;
+                            break;
                         }
                     }
                 }
+
+                if (!allStaged) {
+                    mQueuedBuildsScratch.resize(queuedStart);
+                    scratchOffset = scratchStart;
+                    for (size_t i = 0; i < 3; ++i) {
+                        if (newHas[i]) {
+                            RetireBlasEntry(newSlices[i]);
+                        }
+                    }
+                    // Keep existing BLAS live and re-queue this subchunk for the next frame
+                    mPendingSubchunks[pending.key] = std::move(pending);
+                    break;
+                }
+
+                auto& rec = mSubchunks[pending.key];
+                for (size_t i = 0; i < 3; ++i) {
+                    if (rec.hasSlice[i]) {
+                        RetireBlasEntry(rec.slices[i]);
+                    }
+                    rec.slices[i]   = std::move(newSlices[i]);
+                    rec.hasSlice[i] = newHas[i];
+                }
+                buildsDone += localBuilds;
             }
         }
 
@@ -543,7 +571,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             desc.InstanceMask                        = MaskForClass(entry.geomClass);
             desc.InstanceContributionToHitGroupIndex = 0u;
             desc.Flags =
-                (entry.geomClass == GeometryClass::Cutout || entry.geomClass == GeometryClass::Entity)
+                (entry.geomClass == GeometryClass::Entity)
                     ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE
                     : D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
             desc.AccelerationStructure               = entry.blasResource->GetGPUVirtualAddress();

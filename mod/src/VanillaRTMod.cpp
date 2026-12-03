@@ -11,19 +11,25 @@
 #include <mc/client/renderer/chunks/RenderChunkGeometry.h>
 #include <mc/client/renderer/game/LevelRendererCamera.h>
 #include <mc/client/renderer/game/LevelRendererPlayer.h>
-#include <mc/deps/minecraft_renderer/renderer/MeshData.h>
 #include <mc/deps/minecraft_renderer/objects/ViewRenderObject.h>
+#include <mc/deps/minecraft_renderer/renderer/MeshData.h>
+#include <mc/deps/nbt/CompoundTagVariant.h>
 #include <mc/deps/renderer/Camera.h>
+#include <mc/world/actor/Actor.h>
 #include <mc/world/level/BlockPos.h>
+#include <mc/world/level/BlockSource.h>
 #include <mc/world/level/ChunkBlockPos.h>
 #include <mc/world/level/ChunkPos.h>
 #include <mc/world/level/Weather.h>
 #include <mc/world/level/block/Block.h>
 #include <mc/world/level/block/BlockOcclusionType.h>
 #include <mc/world/level/block/BlockRenderLayer.h>
+#include <mc/world/level/block/BlockType.h>
+#include <mc/world/level/chunk/ChunkSource.h>
 #include <mc/world/level/chunk/ChunkViewSource.h>
 #include <mc/world/level/chunk/LevelChunk.h>
 #include <mc/world/level/dimension/Dimension.h>
+#include <mc/world/phys/AABB.h>
 
 #include <Windows.h>
 #include <algorithm>
@@ -32,8 +38,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string_view>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace vanillart {
 
@@ -79,7 +89,6 @@ LONG CALLBACK VectoredCrashLogger(PEXCEPTION_POINTERS info) noexcept {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     const DWORD code = info->ExceptionRecord->ExceptionCode;
-    // Ignore informational/RPC/DbgPrint/SetThreadName exceptions (< 0x80000000)
     if (code < 0x80000000u) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -188,8 +197,6 @@ std::atomic<bool> g_RenderHookSeen{ false };
 std::atomic<bool> g_RenderHookInstalled{ false };
 std::atomic<int>  g_RenderCamLogCount{ 0 };
 
-// Camera snapshot captured on the game thread (setupCamera), later matched on the render thread
-// against the exact camera position Bedrock stored in the frame's ViewRenderObject.
 struct CamEntry {
     float    view[16]{};
     float    proj[16]{};
@@ -203,11 +210,11 @@ struct CamEntry {
     uint64_t seq           = 0u;
 };
 
-constexpr size_t     kCamRingSize = 16u;
-std::mutex           g_CamRingMutex;
+constexpr size_t                   kCamRingSize = 16u;
+std::mutex                         g_CamRingMutex;
 std::array<CamEntry, kCamRingSize> g_CamRing{};
-uint64_t             g_CamSeqCounter   = 0u;
-uint64_t             g_LastAppliedSeq  = 0u; // render thread only
+uint64_t                           g_CamSeqCounter  = 0u;
+uint64_t                           g_LastAppliedSeq = 0u;
 
 bool BuildCamEntry(
     const mce::Camera& cam,
@@ -225,7 +232,6 @@ bool BuildCamEntry(
     std::memcpy(view, &viewMat[0][0], sizeof(view));
     std::memcpy(proj, &projMat[0][0], sizeof(proj));
 
-    // Reject orthographic/UI/identity matrices so world perspective camera stays clean
     if (std::abs(proj[15]) > 1e-4f || std::abs(proj[11]) < 0.5f ||
         std::abs(proj[0]) < 1e-4f || std::abs(proj[5]) < 1e-4f) {
         return false;
@@ -235,7 +241,6 @@ bool BuildCamEntry(
     const bool hasViewTrans =
         (std::abs(view[12]) > 1e-4f || std::abs(view[13]) > 1e-4f || std::abs(view[14]) > 1e-4f);
     if (hasViewTrans) {
-        // Derive exact world camera position from row-vector view matrix (t * M = 0 => pos = -R * t_col)
         camPos[0] = -(view[0] * view[12] + view[1] * view[13] + view[2] * view[14]);
         camPos[1] = -(view[4] * view[12] + view[5] * view[13] + view[6] * view[14]);
         camPos[2] = -(view[8] * view[12] + view[9] * view[13] + view[10] * view[14]);
@@ -243,7 +248,6 @@ bool BuildCamEntry(
             return false;
         }
     } else {
-        // setupCamera provides a rotation-only view matrix; recover world pos and inject translation into view
         const glm::vec3 cpos = *cam.mPosition;
         const bool cposValid =
             std::isfinite(cpos.x) && std::isfinite(cpos.y) && std::isfinite(cpos.z) &&
@@ -357,7 +361,6 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
     float skyZen[3]{};
     float skyHor[3]{};
 
-    // Wide, smooth bell-curve twilight easing: night (sy <= -0.18) <-> twilight (~0.02) <-> day (sy >= 0.32)
     const float dayT = smoothstepf(-0.04f, 0.32f, sy);
     const float twiT = smoothstepf(-0.18f, 0.02f, sy) * (1.0f - smoothstepf(0.02f, 0.26f, sy));
 
@@ -375,7 +378,6 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
         skyHor[i]              = lerpf(horBase, kTwiHor[i], twiT);
     }
 
-    // Both sun and moon ease smoothly to zero at sy = -0.06 so flipping direction has zero visual pop
     if (sy >= -0.06f) {
         const float sunT     = smoothstepf(-0.06f, 0.28f, sy);
         const float riseFade = smoothstepf(-0.06f, 0.10f, sy);
@@ -411,149 +413,9 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
     );
 }
 
-LL_TYPE_INSTANCE_HOOK(
-    LevelRendererPlayerSetupCameraHook,
-    ll::memory::HookPriority::Low,
-    LevelRendererPlayer,
-    &LevelRendererPlayer::setupCamera,
-    void,
-    mce::Camera& camera,
-    float        a
-) {
-    origin(camera, a);
-
-    auto* inst = VanillaRTMod::tryGetInstance();
-    if (inst == nullptr || inst->getRuntime() == nullptr) {
-        return;
-    }
-    const Vec3 fallback = *this->mCameraPos;
-    const Vec3 targetPos = *this->mCameraTargetPos;
-    CamEntry   entry;
-    if (BuildCamEntry(camera, &fallback, entry)) {
-        entry.target[0] = targetPos.x;
-        entry.target[1] = targetPos.y;
-        entry.target[2] = targetPos.z;
-        {
-            std::lock_guard<std::mutex> lock(g_CamRingMutex);
-            entry.seq                           = ++g_CamSeqCounter;
-            g_CamRing[entry.seq % kCamRingSize] = entry;
-        }
-        // Until the render-thread hook proves it can match frames, drive the camera directly.
-        if (!g_RenderHookInstalled.load(std::memory_order_relaxed) &&
-            !g_RenderHookSeen.load(std::memory_order_relaxed)) {
-            ApplyCamEntry(inst, entry);
-        }
-        g_SetupCameraActive.store(true, std::memory_order_relaxed);
-        PushEnvironmentToRuntime(inst, this->mDimension, a);
-        if (!g_SetupCameraLogged.exchange(true)) {
-            const glm::vec3 cpos = *camera.mPosition;
-            char buf[224]{};
-            std::snprintf(
-                buf, sizeof(buf),
-                "[CAM_SRC] setupCamera active a=%.3f tid=%lu cpos=(%.2f,%.2f,%.2f) mCamPos=(%.2f,%.2f,%.2f)",
-                a, static_cast<unsigned long>(GetCurrentThreadId()),
-                cpos.x, cpos.y, cpos.z, fallback.x, fallback.y, fallback.z
-            );
-            inst->getRuntime()->LogCalibrationLine(buf);
-        }
-    }
-}
-
-LL_TYPE_INSTANCE_HOOK(
-    LevelRendererCameraPreRenderHook,
-    ll::memory::HookPriority::Low,
-    LevelRendererCamera,
-    &LevelRendererCamera::$preRenderUpdate,
-    void,
-    ScreenContext&                        screenContext,
-    LevelRenderPreRenderUpdateParameters& params
-) {
-    origin(screenContext, params);
-
-    auto* inst = VanillaRTMod::tryGetInstance();
-    if (inst == nullptr || inst->getRuntime() == nullptr) {
-        return;
-    }
-
-    if (!g_SetupCameraActive.load(std::memory_order_relaxed)) {
-        const Vec3 pos = *this->mCameraPos;
-        PushCameraToRuntime(inst, *this->mWorldSpaceCamera, &pos);
-        PushEnvironmentToRuntime(inst, this->mDimension, 0.0f);
-    }
-}
-
-// Render-thread hook: Bedrock stores the exact camera position of the frame being rendered in the
-// ViewRenderObject. Match it against the ring of game-thread setupCamera snapshots so the lighting
-// pass uses the camera matrices that actually produced this frame's depth buffer (no 1-frame lag).
-LL_TYPE_INSTANCE_HOOK(
-    LevelRendererCameraRenderHook,
-    ll::memory::HookPriority::Low,
-    LevelRendererCamera,
-    &LevelRendererCamera::$render,
-    void,
-    BaseActorRenderContext& baseEntityRenderContext,
-    ViewRenderObject const& renderObj,
-    IClientInstance&        ci
-) {
-    auto* inst = VanillaRTMod::tryGetInstance();
-    if (inst != nullptr && inst->getRuntime() != nullptr) {
-        const ViewRenderData& vd = *renderObj.mViewData;
-        if (!vd.mIsShadowPass) {
-            const glm::vec3 p = *vd.mCameraPos;
-            const glm::vec3 t = *vd.mCameraTargetPos;
-
-            CamEntry best;
-            CamEntry newestEntry;
-            float    bestCost = 1e30f;
-            uint64_t newest   = 0u;
-            {
-                std::lock_guard<std::mutex> lock(g_CamRingMutex);
-                newest = g_CamSeqCounter;
-                for (const CamEntry& e : g_CamRing) {
-                    if (e.seq == 0u) {
-                        continue;
-                    }
-                    if (e.seq > newestEntry.seq) {
-                        newestEntry = e;
-                    }
-                    const float dx = e.pos[0] - p.x, dy = e.pos[1] - p.y, dz = e.pos[2] - p.z;
-                    const float tx = e.target[0] - t.x, ty = e.target[1] - t.y, tz = e.target[2] - t.z;
-                    const float cost = (dx * dx + dy * dy + dz * dz) + 0.25f * (tx * tx + ty * ty + tz * tz);
-                    if (cost < bestCost || (cost == bestCost && e.seq > best.seq)) {
-                        bestCost = cost;
-                        best     = e;
-                    }
-                }
-            }
-
-            // Prefer exact ViewRenderObject match, fall back to newest snapshot so fast flight never stalls mCamera
-            const CamEntry& chosen = (best.seq != 0u && bestCost < 4.0f) ? best : newestEntry;
-            if (chosen.seq != 0u) {
-                if (chosen.seq != g_LastAppliedSeq) {
-                    ApplyCamEntry(inst, chosen);
-                    g_LastAppliedSeq = chosen.seq;
-                }
-                g_RenderHookSeen.store(true, std::memory_order_relaxed);
-            }
-
-            if (g_RenderCamLogCount.fetch_add(1) < 12) {
-                char buf[256]{};
-                std::snprintf(
-                    buf, sizeof(buf),
-                    "[CAM_RENDER] tid=%lu renderPos=(%.3f,%.3f,%.3f) matchedSeq=%llu newestSeq=%llu lag=%lld cost=%.6f",
-                    static_cast<unsigned long>(GetCurrentThreadId()),
-                    p.x, p.y, p.z,
-                    static_cast<unsigned long long>(chosen.seq),
-                    static_cast<unsigned long long>(newest),
-                    static_cast<long long>(newest) - static_cast<long long>(chosen.seq),
-                    bestCost
-                );
-                inst->getRuntime()->LogCalibrationLine(buf);
-            }
-        }
-    }
-    origin(baseEntityRenderContext, renderObj, ci);
-}
+// -----------------------------------------------------------------------------
+// Phase A & B: Voxel Geometry, NBT State Decoder & Full-Column World Streamer
+// -----------------------------------------------------------------------------
 
 uint32_t PackNormal24(float nx, float ny, float nz, uint8_t flags) noexcept {
     const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
@@ -650,8 +512,390 @@ void EmitVoxelFace(
     indices.push_back(base + 3u);
 }
 
-std::atomic<bool> g_ChunkDiagLogged{ false };
-std::atomic<bool> g_EmissiveDiagLogged{ false };
+struct SubBox {
+    float x0, y0, z0;
+    float x1, y1, z1;
+};
+
+void EmitVoxelBox(
+    std::vector<BridgeChunkVertex>& verts,
+    std::vector<uint32_t>&          indices,
+    int                             bx,
+    int                             by,
+    int                             bz,
+    float                           x0,
+    float                           y0,
+    float                           z0,
+    float                           x1,
+    float                           y1,
+    float                           z1,
+    uint8_t                         flags
+) {
+    static constexpr float kFaceNorms[6][3] = {
+        {  0.0f,  1.0f,  0.0f }, // +Y
+        {  0.0f, -1.0f,  0.0f }, // -Y
+        {  1.0f,  0.0f,  0.0f }, // +X
+        { -1.0f,  0.0f,  0.0f }, // -X
+        {  0.0f,  0.0f,  1.0f }, // +Z
+        {  0.0f,  0.0f, -1.0f }, // -Z
+    };
+    static constexpr float kFaceCorners[6][4][3] = {
+        { {0,1,0}, {0,1,1}, {1,1,1}, {1,1,0} }, // +Y
+        { {0,0,0}, {1,0,0}, {1,0,1}, {0,0,1} }, // -Y
+        { {1,0,0}, {1,1,0}, {1,1,1}, {1,0,1} }, // +X
+        { {0,0,1}, {0,1,1}, {0,1,0}, {0,0,0} }, // -X
+        { {1,0,1}, {1,1,1}, {0,1,1}, {0,0,1} }, // +Z
+        { {0,0,0}, {0,1,0}, {1,1,0}, {1,0,0} }, // -Z
+    };
+    static constexpr float kQuadUv[4][2] = { {0,0}, {0,1}, {1,1}, {1,0} };
+
+    const float fx0 = static_cast<float>(bx) + x0;
+    const float fy0 = static_cast<float>(by) + y0;
+    const float fz0 = static_cast<float>(bz) + z0;
+    const float fx1 = static_cast<float>(bx) + x1;
+    const float fy1 = static_cast<float>(by) + y1;
+    const float fz1 = static_cast<float>(bz) + z1;
+
+    for (int d = 0; d < 6; ++d) {
+        const uint32_t base = static_cast<uint32_t>(verts.size());
+        const uint32_t pnf  = PackNormal24(
+            kFaceNorms[d][0], kFaceNorms[d][1], kFaceNorms[d][2], flags
+        );
+        for (int c = 0; c < 4; ++c) {
+            BridgeChunkVertex v{};
+            v.position[0]       = (kFaceCorners[d][c][0] > 0.5f) ? fx1 : fx0;
+            v.position[1]       = (kFaceCorners[d][c][1] > 0.5f) ? fy1 : fy0;
+            v.position[2]       = (kFaceCorners[d][c][2] > 0.5f) ? fz1 : fz0;
+            v.uv[0]             = kQuadUv[c][0];
+            v.uv[1]             = kQuadUv[c][1];
+            v.packedNormalFlags = pnf;
+            verts.push_back(v);
+        }
+        indices.push_back(base + 0u);
+        indices.push_back(base + 1u);
+        indices.push_back(base + 2u);
+        indices.push_back(base + 0u);
+        indices.push_back(base + 2u);
+        indices.push_back(base + 3u);
+    }
+}
+
+template <typename TagT>
+int ExtractNbtInt(const TagT& t, int fallback) noexcept {
+    if constexpr (requires { static_cast<int>(t); }) {
+        return static_cast<int>(t);
+    } else if constexpr (requires { static_cast<int>(t.data); }) {
+        return static_cast<int>(t.data);
+    } else if constexpr (requires { static_cast<int>(*t.data); }) {
+        return static_cast<int>(*t.data);
+    } else {
+        return fallback;
+    }
+}
+
+template <typename TagT>
+std::string_view ExtractNbtStr(const TagT& t) noexcept {
+    if constexpr (std::is_convertible_v<const TagT&, std::string_view>) {
+        return static_cast<std::string_view>(t);
+    } else if constexpr (requires { std::string_view(t.data); }) {
+        return std::string_view(t.data);
+    } else if constexpr (requires { std::string_view(*t.data); }) {
+        return std::string_view(*t.data);
+    } else {
+        return {};
+    }
+}
+
+int GetStateInt(const CompoundTag* states, std::string_view key, int fallback) noexcept {
+    if (states == nullptr || !states->contains(key)) {
+        return fallback;
+    }
+    const CompoundTagVariant& var = (*states)[key];
+    switch (static_cast<unsigned int>(var.index())) {
+    case 1u: return ExtractNbtInt(var.get<ByteTag>(), fallback);
+    case 2u: return ExtractNbtInt(var.get<ShortTag>(), fallback);
+    case 3u: return ExtractNbtInt(var.get<IntTag>(), fallback);
+    default: return fallback;
+    }
+}
+
+std::string_view GetStateStr(const CompoundTag* states, std::string_view key) noexcept {
+    if (states == nullptr || !states->contains(key)) {
+        return {};
+    }
+    const CompoundTagVariant& var = (*states)[key];
+    if (static_cast<unsigned int>(var.index()) == 8u) {
+        return ExtractNbtStr(var.get<StringTag>());
+    }
+    return {};
+}
+
+const CompoundTag* GetBlockStatesTag(const Block& blk) noexcept {
+    const CompoundTag& ser = *blk.mSerializationId;
+    if (!ser.contains("states")) {
+        return nullptr;
+    }
+    const CompoundTagVariant& sv = ser["states"];
+    if (static_cast<unsigned int>(sv.index()) == 10u) {
+        return &sv.get<CompoundTag>();
+    }
+    return nullptr;
+}
+
+bool HasWindowedDoorPattern(std::string_view name) noexcept {
+    if (name.find("spruce") != std::string_view::npos ||
+        name.find("birch") != std::string_view::npos ||
+        name.find("dark_oak") != std::string_view::npos ||
+        name.find("crimson") != std::string_view::npos ||
+        name.find("warped") != std::string_view::npos) {
+        return false;
+    }
+    return true;
+}
+
+void AppendBoxesForThinPanel(std::vector<SubBox>& out, const SubBox& panel, bool windowed) {
+    const float dx = panel.x1 - panel.x0;
+    const float dy = panel.y1 - panel.y0;
+    const float dz = panel.z1 - panel.z0;
+    if (dx <= 0.02f || dy <= 0.02f || dz <= 0.02f) {
+        return;
+    }
+    if (!windowed) {
+        out.push_back(panel);
+        return;
+    }
+
+    auto lerpf = [](float a, float b, float t) noexcept { return a + (b - a) * t; };
+    static constexpr float kRects[6][4] = {
+        { 0.0f,    0.0f,    0.1875f, 1.0f    }, // left stile
+        { 0.8125f, 0.0f,    1.0f,    1.0f    }, // right stile
+        { 0.1875f, 0.0f,    0.8125f, 0.1875f }, // bottom rail
+        { 0.1875f, 0.8125f, 0.8125f, 1.0f    }, // top rail
+        { 0.4375f, 0.1875f, 0.5625f, 0.8125f }, // center mullion
+        { 0.1875f, 0.4375f, 0.8125f, 0.5625f }, // center muntin
+    };
+
+    if (dx <= dy && dx <= dz && dx <= 0.32f) {
+        for (const auto& r : kRects) {
+            out.push_back(SubBox{
+                panel.x0, lerpf(panel.y0, panel.y1, r[1]), lerpf(panel.z0, panel.z1, r[0]),
+                panel.x1, lerpf(panel.y0, panel.y1, r[3]), lerpf(panel.z0, panel.z1, r[2])
+            });
+        }
+    } else if (dz <= dx && dz <= dy && dz <= 0.32f) {
+        for (const auto& r : kRects) {
+            out.push_back(SubBox{
+                lerpf(panel.x0, panel.x1, r[0]), lerpf(panel.y0, panel.y1, r[1]), panel.z0,
+                lerpf(panel.x0, panel.x1, r[2]), lerpf(panel.y0, panel.y1, r[3]), panel.z1
+            });
+        }
+    } else if (dy <= dx && dy <= dz && dy <= 0.32f) {
+        for (const auto& r : kRects) {
+            out.push_back(SubBox{
+                lerpf(panel.x0, panel.x1, r[0]), panel.y0, lerpf(panel.z0, panel.z1, r[1]),
+                lerpf(panel.x0, panel.x1, r[2]), panel.y1, lerpf(panel.z0, panel.z1, r[3])
+            });
+        }
+    } else {
+        out.push_back(panel);
+    }
+}
+
+bool ExtractLocalAABB(const AABB& raw, int wx, int wy, int wz, SubBox& out) noexcept {
+    float x0 = raw.min.x, y0 = raw.min.y, z0 = raw.min.z;
+    float x1 = raw.max.x, y1 = raw.max.y, z1 = raw.max.z;
+    if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(z0) ||
+        !std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(z1)) {
+        return false;
+    }
+    if (x0 < -0.01f || x1 > 1.01f || y0 < -0.01f || y1 > 1.01f || z0 < -0.01f || z1 > 1.01f) {
+        x0 -= static_cast<float>(wx);
+        x1 -= static_cast<float>(wx);
+        y0 -= static_cast<float>(wy);
+        y1 -= static_cast<float>(wy);
+        z0 -= static_cast<float>(wz);
+        z1 -= static_cast<float>(wz);
+    }
+    x0 = std::clamp(x0, 0.0f, 1.0f);
+    y0 = std::clamp(y0, 0.0f, 1.0f);
+    z0 = std::clamp(z0, 0.0f, 1.0f);
+    x1 = std::clamp(x1, 0.0f, 1.0f);
+    y1 = std::clamp(y1, 0.0f, 1.0f);
+    z1 = std::clamp(z1, 0.0f, 1.0f);
+    if ((x1 - x0) <= 0.02f || (y1 - y0) <= 0.02f || (z1 - z0) <= 0.02f) {
+        return false;
+    }
+    out = SubBox{ x0, y0, z0, x1, y1, z1 };
+    return true;
+}
+
+enum class CachedShapeKind : uint8_t {
+    Empty    = 0,
+    Fence    = 1,
+    Wall     = 2,
+    SubBoxes = 3,
+    Door     = 4,
+};
+
+struct CachedBlockShape {
+    CachedShapeKind     kind = CachedShapeKind::Empty;
+    std::vector<SubBox> boxes;
+};
+
+std::mutex                                          g_ShapeCacheMutex;
+std::unordered_map<const Block*, CachedBlockShape>  g_ShapeCache;
+
+const CachedBlockShape& GetOrBuildBlockShape(const Block& blk) {
+    {
+        std::lock_guard<std::mutex> lock(g_ShapeCacheMutex);
+        auto it = g_ShapeCache.find(&blk);
+        if (it != g_ShapeCache.end()) {
+            return it->second;
+        }
+    }
+
+    CachedBlockShape shape{};
+    const std::string_view name   = blk.getTypeName();
+    const CompoundTag*     states = GetBlockStatesTag(blk);
+
+    if (name.find("fence_gate") != std::string_view::npos) {
+        shape.kind      = CachedShapeKind::SubBoxes;
+        const int dir   = GetStateInt(states, "direction", 0) & 3;
+        const bool open = GetStateInt(states, "open_bit", 0) != 0;
+        const bool alongX = (dir == 0 || dir == 2);
+        if (alongX) {
+            shape.boxes.push_back(SubBox{ 0.0f,    0.3125f, 0.4375f, 0.125f, 1.0f, 0.5625f });
+            shape.boxes.push_back(SubBox{ 0.875f,  0.3125f, 0.4375f, 1.0f,   1.0f, 0.5625f });
+            if (!open) {
+                shape.boxes.push_back(SubBox{ 0.125f, 0.375f, 0.4375f, 0.875f, 0.5625f, 0.5625f });
+                shape.boxes.push_back(SubBox{ 0.125f, 0.750f, 0.4375f, 0.875f, 0.9375f, 0.5625f });
+                shape.boxes.push_back(SubBox{ 0.375f, 0.5625f, 0.4375f, 0.625f, 0.750f, 0.5625f });
+            }
+        } else {
+            shape.boxes.push_back(SubBox{ 0.4375f, 0.3125f, 0.0f,   0.5625f, 1.0f, 0.125f });
+            shape.boxes.push_back(SubBox{ 0.4375f, 0.3125f, 0.875f, 0.5625f, 1.0f, 1.0f });
+            if (!open) {
+                shape.boxes.push_back(SubBox{ 0.4375f, 0.375f, 0.125f, 0.5625f, 0.5625f, 0.875f });
+                shape.boxes.push_back(SubBox{ 0.4375f, 0.750f, 0.125f, 0.5625f, 0.9375f, 0.875f });
+                shape.boxes.push_back(SubBox{ 0.4375f, 0.5625f, 0.375f, 0.5625f, 0.750f, 0.625f });
+            }
+        }
+    } else if (name.find("fence") != std::string_view::npos) {
+        shape.kind = CachedShapeKind::Fence;
+    } else if (name.find("trapdoor") != std::string_view::npos) {
+        AABB   buf{};
+        SubBox panel{};
+        bool   gotPanel = ExtractLocalAABB(blk.getBlockType().getVisualShape(blk, buf), 0, 0, 0, panel);
+        if (!gotPanel) {
+            constexpr float t        = 0.1875f;
+            const int       dir      = GetStateInt(states, "direction", 0) & 3;
+            const bool      open     = GetStateInt(states, "open_bit", 0) != 0;
+            const bool      upsideDn = GetStateInt(states, "upside_down_bit", 0) != 0;
+            if (!open) {
+                panel = upsideDn ? SubBox{ 0.0f, 1.0f - t, 0.0f, 1.0f, 1.0f, 1.0f }
+                                 : SubBox{ 0.0f, 0.0f,     0.0f, 1.0f, t,    1.0f };
+            } else {
+                switch (dir) {
+                case 0: panel = SubBox{ 0.0f,     0.0f, 0.0f,     t,    1.0f, 1.0f }; break;
+                case 1: panel = SubBox{ 1.0f - t, 0.0f, 0.0f,     1.0f, 1.0f, 1.0f }; break;
+                case 2: panel = SubBox{ 0.0f,     0.0f, 0.0f,     1.0f, 1.0f, t    }; break;
+                default:panel = SubBox{ 0.0f,     0.0f, 1.0f - t, 1.0f, 1.0f, 1.0f }; break;
+                }
+            }
+            gotPanel = true;
+        }
+        if (gotPanel) {
+            shape.kind = CachedShapeKind::SubBoxes;
+            AppendBoxesForThinPanel(shape.boxes, panel, HasWindowedDoorPattern(name));
+        }
+    } else if (name.find("door") != std::string_view::npos) {
+        shape.kind = CachedShapeKind::Door;
+    } else if (name.find("stairs") != std::string_view::npos) {
+        shape.kind          = CachedShapeKind::SubBoxes;
+        const bool upsideDn = GetStateInt(states, "upside_down_bit", 0) != 0;
+        const int  wdir     = GetStateInt(states, "weirdo_direction", 0) & 3;
+        if (upsideDn) {
+            shape.boxes.push_back(SubBox{ 0.0f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f });
+        } else {
+            shape.boxes.push_back(SubBox{ 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 1.0f });
+        }
+        const float sy0 = upsideDn ? 0.0f : 0.5f;
+        const float sy1 = upsideDn ? 0.5f : 1.0f;
+        switch (wdir) {
+        case 0: shape.boxes.push_back(SubBox{ 0.5f, sy0, 0.0f, 1.0f, sy1, 1.0f }); break;
+        case 1: shape.boxes.push_back(SubBox{ 0.0f, sy0, 0.0f, 0.5f, sy1, 1.0f }); break;
+        case 2: shape.boxes.push_back(SubBox{ 0.0f, sy0, 0.5f, 1.0f, sy1, 1.0f }); break;
+        default:shape.boxes.push_back(SubBox{ 0.0f, sy0, 0.0f, 1.0f, sy1, 0.5f }); break;
+        }
+    } else if ((name.find("slab") != std::string_view::npos && name.find("double_") == std::string_view::npos) ||
+               blk.mCachedComponentData->mOcclusionType == BlockOcclusionType::HalfSlab) {
+        shape.kind = CachedShapeKind::SubBoxes;
+        AABB   buf{};
+        SubBox slabBox{};
+        if (ExtractLocalAABB(blk.getBlockType().getVisualShape(blk, buf), 0, 0, 0, slabBox)) {
+            shape.boxes.push_back(slabBox);
+        } else {
+            const std::string_view vhalf = GetStateStr(states, "minecraft:vertical_half");
+            const bool isTop = (vhalf == "top") || (GetStateInt(states, "top_slot_bit", 0) != 0);
+            shape.boxes.push_back(isTop ? SubBox{ 0.0f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f }
+                                        : SubBox{ 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 1.0f });
+        }
+    } else if (name.find("_wall") != std::string_view::npos &&
+               name.find("sign") == std::string_view::npos &&
+               name.find("torch") == std::string_view::npos &&
+               name.find("banner") == std::string_view::npos &&
+               name.find("fan") == std::string_view::npos) {
+        shape.kind = CachedShapeKind::Wall;
+    } else if (name.find("chest") != std::string_view::npos ||
+               name.find("anvil") != std::string_view::npos ||
+               name.find("cauldron") != std::string_view::npos ||
+               name.find("composter") != std::string_view::npos ||
+               name.find("hopper") != std::string_view::npos ||
+               name.find("lectern") != std::string_view::npos ||
+               name.find("enchanting_table") != std::string_view::npos ||
+               name.find("stonecutter") != std::string_view::npos ||
+               name.find("grindstone") != std::string_view::npos ||
+               name.find("brewing_stand") != std::string_view::npos ||
+               name.find("daylight_detector") != std::string_view::npos ||
+               name.find("bed") != std::string_view::npos ||
+               name.find("bell") != std::string_view::npos ||
+               name.find("lantern") != std::string_view::npos ||
+               name.find("campfire") != std::string_view::npos ||
+               name.find("scaffolding") != std::string_view::npos ||
+               name.find("iron_bars") != std::string_view::npos ||
+               name.find("chain") != std::string_view::npos ||
+               name.find("end_rod") != std::string_view::npos ||
+               name.find("lightning_rod") != std::string_view::npos) {
+        AABB buf{};
+        const AABB& sh = blk.getBlockType().getVisualShape(blk, buf);
+        const float x0 = std::clamp(sh.min.x, 0.0f, 1.0f);
+        const float y0 = std::clamp(sh.min.y, 0.0f, 1.0f);
+        const float z0 = std::clamp(sh.min.z, 0.0f, 1.0f);
+        const float x1 = std::clamp(sh.max.x, 0.0f, 1.0f);
+        const float y1 = std::clamp(sh.max.y, 0.0f, 1.0f);
+        const float z1 = std::clamp(sh.max.z, 0.0f, 1.0f);
+        if ((x1 - x0) > 0.02f && (y1 - y0) > 0.02f && (z1 - z0) > 0.02f) {
+            shape.kind = CachedShapeKind::SubBoxes;
+            shape.boxes.push_back(SubBox{ x0, y0, z0, x1, y1, z1 });
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(g_ShapeCacheMutex);
+    auto [it, inserted] = g_ShapeCache.emplace(&blk, std::move(shape));
+    (void)inserted;
+    return it->second;
+}
+
+bool CanFenceOrWallConnect(const Block& blk, uint8_t cls) noexcept {
+    if (cls == 1u) {
+        return true;
+    }
+    const std::string_view name = blk.getTypeName();
+    return name.find("fence") != std::string_view::npos ||
+           (name.find("_wall") != std::string_view::npos &&
+            name.find("sign") == std::string_view::npos &&
+            name.find("torch") == std::string_view::npos);
+}
 
 uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
     if (blk.isAir()) {
@@ -664,7 +908,44 @@ uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
     if (occ == BlockOcclusionType::Leaf) {
         return 2u;
     }
+    const std::string_view name = blk.getTypeName();
+    // Explicit partial shapes handled by GetOrBuildBlockShape (must not become full cubes)
+    if (occ == BlockOcclusionType::HalfSlab ||
+        name.find("door") != std::string_view::npos ||
+        name.find("stairs") != std::string_view::npos ||
+        name.find("fence") != std::string_view::npos ||
+        (name.find("slab") != std::string_view::npos && name.find("double_") == std::string_view::npos)) {
+        return 0u;
+    }
+    // Clear glass lets sunlight through until M4 tinted-shadow traversal
+    if (name.find("glass") != std::string_view::npos &&
+        name.find("tinted_glass") == std::string_view::npos) {
+        return 0u;
+    }
     if (blk.mCachedComponentData->mIsSolid) {
+        return 1u;
+    }
+    // Watertight full-cube opaque/emissive blocks where Bedrock reports mIsSolid == false
+    if (name.find("sea_lantern") != std::string_view::npos ||
+        name.find("glowstone") != std::string_view::npos ||
+        name.find("froglight") != std::string_view::npos ||
+        name.find("shroomlight") != std::string_view::npos ||
+        name.find("redstone_lamp") != std::string_view::npos ||
+        name.find("copper_bulb") != std::string_view::npos ||
+        name.find("jack_o_lantern") != std::string_view::npos ||
+        name.find("magma") != std::string_view::npos ||
+        name.find("tinted_glass") != std::string_view::npos ||
+        name.find("packed_ice") != std::string_view::npos ||
+        name.find("blue_ice") != std::string_view::npos ||
+        name.find("crying_obsidian") != std::string_view::npos ||
+        name.find("respawn_anchor") != std::string_view::npos ||
+        name.find("slime") != std::string_view::npos ||
+        name.find("honey_block") != std::string_view::npos ||
+        name.find("beacon") != std::string_view::npos ||
+        name.find("piston") != std::string_view::npos ||
+        name.find("observer") != std::string_view::npos ||
+        name.find("redstone_block") != std::string_view::npos ||
+        name.find("tnt") != std::string_view::npos) {
         return 1u;
     }
     return 0u;
@@ -686,7 +967,7 @@ bool TryBuildEmissiveLight(
         return false;
     }
 
-    const RevoxEmitterSpec spec = LookupRevoxEmitter(blk.getTypeName(), em, isSolidOrLiquid);
+    const RevoxEmitterSpec spec  = LookupRevoxEmitter(blk.getTypeName(), em, isSolidOrLiquid);
     const float            bNorm = std::clamp(spec.brightness / 22.0f, 0.15f, 1.35f);
     const float            scale = 34.0f * bNorm * bNorm;
 
@@ -701,6 +982,692 @@ bool TryBuildEmissiveLight(
     outLight.blockTypeId =
         static_cast<uint32_t>(blk.getBlockItemId()) | (solidFlag ? 0x80000000u : 0u);
     return true;
+}
+
+uint64_t PackSubchunkId(int32_t sx, int32_t sy, int32_t sz) noexcept {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(sx + 0x100000)) << 40u) |
+           (static_cast<uint64_t>(static_cast<uint32_t>(sz + 0x100000)) << 16u) |
+           static_cast<uint64_t>(static_cast<uint16_t>(sy + 0x100));
+}
+
+struct SubchunkCoord {
+    int32_t cx = 0;
+    int32_t cy = 0;
+    int32_t cz = 0;
+};
+
+std::mutex                   g_StreamerMutex;
+std::unordered_set<uint64_t> g_StreamedSubchunks;
+std::unordered_set<uint64_t> g_DirtySubchunkSet;
+std::deque<SubchunkCoord>    g_DirtySubchunks;
+std::atomic<Dimension*>      g_ClientDimension{ nullptr };
+std::atomic<bool>            g_StreamerDiagLogged{ false };
+
+void QueueDirtySubchunk(int32_t cx, int32_t cy, int32_t cz, bool highPriority) {
+    std::lock_guard<std::mutex> lk(g_StreamerMutex);
+    const uint64_t key = PackSubchunkId(cx, cy, cz);
+    if (!g_DirtySubchunkSet.insert(key).second) {
+        return;
+    }
+    if (highPriority) {
+        g_DirtySubchunks.push_front(SubchunkCoord{ cx, cy, cz });
+    } else {
+        g_DirtySubchunks.push_back(SubchunkCoord{ cx, cy, cz });
+    }
+    while (g_DirtySubchunks.size() > 512u) {
+        const SubchunkCoord dropped = g_DirtySubchunks.back();
+        g_DirtySubchunks.pop_back();
+        g_DirtySubchunkSet.erase(PackSubchunkId(dropped.cx, dropped.cy, dropped.cz));
+    }
+}
+std::atomic<bool>            g_ChunkDiagLogged{ false };
+std::atomic<bool>            g_EmissiveDiagLogged{ false };
+
+bool BuildSubchunkMeshFromChunk(
+    ChunkSource*             chunkSrc,
+    const IConstBlockSource* blockSrc,
+    const LevelChunk&        lc,
+    int32_t                  cx,
+    int32_t                  cy,
+    int32_t                  cz,
+    BridgeSubchunkMesh&      mesh
+) {
+    const int minY  = lc.mMin->y;
+    const int maxY  = lc.mMax->y;
+    const int baseY = cy * 16;
+    if (maxY <= minY || baseY >= maxY || baseY + 15 < minY) {
+        return false;
+    }
+
+    mesh.cx        = cx;
+    mesh.cy        = cy;
+    mesh.cz        = cz;
+    mesh.origin[0] = static_cast<float>(cx * 16);
+    mesh.origin[1] = static_cast<float>(baseY);
+    mesh.origin[2] = static_cast<float>(cz * 16);
+
+    uint8_t      cell[16][16][16]{};
+    const Block* blockPtrs[16][16][16]{};
+    bool         anyNonAir = false;
+
+    for (int y = 0; y < 16; ++y) {
+        const int wy = baseY + y;
+        if (wy < minY || wy >= maxY) {
+            continue;
+        }
+        const ChunkLocalHeight localY{ static_cast<short>(wy - minY) };
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                const ChunkBlockPos cbp{ static_cast<uchar>(x), localY, static_cast<uchar>(z) };
+                const Block&        blk = lc.getBlock(cbp);
+                if (blk.isAir()) {
+                    continue;
+                }
+                anyNonAir          = true;
+                const uint8_t cls  = ClassifyVoxelBlock(blk);
+                cell[x][y][z]      = cls;
+                blockPtrs[x][y][z] = &blk;
+
+                BridgeEmissiveLight light{};
+                if (TryBuildEmissiveLight(
+                        blk,
+                        mesh.origin[0] + static_cast<float>(x),
+                        mesh.origin[1] + static_cast<float>(y),
+                        mesh.origin[2] + static_cast<float>(z),
+                        cls != 0u,
+                        light
+                    )) {
+                    mesh.emissiveLights.push_back(light);
+                }
+            }
+        }
+    }
+
+    if (!anyNonAir) {
+        return true;
+    }
+
+    std::shared_ptr<LevelChunk> lcPosX = chunkSrc ? chunkSrc->getExistingChunk(ChunkPos{ cx + 1, cz }) : nullptr;
+    std::shared_ptr<LevelChunk> lcNegX = chunkSrc ? chunkSrc->getExistingChunk(ChunkPos{ cx - 1, cz }) : nullptr;
+    std::shared_ptr<LevelChunk> lcPosZ = chunkSrc ? chunkSrc->getExistingChunk(ChunkPos{ cx, cz + 1 }) : nullptr;
+    std::shared_ptr<LevelChunk> lcNegZ = chunkSrc ? chunkSrc->getExistingChunk(ChunkPos{ cx, cz - 1 }) : nullptr;
+
+    auto sampleNeighborClass = [&](int nx, int ny, int nz) noexcept -> uint8_t {
+        const LevelChunk* targetLc = &lc;
+        int               lx       = nx;
+        int               lz       = nz;
+        if (nx < 0)        { targetLc = lcNegX.get(); lx = 15; }
+        else if (nx >= 16) { targetLc = lcPosX.get(); lx = 0;  }
+        else if (nz < 0)   { targetLc = lcNegZ.get(); lz = 15; }
+        else if (nz >= 16) { targetLc = lcPosZ.get(); lz = 0;  }
+        if (targetLc == nullptr) {
+            return 0u;
+        }
+        const int nbMinY = targetLc->mMin->y;
+        const int nbMaxY = targetLc->mMax->y;
+        const int wy     = baseY + ny;
+        if (wy < nbMinY || wy >= nbMaxY) {
+            return 0u;
+        }
+        const ChunkBlockPos cbp{
+            static_cast<uchar>(lx),
+            ChunkLocalHeight{ static_cast<short>(wy - nbMinY) },
+            static_cast<uchar>(lz)
+        };
+        return ClassifyVoxelBlock(targetLc->getBlock(cbp));
+    };
+
+    auto neighborConnects = [&](int nx, int ny, int nz) noexcept -> bool {
+        if (nx >= 0 && nx < 16 && ny >= 0 && ny < 16 && nz >= 0 && nz < 16) {
+            if (cell[nx][ny][nz] == 1u) {
+                return true;
+            }
+            const Block* nbBlk = blockPtrs[nx][ny][nz];
+            return (nbBlk != nullptr) && CanFenceOrWallConnect(*nbBlk, cell[nx][ny][nz]);
+        }
+        const LevelChunk* targetLc = &lc;
+        int               lx       = nx;
+        int               lz       = nz;
+        if (nx < 0)        { targetLc = lcNegX.get(); lx = 15; }
+        else if (nx >= 16) { targetLc = lcPosX.get(); lx = 0;  }
+        else if (nz < 0)   { targetLc = lcNegZ.get(); lz = 15; }
+        else if (nz >= 16) { targetLc = lcPosZ.get(); lz = 0;  }
+        if (targetLc == nullptr) {
+            return false;
+        }
+        const int nbMinY = targetLc->mMin->y;
+        const int nbMaxY = targetLc->mMax->y;
+        const int wy     = baseY + ny;
+        if (wy < nbMinY || wy >= nbMaxY) {
+            return false;
+        }
+        const ChunkBlockPos cbp{
+            static_cast<uchar>(lx),
+            ChunkLocalHeight{ static_cast<short>(wy - nbMinY) },
+            static_cast<uchar>(lz)
+        };
+        const Block& nbBlk = targetLc->getBlock(cbp);
+        return CanFenceOrWallConnect(nbBlk, ClassifyVoxelBlock(nbBlk));
+    };
+
+    static constexpr int kDx[6] = { 0,  0, 1, -1, 0,  0 };
+    static constexpr int kDy[6] = { 1, -1, 0,  0, 0,  0 };
+    static constexpr int kDz[6] = { 0,  0, 0,  0, 1, -1 };
+
+    for (int y = 0; y < 16; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                const uint8_t selfType = cell[x][y][z];
+                if (selfType == 0u) {
+                    const Block* pBlk = blockPtrs[x][y][z];
+                    if (pBlk == nullptr) {
+                        continue;
+                    }
+                    const CachedBlockShape& shape = GetOrBuildBlockShape(*pBlk);
+                    if (shape.kind == CachedShapeKind::Fence) {
+                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.375f, 0.0f, 0.375f, 0.625f, 1.0f, 0.625f, 0u);
+                        if (neighborConnects(x + 1, y, z)) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.625f, 0.375f, 0.4375f, 1.0f, 0.5625f, 0.5625f, 0u);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.625f, 0.750f, 0.4375f, 1.0f, 0.9375f, 0.5625f, 0u);
+                        }
+                        if (neighborConnects(x - 1, y, z)) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.375f, 0.4375f, 0.375f, 0.5625f, 0.5625f, 0u);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.750f, 0.4375f, 0.375f, 0.9375f, 0.5625f, 0u);
+                        }
+                        if (neighborConnects(x, y, z + 1)) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.375f, 0.625f, 0.5625f, 0.5625f, 1.0f, 0u);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.750f, 0.625f, 0.5625f, 0.9375f, 1.0f, 0u);
+                        }
+                        if (neighborConnects(x, y, z - 1)) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.375f, 0.0f, 0.5625f, 0.5625f, 0.375f, 0u);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.750f, 0.0f, 0.5625f, 0.9375f, 0.375f, 0u);
+                        }
+                    } else if (shape.kind == CachedShapeKind::Wall) {
+                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.25f, 0.0f, 0.25f, 0.75f, 1.0f, 0.75f, 0u);
+                        if (neighborConnects(x + 1, y, z)) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.75f, 0.0f, 0.3125f, 1.0f, 0.875f, 0.6875f, 0u);
+                        }
+                        if (neighborConnects(x - 1, y, z)) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.3125f, 0.25f, 0.875f, 0.6875f, 0u);
+                        }
+                        if (neighborConnects(x, y, z + 1)) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.3125f, 0.0f, 0.75f, 0.6875f, 0.875f, 1.0f, 0u);
+                        }
+                        if (neighborConnects(x, y, z - 1)) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.3125f, 0.0f, 0.0f, 0.6875f, 0.875f, 0.25f, 0u);
+                        }
+                    } else if (shape.kind == CachedShapeKind::Door) {
+                        const int wx = cx * 16 + x;
+                        const int wy = baseY + y;
+                        const int wz = cz * 16 + z;
+                        AABB      buf{};
+                        SubBox    panel{};
+                        bool      gotBox = false;
+                        if (blockSrc != nullptr) {
+                            const AABB& worldShape = pBlk->getBlockType().getVisualShapeInWorld(
+                                *pBlk, *blockSrc, BlockPos{ wx, wy, wz }, buf
+                            );
+                            gotBox = ExtractLocalAABB(worldShape, wx, wy, wz, panel);
+                        }
+                        if (!gotBox) {
+                            gotBox = ExtractLocalAABB(pBlk->getBlockType().getVisualShape(*pBlk, buf), 0, 0, 0, panel);
+                        }
+                        if (gotBox) {
+                            const CompoundTag* st       = GetBlockStatesTag(*pBlk);
+                            const bool         upper    = GetStateInt(st, "upper_block_bit", 0) != 0;
+                            const bool         windowed = upper && HasWindowedDoorPattern(pBlk->getTypeName());
+                            std::vector<SubBox> doorBoxes;
+                            doorBoxes.reserve(6u);
+                            AppendBoxesForThinPanel(doorBoxes, panel, windowed);
+                            for (const SubBox& b : doorBoxes) {
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, 0u);
+                            }
+                        }
+                    } else if (shape.kind == CachedShapeKind::SubBoxes) {
+                        for (const SubBox& b : shape.boxes) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, 0u);
+                        }
+                    }
+                    continue;
+                }
+
+                for (int d = 0; d < 6; ++d) {
+                    const int nx = x + kDx[d];
+                    const int ny = y + kDy[d];
+                    const int nz = z + kDz[d];
+                    const uint8_t nb =
+                        (nx >= 0 && nx < 16 && ny >= 0 && ny < 16 && nz >= 0 && nz < 16)
+                            ? cell[nx][ny][nz]
+                            : sampleNeighborClass(nx, ny, nz);
+                    if (nb == selfType || (selfType == 3u && nb == 1u) || (selfType == 2u && nb == 1u)) {
+                        continue;
+                    }
+                    if (selfType == 1u) {
+                        EmitVoxelFace(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, d, 0u);
+                    } else if (selfType == 2u) {
+                        EmitVoxelFace(mesh.cutoutVerts, mesh.cutoutIdx, x, y, z, d, 1u);
+                    } else if (selfType == 3u) {
+                        EmitVoxelFace(mesh.waterVerts, mesh.waterIdx, x, y, z, d, 2u);
+                    }
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float camPos[3]) {
+    if (inst == nullptr || inst->getRuntime() == nullptr || dim == nullptr) {
+        return;
+    }
+    ChunkSource* chunkSrc = dim->mChunkSource.get();
+    if (chunkSrc == nullptr) {
+        return;
+    }
+
+    const int32_t pcx = static_cast<int32_t>(std::floor(camPos[0])) >> 4;
+    const int32_t pcy = static_cast<int32_t>(std::floor(camPos[1])) >> 4;
+    const int32_t pcz = static_cast<int32_t>(std::floor(camPos[2])) >> 4;
+
+    static int32_t sLastCenterCx = 0x7FFFFFFF;
+    static int32_t sLastCenterCz = 0x7FFFFFFF;
+    const bool teleported =
+        (sLastCenterCx == 0x7FFFFFFF) ||
+        (std::abs(pcx - sLastCenterCx) >= 4 || std::abs(pcz - sLastCenterCz) >= 4);
+    if (teleported) {
+        sLastCenterCx = pcx;
+        sLastCenterCz = pcz;
+        std::lock_guard<std::mutex> lk(g_StreamerMutex);
+        g_StreamedSubchunks.clear();
+    } else if (pcx != sLastCenterCx || pcz != sLastCenterCz) {
+        sLastCenterCx = pcx;
+        sLastCenterCz = pcz;
+        std::lock_guard<std::mutex> lk(g_StreamerMutex);
+        // Prune keys beyond 14 chunks (224 blocks, safely inside ASManager's 300-block eviction radius)
+        // so returning to previously visited builds always re-streams evicted ceiling/wall BLASes.
+        for (auto it = g_StreamedSubchunks.begin(); it != g_StreamedSubchunks.end();) {
+            const uint64_t k  = *it;
+            const int32_t  sx = static_cast<int32_t>(static_cast<uint32_t>(k >> 40u) & 0xFFFFFFu) - 0x100000;
+            const int32_t  sz = static_cast<int32_t>(static_cast<uint32_t>(k >> 16u) & 0xFFFFFFu) - 0x100000;
+            const int32_t  dx = sx - pcx;
+            const int32_t  dz = sz - pcz;
+            if (dx * dx + dz * dz > 14 * 14) {
+                it = g_StreamedSubchunks.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    const BlockSource& blockSrc = dim->getBlockSourceFromMainChunkSource();
+
+    // 1. High-priority drain of dirty subchunks invalidated by block break/place (up to 12/frame for instant updates)
+    uint32_t dirtyBudget = 12u;
+    while (dirtyBudget > 0u) {
+        SubchunkCoord coord{};
+        {
+            std::lock_guard<std::mutex> lk(g_StreamerMutex);
+            if (g_DirtySubchunks.empty()) {
+                break;
+            }
+            coord = g_DirtySubchunks.front();
+            g_DirtySubchunks.pop_front();
+            g_DirtySubchunkSet.erase(PackSubchunkId(coord.cx, coord.cy, coord.cz));
+        }
+        std::shared_ptr<LevelChunk> lc = chunkSrc->getAvailableChunk(ChunkPos{ coord.cx, coord.cz });
+        if (!lc) {
+            lc = chunkSrc->getExistingChunk(ChunkPos{ coord.cx, coord.cz });
+        }
+        if (lc != nullptr) {
+            BridgeSubchunkMesh mesh{};
+            if (BuildSubchunkMeshFromChunk(chunkSrc, &blockSrc, *lc, coord.cx, coord.cy, coord.cz, mesh)) {
+                if (mesh.opaqueIdx.empty() && mesh.cutoutIdx.empty() &&
+                    mesh.waterIdx.empty() && mesh.emissiveLights.empty()) {
+                    inst->getRuntime()->RemoveSubchunk(coord.cx, coord.cy, coord.cz);
+                } else {
+                    inst->getRuntime()->SubmitSubchunkMesh(std::move(mesh));
+                }
+                std::lock_guard<std::mutex> lk(g_StreamerMutex);
+                g_StreamedSubchunks.insert(PackSubchunkId(coord.cx, coord.cy, coord.cz));
+                --dirtyBudget;
+            }
+        }
+    }
+
+    uint32_t budget = (dirtyBudget < 12u) ? 0u : 12u;
+
+    // 2. Stream full vertical columns around player (radius 5 chunks XZ) so unseen roofs & caves stay watertight
+    constexpr int32_t kRadiusXZ = 5;
+    struct Candidate {
+        int32_t cx, cy, cz;
+        int32_t score;
+    };
+    std::vector<Candidate> best;
+    best.reserve(16u);
+
+    {
+        std::lock_guard<std::mutex> lk(g_StreamerMutex);
+        for (int32_t dz = -kRadiusXZ; dz <= kRadiusXZ; ++dz) {
+            for (int32_t dx = -kRadiusXZ; dx <= kRadiusXZ; ++dx) {
+                const int32_t d2xz = dx * dx + dz * dz;
+                if (d2xz > kRadiusXZ * kRadiusXZ + 2) {
+                    continue;
+                }
+                const int32_t cx = pcx + dx;
+                const int32_t cz = pcz + dz;
+                const int32_t cyMin = std::max(-4, pcy - 3);
+                const int32_t cyMax = std::min(19, std::max(pcy + 8, 9));
+                for (int32_t cy = cyMin; cy <= cyMax; ++cy) {
+                    const uint64_t key = PackSubchunkId(cx, cy, cz);
+                    if (g_StreamedSubchunks.find(key) != g_StreamedSubchunks.end()) {
+                        continue;
+                    }
+                    // Prioritize overhead subchunks above player column to seal ceilings first
+                    const int32_t dy = cy - pcy;
+                    const int32_t yWeight = (dy >= 0) ? (dy * dy) : (dy * dy * 2 + 4);
+                    const int32_t score = d2xz * 3 + yWeight;
+                    if (best.size() < budget) {
+                        best.push_back(Candidate{ cx, cy, cz, score });
+                    } else {
+                        auto worstIt = std::max_element(
+                            best.begin(), best.end(),
+                            [](const Candidate& a, const Candidate& b) noexcept { return a.score < b.score; }
+                        );
+                        if (score < worstIt->score) {
+                            *worstIt = Candidate{ cx, cy, cz, score };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::sort(best.begin(), best.end(), [](const Candidate& a, const Candidate& b) noexcept {
+        return a.score < b.score;
+    });
+
+    for (const Candidate& cand : best) {
+        std::shared_ptr<LevelChunk> lc = chunkSrc->getAvailableChunk(ChunkPos{ cand.cx, cand.cz });
+        if (lc == nullptr) {
+            continue;
+        }
+        const int32_t minCy = lc->mMin->y >> 4;
+        const int32_t maxCy = (lc->mMax->y - 1) >> 4;
+        if (cand.cy < minCy || cand.cy > maxCy) {
+            std::lock_guard<std::mutex> lk(g_StreamerMutex);
+            g_StreamedSubchunks.insert(PackSubchunkId(cand.cx, cand.cy, cand.cz));
+            continue;
+        }
+
+        BridgeSubchunkMesh mesh{};
+        if (BuildSubchunkMeshFromChunk(chunkSrc, &blockSrc, *lc, cand.cx, cand.cy, cand.cz, mesh)) {
+            const bool hasGeom = (!mesh.opaqueIdx.empty() || !mesh.cutoutIdx.empty() ||
+                                  !mesh.waterIdx.empty() || !mesh.emissiveLights.empty());
+            if (hasGeom) {
+                inst->getRuntime()->SubmitSubchunkMesh(std::move(mesh));
+                if (!g_StreamerDiagLogged.exchange(true)) {
+                    char sBuf[192]{};
+                    std::snprintf(
+                        sBuf, sizeof(sBuf),
+                        "[STREAMER] full-column active playerChunk=(%d,%d,%d) first=(%d,%d,%d)",
+                        pcx, pcy, pcz, cand.cx, cand.cy, cand.cz
+                    );
+                    inst->getRuntime()->LogCalibrationLine(sBuf);
+                }
+            }
+            std::lock_guard<std::mutex> lk(g_StreamerMutex);
+            g_StreamedSubchunks.insert(PackSubchunkId(cand.cx, cand.cy, cand.cz));
+        }
+    }
+}
+
+void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[3]) {
+    if (inst == nullptr || inst->getRuntime() == nullptr || dim == nullptr) {
+        return;
+    }
+
+    static std::unordered_set<uint64_t> sActiveEntities;
+    static std::atomic<bool>            sEntityDiagLogged{ false };
+
+    std::unordered_set<uint64_t> seenThisFrame;
+    seenThisFrame.reserve(64u);
+    struct EntCand {
+        uint64_t id;
+        float    distSq;
+        float    xform[12];
+    };
+    std::vector<EntCand> cands;
+    cands.reserve(64u);
+
+    const auto& actorMap = *dim->mActorIDEntityIDMap;
+    for (const auto& [actorUid, weakRef] : actorMap) {
+        (void)weakRef;
+        Actor* actor = dim->fetchEntity(actorUid, false);
+        if (actor == nullptr || actor->isInvisible()) {
+            continue;
+        }
+        const AABB& box = actor->getAABB();
+        if (!std::isfinite(box.min.x) || !std::isfinite(box.min.y) || !std::isfinite(box.min.z) ||
+            !std::isfinite(box.max.x) || !std::isfinite(box.max.y) || !std::isfinite(box.max.z)) {
+            continue;
+        }
+        const float dx = box.max.x - box.min.x;
+        const float dy = box.max.y - box.min.y;
+        const float dz = box.max.z - box.min.z;
+        if (dx < 0.18f || dy < 0.18f || dz < 0.18f || dx > 8.0f || dy > 8.0f || dz > 8.0f) {
+            continue;
+        }
+        const float cx = 0.5f * (box.min.x + box.max.x);
+        const float cy = 0.5f * (box.min.y + box.max.y);
+        const float cz = 0.5f * (box.min.z + box.max.z);
+        const float rx = cx - camPos[0];
+        const float ry = cy - camPos[1];
+        const float rz = cz - camPos[2];
+        const float d2 = rx * rx + ry * ry + rz * rz;
+        if (d2 > 64.0f * 64.0f) {
+            continue;
+        }
+        uint64_t eid = 0u;
+        std::memcpy(&eid, &actorUid, sizeof(uint64_t));
+        if (eid == 0u) {
+            continue;
+        }
+        const float sx = dx * 0.80f;
+        const float sy = dy * 0.94f;
+        const float sz = dz * 0.80f;
+        const float tx = box.min.x + dx * 0.10f;
+        const float ty = box.min.y;
+        const float tz = box.min.z + dz * 0.10f;
+        EntCand c{};
+        c.id        = eid;
+        c.distSq    = d2;
+        c.xform[0]  = sx;   c.xform[1]  = 0.0f; c.xform[2]  = 0.0f; c.xform[3]  = tx;
+        c.xform[4]  = 0.0f; c.xform[5]  = sy;   c.xform[6]  = 0.0f; c.xform[7]  = ty;
+        c.xform[8]  = 0.0f; c.xform[9]  = 0.0f; c.xform[10] = sz;   c.xform[11] = tz;
+        cands.push_back(c);
+    }
+
+    if (cands.size() > 64u) {
+        std::partial_sort(
+            cands.begin(), cands.begin() + 64u, cands.end(),
+            [](const EntCand& lhs, const EntCand& rhs) noexcept { return lhs.distSq < rhs.distSq; }
+        );
+        cands.resize(64u);
+    }
+
+    for (const EntCand& c : cands) {
+        const bool isNew = (sActiveEntities.find(c.id) == sActiveEntities.end());
+        inst->getRuntime()->UpdateDynamicEntity(c.id, c.xform, isNew);
+        seenThisFrame.insert(c.id);
+        if (isNew) {
+            sActiveEntities.insert(c.id);
+        }
+    }
+
+    for (auto it = sActiveEntities.begin(); it != sActiveEntities.end();) {
+        if (seenThisFrame.find(*it) == seenThisFrame.end()) {
+            inst->getRuntime()->RemoveDynamicEntity(*it);
+            it = sActiveEntities.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (!cands.empty() && !sEntityDiagLogged.exchange(true)) {
+        char eBuf[192]{};
+        std::snprintf(
+            eBuf, sizeof(eBuf),
+            "[ENTITY_SYNC] active=%zu mapTotal=%zu first=(%.2f,%.2f,%.2f) size=(%.2f,%.2f,%.2f)",
+            cands.size(), actorMap.size(),
+            cands[0].xform[3], cands[0].xform[7], cands[0].xform[11],
+            cands[0].xform[0], cands[0].xform[5], cands[0].xform[10]
+        );
+        inst->getRuntime()->LogCalibrationLine(eBuf);
+    }
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    LevelRendererPlayerSetupCameraHook,
+    ll::memory::HookPriority::Low,
+    LevelRendererPlayer,
+    &LevelRendererPlayer::setupCamera,
+    void,
+    mce::Camera& camera,
+    float        a
+) {
+    origin(camera, a);
+
+    auto* inst = VanillaRTMod::tryGetInstance();
+    if (inst == nullptr || inst->getRuntime() == nullptr) {
+        return;
+    }
+    const Vec3 fallback  = *this->mCameraPos;
+    const Vec3 targetPos = *this->mCameraTargetPos;
+    CamEntry   entry;
+    if (BuildCamEntry(camera, &fallback, entry)) {
+        entry.target[0] = targetPos.x;
+        entry.target[1] = targetPos.y;
+        entry.target[2] = targetPos.z;
+        {
+            std::lock_guard<std::mutex> lock(g_CamRingMutex);
+            entry.seq                           = ++g_CamSeqCounter;
+            g_CamRing[entry.seq % kCamRingSize] = entry;
+        }
+        if (!g_RenderHookInstalled.load(std::memory_order_relaxed) &&
+            !g_RenderHookSeen.load(std::memory_order_relaxed)) {
+            ApplyCamEntry(inst, entry);
+        }
+        g_SetupCameraActive.store(true, std::memory_order_relaxed);
+        g_ClientDimension.store(this->mDimension, std::memory_order_relaxed);
+        PushEnvironmentToRuntime(inst, this->mDimension, a);
+        SyncDynamicEntities(inst, this->mDimension, entry.pos);
+        TickFullColumnWorldStreamer(inst, this->mDimension, entry.pos);
+
+        if (!g_SetupCameraLogged.exchange(true)) {
+            const glm::vec3 cpos = *camera.mPosition;
+            char buf[224]{};
+            std::snprintf(
+                buf, sizeof(buf),
+                "[CAM_SRC] setupCamera active a=%.3f tid=%lu cpos=(%.2f,%.2f,%.2f) mCamPos=(%.2f,%.2f,%.2f)",
+                a, static_cast<unsigned long>(GetCurrentThreadId()),
+                cpos.x, cpos.y, cpos.z, fallback.x, fallback.y, fallback.z
+            );
+            inst->getRuntime()->LogCalibrationLine(buf);
+        }
+    }
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    LevelRendererCameraPreRenderHook,
+    ll::memory::HookPriority::Low,
+    LevelRendererCamera,
+    &LevelRendererCamera::$preRenderUpdate,
+    void,
+    ScreenContext&                        screenContext,
+    LevelRenderPreRenderUpdateParameters& params
+) {
+    origin(screenContext, params);
+
+    auto* inst = VanillaRTMod::tryGetInstance();
+    if (inst == nullptr || inst->getRuntime() == nullptr) {
+        return;
+    }
+
+    if (!g_SetupCameraActive.load(std::memory_order_relaxed)) {
+        const Vec3 pos = *this->mCameraPos;
+        PushCameraToRuntime(inst, *this->mWorldSpaceCamera, &pos);
+        PushEnvironmentToRuntime(inst, this->mDimension, 0.0f);
+    }
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    LevelRendererCameraRenderHook,
+    ll::memory::HookPriority::Low,
+    LevelRendererCamera,
+    &LevelRendererCamera::$render,
+    void,
+    BaseActorRenderContext& baseEntityRenderContext,
+    ViewRenderObject const& renderObj,
+    IClientInstance&        ci
+) {
+    auto* inst = VanillaRTMod::tryGetInstance();
+    if (inst != nullptr && inst->getRuntime() != nullptr) {
+        const ViewRenderData& vd = *renderObj.mViewData;
+        if (!vd.mIsShadowPass) {
+            const glm::vec3 p = *vd.mCameraPos;
+            const glm::vec3 t = *vd.mCameraTargetPos;
+
+            CamEntry best;
+            CamEntry newestEntry;
+            float    bestCost = 1e30f;
+            uint64_t newest   = 0u;
+            {
+                std::lock_guard<std::mutex> lock(g_CamRingMutex);
+                newest = g_CamSeqCounter;
+                for (const CamEntry& e : g_CamRing) {
+                    if (e.seq == 0u) {
+                        continue;
+                    }
+                    if (e.seq > newestEntry.seq) {
+                        newestEntry = e;
+                    }
+                    const float dx = e.pos[0] - p.x, dy = e.pos[1] - p.y, dz = e.pos[2] - p.z;
+                    const float tx = e.target[0] - t.x, ty = e.target[1] - t.y, tz = e.target[2] - t.z;
+                    const float cost = (dx * dx + dy * dy + dz * dz) + 0.25f * (tx * tx + ty * ty + tz * tz);
+                    if (cost < bestCost || (cost == bestCost && e.seq > best.seq)) {
+                        bestCost = cost;
+                        best     = e;
+                    }
+                }
+            }
+
+            const CamEntry& chosen = (best.seq != 0u && bestCost < 4.0f) ? best : newestEntry;
+            if (chosen.seq != 0u) {
+                if (chosen.seq != g_LastAppliedSeq) {
+                    ApplyCamEntry(inst, chosen);
+                    g_LastAppliedSeq = chosen.seq;
+                }
+                g_RenderHookSeen.store(true, std::memory_order_relaxed);
+            }
+
+            if (g_RenderCamLogCount.fetch_add(1) < 12) {
+                char buf[256]{};
+                std::snprintf(
+                    buf, sizeof(buf),
+                    "[CAM_RENDER] tid=%lu renderPos=(%.3f,%.3f,%.3f) matchedSeq=%llu newestSeq=%llu lag=%lld cost=%.6f",
+                    static_cast<unsigned long>(GetCurrentThreadId()),
+                    p.x, p.y, p.z,
+                    static_cast<unsigned long long>(chosen.seq),
+                    static_cast<unsigned long long>(newest),
+                    static_cast<long long>(newest) - static_cast<long long>(chosen.seq),
+                    bestCost
+                );
+                inst->getRuntime()->LogCalibrationLine(buf);
+            }
+        }
+    }
+    origin(baseEntityRenderContext, renderObj, ci);
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -755,7 +1722,6 @@ LL_TYPE_INSTANCE_HOOK(
         const auto& indices   = *srcMesh->mIndices;
         const bool  isQuad    = (srcMesh->mMode == mce::PrimitiveMode::QuadList);
 
-        // Determine if vertices are world-space vs subchunk-local
         bool needRebase = false;
         if (!positions.empty()) {
             const glm::vec3& p0 = positions[0];
@@ -855,123 +1821,13 @@ LL_TYPE_INSTANCE_HOOK(
         }
     }
 
-    // Path B: Voxel fallback from ChunkViewSource / LevelChunk (active under split-stream pipeline)
-    if (mesh.opaqueIdx.empty() && mesh.cutoutIdx.empty() && mesh.waterIdx.empty()) {
-        ChunkViewSource* viewSrc = this->mLocalSource.get();
-        if (viewSrc != nullptr) {
-            std::shared_ptr<LevelChunk> lc = viewSrc->getExistingChunk(ChunkPos{ cx, cz });
-            if (lc != nullptr && lc->mMax->y > lc->mMin->y) {
-                const int minY = lc->mMin->y;
-                const int maxY = lc->mMax->y;
-                // cell[x][y][z]: 0=air, 1=opaque, 2=cutout, 3=water
-                uint8_t cell[16][16][16]{};
+    bool scannedChunk = (!mesh.opaqueIdx.empty() || !mesh.cutoutIdx.empty() || !mesh.waterIdx.empty());
 
-                for (int y = 0; y < 16; ++y) {
-                    const int wy = bp.y + y;
-                    if (wy < minY || wy >= maxY) {
-                        continue;
-                    }
-                    const ChunkLocalHeight localY{ static_cast<short>(wy - minY) };
-                    for (int z = 0; z < 16; ++z) {
-                        for (int x = 0; x < 16; ++x) {
-                            const ChunkBlockPos cbp{ static_cast<uchar>(x), localY, static_cast<uchar>(z) };
-                            const Block& blk = lc->getBlock(cbp);
-                            const uint8_t cls = ClassifyVoxelBlock(blk);
-                            cell[x][y][z]     = cls;
-
-                            BridgeEmissiveLight light{};
-                            if (TryBuildEmissiveLight(
-                                    blk,
-                                    mesh.origin[0] + static_cast<float>(x),
-                                    mesh.origin[1] + static_cast<float>(y),
-                                    mesh.origin[2] + static_cast<float>(z),
-                                    cls != 0u,
-                                    light
-                                )) {
-                                mesh.emissiveLights.push_back(light);
-                            }
-                        }
-                    }
-                }
-
-                std::shared_ptr<LevelChunk> lcPosX = viewSrc->getExistingChunk(ChunkPos{ cx + 1, cz });
-                std::shared_ptr<LevelChunk> lcNegX = viewSrc->getExistingChunk(ChunkPos{ cx - 1, cz });
-                std::shared_ptr<LevelChunk> lcPosZ = viewSrc->getExistingChunk(ChunkPos{ cx, cz + 1 });
-                std::shared_ptr<LevelChunk> lcNegZ = viewSrc->getExistingChunk(ChunkPos{ cx, cz - 1 });
-
-                auto sampleNeighborClass = [&](int nx, int ny, int nz) noexcept -> uint8_t {
-                    const LevelChunk* targetLc = lc.get();
-                    int               lx       = nx;
-                    int               lz       = nz;
-                    if (nx < 0) {
-                        targetLc = lcNegX.get();
-                        lx       = 15;
-                    } else if (nx >= 16) {
-                        targetLc = lcPosX.get();
-                        lx       = 0;
-                    } else if (nz < 0) {
-                        targetLc = lcNegZ.get();
-                        lz       = 15;
-                    } else if (nz >= 16) {
-                        targetLc = lcPosZ.get();
-                        lz       = 0;
-                    }
-                    if (targetLc == nullptr) {
-                        return 0u;
-                    }
-                    const int nbMinY = targetLc->mMin->y;
-                    const int nbMaxY = targetLc->mMax->y;
-                    const int wy     = bp.y + ny;
-                    if (wy < nbMinY || wy >= nbMaxY) {
-                        return 0u;
-                    }
-                    const ChunkBlockPos cbp{
-                        static_cast<uchar>(lx),
-                        ChunkLocalHeight{ static_cast<short>(wy - nbMinY) },
-                        static_cast<uchar>(lz)
-                    };
-                    return ClassifyVoxelBlock(targetLc->getBlock(cbp));
-                };
-
-                static constexpr int kDx[6] = { 0,  0, 1, -1, 0,  0 };
-                static constexpr int kDy[6] = { 1, -1, 0,  0, 0,  0 };
-                static constexpr int kDz[6] = { 0,  0, 0,  0, 1, -1 };
-
-                for (int y = 0; y < 16; ++y) {
-                    for (int z = 0; z < 16; ++z) {
-                        for (int x = 0; x < 16; ++x) {
-                            const uint8_t selfType = cell[x][y][z];
-                            if (selfType == 0u) {
-                                continue;
-                            }
-                            for (int d = 0; d < 6; ++d) {
-                                const int nx = x + kDx[d];
-                                const int ny = y + kDy[d];
-                                const int nz = z + kDz[d];
-                                const uint8_t nb =
-                                    (nx >= 0 && nx < 16 && ny >= 0 && ny < 16 && nz >= 0 && nz < 16)
-                                        ? cell[nx][ny][nz]
-                                        : sampleNeighborClass(nx, ny, nz);
-                                // Skip hidden internal faces between same or more-opaque classes
-                                if (nb == selfType || (selfType == 3u && nb == 1u) || (selfType == 2u && nb == 1u)) {
-                                    continue;
-                                }
-                                if (selfType == 1u) {
-                                    EmitVoxelFace(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, d, 0u);
-                                } else if (selfType == 2u) {
-                                    EmitVoxelFace(mesh.cutoutVerts, mesh.cutoutIdx, x, y, z, d, 1u);
-                                } else if (selfType == 3u) {
-                                    EmitVoxelFace(mesh.waterVerts, mesh.waterIdx, x, y, z, d, 2u);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    // Path B: Queue subchunk onto the unified game-thread streamer so doors/trapdoors always have BlockSource
+    if (!scannedChunk) {
+        QueueDirtySubchunk(cx, cy, cz, true);
     }
 
-    // Collect emissive block lights from pointLightCandidates if primary/fallback scan found none
     if (mesh.emissiveLights.empty()) {
         const auto& pts = *renderChunkGeometry.mPointLightCandidates;
         for (const auto& entry : pts) {
@@ -1021,11 +1877,53 @@ LL_TYPE_INSTANCE_HOOK(
         inst->getRuntime()->LogCalibrationLine(diagBuf);
     }
 
-    if (opqTris == 0u && cutTris == 0u && watTris == 0u && emCnt == 0u) {
-        inst->getRuntime()->RemoveSubchunk(cx, cy, cz);
-    } else {
-        inst->getRuntime()->SubmitSubchunkMesh(std::move(mesh));
+    if (scannedChunk) {
+        {
+            std::lock_guard<std::mutex> lk(g_StreamerMutex);
+            g_StreamedSubchunks.insert(PackSubchunkId(cx, cy, cz));
+        }
+        if (opqTris == 0u && cutTris == 0u && watTris == 0u && emCnt == 0u) {
+            inst->getRuntime()->RemoveSubchunk(cx, cy, cz);
+        } else {
+            inst->getRuntime()->SubmitSubchunkMesh(std::move(mesh));
+        }
     }
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    DimensionOnBlockChangedHook,
+    ll::memory::HookPriority::Low,
+    Dimension,
+    &Dimension::$onBlockChanged,
+    void,
+    BlockSource&                 source,
+    BlockPos const&              pos,
+    uint                         layer,
+    Block const&                 block,
+    Block const&                 oldBlock,
+    int                          updateFlags,
+    ActorBlockSyncMessage const* syncMsg,
+    BlockChangedEventTarget      eventTarget,
+    Actor*                       blockChangeSource
+) {
+    origin(source, pos, layer, block, oldBlock, updateFlags, syncMsg, eventTarget, blockChangeSource);
+
+    (void)g_ClientDimension.load(std::memory_order_relaxed);
+
+    const int32_t cx = pos.x >> 4;
+    const int32_t cy = pos.y >> 4;
+    const int32_t cz = pos.z >> 4;
+    QueueDirtySubchunk(cx, cy, cz, true);
+
+    const int lx = pos.x & 15;
+    const int ly = pos.y & 15;
+    const int lz = pos.z & 15;
+    if (lx == 0)  QueueDirtySubchunk(cx - 1, cy, cz, true);
+    if (lx == 15) QueueDirtySubchunk(cx + 1, cy, cz, true);
+    if (ly == 0)  QueueDirtySubchunk(cx, cy - 1, cz, true);
+    if (ly == 15) QueueDirtySubchunk(cx, cy + 1, cz, true);
+    if (lz == 0)  QueueDirtySubchunk(cx, cy, cz - 1, true);
+    if (lz == 15) QueueDirtySubchunk(cx, cy, cz + 1, true);
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -1035,8 +1933,6 @@ LL_TYPE_INSTANCE_HOOK(
     &RenderChunkGeometry::reset,
     void
 ) {
-    // Do not call RemoveSubchunk on pool slot recycle; rebuilt subchunks replace active BLASes
-    // atomically and far subchunks are retired by distance in AccelerationStructureManager.
     origin();
 }
 
@@ -1101,15 +1997,16 @@ bool VanillaRTMod::enable() {
     const int camHookRc      = LevelRendererCameraPreRenderHook::hook(false);
     const int setupCamHookRc = LevelRendererPlayerSetupCameraHook::hook(false);
     const int renderHookRc   = LevelRendererCameraRenderHook::hook(false);
-    g_RenderHookInstalled.store(renderHookRc == 0, std::memory_order_relaxed);
     const int buildHookRc    = RenderChunkBuilderBuildHook::hook(false);
     const int resetHookRc    = RenderChunkGeometryResetHook::hook(false);
+    const int blkChgHookRc   = DimensionOnBlockChangedHook::hook(false);
+    g_RenderHookInstalled.store(renderHookRc == 0, std::memory_order_relaxed);
     {
-        char buf[192]{};
+        char buf[224]{};
         std::snprintf(
             buf, sizeof(buf),
-            "[VanillaRT] Hooks cam=%d setupCam=%d renderCam=%d chunkBuild=%d chunkReset=%d",
-            camHookRc, setupCamHookRc, renderHookRc, buildHookRc, resetHookRc
+            "[VanillaRT] Hooks cam=%d setupCam=%d renderCam=%d chunkBuild=%d chunkReset=%d blkChg=%d",
+            camHookRc, setupCamHookRc, renderHookRc, buildHookRc, resetHookRc, blkChgHookRc
         );
         WriteBootTrace(buf);
     }
@@ -1130,6 +2027,7 @@ bool VanillaRTMod::disable() {
     auto& logger = getSelf().getLogger();
     logger.info("VanillaRT: disabling hooks and releasing D3D12/Streamline resources");
 
+    DimensionOnBlockChangedHook::unhook(false);
     RenderChunkGeometryResetHook::unhook(false);
     RenderChunkBuilderBuildHook::unhook(false);
     LevelRendererCameraRenderHook::unhook(false);
@@ -1138,6 +2036,18 @@ bool VanillaRTMod::disable() {
 
     if (mRuntime) {
         mRuntime->Disable();
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(g_StreamerMutex);
+        g_StreamedSubchunks.clear();
+        g_DirtySubchunkSet.clear();
+        g_DirtySubchunks.clear();
+        g_ClientDimension.store(nullptr, std::memory_order_relaxed);
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_ShapeCacheMutex);
+        g_ShapeCache.clear();
     }
 
     if (g_VehHandle != nullptr) {

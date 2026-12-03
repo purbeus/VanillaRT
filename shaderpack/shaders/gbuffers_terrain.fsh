@@ -27,14 +27,28 @@ layout(location = 1) out vec4 outColortex2;
 layout(location = 2) out vec4 outColortex3;
 layout(location = 3) out vec2 outColortex4;
 
+// Strips Bedrock's smooth per-vertex AO / directional face shading from vColor.rgb
+// while preserving biome tint (grass, leaves, vines) so 16x16 texel-snapped GI handles all AO.
+vec3 stripBakedVertexAO(vec3 vc) {
+    float maxC   = max(vc.r, max(vc.g, vc.b));
+    float minC   = min(vc.r, min(vc.g, vc.b));
+    float chroma = maxC - minC;
+    if (chroma < 0.025) {
+        return vec3(1.0);
+    }
+    float targetPeak = max(maxC, 0.68);
+    return clamp(vc * (targetPeak / max(maxC, 1e-4)), vec3(0.0), vec3(1.0));
+}
+
 void main() {
     vec4 texSample = texture(gtexture, vTexCoord);
     if (texSample.a < 0.5) {
         discard;
     }
 
-    // Unlit linear diffuse albedo (no vanilla lightmap bake)
-    vec3 linearAlbedo = clampLinearAlbedo(srgbToLinear(texSample.rgb * vColor.rgb));
+    // Unlit linear diffuse albedo (no vanilla lightmap or smooth vertex AO bake)
+    vec3 vertexTint   = stripBakedVertexAO(vColor.rgb);
+    vec3 linearAlbedo = clampLinearAlbedo(srgbToLinear(texSample.rgb * vertexTint));
 
     // LabPBR specular optional sample (zero/empty if pack has no _s texture)
     vec4 labSpec  = texture(specular, vTexCoord);

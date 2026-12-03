@@ -328,14 +328,14 @@ void ChunkGeometryPool::FlushEmissiveLights(
         const float dzMove = camZ - mLastEmissiveSortPos[2];
         const bool  movedEnough =
             !mHasEmissiveSortPos ||
-            (dxMove * dxMove + dyMove * dyMove + dzMove * dzMove) > 16.0f;
+            (dxMove * dxMove + dyMove * dyMove + dzMove * dzMove) > 1024.0f;
 
         if (!mEmissivesDirty && (mSubchunkEmissives.empty() || !movedEnough)) {
             return;
         }
 
         mRankedLightsScratch.clear();
-        constexpr float kMaxLightDistSq = 96.0f * 96.0f;
+        constexpr float kMaxLightDistSq = 128.0f * 128.0f;
 
         for (const auto& [key, list] : mSubchunkEmissives) {
             (void)key;

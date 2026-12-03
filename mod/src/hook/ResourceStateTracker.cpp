@@ -164,11 +164,66 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
     return true;
 }
 
+bool ResourceStateTracker::EnsureScaledResources(
+    ID3D12Device* device,
+    uint32_t      scaledWidth,
+    uint32_t      scaledHeight
+) {
+    if (device == nullptr || scaledWidth == 0u || scaledHeight == 0u) {
+        return false;
+    }
+    if (mScaledWidth == scaledWidth && mScaledHeight == scaledHeight &&
+        mScaledC0 && mScaledC1 && mScaledC2 && mScaledC3 && mScaledC4 && mScaledDepth) {
+        return true;
+    }
+
+    DeferReleaseScaledResources();
+
+    const bool ok =
+        CreateCommittedTexture2D(device, scaledWidth, scaledHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mScaledC0) &&
+        CreateCommittedTexture2D(device, scaledWidth, scaledHeight, DXGI_FORMAT_R8G8B8A8_UNORM,     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mScaledC1) &&
+        CreateCommittedTexture2D(device, scaledWidth, scaledHeight, DXGI_FORMAT_R8G8B8A8_UNORM,     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mScaledC2) &&
+        CreateCommittedTexture2D(device, scaledWidth, scaledHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mScaledC3) &&
+        CreateCommittedTexture2D(device, scaledWidth, scaledHeight, DXGI_FORMAT_R16G16_FLOAT,       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mScaledC4) &&
+        CreateCommittedTexture2D(device, scaledWidth, scaledHeight, DXGI_FORMAT_R32_FLOAT,          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mScaledDepth);
+
+    if (!ok) {
+        DeferReleaseScaledResources();
+        return false;
+    }
+
+    mScaledC0State   = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    mScaledGbufState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    mScaledWidth     = scaledWidth;
+    mScaledHeight    = scaledHeight;
+    return true;
+}
+
+void ResourceStateTracker::DeferReleaseScaledResources() noexcept {
+    constexpr uint32_t kDeferFrames = 4u;
+    auto deferOne = [&](Microsoft::WRL::ComPtr<ID3D12Resource>& r) {
+        if (r) {
+            mDeferredReleases.push_back(DeferredAuxResource{ std::move(r), kDeferFrames });
+        }
+    };
+    deferOne(mScaledC0);
+    deferOne(mScaledC1);
+    deferOne(mScaledC2);
+    deferOne(mScaledC3);
+    deferOne(mScaledC4);
+    deferOne(mScaledDepth);
+    mScaledC0State   = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    mScaledGbufState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    mScaledWidth     = 0u;
+    mScaledHeight    = 0u;
+}
+
 void ResourceStateTracker::TransitionPreDXR(
     ID3D12GraphicsCommandList*     cmdList,
     const abi::ArkeFrameResources& arkeRes,
     const TrackedArkeStates&       trackedStates,
-    ID3D12Resource*                tlasResource
+    ID3D12Resource*                tlasResource,
+    bool                           useScaledInternal
 ) {
     if (cmdList == nullptr) {
         return;
@@ -176,17 +231,31 @@ void ResourceStateTracker::TransitionPreDXR(
 
     mSavedArkeStates = trackedStates;
 
-    constexpr uint32_t     kMaxBarriers = 16u;
+    constexpr uint32_t     kMaxBarriers = 24u;
     D3D12_RESOURCE_BARRIER barriers[kMaxBarriers]{};
     uint32_t               barrierCount = 0u;
 
-    // Arke G-buffer outputs -> RayQuery CS inputs/outputs
-    PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex0, trackedStates.colortex0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    // Arke G-buffer outputs -> RayQuery / Downsample CS inputs
+    PushTransition(
+        barriers, barrierCount, kMaxBarriers, arkeRes.colortex0, trackedStates.colortex0,
+        useScaledInternal ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+    );
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex1, trackedStates.colortex1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex2, trackedStates.colortex2, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex3, trackedStates.colortex3, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex4, trackedStates.colortex4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.depthtex0, trackedStates.depthtex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+    if (useScaledInternal) {
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC0.Get(),    mScaledC0State,   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC1.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC2.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC3.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC4.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledDepth.Get(), mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        mScaledC0State   = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        mScaledGbufState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    }
 
     // Mod-owned auxiliary buffers
     PushTransition(barriers, barrierCount, kMaxBarriers, mRoughnessTex.Get(), mRoughnessState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -205,6 +274,24 @@ void ResourceStateTracker::TransitionPreDXR(
 
     PushUAV(barriers, barrierCount, kMaxBarriers, tlasResource);
 
+    if (barrierCount > 0u) {
+        cmdList->ResourceBarrier(barrierCount, barriers);
+    }
+}
+
+void ResourceStateTracker::TransitionPostDownsample(ID3D12GraphicsCommandList* cmdList) {
+    if (cmdList == nullptr || mScaledGbufState == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
+        return;
+    }
+    constexpr uint32_t     kMaxBarriers = 8u;
+    D3D12_RESOURCE_BARRIER barriers[kMaxBarriers]{};
+    uint32_t               barrierCount = 0u;
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC1.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC2.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC3.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC4.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledDepth.Get(), mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    mScaledGbufState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     if (barrierCount > 0u) {
         cmdList->ResourceBarrier(barrierCount, barriers);
     }
@@ -230,6 +317,9 @@ void ResourceStateTracker::TransitionPreDLSSRR(
     PushTransition(barriers, barrierCount, kMaxBarriers, mSpecHitDistTex.Get(), mSpecHitDistState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     mSpecHitDistState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
+    if (mScaledC0 && arkeRes.colortex0 == mScaledC0.Get()) {
+        mScaledC0State = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    }
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex5, mSavedArkeStates.colortex5, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
     if (barrierCount > 0u) {

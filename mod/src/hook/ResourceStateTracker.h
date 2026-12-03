@@ -32,13 +32,23 @@ public:
     /// Ensures auxiliary textures and ping-pong ReSTIR reservoir buffers match internal render resolution.
     bool EnsureAuxiliaryResources(ID3D12Device* device, uint32_t renderWidth, uint32_t renderHeight);
 
+    /// Ensures internal-resolution downsampled G-buffer and noisy radiance textures for DLSS upscaling.
+    bool EnsureScaledResources(ID3D12Device* device, uint32_t scaledWidth, uint32_t scaledHeight);
+
     /// Barrier Set 1: Pre-DXR RayQuery compute pass transitions + optional TLAS UAV barrier.
     void TransitionPreDXR(
         ID3D12GraphicsCommandList*     cmdList,
         const abi::ArkeFrameResources& arkeRes,
         const TrackedArkeStates&       trackedStates,
-        ID3D12Resource*                tlasResource
+        ID3D12Resource*                tlasResource,
+        bool                           useScaledInternal = false
     );
+
+    /// Transitions downsampled internal G-buffers from UAV -> NON_PIXEL_SHADER_RESOURCE before RayQuery.
+    void TransitionPostDownsample(ID3D12GraphicsCommandList* cmdList);
+
+    /// Defers releasing scaled internal G-buffer resources safely.
+    void DeferReleaseScaledResources() noexcept;
 
     /// Barrier Set 2: Pre-DLSS-RR transitions (UAVs -> NON_PIXEL_SHADER_RESOURCE, colortex5 -> UAV).
     void TransitionPreDLSSRR(
@@ -66,6 +76,13 @@ public:
     [[nodiscard]] ID3D12Resource* CurrReservoirBuffer() const noexcept { return mReservoirs[mCurrReservoirIdx].Get(); }
     [[nodiscard]] ID3D12Resource* PrevReservoirBuffer() const noexcept { return mReservoirs[1u - mCurrReservoirIdx].Get(); }
 
+    [[nodiscard]] ID3D12Resource* ScaledColor0() const noexcept { return mScaledC0.Get(); }
+    [[nodiscard]] ID3D12Resource* ScaledColor1() const noexcept { return mScaledC1.Get(); }
+    [[nodiscard]] ID3D12Resource* ScaledColor2() const noexcept { return mScaledC2.Get(); }
+    [[nodiscard]] ID3D12Resource* ScaledColor3() const noexcept { return mScaledC3.Get(); }
+    [[nodiscard]] ID3D12Resource* ScaledColor4() const noexcept { return mScaledC4.Get(); }
+    [[nodiscard]] ID3D12Resource* ScaledDepth() const noexcept { return mScaledDepth.Get(); }
+
     [[nodiscard]] uint32_t RenderWidth() const noexcept { return mRenderWidth; }
     [[nodiscard]] uint32_t RenderHeight() const noexcept { return mRenderHeight; }
 
@@ -73,6 +90,17 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> mRoughnessTex;
     Microsoft::WRL::ComPtr<ID3D12Resource> mSpecHitDistTex;
     Microsoft::WRL::ComPtr<ID3D12Resource> mReservoirs[2];
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> mScaledC0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mScaledC1;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mScaledC2;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mScaledC3;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mScaledC4;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mScaledDepth;
+    D3D12_RESOURCE_STATES                  mScaledC0State   = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    D3D12_RESOURCE_STATES                  mScaledGbufState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    uint32_t                               mScaledWidth     = 0u;
+    uint32_t                               mScaledHeight    = 0u;
 
     D3D12_RESOURCE_STATES mRoughnessState   = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     D3D12_RESOURCE_STATES mSpecHitDistState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
