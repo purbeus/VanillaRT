@@ -195,7 +195,7 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
 
     float NdotSun = dot(N, sunDir);
     float sunVis  = 1.0;
-    if (hasCelestial) {
+    if (hasCelestial && (NdotSun > 0.0 || isFoliage)) {
         float  shadowSunRad = max(g_SunDir.w, 0.00465) * 4.5;
         float3 shadowDir    = SampleSolarDiskDir(sunDir, shadowSunRad, NextFloat2(rng));
         sunVis = TraceShadowVisibility(

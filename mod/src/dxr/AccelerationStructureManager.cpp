@@ -308,8 +308,8 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
         std::lock_guard<std::mutex> lock(mDataMutex);
         ReclaimDirectRetired();
 
-        // Distance-based eviction (> 300 blocks) to bound TLAS/pool growth during streaming
-        constexpr float kEvictDistSq = 300.0f * 300.0f;
+        // Distance-based eviction (> 256 blocks) to bound TLAS/pool growth during streaming
+        constexpr float kEvictDistSq = 256.0f * 256.0f;
         mEvictKeysScratch.clear();
         for (const auto& [k, rec] : mSubchunks) {
             (void)rec;
@@ -333,9 +333,10 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             }
         }
 
-        bool     poolsInCopyDest = false;
-        uint64_t scratchOffset   = 0ull;
-        uint32_t buildsDone      = 0u;
+        bool        poolsInCopyDest = false;
+        uint64_t    scratchOffset   = 0ull;
+        uint32_t    buildsDone      = 0u;
+        const char* lastFailReason  = "none";
         mQueuedBuildsScratch.clear();
 
         auto stageSlice = [&](
@@ -345,6 +346,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             BlasEntry&               outEntry
         ) -> bool {
             if (slice.Empty() || !mBlasScratch) {
+                lastFailReason = "empty_or_noscratch";
                 return false;
             }
 
@@ -369,6 +371,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     slice.vertices.data(), vertBytes,
                     slice.indices.data(), idxBytes,
                     vertAlloc, idxAlloc)) {
+                lastFailReason = mGeometryPool.LastStageFailReason();
                 return false;
             }
 
@@ -397,6 +400,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
 
             const uint64_t scratchAligned = AlignUp64(scratchOffset, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
             if (scratchAligned + prebuild.ScratchDataSizeInBytes > mBlasScratchSize) {
+                lastFailReason = "scratch";
                 mGeometryPool.DeferFree(vertAlloc, idxAlloc, mDirectFrameCounter + 4ull);
                 return false;
             }
@@ -409,6 +413,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                     D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
                     blasRes)) {
+                lastFailReason = "blasAlloc";
                 mGeometryPool.DeferFree(vertAlloc, idxAlloc, mDirectFrameCounter + 4ull);
                 return false;
             }
@@ -499,23 +504,74 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                             RetireBlasEntry(newSlices[i]);
                         }
                     }
-                    // Keep existing BLAS live and re-queue this subchunk for the next frame
-                    if (wasUrgent) {
-                        mUrgentKeys.insert(pending.key);
+
+                    // If vertex/index pool is full, evict up to 16 farthest distant subchunks (>64 blocks)
+                    const bool isPoolOom =
+                        (std::strcmp(lastFailReason, "vpool") == 0 ||
+                         std::strcmp(lastFailReason, "ipool") == 0);
+                    if (isPoolOom && mSubchunks.size() > 64u) {
+                        std::vector<RankedPending> farList;
+                        farList.reserve(mSubchunks.size());
+                        for (const auto& [ek, erec] : mSubchunks) {
+                            (void)erec;
+                            if (ek == pending.key) continue;
+                            const float edx = static_cast<float>(ek.cx * 16 + 8) - camX;
+                            const float edy = static_cast<float>(ek.cy * 16 + 8) - camY;
+                            const float edz = static_cast<float>(ek.cz * 16 + 8) - camZ;
+                            const float ed2 = edx * edx + edy * edy + edz * edz;
+                            if (ed2 > 64.0f * 64.0f) {
+                                farList.push_back(RankedPending{ ek, ed2 });
+                            }
+                        }
+                        const size_t evictCount = std::min<size_t>(farList.size(), 16u);
+                        if (evictCount > 0u) {
+                            std::partial_sort(
+                                farList.begin(),
+                                farList.begin() + static_cast<ptrdiff_t>(evictCount),
+                                farList.end(),
+                                [](const RankedPending& a, const RankedPending& b) { return a.distSq > b.distSq; }
+                            );
+                            for (size_t ei = 0; ei < evictCount; ++ei) {
+                                auto eit = mSubchunks.find(farList[ei].key);
+                                if (eit != mSubchunks.end()) {
+                                    for (size_t si = 0; si < 3; ++si) {
+                                        if (eit->second.hasSlice[si]) {
+                                            RetireBlasEntry(eit->second.slices[si]);
+                                        }
+                                    }
+                                    mSubchunks.erase(eit);
+                                    mGeometryPool.RemoveSubchunkEmissiveLights(farList[ei].key);
+                                }
+                            }
+                        }
                     }
+
                     static uint32_t sStageFailLogs = 0u;
-                    if (sStageFailLogs < 16u) {
+                    if (sStageFailLogs < 24u) {
                         ++sStageFailLogs;
-                        char fBuf[192]{};
+                        char fBuf[256]{};
                         std::snprintf(
                             fBuf, sizeof(fBuf),
-                            "[BLAS_STAGE_FAIL] key=(%d,%d,%d) urgent=%d buildsDone=%u scratch=%llu",
+                            "[BLAS_STAGE_FAIL] key=(%d,%d,%d) urgent=%d buildsDone=%u scratch=%llu reason=%s vUsed=%u/%u iUsed=%u/%u",
                             pending.key.cx, pending.key.cy, pending.key.cz,
-                            wasUrgent ? 1 : 0, buildsDone, static_cast<unsigned long long>(scratchOffset)
+                            wasUrgent ? 1 : 0, buildsDone, static_cast<unsigned long long>(scratchOffset),
+                            lastFailReason,
+                            mGeometryPool.VertexUsedBytes() / (1024u * 1024u),
+                            mGeometryPool.VertexCapacityBytes() / (1024u * 1024u),
+                            mGeometryPool.IndexUsedBytes() / (1024u * 1024u),
+                            mGeometryPool.IndexCapacityBytes() / (1024u * 1024u)
                         );
                         hook::D3D12ArkeHook::LogCalibrationLine(fBuf);
                     }
+
                     mPendingSubchunks[pending.key] = std::move(pending);
+                    if (buildsDone == 0u) {
+                        // Never head-of-line stall the entire build queue on a single failing subchunk
+                        continue;
+                    }
+                    if (wasUrgent) {
+                        mUrgentKeys.insert(r.key);
+                    }
                     break;
                 }
 

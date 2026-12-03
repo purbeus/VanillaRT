@@ -19,10 +19,12 @@ static const uint RAY_MASK_WATER  = 0x04u;
 static const uint RAY_MASK_ENTITY = 0x08u;
 
 // Feature toggles (FrameConstants.flags)
-static const uint FEATURE_FLAG_GI         = 1u << 0;
-static const uint FEATURE_FLAG_RESTIR     = 1u << 1;
-static const uint FEATURE_FLAG_SPECULAR   = 1u << 2;
-static const uint FEATURE_FLAG_TEXEL_SNAP = 1u << 3;
+static const uint FEATURE_FLAG_GI              = 1u << 0;
+static const uint FEATURE_FLAG_RESTIR          = 1u << 1;
+static const uint FEATURE_FLAG_SPECULAR        = 1u << 2;
+static const uint FEATURE_FLAG_TEXEL_SNAP      = 1u << 3;
+static const uint FEATURE_FLAG_LIGHT_GRID      = 1u << 4;
+static const uint FEATURE_FLAG_RESET_RESERVOIRS = 1u << 5;
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)
@@ -41,6 +43,11 @@ struct EmissiveLight {
     float  radius;
     float3 radiance;
     uint   blockTypeId;
+};
+
+struct LightGridCell {
+    uint offset;
+    uint count;
 };
 
 struct DIReservoir {
@@ -73,7 +80,11 @@ cbuffer FrameConstantsCB : register(b0, space0) {
     uint   g_DepthInverted;
     uint   g_Flags;
     uint   g_TexelGridDensity;
-    uint   g_Pad;
+    uint   g_LightGridCellSize;
+    int3   g_LightGridOrigin;
+    uint   g_LightGridIndexCount;
+    uint3  g_LightGridDims;
+    uint   g_Pad0;
 };
 
 RaytracingAccelerationStructure    g_SceneTLAS        : register(t0, space0);
@@ -88,6 +99,8 @@ StructuredBuffer<InstanceMetadata> g_InstanceMetadata : register(t8, space0);
 StructuredBuffer<EmissiveLight>    g_EmissiveLights   : register(t9, space0);
 StructuredBuffer<DIReservoir>      g_PrevReservoirs   : register(t10, space0);
 Texture2D<float4>                  g_BlockAtlas       : register(t11, space0);
+StructuredBuffer<LightGridCell>    g_LightGridCells   : register(t12, space0);
+StructuredBuffer<uint>             g_LightGridIndices : register(t13, space0);
 
 RWTexture2D<float4>                g_OutColor0        : register(u0, space0);
 RWTexture2D<unorm float>           g_OutRoughness     : register(u1, space0);

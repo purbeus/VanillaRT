@@ -29,10 +29,12 @@ inline constexpr uint32_t kRayMaskEntity = 0x08u;
 // ============================================================================
 // Feature Toggles (FrameConstants::flags)
 // ============================================================================
-inline constexpr uint32_t kFeatureFlagGI        = 1u << 0;
-inline constexpr uint32_t kFeatureFlagReSTIR    = 1u << 1;
-inline constexpr uint32_t kFeatureFlagSpecular  = 1u << 2;
-inline constexpr uint32_t kFeatureFlagTexelSnap = 1u << 3;
+inline constexpr uint32_t kFeatureFlagGI              = 1u << 0;
+inline constexpr uint32_t kFeatureFlagReSTIR          = 1u << 1;
+inline constexpr uint32_t kFeatureFlagSpecular        = 1u << 2;
+inline constexpr uint32_t kFeatureFlagTexelSnap       = 1u << 3;
+inline constexpr uint32_t kFeatureFlagLightGrid       = 1u << 4;
+inline constexpr uint32_t kFeatureFlagResetReservoirs = 1u << 5;
 
 // ============================================================================
 // C++ / HLSL Shared Structs (Row-Major Matrices, CONTRACT.md §4.2)
@@ -53,11 +55,15 @@ struct alignas(16) FrameConstants {
     uint32_t frameIndex;            // Monotonic frame counter
     uint32_t emissiveLightCount;    // Active entries in g_EmissiveLights
     uint32_t depthInverted;         // 1 = reverse-Z (1 near, 0 far), 0 = standard-Z (0 near, 1 far)
-    uint32_t flags;                 // Bit 0: GI, Bit 1: ReSTIR, Bit 2: Specular, Bit 3: Texel-Snapped Lighting (§7)
+    uint32_t flags;                 // Bit 0: GI, 1: ReSTIR, 2: Spec, 3: TexelSnap, 4: LightGrid, 5: ResetReservoirs
     uint32_t texelGridDensity;      // Texels per block for §7 snapping (default 16; 0 = disabled)
-    uint32_t _pad[1];               // Pad to 16-byte multiple (total 336 bytes)
+    uint32_t lightGridCellSize;     // World blocks per Light Grid cell (default 8)
+    int32_t  lightGridOrigin[3];    // World min corner of cell (0,0,0), snapped to multiples of lightGridCellSize
+    uint32_t lightGridIndexCount;   // Active entries in g_LightGridIndices (<= 524,288)
+    uint32_t lightGridDims[3];      // Grid cell dimensions (default 32, 32, 32)
+    uint32_t _pad0;                 // Pad to 16-byte multiple (total 368 bytes)
 };
-static_assert(sizeof(FrameConstants) == 336, "FrameConstants ABI mismatch with CONTRACT.md §4.2");
+static_assert(sizeof(FrameConstants) == 368, "FrameConstants ABI mismatch with CONTRACT.md §4.2");
 static_assert(offsetof(FrameConstants, renderSize) == 288, "FrameConstants renderSize offset mismatch");
 static_assert(offsetof(FrameConstants, jitterPx) == 304, "FrameConstants jitterPx offset mismatch");
 
@@ -78,6 +84,12 @@ struct EmissiveLight {              // 32 bytes
     uint32_t blockTypeId;           // Material / emitter classification
 };
 static_assert(sizeof(EmissiveLight) == 32, "EmissiveLight ABI mismatch with CONTRACT.md §4.2");
+
+struct LightGridCell {              // 8 bytes (CONTRACT.md §4.2 v2.1)
+    uint32_t offset;                // Start index in g_LightGridIndices
+    uint32_t count;                 // Overlapping emitter count in this cell (<= 32)
+};
+static_assert(sizeof(LightGridCell) == 8, "LightGridCell ABI mismatch with CONTRACT.md §4.2");
 
 struct DIReservoir {                // 32 bytes per pixel
     uint32_t lightIndex;            // Index into g_EmissiveLights (0xFFFFFFFF = invalid)

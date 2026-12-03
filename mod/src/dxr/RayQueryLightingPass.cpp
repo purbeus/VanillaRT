@@ -301,7 +301,7 @@ void RayQueryLightingPass::Dispatch(
     const uint32_t slot = mSlotCursor;
     mSlotCursor         = (mSlotCursor + 1u) % kFrameSlots;
 
-    // 1. Upload FrameConstants into current ring CBV slot
+    // 1. Upload FrameConstants (v2.1) into current ring CBV slot
     abi::FrameConstants fc{};
     camera.FillFrameConstants(
         fc, jitter, frameIndex,
@@ -309,10 +309,35 @@ void RayQueryLightingPass::Dispatch(
         arkeRes.outputWidth, arkeRes.outputHeight,
         asManager.ActiveEmissiveLightCount()
     );
+    fc.flags               |= abi::kFeatureFlagLightGrid;
+    fc.lightGridCellSize    = asManager.LightGridCellSize();
+    const int32_t* lgOrg    = asManager.LightGridOrigin();
+    fc.lightGridOrigin[0]   = lgOrg ? lgOrg[0] : 0;
+    fc.lightGridOrigin[1]   = lgOrg ? lgOrg[1] : 0;
+    fc.lightGridOrigin[2]   = lgOrg ? lgOrg[2] : 0;
+    fc.lightGridIndexCount  = asManager.LightGridIndexCount();
+    fc.lightGridDims[0]     = 32u;
+    fc.lightGridDims[1]     = 32u;
+    fc.lightGridDims[2]     = 32u;
+    fc._pad0                = 0u;
+
+    const float cdx = fc.cameraPos[0] - fc.prevCameraPos[0];
+    const float cdy = fc.cameraPos[1] - fc.prevCameraPos[1];
+    const float cdz = fc.cameraPos[2] - fc.prevCameraPos[2];
+    const bool  teleported = (cdx * cdx + cdy * cdy + cdz * cdz) > 256.0f;
+    if (frameIndex == 0u ||
+        arkeRes.renderWidth != mPrevRenderWidth ||
+        arkeRes.renderHeight != mPrevRenderHeight ||
+        teleported) {
+        fc.flags |= abi::kFeatureFlagResetReservoirs;
+    }
+    mPrevRenderWidth  = arkeRes.renderWidth;
+    mPrevRenderHeight = arkeRes.renderHeight;
+
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kCbSlotBytes;
     std::memcpy(mMappedFrameConstants + cbOffset, &fc, sizeof(fc));
 
-    // 2. Populate SRV (t1..t10) and UAV (u0..u4) descriptors in current ring slice
+    // 2. Populate SRV (t1..t13) and UAV (u0..u3) descriptors in current ring slice
     D3D12_CPU_DESCRIPTOR_HANDLE cpuBase = mDescriptorHeap->GetCPUDescriptorHandleForHeapStart();
     cpuBase.ptr += static_cast<SIZE_T>(slot) * kDescriptorsPerFrame * mDescriptorSize;
 
@@ -330,8 +355,10 @@ void RayQueryLightingPass::Dispatch(
     ID3D12Resource* prevRes    = stateTracker.PrevReservoirBuffer() ? stateTracker.PrevReservoirBuffer() : mDummyBuffer.Get();
     ID3D12Resource* currRes    = stateTracker.CurrReservoirBuffer() ? stateTracker.CurrReservoirBuffer() : mDummyBuffer.Get();
     ID3D12Resource* atlas      = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
+    ID3D12Resource* lgCells    = asManager.LightGridCellsResource() ? asManager.LightGridCellsResource() : mDummyBuffer.Get();
+    ID3D12Resource* lgIndices  = asManager.LightGridIndicesResource() ? asManager.LightGridIndicesResource() : mDummyBuffer.Get();
 
-    // SRVs t1..t11 -> descriptor slots 0..10
+    // SRVs t1..t13 -> descriptor slots 0..12
     CreateTexture2DSRV(mDevice.Get(), arkeRes.colortex1, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0));
     CreateTexture2DSRV(mDevice.Get(), arkeRes.colortex2, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(1));
     CreateTexture2DSRV(mDevice.Get(), arkeRes.colortex3, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(2));
@@ -343,12 +370,14 @@ void RayQueryLightingPass::Dispatch(
     CreateStructuredBufferSRV(mDevice.Get(), emitters, sizeof(abi::EmissiveLight), cpuAt(8));
     CreateStructuredBufferSRV(mDevice.Get(), prevRes, sizeof(abi::DIReservoir), cpuAt(9));
     CreateTexture2DSRV(mDevice.Get(), atlas, atlas->GetDesc().Format, cpuAt(10));
+    CreateStructuredBufferSRV(mDevice.Get(), lgCells, sizeof(abi::LightGridCell), cpuAt(11));
+    CreateStructuredBufferSRV(mDevice.Get(), lgIndices, sizeof(uint32_t), cpuAt(12));
 
-    // UAVs u0..u3 -> descriptor slots 11..14
-    CreateTexture2DUAV(mDevice.Get(), arkeRes.colortex0, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(11));
-    CreateTexture2DUAV(mDevice.Get(), stateTracker.RoughnessResource(), DXGI_FORMAT_R8_UNORM, cpuAt(12));
-    CreateTexture2DUAV(mDevice.Get(), stateTracker.SpecHitDistResource(), DXGI_FORMAT_R16_FLOAT, cpuAt(13));
-    CreateStructuredBufferUAV(mDevice.Get(), currRes, sizeof(abi::DIReservoir), cpuAt(14));
+    // UAVs u0..u3 -> descriptor slots 13..16
+    CreateTexture2DUAV(mDevice.Get(), arkeRes.colortex0, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(13));
+    CreateTexture2DUAV(mDevice.Get(), stateTracker.RoughnessResource(), DXGI_FORMAT_R8_UNORM, cpuAt(14));
+    CreateTexture2DUAV(mDevice.Get(), stateTracker.SpecHitDistResource(), DXGI_FORMAT_R16_FLOAT, cpuAt(15));
+    CreateStructuredBufferUAV(mDevice.Get(), currRes, sizeof(abi::DIReservoir), cpuAt(16));
 
     // 3. Bind pipeline, root parameters, and dispatch [numthreads(8,8,1)]
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() };

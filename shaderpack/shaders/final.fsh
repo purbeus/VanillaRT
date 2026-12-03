@@ -192,14 +192,18 @@ vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
         return hdrHere;
     }
 
-    // Bilinear-fetch DLSS-RR denoised radiance at the snapped texel center (prevents sub-texel noise amplification)
+    // Match bilinear footprint between colortex5 and colortex1 so high-contrast texture seams don't stripe on motion
     vec3  hdrSnap    = max(texture(colortex5, snapUv).rgb, vec3(0.0));
-    vec3  albedoHere = clamp(col1.rgb,     vec3(0.02), vec3(0.99));
-    vec3  albedoSnap = clamp(col1Snap.rgb, vec3(0.02), vec3(0.99));
-    vec3  ratio      = clamp(albedoHere / max(albedoSnap, vec3(0.03)), vec3(0.25), vec3(4.0));
+    vec3  albedoHere = clamp(col1.rgb, vec3(0.02), vec3(0.99));
+    vec3  albedoSnap = clamp(texture(colortex1, snapUv).rgb, vec3(0.02), vec3(0.99));
+    vec3  ratio      = clamp(albedoHere / max(albedoSnap, vec3(0.06)), vec3(0.5), vec3(2.0));
     vec3  snappedHdr = hdrSnap * ratio;
 
-    return mix(hdrHere, snappedHdr, weight);
+    // Gently relax snap during rapid camera pan so DLSS-RR temporal phase lag never creates moire lines
+    vec2  mvPx       = texelFetch(colortex4, herePx, 0).rg * vec2(gbufSize);
+    float motionFade = 1.0 - 0.65 * smoothstep(2.0, 14.0, length(mvPx));
+
+    return mix(hdrHere, snappedHdr, weight * motionFade);
 }
 #endif
 
@@ -271,7 +275,7 @@ float interleavedGradientNoise(vec2 pixelCoord) {
 }
 
 #if SHOW_VERSION_OVERLAY
-// Crisp 3x5 bitmap font overlay in top-right corner ("VRT M3.17 U/P/B/Q/D")
+// Crisp 3x5 bitmap font overlay in top-right corner ("VRT M4.0 U/P/B/Q/D")
 vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
 #if DLSS_MODE == 0
     const int modeGlyph = 23407; // U (Ultra Performance)

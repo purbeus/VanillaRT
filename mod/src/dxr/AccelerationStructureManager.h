@@ -58,7 +58,12 @@ public:
     [[nodiscard]] ID3D12Resource* ChunkIndicesResource() const noexcept { return mGeometryPool.IndexPoolResource(); }
     [[nodiscard]] ID3D12Resource* InstanceMetadataResource() const noexcept { return mInstanceMetadataDefault.Get(); }
     [[nodiscard]] ID3D12Resource* EmissiveLightsResource() const noexcept { return mGeometryPool.EmissiveLightsResource(); }
+    [[nodiscard]] ID3D12Resource* LightGridCellsResource() const noexcept { return mGeometryPool.LightGridCellsResource(); }
+    [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return mGeometryPool.LightGridIndicesResource(); }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mGeometryPool.ActiveEmissiveLightCount(); }
+    [[nodiscard]] uint32_t        LightGridIndexCount() const noexcept { return mGeometryPool.LightGridIndexCount(); }
+    [[nodiscard]] uint32_t        LightGridCellSize() const noexcept { return mGeometryPool.LightGridCellSize(); }
+    [[nodiscard]] const int32_t*  LightGridOrigin() const noexcept { return mGeometryPool.LightGridOrigin(); }
     [[nodiscard]] uint32_t        ActiveTlasInstanceCount() const noexcept { return mActiveInstanceCount; }
 
 private:

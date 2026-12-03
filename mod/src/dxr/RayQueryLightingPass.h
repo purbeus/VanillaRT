@@ -42,10 +42,10 @@ public:
 
 private:
     static constexpr uint32_t kFrameSlots          = 3u;
-    static constexpr uint32_t kSrvCount            = 11u; // t1..t11
+    static constexpr uint32_t kSrvCount            = 13u; // t1..t13
     static constexpr uint32_t kUavCount            = 4u;  // u0..u3
-    static constexpr uint32_t kDescriptorsPerFrame = 16u; // 11 SRVs + 4 UAVs + 1 pad
-    static constexpr uint32_t kCbSlotBytes         = 512u; // >= sizeof(abi::FrameConstants) (336B), 256B aligned
+    static constexpr uint32_t kDescriptorsPerFrame = 20u; // 13 SRVs + 4 UAVs + 3 pad
+    static constexpr uint32_t kCbSlotBytes         = 512u; // >= sizeof(abi::FrameConstants) (368B), 256B aligned
 
     Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>  mRootSignature;
@@ -59,6 +59,8 @@ private:
     uint8_t*        mMappedFrameConstants = nullptr;
     uint32_t        mDescriptorSize       = 0u;
     uint32_t        mSlotCursor           = 0u;
+    uint32_t        mPrevRenderWidth      = 0u;
+    uint32_t        mPrevRenderHeight     = 0u;
     bool            mInitialized          = false;
 };
 

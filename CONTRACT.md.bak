@@ -1,0 +1,144 @@
+# VanillaRT Architecture & Interface Contract (```CONTRACT.md``` — v2.0)
+
+> **Status:** Authoritative Cross-Component Specification — **M3.18+ (World-Space Light Grid, Unified Block RT Descriptor & Live DLSS-RR Scaling)**
+> **Scope:** `/mod` (C++20 LeviLamina / D3D12 / Streamline), `/mod/shaders` (HLSL `cs_6_5` `RayQuery`), `/shaderpack` (Arke / Iris GLSL), and `/.agents`
+
+This document locks down every binary interface, resource format, D3D12 barrier transition, root signature binding, spatial radius invariant, mathematical convention, visual target, and performance gate shared across VanillaRT. Any change to a buffer layout, root parameter, or coordinate convention **must** be updated here first and mirrored simultaneously across `mod/src/ContractABI.h`, `mod/shaders/contract_abi.hlsli`, `shaderpack/shaders/lib/common.glsl`, and `shaderpack/shaders/shaders.properties`.
+
+---
+
+## 1. Monorepo Layout & Ownership Boundaries
+
+| Component | Owned Responsibilities | Explicitly Forbidden |
+| :--- | :--- | :--- |
+| **`/mod` (C++20 / D3D12)** | Hook D3D12 device/command list around Arke passes; build per-subchunk DXR 1.1 BLAS + per-frame TLAS; maintain unified `GetBlockRTDescriptor` table; build world-space 3D Light Grid (`g_LightGridCells` / `g_LightGridIndices`); dispatch `GBufferDownsamplePass` & `RayQuery` CS; execute `sl::kFeatureDLSS_RR` (Preset F); restore Arke D3D12 state; expose GPU timestamp telemetry. | No tone mapping, bloom, or G-buffer shading in C++; no altering `colortex0..5` channel semantics. |
+| **`/mod/shaders` (HLSL `cs_6_5`)** | Downsample native G-buffers when `DLSS_MODE < DLAA`; evaluate direct sun shadows, world-space Light Grid ReSTIR DI blocklight, 1-bounce diffuse GI, specular/water reflections, and M4 tinted shadows via `RayQuery`; populate `colortex0`, `mod_dlss_roughness`, `mod_dlss_spec_hit_dist`, and `g_CurrReservoirs`. | No temporal denoising on `colortex0` (must remain noisy linear HDR for DLSS-RR); no two live `RayQuery` objects simultaneously. |
+| **`/shaderpack` (Arke / Iris GLSL)** | Output clean unlit native-res G-buffer guide textures (`colortex1..4`, `depthtex0`); perform native-res post-DLSS Option A 16x16 texel snapping, bloom, auto-exposure, AgX tone mapping, and sRGB OETF in `final.fsh`. | **ZERO `shadow*` uniforms/samplers/passes**, **NO built-in TAA**, **NO GLSL denoiser**. |
+
+---
+
+## 2. Render Target & Buffer Contract
+
+### 2.1 Resolution Domains & Live `DLSS_MODE` Scaling
+- **Native Swapchain Resolution (W_out x H_out):** Arke G-buffers (`colortex1..4`, `depthtex0`) and `colortex5` / `final.fsh` run at native resolution so post-DLSS Option A 16x16 texel snapping has crisp native geometry edges.
+- **Internal Render Resolution (W_in x H_in):** Determined by `DLSS_MODE` (`0` Ultra Performance to `4` DLAA) via `slDLSSDGetOptimalSettings`. When `DLSS_MODE < 4`, `GBufferDownsamplePass` (`cs_6_5`) downsamples native G-buffers into internal-res mod-owned guides for `RayQuery` CS + DLSS-RR.
+
+### 2.2 Shaderpack & Auxiliary Buffer Specification
+
+| Buffer Name | Iris `shaders.properties` | `DXGI_FORMAT` | Resolution | Producer | Consumer(s) | Streamline `sl::BufferType` | Channel Semantics |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`colortex0`** | `RGBA16F` | `R16G16B16A16_FLOAT` (+UAV) | Internal | `RayQuery` CS (`u0`) | DLSS-RR | `kBufferTypeScalingInputColor` | `.rgb`: Noisy linear HDR radiance (Rec.709 linear, pre-exposure). `.a`: `1.0` geometry, `0.0` sky. |
+| **`colortex1`** | `RGBA8` | `R8G8B8A8_UNORM` | Native (downsampled to Internal) | `gbuffers_*` | Downsample / `RayQuery` (`t1`), DLSS-RR, `final.fsh` | `kBufferTypeAlbedo` | `.rgb`: Linear unlit diffuse albedo. `.a`: 8-bit packed Material/Emissive flags (§2.3). |
+| **`colortex2`** | `RGBA8` | `R8G8B8A8_UNORM` | Native (downsampled to Internal) | `gbuffers_*` | Downsample / `RayQuery` (`t2`), DLSS-RR | `kBufferTypeSpecularAlbedo` | `.rgb`: Linear specular F0. `.a`: Linear perceptual roughness r. |
+| **`colortex3`** | `RGBA16F` | `R16G16B16A16_FLOAT` | Native (downsampled to Internal) | `gbuffers_*` | Downsample / `RayQuery` (`t3`, RO), DLSS-RR, `final.fsh` | `kBufferTypeNormals` | `.rgb`: Unit world-space normal. `.a`: `0.0` static, `1.0` dynamic entity (suppresses snap). |
+| **`colortex4`** | `RG16F` | `R16G16_FLOAT` | Native (downsampled to Internal) | `gbuffers_*` | Downsample / `RayQuery` (`t4`), DLSS-RR | `kBufferTypeMotionVectors` | `.rg`: Unjittered `prevUvD3D - currUvD3D` in normalized D3D12 UV space. |
+| **`colortex5`** | `RGBA16F` | `R16G16B16A16_FLOAT` (+UAV, +RTV) | Native | DLSS-RR | `final.fsh` | `kBufferTypeScalingOutputColor` | `.rgb`: Denoised, upscaled linear HDR radiance at native resolution. `.a`: `1.0`. |
+| **`depthtex0`** | Depth32F | `R32_TYPELESS` (`D32_FLOAT` / `R32_FLOAT`) | Native (downsampled to Internal) | `gbuffers_*` | Downsample / `RayQuery` (`t5`), DLSS-RR, `final.fsh` | `kBufferTypeDepth` | Hardware depth buffer (`depthInverted` plumbed to `FrameConstants` and `sl::Constants`). |
+| **`mod_dlss_roughness`** | (Mod Aux) | `R8_UNORM` | Internal | `RayQuery` CS (`u1`) | DLSS-RR | `kBufferTypeRoughness` | Copied from `colortex2.a` (`DLSSDNormalRoughnessMode::eUnpacked`). |
+| **`mod_dlss_spec_hit_dist`** | (Mod Aux) | `R16_FLOAT` | Internal | `RayQuery` CS (`u2`) | DLSS-RR | `kBufferTypeSpecularHitDistance` | World-space specular ray hit distance in blocks (`0.0` on miss). |
+| **`mod_restir_reservoirs[2]`** | (Mod Aux) | StructuredBuffer (32 B/px) | Internal | `RayQuery` CS (`u3`) | `RayQuery` CS (`t10`, N+1) | (N/A) | Ping-pong temporal ReSTIR DI reservoirs (`DIReservoir`). |
+
+### 2.3 `colortex1.a` Material & Emissive Bitfield (8-bit UNORM)
+- Bits 0..3 (`0x0F`): `MAT_EMISSIVE_TIER_MASK` (`0` = non-emissive; `1..15` = exact `../Revox` palette synced across `emissive_palette.hlsli`, `EmissivePalette.h`, and `block.properties` `10011..10025`).
+- Bit 4 (`0x10`): `MAT_FLAG_FOLIAGE_CUTOUT`
+- Bit 5 (`0x20`): `MAT_FLAG_WATER_TRANSMISSIVE`
+- Bit 6 (`0x40`): `MAT_FLAG_FIRST_PERSON_HAND`
+- Bit 7 (`0x80`): `MAT_FLAG_SKY_UNLIT`
+
+---
+
+## 3. Frame Execution Order & `D3D12_RESOURCE_BARRIER` State Machine
+
+1. **Stage A — Arke G-Buffer Passes:** Writes native `colortex1..4` (`RENDER_TARGET`) and `depthtex0` (`DEPTH_WRITE`).
+2. **Barrier Set 1 — Pre-DXR + TLAS/LightGrid Upload:**
+   - Upload `g_EmissiveLights`, `g_LightGridCells`, `g_LightGridIndices`, and `g_InstanceMetadata` (`COPY_DEST -> NON_PIXEL_SHADER_RESOURCE`).
+   - Build budgeted BLASes + per-frame TLAS + global `UAV` barrier.
+   - Transition `colortex1..4`, `depthtex0` to `NON_PIXEL_SHADER_RESOURCE`; `colortex0`, `mod_dlss_*`, `mod_restir[curr]` to `UNORDERED_ACCESS`; `mod_restir[prev]` to `NON_PIXEL_SHADER_RESOURCE`.
+3. **Stage B0 (if `DLSS_MODE < 4`) — `GBufferDownsamplePass` (`cs_6_5`):** Downsamples native `colortex1..4` + `depthtex0` into internal-res mod guides (`UAV -> NON_PIXEL_SHADER_RESOURCE`).
+4. **Stage B1 — `RayQueryLightingPass` (`cs_6_5`, `[numthreads(8,8,1)]`):** Writes `colortex0`, `mod_dlss_roughness`, `mod_dlss_spec_hit_dist`, `mod_restir[curr]`.
+5. **Barrier Set 2 — Pre-DLSS-RR:** `colortex0`, `mod_dlss_*` to `NON_PIXEL_SHADER_RESOURCE`; `colortex5` to `UNORDERED_ACCESS`.
+6. **Stage C — Streamline DLSS-RR (`sl::kFeatureDLSS_RR`, Preset F):** Tags exact states via `slSetTagForFrame`, evaluates into native `colortex5`.
+7. **Barrier Set 3 — Pre-`final.fsh`:** `colortex5` to `PIXEL_SHADER_RESOURCE`; restore Arke descriptor heaps, root signature, and tracked resource states; swap `curr`/`prev` reservoir indices.
+8. **Stage D — Arke `final.fsh` (Native Res):** Post-DLSS Option A 16x16 texel snap (`colortex5` + native `colortex3`/`depthtex0`), bloom, auto-exposure, AgX tone mapping, sRGB OETF.
+
+---
+
+## 4. HLSL `cs_6_5` `RayQuery` Root Signature, ABI & Spatial Invariants
+
+All bindings reside in `space0`.
+
+### 4.1 Root Signature Layout
+
+| Root Parameter | Type | HLSL Register | Binding |
+| :--- | :--- | :--- | :--- |
+| **Param 0** | Root CBV (256-byte aligned) | `b0` | `ConstantBuffer<FrameConstants> g_Frame` |
+| **Param 1** | Root SRV (AS) | `t0` | `RaytracingAccelerationStructure g_SceneTLAS` |
+| **Param 2** | SRV Descriptor Table (`t1..t13`) | `t1..t5` | `g_Colortex1..4`, `g_DepthTex0` (internal-res guides) |
+| | | `t6..t8` | `g_ChunkVertices`, `g_ChunkIndices`, `g_InstanceMetadata` |
+| | | `t9` | `StructuredBuffer<EmissiveLight> g_EmissiveLights` (up to `4096` active emitters) |
+| | | `t10` | `StructuredBuffer<DIReservoir> g_PrevReservoirs` |
+| | | `t11` | `Texture2D<float4> g_BlockAtlas` |
+| | | **`t12`** | **`StructuredBuffer<LightGridCell> g_LightGridCells`** (v2.0 World-Space 3D Light Grid) |
+| | | **`t13`** | **`StructuredBuffer<uint> g_LightGridIndices`** (v2.0 Light Grid Index Pool) |
+| **Param 3** | UAV Descriptor Table (`u0..u3`) | `u0..u3` | `g_OutColor0`, `g_OutRoughness`, `g_OutSpecHitDist`, `g_CurrReservoirs` |
+| **Static Samplers** | Point Clamp / Linear Clamp | `s0`, `s1` | `g_PointClamp`, `g_LinearClamp` |
+
+### 4.2 C++ / HLSL Shared Struct ABI
+
+All matrices are row-major and camera-relative. `cameraPos.xyz` and `prevCameraPos.xyz` are absolute world coordinates.
+
+- `FrameConstants` (368 bytes, 16-byte aligned):
+  - `0..63`: `float viewProj[16]` (unjittered camera-relative world to clip)
+  - `64..127`: `float invViewProj[16]` (unjittered clip to camera-relative world)
+  - `128..191`: `float prevViewProj[16]` (previous unjittered camera-relative world to clip)
+  - `192..207`: `float cameraPos[4]` (xyz = abs world cam pos, w = nearPlane)
+  - `208..223`: `float prevCameraPos[4]` (xyz = prev abs world cam pos, w = farPlane)
+  - `224..239`: `float sunDir[4]` (xyz = unit vector toward sun/moon, w = sunAngularRadiusRad)
+  - `240..255`: `float sunRadiance[4]` (rgb = linear solar/lunar radiance, w = sunElevationSin)
+  - `256..271`: `float skyZenith[4]` (rgb = linear zenith radiance, w = rainStrength)
+  - `272..287`: `float skyHorizon[4]` (rgb = linear horizon radiance, w = timeOfDayNorm)
+  - `288..295`: `uint32_t renderSize[2]` (internal render width, height)
+  - `296..303`: `uint32_t outputSize[2]` (native swapchain width, height)
+  - `304..311`: `float jitterPx[2]` (Halton (2,3) offset in pixels)
+  - `312..315`: `uint32_t frameIndex`
+  - `316..319`: `uint32_t emissiveLightCount`
+  - `320..323`: `uint32_t depthInverted` (`1` = reverse-Z, `0` = standard-Z)
+  - `324..327`: `uint32_t flags` (bit 0: GI, bit 1: ReSTIR, bit 2: Spec, bit 3: TexelSnap, bit 4: LightGrid)
+  - `328..331`: `uint32_t texelGridDensity` (texels per block, default `16`; `0` = disabled)
+  - `332..335`: `uint32_t lightGridCellSize` (world blocks per grid cell, default `8`)
+  - `336..347`: `int32_t lightGridOrigin[3]` (world min corner of cell (0,0,0), snapped to cellSize)
+  - `348..351`: `uint32_t lightGridIndexCount` (total active indices in `g_LightGridIndices`)
+  - `352..363`: `uint32_t lightGridDims[3]` (grid cell dimensions, default `32, 16, 32`)
+  - `364..367`: `uint32_t _pad0`
+- `InstanceMetadata` (32 bytes): `vertexByteOffset`, `indexByteOffset`, `vertexStrideBytes`, `instanceFlags` (bit 0: cutout, bit 1: water, bit 2: entity), `chunkOrigin[3]`, `_pad`.
+- `EmissiveLight` (32 bytes): `position[3]`, `radius`, `radiance[3]`, `blockTypeId` (bit 31: solid unit-cube emitter flag; bits 0..30: block ID).
+- `LightGridCell` (8 bytes): `offset` (start index in `g_LightGridIndices`), `count` (overlapping emitter count).
+- `DIReservoir` (32 bytes): `lightIndex`, `targetPdf`, `weightSum` (`W = W_sum / (M * p_hat)`), `M` (confidence capped at `12..20`), `hitPos[3]`, `rngState`.
+
+### 4.3 DXR 1.1 Instance Masks
+- `0x01`: Opaque Terrain (`GEOMETRY_FLAG_OPAQUE`)
+- `0x02`: Cutout Foliage (`GEOMETRY_FLAG_NONE`, alpha-tested via `g_BlockAtlas`)
+- `0x04`: Water / Transmissive (M4)
+- `0x08`: Dynamic Entities (`TRIANGLE_CULL_DISABLE`)
+
+### 4.4 World-Space 3D Light Grid Contract (v2.0)
+- **Grid Coverage:** `32 x 16 x 32` cells x `8` blocks/cell = **256 x 128 x 256 blocks** centered on the camera, with `lightGridOrigin` snapped to multiples of `8` blocks so cell boundaries never swim.
+- **Insertion:** Every active `EmissiveLight` (up to `4096`) is inserted into every cell overlapped by its AABB `[pos - radius, pos + radius]`, capped per cell (max `32` highest-power/nearest lights) into `g_LightGridIndices`.
+- **Shading (DI & 1-Bounce GI):** Both `EvaluateReSTIRDI` and secondary GI bounce hits compute `cell = floor((worldPos - lightGridOrigin) / lightGridCellSize)` and iterate only `[cell.offset, cell.offset + cell.count)`, eliminating camera-distance pop-in, the rank-96 seam, and artificial `min(W, 3.5)` clamping.
+
+### 4.5 Unified Block RT Descriptor Invariant (v2.0)
+- A single `GetBlockRTDescriptor(const Block&, const IConstBlockSource*, BlockPos)` is the **sole** authority for `voxelClass` (`0` partial/air, `1` solid full-cube, `2` cutout, `3` water), `opaqueBoxes[]` (BLAS shadow-caster sub-boxes), and `emitterOriginOffset` / `solidEmitterFlag`.
+- **Self-Occlusion Rule:** Full-body non-cube emitters (`end_rod`, `fire`, `portal`, `conduit`, `amethyst`, `sea_pickle`, `glow_lichen`, `cave_vines`) emit **zero** opaque BLAS boxes. Composite emitters (`torch`, `candle`, `campfire`, `lantern`, `soul_lantern`) emit only their non-glowing structural sub-boxes with `emitterOriginOffset` outside those boxes by at least `0.08` blocks.
+
+### 4.6 Aligned Spatial Radii Invariant (v2.0)
+All streaming, emitter, and eviction cutoffs must obey:
+R_emitter <= R_stream and R_evict >= R_stream + 96 blocks.
+- **Default Values:** `R_stream = 128 blocks` (8 chunks XZ), `R_emitter = 128 blocks` (matches half-width of 256-block Light Grid), `R_evict = 256 blocks` (16 chunks).
+
+---
+
+## 5-10. Preserved Invariants
+- **§5 Halton (2,3) Jitter & Unjittered Motion Vectors:** `unjitteredUv = (px + 0.5 - jitterPx) / renderSize`; `colortex4 = prevUvD3D - currUvD3D`.
+- **§6 Arke / Iris Interop:** Zero `shadow*` refs; `#ifdef IS_ARKE` guards; 36 GLSL passes validated via `glslangValidator`.
+- **§7 Universal 16x16 Texel-Snap Identity:** Post-DLSS Option A world-space texel snap in `final.fsh` (`texture(colortex5, snapUv)` with depth/normal edge rejection); `colortex3.a = 1.0` suppresses snap on dynamic entities.
+- **§8-§10 Verification, Frametime Gates & Milestones:** `tools/verify_capture.py` gates against `.agents/perf/baselines.json`, `mTimestampHeap` per-pass GPU timings, and M3/M4 roadmap unchanged.

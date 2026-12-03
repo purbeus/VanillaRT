@@ -276,8 +276,16 @@ void CameraHistoryTracker::FillFrameConstants(
     out.emissiveLightCount = emissiveLightCount;
     out.depthInverted      = mDepthInverted ? 1u : 0u;
     out.flags              = featureFlags;
-    out.texelGridDensity   = texelGridDensity;
-    out._pad[0]            = 0u;
+    out.texelGridDensity    = texelGridDensity;
+    out.lightGridCellSize   = 8u;
+    out.lightGridOrigin[0]  = 0;
+    out.lightGridOrigin[1]  = 0;
+    out.lightGridOrigin[2]  = 0;
+    out.lightGridIndexCount = 0u;
+    out.lightGridDims[0]    = 32u;
+    out.lightGridDims[1]    = 32u;
+    out.lightGridDims[2]    = 32u;
+    out._pad0               = 0u;
 }
 
 } // namespace vanillart::camera

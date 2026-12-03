@@ -846,26 +846,23 @@ const CachedBlockShape& GetOrBuildBlockShape(const Block& blk) {
                name.find("banner") == std::string_view::npos &&
                name.find("fan") == std::string_view::npos) {
         shape.kind = CachedShapeKind::Wall;
-    } else if (name.find("chest") != std::string_view::npos ||
-               name.find("anvil") != std::string_view::npos ||
-               name.find("cauldron") != std::string_view::npos ||
-               name.find("composter") != std::string_view::npos ||
-               name.find("hopper") != std::string_view::npos ||
-               name.find("lectern") != std::string_view::npos ||
-               name.find("enchanting_table") != std::string_view::npos ||
-               name.find("stonecutter") != std::string_view::npos ||
-               name.find("grindstone") != std::string_view::npos ||
-               name.find("brewing_stand") != std::string_view::npos ||
-               name.find("daylight_detector") != std::string_view::npos ||
-               name.find("bed") != std::string_view::npos ||
-               name.find("bell") != std::string_view::npos ||
-               name.find("lantern") != std::string_view::npos ||
-               name.find("campfire") != std::string_view::npos ||
-               name.find("scaffolding") != std::string_view::npos ||
-               name.find("iron_bars") != std::string_view::npos ||
-               name.find("chain") != std::string_view::npos ||
-               name.find("end_rod") != std::string_view::npos ||
-               name.find("lightning_rod") != std::string_view::npos) {
+    } else if ((std::max(blk.getBlockType().getLightEmission(blk).mValue,
+                         blk.mCachedComponentData->mEmissiveBrightness->mValue) == 0u) &&
+               (name.find("chest") != std::string_view::npos ||
+                name.find("anvil") != std::string_view::npos ||
+                name.find("cauldron") != std::string_view::npos ||
+                name.find("composter") != std::string_view::npos ||
+                name.find("hopper") != std::string_view::npos ||
+                name.find("lectern") != std::string_view::npos ||
+                name.find("stonecutter") != std::string_view::npos ||
+                name.find("grindstone") != std::string_view::npos ||
+                name.find("daylight_detector") != std::string_view::npos ||
+                name.find("bed") != std::string_view::npos ||
+                name.find("bell") != std::string_view::npos ||
+                name.find("scaffolding") != std::string_view::npos ||
+                name.find("iron_bars") != std::string_view::npos ||
+                name.find("chain") != std::string_view::npos ||
+                name.find("lightning_rod") != std::string_view::npos)) {
         AABB buf{};
         const AABB& sh = blk.getBlockType().getVisualShape(blk, buf);
         const float x0 = std::clamp(sh.min.x, 0.0f, 1.0f);
@@ -896,6 +893,63 @@ bool CanFenceOrWallConnect(const Block& blk, uint8_t cls) noexcept {
             name.find("sign") == std::string_view::npos &&
             name.find("torch") == std::string_view::npos);
 }
+
+uint8_t ResolveBlockEmissionFallback(std::string_view name) noexcept {
+    if (name.find("with_berries") != std::string_view::npos) return 14u;
+    if (name.find("sea_lantern") != std::string_view::npos ||
+        name.find("glowstone") != std::string_view::npos ||
+        name.find("froglight") != std::string_view::npos ||
+        name.find("shroomlight") != std::string_view::npos ||
+        name.find("lantern") != std::string_view::npos ||
+        name.find("end_rod") != std::string_view::npos ||
+        name.find("beacon") != std::string_view::npos ||
+        name.find("conduit") != std::string_view::npos ||
+        name.find("lava") != std::string_view::npos ||
+        name.find("jack_o_lantern") != std::string_view::npos) {
+        return 15u;
+    }
+    if (name.find("soul_torch") != std::string_view::npos ||
+        name.find("soul_campfire") != std::string_view::npos) {
+        return 10u;
+    }
+    if (name.find("redstone_torch") != std::string_view::npos) {
+        return 7u;
+    }
+    if (name.find("torch") != std::string_view::npos ||
+        name.find("campfire") != std::string_view::npos) {
+        return 14u;
+    }
+    if (name.find("magma") != std::string_view::npos) {
+        return 3u;
+    }
+    return 0u;
+}
+
+bool IsCrossFoliageCutout(std::string_view name) noexcept {
+    return name.find("tall_grass") != std::string_view::npos ||
+           name.find("short_grass") != std::string_view::npos ||
+           name == "minecraft:grass" ||
+           name.find("fern") != std::string_view::npos ||
+           name.find("dead_bush") != std::string_view::npos ||
+           name.find("sugar_cane") != std::string_view::npos ||
+           name.find("bamboo") != std::string_view::npos ||
+           name.find("sweet_berry_bush") != std::string_view::npos ||
+           name.find("sapling") != std::string_view::npos ||
+           name.find("dandelion") != std::string_view::npos ||
+           name.find("poppy") != std::string_view::npos ||
+           name.find("tulip") != std::string_view::npos ||
+           name.find("oxeye_daisy") != std::string_view::npos ||
+           name.find("cornflower") != std::string_view::npos ||
+           name.find("lily_of_the_valley") != std::string_view::npos ||
+           name.find("blue_orchid") != std::string_view::npos ||
+           name.find("allium") != std::string_view::npos ||
+           name.find("azure_bluet") != std::string_view::npos ||
+           name.find("sunflower") != std::string_view::npos ||
+           name.find("lilac") != std::string_view::npos ||
+           name.find("rose_bush") != std::string_view::npos ||
+           name.find("peony") != std::string_view::npos;
+}
+
 
 uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
     if (blk.isAir()) {
@@ -952,28 +1006,84 @@ uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
 }
 
 bool TryBuildEmissiveLight(
-    const Block&         blk,
-    float                wx,
-    float                wy,
-    float                wz,
-    bool                 isSolidOrLiquid,
-    BridgeEmissiveLight& outLight
+    const Block&             blk,
+    float                    wx,
+    float                    wy,
+    float                    wz,
+    bool                     isSolidOrLiquid,
+    BridgeEmissiveLight&     outLight,
+    const IConstBlockSource* blockSrc = nullptr,
+    int                      bx       = 0,
+    int                      by       = 0,
+    int                      bz       = 0
 ) noexcept {
-    const uint8_t em = std::max(
+    const std::string_view typeName = blk.getTypeName();
+    uint8_t em = std::max(
         blk.getBlockType().getLightEmission(blk).mValue,
         blk.mCachedComponentData->mEmissiveBrightness->mValue
     );
+    if (em == 0u && typeName.find("with_berries") != std::string_view::npos) {
+        em = 14u;
+    }
     if (em == 0u) {
         return false;
     }
+    const RevoxEmitterSpec spec     = LookupRevoxEmitter(typeName, em, isSolidOrLiquid);
+    const float            bNorm    = std::clamp(spec.brightness / 22.0f, 0.15f, 1.35f);
+    const float            scale    = 34.0f * bNorm * bNorm;
 
-    const RevoxEmitterSpec spec  = LookupRevoxEmitter(blk.getTypeName(), em, isSolidOrLiquid);
-    const float            bNorm = std::clamp(spec.brightness / 22.0f, 0.15f, 1.35f);
-    const float            scale = 34.0f * bNorm * bNorm;
+    float lx = 0.50f;
+    float ly = spec.smallEmitter ? 0.62f : 0.50f;
+    float lz = 0.50f;
 
-    outLight.position[0] = wx + 0.50f;
-    outLight.position[1] = wy + (spec.smallEmitter ? 0.62f : 0.50f);
-    outLight.position[2] = wz + 0.50f;
+    if (!isSolidOrLiquid) {
+        const bool isTorch   = (typeName.find("torch") != std::string_view::npos);
+        const bool isCandle  = (typeName.find("candle") != std::string_view::npos);
+        const bool isLantern = (typeName.find("lantern") != std::string_view::npos) &&
+                               (typeName.find("sea_lantern") == std::string_view::npos) &&
+                               (typeName.find("jack_o_lantern") == std::string_view::npos);
+        const bool isEndRod  = (typeName.find("end_rod") != std::string_view::npos);
+        const bool isCamp    = (typeName.find("campfire") != std::string_view::npos);
+
+        if (isEndRod) {
+            lx = 0.50f;
+            ly = 0.50f;
+            lz = 0.50f;
+        } else if (isCamp) {
+            lx = 0.50f;
+            ly = 0.65f;
+            lz = 0.50f;
+        } else if (isTorch || isCandle || isLantern) {
+            AABB   buf{};
+            SubBox eb{};
+            bool   gotBox = false;
+            if (blockSrc != nullptr) {
+                gotBox = ExtractLocalAABB(
+                    blk.getBlockType().getVisualShapeInWorld(blk, *blockSrc, BlockPos{ bx, by, bz }, buf),
+                    bx, by, bz, eb
+                );
+            }
+            if (!gotBox) {
+                gotBox = ExtractLocalAABB(blk.getBlockType().getVisualShape(blk, buf), 0, 0, 0, eb);
+            }
+            if (gotBox) {
+                lx = 0.5f * (eb.x0 + eb.x1);
+                lz = 0.5f * (eb.z0 + eb.z1);
+                if (isTorch) {
+                    ly = std::clamp(eb.y1 - 0.04f, 0.15f, 0.92f);
+                } else if (isCandle) {
+                    ly = std::clamp(eb.y1 + 0.08f, 0.25f, 0.92f);
+                } else {
+                    // Lantern: dead center inside the open glass chamber
+                    ly = std::clamp(0.5f * (eb.y0 + eb.y1), 0.15f, 0.85f);
+                }
+            }
+        }
+    }
+
+    outLight.position[0] = wx + lx;
+    outLight.position[1] = wy + ly;
+    outLight.position[2] = wz + lz;
     outLight.radius      = 4.0f + 13.5f * std::clamp(spec.brightness / 24.0f, 0.15f, 1.25f);
     outLight.radiance[0] = std::pow(spec.srgb[0], 2.2f) * scale;
     outLight.radiance[1] = std::pow(spec.srgb[1], 2.2f) * scale;
@@ -1080,7 +1190,11 @@ bool BuildSubchunkMeshFromChunk(
                         mesh.origin[1] + static_cast<float>(y),
                         mesh.origin[2] + static_cast<float>(z),
                         cls != 0u,
-                        light
+                        light,
+                        blockSrc,
+                        cx * 16 + x,
+                        baseY + y,
+                        cz * 16 + z
                     )) {
                     mesh.emissiveLights.push_back(light);
                 }
@@ -1233,36 +1347,65 @@ bool BuildSubchunkMeshFromChunk(
                             EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, 0u);
                         }
                     } else {
-                        // Procedural shadow-caster geometry for non-full emitters (torches, wall torches, candles, etc.)
+                        // Allowlisted procedural shadow-caster geometry for composite non-full emitters only.
+                        // Full-body emitters (end_rod, portal, fire, conduit, amethyst, sea_pickle, etc.)
+                        // intentionally emit NO opaque BLAS box so their blocklight never self-occludes.
                         const uint8_t emVal = std::max(
                             pBlk->getBlockType().getLightEmission(*pBlk).mValue,
                             pBlk->mCachedComponentData->mEmissiveBrightness->mValue
                         );
                         if (emVal > 0u) {
-                            const int wx = cx * 16 + x;
-                            const int wy = baseY + y;
-                            const int wz = cz * 16 + z;
-                            AABB      buf{};
-                            SubBox    eb{};
-                            bool      gotBox = false;
-                            if (blockSrc != nullptr) {
-                                gotBox = ExtractLocalAABB(
-                                    pBlk->getBlockType().getVisualShapeInWorld(*pBlk, *blockSrc, BlockPos{ wx, wy, wz }, buf),
-                                    wx, wy, wz, eb
-                                );
-                            }
-                            if (!gotBox) {
-                                gotBox = ExtractLocalAABB(pBlk->getBlockType().getVisualShape(*pBlk, buf), 0, 0, 0, eb);
-                            }
-                            if (gotBox) {
-                                const float dx = eb.x1 - eb.x0;
-                                const float dy = eb.y1 - eb.y0;
-                                const float dz = eb.z1 - eb.z0;
-                                // Trim top flame tip off vertical stick emitters (torches/candles) so wood/wax casts shadows
-                                if (dx < 0.45f && dz < 0.45f && dy > 0.25f) {
-                                    eb.y1 = std::max(eb.y0 + 0.08f, eb.y1 - 0.18f);
+                            const std::string_view eName     = pBlk->getTypeName();
+                            const bool             isTorch   = (eName.find("torch") != std::string_view::npos);
+                            const bool             isCandle  = (eName.find("candle") != std::string_view::npos);
+                            const bool             isCamp    = (eName.find("campfire") != std::string_view::npos);
+                            const bool             isLantern = (eName.find("lantern") != std::string_view::npos) &&
+                                                               (eName.find("sea_lantern") == std::string_view::npos) &&
+                                                               (eName.find("jack_o_lantern") == std::string_view::npos);
+
+                            if (isCamp) {
+                                // Emit log base well below the y=0.65 flame origin
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 0.375f, 1.0f, 0u);
+                            } else if (isTorch || isCandle || isLantern) {
+                                const int wx = cx * 16 + x;
+                                const int wy = baseY + y;
+                                const int wz = cz * 16 + z;
+                                AABB      buf{};
+                                SubBox    eb{};
+                                bool      gotBox = false;
+                                if (blockSrc != nullptr) {
+                                    gotBox = ExtractLocalAABB(
+                                        pBlk->getBlockType().getVisualShapeInWorld(*pBlk, *blockSrc, BlockPos{ wx, wy, wz }, buf),
+                                        wx, wy, wz, eb
+                                    );
                                 }
-                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, eb.x0, eb.y0, eb.z0, eb.x1, eb.y1, eb.z1, 0u);
+                                if (!gotBox) {
+                                    gotBox = ExtractLocalAABB(pBlk->getBlockType().getVisualShape(*pBlk, buf), 0, 0, 0, eb);
+                                }
+                                if (gotBox) {
+                                    if (isTorch) {
+                                        // Crisp 2-texel wooden stick trimmed 0.18 below the flame tip
+                                        const float cxB = 0.5f * (eb.x0 + eb.x1);
+                                        const float czB = 0.5f * (eb.z0 + eb.z1);
+                                        const float y1  = std::max(eb.y0 + 0.08f, eb.y1 - 0.18f);
+                                        EmitVoxelBox(
+                                            mesh.opaqueVerts, mesh.opaqueIdx, x, y, z,
+                                            std::max(0.0f, cxB - 0.0625f), eb.y0, std::max(0.0f, czB - 0.0625f),
+                                            std::min(1.0f, cxB + 0.0625f), y1,    std::min(1.0f, czB + 0.0625f),
+                                            0u
+                                        );
+                                    } else if (isCandle) {
+                                        const float y1 = std::max(eb.y0 + 0.06f, eb.y1 - 0.10f);
+                                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, eb.x0, eb.y0, eb.z0, eb.x1, y1, eb.z1, 0u);
+                                    } else if (isLantern) {
+                                        // Thin iron bottom base and top cap only; open glass chamber lets light escape freely
+                                        constexpr float capT = 0.0625f;
+                                        if ((eb.y1 - eb.y0) > 0.25f) {
+                                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, eb.x0, eb.y0, eb.z0, eb.x1, eb.y0 + capT, eb.z1, 0u);
+                                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, eb.x0, eb.y1 - capT, eb.z0, eb.x1, eb.y1, eb.z1, 0u);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1330,7 +1473,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
             const int32_t  sz = static_cast<int32_t>(static_cast<uint32_t>(k >> 16u) & 0xFFFFFFu) - 0x100000;
             const int32_t  dx = sx - pcx;
             const int32_t  dz = sz - pcz;
-            if (dx * dx + dz * dz > 14 * 14) {
+            if (dx * dx + dz * dz > 15 * 15) {
                 it = g_StreamedSubchunks.erase(it);
             } else {
                 ++it;
@@ -1394,10 +1537,10 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    uint32_t budget = (dirtyBudget < 12u) ? 6u : 12u;
+    uint32_t budget = (dirtyBudget < 12u) ? 8u : 16u;
 
-    // 2. Stream full vertical columns around player (radius 5 chunks XZ) so unseen roofs & caves stay watertight
-    constexpr int32_t kRadiusXZ = 5;
+    // 2. Stream full vertical columns around player (radius 8 chunks = 128 blocks XZ)
+    constexpr int32_t kRadiusXZ = 8;
     struct Candidate {
         int32_t cx, cy, cz;
         int32_t score;
@@ -1880,73 +2023,11 @@ LL_TYPE_INSTANCE_HOOK(
         }
     }
 
-    bool scannedChunk = (!mesh.opaqueIdx.empty() || !mesh.cutoutIdx.empty() || !mesh.waterIdx.empty());
-
-    // Path B: Queue subchunk onto the unified game-thread streamer so doors/trapdoors always have BlockSource
-    if (!scannedChunk) {
-        QueueDirtySubchunk(cx, cy, cz, true);
-    }
-
-    if (mesh.emissiveLights.empty()) {
-        const auto& pts = *renderChunkGeometry.mPointLightCandidates;
-        for (const auto& entry : pts) {
-            const BlockPos& ep = *entry.pos;
-            const Block&    eb = entry.blockInfo;
-            BridgeEmissiveLight light{};
-            if (TryBuildEmissiveLight(
-                    eb,
-                    static_cast<float>(ep.x),
-                    static_cast<float>(ep.y),
-                    static_cast<float>(ep.z),
-                    ClassifyVoxelBlock(eb) != 0u,
-                    light
-                )) {
-                mesh.emissiveLights.push_back(light);
-            }
-        }
-    }
-
-    const size_t opqTris = mesh.opaqueIdx.size() / 3u;
-    const size_t cutTris = mesh.cutoutIdx.size() / 3u;
-    const size_t watTris = mesh.waterIdx.size() / 3u;
-    const size_t emCnt   = mesh.emissiveLights.size();
-
-    if (emCnt > 0u && !g_EmissiveDiagLogged.exchange(true)) {
-        const auto& l0 = mesh.emissiveLights[0];
-        char emBuf[256]{};
-        std::snprintf(
-            emBuf, sizeof(emBuf),
-            "[EMISSIVE] subchunk=(%d,%d,%d) cnt=%zu firstPos=(%.2f,%.2f,%.2f) radius=%.1f rad=(%.2f,%.2f,%.2f)",
-            bp.x, bp.y, bp.z, emCnt,
-            l0.position[0], l0.position[1], l0.position[2],
-            l0.radius, l0.radiance[0], l0.radiance[1], l0.radiance[2]
-        );
-        inst->getRuntime()->LogCalibrationLine(emBuf);
-    }
-
-    if ((opqTris > 0u || cutTris > 0u || watTris > 0u) && !g_ChunkDiagLogged.exchange(true)) {
-        char diagBuf[256]{};
-        std::snprintf(
-            diagBuf, sizeof(diagBuf),
-            "[CHUNK_BUILD] pos=(%d,%d,%d) useNew=%d meshVerts=%zu tessVerts=%zu "
-            "opaqueTris=%zu cutoutTris=%zu waterTris=%zu emissives=%zu",
-            bp.x, bp.y, bp.z, this->mUseNewTessellationPipeline ? 1 : 0,
-            meshVerts, tessVerts, opqTris, cutTris, watTris, emCnt
-        );
-        inst->getRuntime()->LogCalibrationLine(diagBuf);
-    }
-
-    if (scannedChunk) {
-        {
-            std::lock_guard<std::mutex> lk(g_StreamerMutex);
-            g_StreamedSubchunks.insert(PackSubchunkId(cx, cy, cz));
-        }
-        if (opqTris == 0u && cutTris == 0u && watTris == 0u && emCnt == 0u) {
-            inst->getRuntime()->RemoveSubchunk(cx, cy, cz);
-        } else {
-            inst->getRuntime()->SubmitSubchunkMesh(std::move(mesh));
-        }
-    }
+    // Always route rebuilt subchunks through the unified game-thread voxel/emitter builder
+    // so raw tessellator geometry & incomplete mPointLightCandidates never overwrite BLAS or wipe torches.
+    (void)meshVerts;
+    (void)tessVerts;
+    QueueDirtySubchunk(cx, cy, cz, true);
 }
 
 LL_TYPE_INSTANCE_HOOK(

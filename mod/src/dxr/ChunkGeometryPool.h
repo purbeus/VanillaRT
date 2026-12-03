@@ -99,9 +99,9 @@ public:
 
     bool Initialize(
         ID3D12Device* device,
-        uint32_t      vertexPoolBytes   = 64u * 1024u * 1024u,
-        uint32_t      indexPoolBytes    = 32u * 1024u * 1024u,
-        uint32_t      maxEmissiveLights = 16384u
+        uint32_t      vertexPoolBytes   = 256u * 1024u * 1024u,
+        uint32_t      indexPoolBytes    = 128u * 1024u * 1024u,
+        uint32_t      maxEmissiveLights = 4096u
     );
     void Shutdown() noexcept;
 
@@ -140,10 +140,25 @@ public:
     [[nodiscard]] ID3D12Resource* VertexPoolResource() const noexcept { return mVertexPool.Get(); }
     [[nodiscard]] ID3D12Resource* IndexPoolResource() const noexcept { return mIndexPool.Get(); }
     [[nodiscard]] ID3D12Resource* EmissiveLightsResource() const noexcept { return mEmissiveBuffer.Get(); }
+    [[nodiscard]] ID3D12Resource* LightGridCellsResource() const noexcept { return mLightGridCellsBuffer.Get(); }
+    [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return mLightGridIndicesBuffer.Get(); }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mActiveEmissiveCount; }
+    [[nodiscard]] uint32_t        LightGridIndexCount() const noexcept { return mLightGridIndexCount; }
+    [[nodiscard]] uint32_t        LightGridCellSize() const noexcept { return kLightGridCellSize; }
+    [[nodiscard]] const int32_t*  LightGridOrigin() const noexcept { return mLightGridOrigin; }
+    [[nodiscard]] const char*     LastStageFailReason() const noexcept { return mLastStageFailReason; }
+    [[nodiscard]] uint32_t        VertexUsedBytes() const noexcept { return mVertexAllocator.UsedBytes(); }
+    [[nodiscard]] uint32_t        VertexCapacityBytes() const noexcept { return mVertexAllocator.Capacity(); }
+    [[nodiscard]] uint32_t        IndexUsedBytes() const noexcept { return mIndexAllocator.UsedBytes(); }
+    [[nodiscard]] uint32_t        IndexCapacityBytes() const noexcept { return mIndexAllocator.Capacity(); }
 
 private:
-    static constexpr uint32_t kEmissiveUploadSlots = 3u;
+    static constexpr uint32_t kEmissiveUploadSlots  = 3u;
+    static constexpr uint32_t kLightGridDim         = 32u;
+    static constexpr uint32_t kLightGridCellSize    = 8u;
+    static constexpr uint32_t kLightGridTotalCells  = kLightGridDim * kLightGridDim * kLightGridDim;
+    static constexpr uint32_t kMaxLightsPerCell     = 64u;
+    static constexpr uint32_t kMaxLightGridIndices  = 1048576u;
 
     struct RetiredAlloc {
         PoolAllocation vert;
@@ -156,32 +171,52 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> mUploadStaging;
     Microsoft::WRL::ComPtr<ID3D12Resource> mEmissiveBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource> mEmissiveUpload;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mLightGridCellsBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mLightGridCellsUpload;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mLightGridIndicesBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mLightGridIndicesUpload;
 
-    uint8_t* mMappedStaging  = nullptr;
-    uint8_t* mMappedEmissive = nullptr;
+    uint8_t*    mMappedStaging          = nullptr;
+    const char* mLastStageFailReason    = "none";
+    uint32_t    mMoveResortCooldown     = 0u;
+    uint8_t*    mMappedEmissive         = nullptr;
+    uint8_t*    mMappedLightGridCells   = nullptr;
+    uint8_t*    mMappedLightGridIndices = nullptr;
 
-    uint32_t mUploadCapacity      = 0u;
-    uint32_t mUploadCursor        = 0u;
-    uint32_t mUploadSlotLimit     = 0u;
-    uint32_t mEmissiveSlotBytes   = 0u;
-    uint32_t mMaxEmissiveLights   = 0u;
-    uint32_t mActiveEmissiveCount = 0u;
+    uint32_t mUploadCapacity        = 0u;
+    uint32_t mUploadCursor          = 0u;
+    uint32_t mUploadSlotLimit       = 0u;
+    uint32_t mEmissiveSlotBytes     = 0u;
+    uint32_t mLightGridCellsBytes   = 0u;
+    uint32_t mLightGridIndicesBytes = 0u;
+    uint32_t mMaxEmissiveLights     = 0u;
+    uint32_t mActiveEmissiveCount   = 0u;
+    uint32_t mLightGridIndexCount   = 0u;
+    int32_t  mLightGridOrigin[3]{ 0, 0, 0 };
 
     FreeListAllocator         mVertexAllocator;
     FreeListAllocator         mIndexAllocator;
     std::vector<RetiredAlloc> mRetired;
 
-    struct RankedLight {
-        float              distSq;
+    struct CandidateLight {
+        uint64_t           blockKey;
+        uint64_t           tieHash;
+        float              power;
         abi::EmissiveLight light;
     };
 
     std::mutex mEmissiveMutex;
     std::unordered_map<SubchunkKey, std::vector<abi::EmissiveLight>, SubchunkKeyHash> mSubchunkEmissives;
-    std::vector<RankedLight> mRankedLightsScratch;
-    bool       mEmissivesDirty = false;
-    float      mLastEmissiveSortPos[3]{};
-    bool       mHasEmissiveSortPos = false;
+    std::vector<CandidateLight>              mCandidatesScratch;
+    std::unordered_map<uint64_t, uint32_t>   mKeyToSlot;
+    std::vector<uint64_t>                    mSlotKeys;
+    std::vector<uint64_t>                    mSlotTieHash;
+    std::vector<abi::EmissiveLight>          mSlotLights;
+    std::vector<uint32_t>                    mFreeSlots;
+    std::vector<std::vector<uint32_t>>       mCellBuckets;
+    bool       mEmissivesDirty     = false;
+    bool       mHasLightGridOrigin = false;
+    bool       mOverflowLogged     = false;
 };
 
 } // namespace vanillart::dxr
