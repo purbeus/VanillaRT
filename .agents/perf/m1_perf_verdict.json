@@ -1,0 +1,38 @@
+{
+  "timestamp_utc": "2026-12-02T15:00:19.721527+00:00",
+  "perf": {
+    "sample_frames": 600,
+    "median_ms": 7.5624,
+    "mean_ms": 7.8733,
+    "p95_ms": 8.8826,
+    "p99_ms": 19.8528,
+    "low_1pct_ms": 42.8279,
+    "low_01pct_ms": 62.3661,
+    "hitch_threshold_ms": 11.5624,
+    "hitch_count": 11,
+    "hard_stall_16ms_count": 0,
+    "host_present_stall_16ms_count": 7,
+    "passes_median_ms": {
+      "tlas_ms": 0.1628,
+      "rayquery_ms": 1.0711,
+      "dlss_rr_ms": 5.3914,
+      "final_ms": 0.0696,
+      "cpu_predxr_ms": 0.8567,
+      "cpu_dxr_ms": 1.2001,
+      "cpu_present_ms": 0.2993
+    },
+    "vanillart_gpu_total_median_ms": 6.7062,
+    "vanillart_gpu_total_max_ms": 8.4951,
+    "cpu_dxr_median_ms": 1.2001,
+    "cpu_dxr_max_ms": 3.3001,
+    "cpu_predxr_median_ms": 0.8567,
+    "cpu_predxr_max_ms": 2.4082,
+    "cpu_present_median_ms": 0.2993,
+    "vanillart_stall_16ms_count": 0
+  },
+  "perf_vs_baseline": {
+    "status": "no_baseline_yet"
+  },
+  "verdict": "PASS",
+  "failures": []
+}

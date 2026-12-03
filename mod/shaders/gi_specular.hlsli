@@ -6,7 +6,7 @@
 #include "sky.hlsli"
 #include "ray_helpers.hlsli"
 
-float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, inout uint rng) {
+float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, inout uint rng, out float outSkyVis) {
     float3 sunDir    = normalize(g_SunDir.xyz);
     float3 secOrigin = hit.worldPos + hit.worldNormal * 0.04;
     float3 bounce    = 0.0;
@@ -34,16 +34,17 @@ float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, ino
         RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
         hasRealAtlas
     );
-    bounce += hit.albedo * EvaluateSky(skyProbeDir, false) * (skyVis * 0.55);
+    outSkyVis = skyVis;
+    bounce   += hit.albedo * EvaluateSky(skyProbeDir, false) * (skyVis * 0.55);
 
     // 1-bounce warm emissive light GI (from nearest active block lights)
     uint lightProbeCount = min(g_EmissiveLightCount, 8u);
     if (lightProbeCount > 0u) {
-        float  bestLum    = 0.0;
+        float  bestLum     = 0.0;
         float3 bestContrib = 0.0;
-        float3 bestDir    = 0.0;
-        float  bestDist   = 0.0;
-        float  bestClear  = 0.15;
+        float3 bestDir     = 0.0;
+        float  bestDist    = 0.0;
+        float  bestClear   = 0.15;
 
         for (uint i = 0u; i < lightProbeCount; ++i) {
             EmissiveLight lgt = g_EmissiveLights[i];
@@ -106,14 +107,31 @@ float3 EvaluateDiffuseGI(
         return 0.0;
     }
 
-    float3 bounceDir = SampleCosineHemisphere(NextFloat2(rng), N);
-    HitInfo hit;
-    float3 incoming = 0.0;
+    uint giMask = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY;
 
-    if (TraceClosestHit(rayOrigin, bounceDir, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas, hit)) {
-        incoming = ShadeSecondaryHit(hit, bounceDir, hasRealAtlas, rng);
+    float3  bounceDir0 = SampleCosineHemisphere(NextFloat2(rng), N);
+    HitInfo hit0;
+    float3  incoming = 0.0;
+    float   skyVis0  = 1.0;
+
+    if (TraceClosestHit(rayOrigin, bounceDir0, 0.01, 64.0, giMask, hasRealAtlas, hit0)) {
+        incoming = ShadeSecondaryHit(hit0, bounceDir0, hasRealAtlas, rng, skyVis0);
+
+        // Enclosed cave (skyVis == 0): trace a 2nd hemisphere sample (32-block indoor radius) to halve GI variance
+        if (skyVis0 <= 0.0) {
+            float3  bounceDir1 = SampleCosineHemisphere(NextFloat2(rng), N);
+            HitInfo hit1;
+            float   skyVis1    = 0.0;
+            float3  incoming1  = 0.0;
+            if (TraceClosestHit(rayOrigin, bounceDir1, 0.01, 32.0, giMask, hasRealAtlas, hit1)) {
+                incoming1 = ShadeSecondaryHit(hit1, bounceDir1, hasRealAtlas, rng, skyVis1);
+            } else {
+                incoming1 = EvaluateSky(bounceDir1, false);
+            }
+            incoming = 0.5 * (incoming + incoming1);
+        }
     } else {
-        incoming = EvaluateSky(bounceDir, false);
+        incoming = EvaluateSky(bounceDir0, false);
     }
 
     // Cosine-weighted PDF = NdotL / PI cancels diffuse BRDF (1 - F0) * albedo * NdotL / PI
@@ -152,7 +170,8 @@ float3 EvaluateSpecularReflection(
     float3 reflected = 0.0;
     if (TraceClosestHit(rayOrigin, L, 0.01, 192.0, mask, hasRealAtlas, hit)) {
         outSpecHitDist = clamp(hit.t, 0.0, 65000.0);
-        reflected      = ShadeSecondaryHit(hit, L, hasRealAtlas, rng);
+        float specSkyVis = 0.0;
+        reflected        = ShadeSecondaryHit(hit, L, hasRealAtlas, rng, specSkyVis);
     } else {
         outSpecHitDist = 0.0;
         reflected      = EvaluateSky(L, true);

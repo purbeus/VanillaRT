@@ -185,10 +185,15 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
 
         if (NdotSun > 0.0) {
             radiance += g_SunRadiance.rgb * sunVis * EvalCookTorranceBRDF(albedo, F0, roughness, N, V, sunDir);
-        } else if ((matFlags & MAT_FLAG_FOLIAGE_CUTOUT) != 0u) {
-            // Thin foliage subsurface wrap transmission
-            float backLit = saturate(-NdotSun) * 0.45;
-            radiance += g_SunRadiance.rgb * sunVis * albedo * (backLit / PI);
+        }
+        if ((matFlags & MAT_FLAG_FOLIAGE_CUTOUT) != 0u) {
+            // Thin foliage subsurface wrap + forward-scattered backlit translucency
+            float backWrap   = saturate(-NdotSun * 0.65 + 0.35);
+            float viewSun    = saturate(dot(-V, sunDir));
+            float fwdScatter = viewSun * viewSun * viewSun;
+            float sssWeight  = (0.28 * backWrap + 0.52 * fwdScatter) * sunVis;
+            float3 leafTint  = albedo * float3(1.08, 1.18, 0.82);
+            radiance        += g_SunRadiance.rgb * leafTint * (sssWeight * (1.0 / PI));
         }
     }
 

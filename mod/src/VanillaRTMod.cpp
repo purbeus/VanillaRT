@@ -346,42 +346,70 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
     const float     sz       = rawZ * invLen;
 
     auto lerpf = [](float a, float b, float t) noexcept { return a + (b - a) * t; };
+    auto smoothstepf = [](float e0, float e1, float x) noexcept {
+        const float u = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+        return u * u * (3.0f - 2.0f * u);
+    };
 
     float sunDir[3]{ sx, sy, sz };
     float sunRad[3]{};
     float skyZen[3]{};
     float skyHor[3]{};
 
+    // Smooth elevation weights: night (sy <= -0.14) -> twilight (~0.0) -> day (sy >= 0.28)
+    const float dayT = smoothstepf(-0.02f, 0.28f, sy);
+    const float twiT = smoothstepf(-0.14f, 0.02f, sy) * (1.0f - dayT);
+
+    // Night base
+    constexpr float kNightZen[3]{ 0.004f, 0.009f, 0.026f };
+    constexpr float kNightHor[3]{ 0.012f, 0.022f, 0.052f };
+    // Twilight (sunrise/sunset)
+    constexpr float kTwiZen[3]{ 0.055f, 0.095f, 0.240f };
+    constexpr float kTwiHor[3]{ 0.620f, 0.260f, 0.130f };
+    // High day
+    constexpr float kDayZen[3]{ 0.042f, 0.135f, 0.490f };
+    constexpr float kDayHor[3]{ 0.230f, 0.435f, 0.740f };
+
+    for (int i = 0; i < 3; ++i) {
+        const float nightToDay = lerpf(kNightZen[i], kDayZen[i], dayT);
+        skyZen[i]              = lerpf(nightToDay, kTwiZen[i], twiT);
+        const float horBase    = lerpf(kNightHor[i], kDayHor[i], dayT);
+        skyHor[i]              = lerpf(horBase, kTwiHor[i], twiT);
+    }
+
     if (sy >= -0.05f) {
-        const float t = std::clamp((sy + 0.05f) / 0.30f, 0.0f, 1.0f);
-        sunRad[0]     = lerpf(5.8f, 5.5f, t);
-        sunRad[1]     = lerpf(3.0f, 4.7f, t);
-        sunRad[2]     = lerpf(1.3f, 3.8f, t);
-        skyZen[0]     = lerpf(0.06f, 0.045f, t);
-        skyZen[1]     = lerpf(0.12f, 0.14f, t);
-        skyZen[2]     = lerpf(0.30f, 0.48f, t);
-        skyHor[0]     = lerpf(0.58f, 0.22f, t);
-        skyHor[1]     = lerpf(0.28f, 0.42f, t);
-        skyHor[2]     = lerpf(0.14f, 0.72f, t);
+        const float sunT = smoothstepf(-0.05f, 0.25f, sy);
+        sunRad[0]        = lerpf(5.6f, 5.5f, sunT);
+        sunRad[1]        = lerpf(2.7f, 4.7f, sunT);
+        sunRad[2]        = lerpf(1.1f, 3.8f, sunT);
+        const float riseFade = smoothstepf(-0.05f, 0.03f, sy);
+        sunRad[0] *= riseFade;
+        sunRad[1] *= riseFade;
+        sunRad[2] *= riseFade;
     } else {
         sunDir[0] = -sx;
         sunDir[1] = -sy;
         sunDir[2] = -sz;
-        sunRad[0] = 0.25f;
-        sunRad[1] = 0.32f;
-        sunRad[2] = 0.48f;
-        skyZen[0] = 0.004f;
-        skyZen[1] = 0.009f;
-        skyZen[2] = 0.025f;
-        skyHor[0] = 0.012f;
-        skyHor[1] = 0.022f;
-        skyHor[2] = 0.050f;
+        const float moonFade = smoothstepf(-0.05f, -0.14f, sy);
+        sunRad[0]            = 0.24f * moonFade;
+        sunRad[1]            = 0.31f * moonFade;
+        sunRad[2]            = 0.46f * moonFade;
     }
 
-    const float rainAtten = lerpf(1.0f, 0.35f, rain);
+    // Rain attenuation & overcast desaturation for both sun and sky dome
+    const float rainAtten = lerpf(1.0f, 0.32f, rain);
     sunRad[0] *= rainAtten;
     sunRad[1] *= rainAtten;
     sunRad[2] *= rainAtten;
+
+    const float zenLum   = 0.2126f * skyZen[0] + 0.7152f * skyZen[1] + 0.0722f * skyZen[2];
+    const float horLum   = 0.2126f * skyHor[0] + 0.7152f * skyHor[1] + 0.0722f * skyHor[2];
+    const float skyDesat = rain * 0.65f;
+    const float skyDark  = lerpf(1.0f, 0.58f, rain);
+    for (int i = 0; i < 3; ++i) {
+        skyZen[i] = lerpf(skyZen[i], zenLum * 1.05f, skyDesat) * skyDark;
+        skyHor[i] = lerpf(skyHor[i], horLum * 0.95f, skyDesat) * skyDark;
+    }
 
     inst->getRuntime()->SetEnvironment(
         sunDir, 0.00465f, sunRad, sy, skyZen, rain, skyHor, timeOfDay
