@@ -5,3 +5,12 @@ value.DLSS_MODE.1=Performance
 value.DLSS_MODE.2=Balanced
 value.DLSS_MODE.3=Quality
 value.DLSS_MODE.4=DLAA
+
+option.DEBUG_VIEW=Diagnostic View
+option.DEBUG_VIEW.comment=Inspects intermediate pipeline buffers to isolate denoising, texel-snap, or motion-vector artifacts.
+value.DEBUG_VIEW.0=Final (AgX + Texel Snap)
+value.DEBUG_VIEW.1=Raw RayQuery (colortex0)
+value.DEBUG_VIEW.2=Pre-Snap DLSS-RR (colortex5)
+value.DEBUG_VIEW.3=Motion Vectors (colortex4)
+value.DEBUG_VIEW.4=World Normals (colortex3)
+value.DEBUG_VIEW.5=Linear Albedo (colortex1)

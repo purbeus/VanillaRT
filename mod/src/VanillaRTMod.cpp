@@ -998,8 +998,13 @@ struct SubchunkCoord {
 
 std::mutex                   g_StreamerMutex;
 std::unordered_set<uint64_t> g_StreamedSubchunks;
-std::unordered_set<uint64_t> g_DirtySubchunkSet;
-std::deque<SubchunkCoord>    g_DirtySubchunks;
+struct DelayedDirtySubchunk {
+    SubchunkCoord coord{};
+    uint32_t      framesLeft = 0u;
+};
+std::unordered_set<uint64_t>        g_DirtySubchunkSet;
+std::deque<SubchunkCoord>           g_DirtySubchunks;
+std::vector<DelayedDirtySubchunk>   g_DelayedDirtySubchunks;
 std::atomic<Dimension*>      g_ClientDimension{ nullptr };
 std::atomic<bool>            g_StreamerDiagLogged{ false };
 
@@ -1227,6 +1232,39 @@ bool BuildSubchunkMeshFromChunk(
                         for (const SubBox& b : shape.boxes) {
                             EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, 0u);
                         }
+                    } else {
+                        // Procedural shadow-caster geometry for non-full emitters (torches, wall torches, candles, etc.)
+                        const uint8_t emVal = std::max(
+                            pBlk->getBlockType().getLightEmission(*pBlk).mValue,
+                            pBlk->mCachedComponentData->mEmissiveBrightness->mValue
+                        );
+                        if (emVal > 0u) {
+                            const int wx = cx * 16 + x;
+                            const int wy = baseY + y;
+                            const int wz = cz * 16 + z;
+                            AABB      buf{};
+                            SubBox    eb{};
+                            bool      gotBox = false;
+                            if (blockSrc != nullptr) {
+                                gotBox = ExtractLocalAABB(
+                                    pBlk->getBlockType().getVisualShapeInWorld(*pBlk, *blockSrc, BlockPos{ wx, wy, wz }, buf),
+                                    wx, wy, wz, eb
+                                );
+                            }
+                            if (!gotBox) {
+                                gotBox = ExtractLocalAABB(pBlk->getBlockType().getVisualShape(*pBlk, buf), 0, 0, 0, eb);
+                            }
+                            if (gotBox) {
+                                const float dx = eb.x1 - eb.x0;
+                                const float dy = eb.y1 - eb.y0;
+                                const float dz = eb.z1 - eb.z0;
+                                // Trim top flame tip off vertical stick emitters (torches/candles) so wood/wax casts shadows
+                                if (dx < 0.45f && dz < 0.45f && dy > 0.25f) {
+                                    eb.y1 = std::max(eb.y0 + 0.08f, eb.y1 - 0.18f);
+                                }
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, eb.x0, eb.y0, eb.z0, eb.x1, eb.y1, eb.z1, 0u);
+                            }
+                        }
                     }
                     continue;
                 }
@@ -1302,6 +1340,26 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
 
     const BlockSource& blockSrc = dim->getBlockSourceFromMainChunkSource();
 
+    // 0. Tick delayed client-sync re-meshes from block breaks/places (bridges integrated-server -> client LevelChunk lag)
+    {
+        std::vector<SubchunkCoord> ready;
+        {
+            std::lock_guard<std::mutex> lk(g_StreamerMutex);
+            for (auto it = g_DelayedDirtySubchunks.begin(); it != g_DelayedDirtySubchunks.end();) {
+                if (it->framesLeft <= 1u) {
+                    ready.push_back(it->coord);
+                    it = g_DelayedDirtySubchunks.erase(it);
+                } else {
+                    --it->framesLeft;
+                    ++it;
+                }
+            }
+        }
+        for (const SubchunkCoord& rc : ready) {
+            QueueDirtySubchunk(rc.cx, rc.cy, rc.cz, true);
+        }
+    }
+
     // 1. High-priority drain of dirty subchunks invalidated by block break/place (up to 12/frame for instant updates)
     uint32_t dirtyBudget = 12u;
     while (dirtyBudget > 0u) {
@@ -1326,6 +1384,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
                     mesh.waterIdx.empty() && mesh.emissiveLights.empty()) {
                     inst->getRuntime()->RemoveSubchunk(coord.cx, coord.cy, coord.cz);
                 } else {
+                    mesh.urgent = true;
                     inst->getRuntime()->SubmitSubchunkMesh(std::move(mesh));
                 }
                 std::lock_guard<std::mutex> lk(g_StreamerMutex);
@@ -1335,7 +1394,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    uint32_t budget = (dirtyBudget < 12u) ? 0u : 12u;
+    uint32_t budget = (dirtyBudget < 12u) ? 6u : 12u;
 
     // 2. Stream full vertical columns around player (radius 5 chunks XZ) so unseen roofs & caves stay watertight
     constexpr int32_t kRadiusXZ = 5;
@@ -1913,17 +1972,25 @@ LL_TYPE_INSTANCE_HOOK(
     const int32_t cx = pos.x >> 4;
     const int32_t cy = pos.y >> 4;
     const int32_t cz = pos.z >> 4;
-    QueueDirtySubchunk(cx, cy, cz, true);
+    auto queueNowAndDelayed = [](int32_t qx, int32_t qy, int32_t qz) {
+        QueueDirtySubchunk(qx, qy, qz, true);
+        std::lock_guard<std::mutex> lk(g_StreamerMutex);
+        if (g_DelayedDirtySubchunks.size() < 256u) {
+            g_DelayedDirtySubchunks.push_back(DelayedDirtySubchunk{ SubchunkCoord{ qx, qy, qz }, 4u });
+        }
+    };
+
+    queueNowAndDelayed(cx, cy, cz);
 
     const int lx = pos.x & 15;
     const int ly = pos.y & 15;
     const int lz = pos.z & 15;
-    if (lx == 0)  QueueDirtySubchunk(cx - 1, cy, cz, true);
-    if (lx == 15) QueueDirtySubchunk(cx + 1, cy, cz, true);
-    if (ly == 0)  QueueDirtySubchunk(cx, cy - 1, cz, true);
-    if (ly == 15) QueueDirtySubchunk(cx, cy + 1, cz, true);
-    if (lz == 0)  QueueDirtySubchunk(cx, cy, cz - 1, true);
-    if (lz == 15) QueueDirtySubchunk(cx, cy, cz + 1, true);
+    if (lx == 0)  queueNowAndDelayed(cx - 1, cy, cz);
+    if (lx == 15) queueNowAndDelayed(cx + 1, cy, cz);
+    if (ly == 0)  queueNowAndDelayed(cx, cy - 1, cz);
+    if (ly == 15) queueNowAndDelayed(cx, cy + 1, cz);
+    if (lz == 0)  queueNowAndDelayed(cx, cy, cz - 1);
+    if (lz == 15) queueNowAndDelayed(cx, cy, cz + 1);
 }
 
 LL_TYPE_INSTANCE_HOOK(
@@ -2043,6 +2110,7 @@ bool VanillaRTMod::disable() {
         g_StreamedSubchunks.clear();
         g_DirtySubchunkSet.clear();
         g_DirtySubchunks.clear();
+        g_DelayedDirtySubchunks.clear();
         g_ClientDimension.store(nullptr, std::memory_order_relaxed);
     }
     {

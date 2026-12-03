@@ -1,6 +1,8 @@
 #include "dxr/ChunkGeometryPool.h"
 
 #include <algorithm>
+#include "hook/D3D12ArkeHook.h"
+#include <cstdio>
 #include <cstring>
 
 namespace vanillart::dxr {
@@ -285,14 +287,36 @@ void ChunkGeometryPool::ReclaimRetired(uint64_t completedFenceValue) {
     }
 }
 
-void ChunkGeometryPool::SetSubchunkEmissiveLights(const SubchunkKey& key, std::vector<abi::EmissiveLight> lights) {
+void ChunkGeometryPool::SetSubchunkEmissiveLights(
+    const SubchunkKey&                  key,
+    std::vector<abi::EmissiveLight> lights
+) {
     std::lock_guard<std::mutex> lock(mEmissiveMutex);
+    auto it = mSubchunkEmissives.find(key);
     if (lights.empty()) {
-        mSubchunkEmissives.erase(key);
+        if (it == mSubchunkEmissives.end()) {
+            return; // Emissive list unchanged (still empty)
+        }
+        mSubchunkEmissives.erase(it);
     } else {
+        if (it != mSubchunkEmissives.end() &&
+            it->second.size() == lights.size() &&
+            std::memcmp(it->second.data(), lights.data(), lights.size() * sizeof(abi::EmissiveLight)) == 0) {
+            return; // Emissive list unchanged
+        }
         mSubchunkEmissives[key] = std::move(lights);
     }
-    mEmissivesDirty = true;
+
+    if (!mHasEmissiveSortPos || mActiveEmissiveCount == 0u) {
+        mEmissivesDirty = true;
+    } else {
+        const float dx = static_cast<float>(key.cx * 16 + 8) - mLastEmissiveSortPos[0];
+        const float dy = static_cast<float>(key.cy * 16 + 8) - mLastEmissiveSortPos[1];
+        const float dz = static_cast<float>(key.cz * 16 + 8) - mLastEmissiveSortPos[2];
+        if (dx * dx + dy * dy + dz * dz <= 48.0f * 48.0f) {
+            mEmissivesDirty = true;
+        }
+    }
 }
 
 void ChunkGeometryPool::RemoveSubchunkEmissiveLights(const SubchunkKey& key) {
@@ -362,12 +386,25 @@ void ChunkGeometryPool::FlushEmissiveLights(
             dst[i] = mRankedLightsScratch[i].light;
         }
 
+        const bool wasDirty     = mEmissivesDirty;
         mActiveEmissiveCount    = count;
         mEmissivesDirty         = false;
         mHasEmissiveSortPos     = true;
         mLastEmissiveSortPos[0] = camX;
         mLastEmissiveSortPos[1] = camY;
         mLastEmissiveSortPos[2] = camZ;
+
+        static uint32_t sResortLogCount = 0u;
+        if (sResortLogCount < 40u) {
+            ++sResortLogCount;
+            char rBuf[192]{};
+            std::snprintf(
+                rBuf, sizeof(rBuf),
+                "[EMISSIVE_RESORT] reason=%s count=%u cam=(%.1f,%.1f,%.1f)",
+                wasDirty ? "dirty" : "moved", count, camX, camY, camZ
+            );
+            hook::D3D12ArkeHook::LogCalibrationLine(rBuf);
+        }
     }
 
     if (count == 0u) {

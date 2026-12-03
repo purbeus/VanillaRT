@@ -107,6 +107,7 @@ sl::DLSSMode                   g_LoggedDlssMode          = sl::DLSSMode::eCount;
 uint32_t                       g_LoggedRenderW           = 0u;
 uint32_t                       g_LoggedRenderH           = 0u;
 uint32_t                       g_ReloadCooldownFrames    = 0u;
+uint64_t                       g_TriggerCountAtLastReload = 0ull;
 
 const char* DlssModeName(sl::DLSSMode m) noexcept {
     switch (m) {
@@ -670,6 +671,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
     bool                         doCaptureHdr = false;
     bool                         logSkip      = false;
 
+    Microsoft::WRL::ComPtr<ID3D12Resource> keepC0, keepC1, keepC2, keepC3, keepC4, keepC5, keepD0;
     {
         std::lock_guard<std::mutex> lock(mMutex);
         if (g_ReloadCooldownFrames > 0u) {
@@ -681,6 +683,13 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         if (!res.IsComplete()) {
             return;
         }
+        keepC0 = res.colortex0;
+        keepC1 = res.colortex1;
+        keepC2 = res.colortex2;
+        keepC3 = res.colortex3;
+        keepC4 = res.colortex4;
+        keepC5 = res.colortex5;
+        keepD0 = res.depthtex0;
 
         auto stateOf = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES fallback) noexcept {
             auto it = mTrackedResourceStates.find(r);
@@ -1669,6 +1678,52 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommittedResource(
         modifiedDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         effectiveDesc = &modifiedDesc;
         triedAddUav   = true;
+    }
+
+    // Detect Arke shaderpack reload / DLSS mode Apply / shader toggle (new RGBA16F RTs created without ResizeBuffers)
+    if (triedAddUav && g_InternalCallDepth == 0) {
+        ID3D12Device*       dev        = nullptr;
+        ID3D12CommandQueue* q          = nullptr;
+        bool                needReload = false;
+        {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            if (hook.mFrameRes.IsComplete() &&
+                hook.mTriggerCount > g_TriggerCountAtLastReload &&
+                hook.mFrameRes.outputWidth > 0u &&
+                static_cast<uint32_t>(effectiveDesc->Width) == hook.mFrameRes.outputWidth &&
+                effectiveDesc->Height == hook.mFrameRes.outputHeight) {
+                g_TriggerCountAtLastReload   = hook.mTriggerCount;
+                dev                          = hook.mDevice;
+                q                            = hook.mCommandQueue;
+                hook.mFrameRes.colortex0     = nullptr;
+                hook.mFrameRes.colortex1     = nullptr;
+                hook.mFrameRes.colortex2     = nullptr;
+                hook.mFrameRes.colortex3     = nullptr;
+                hook.mFrameRes.colortex4     = nullptr;
+                hook.mFrameRes.colortex5     = nullptr;
+                hook.mFrameRes.depthtex0     = nullptr;
+                hook.mFrameRes.renderWidth   = 0u;
+                hook.mFrameRes.renderHeight  = 0u;
+                hook.mArkeRgba16fTargets.clear();
+                hook.mTrackedResourceStates.clear();
+                hook.mLastRgba16fToSrv       = nullptr;
+                hook.mGbufferSeenThisFrame   = false;
+                hook.mDlssEvaluatedThisFrame = false;
+                hook.mResetDlssHistory       = true;
+                g_ReloadCooldownFrames       = 12u;
+                needReload                   = true;
+            }
+        }
+        if (needReload) {
+            FlushCommandQueueIdle(dev, q);
+            if (hook.mStreamline != nullptr) {
+                hook.mStreamline->FreeViewportResources();
+            }
+            if (hook.mStateTracker != nullptr) {
+                hook.mStateTracker->DeferReleaseScaledResources();
+            }
+            D3D12ArkeHook::LogCalibrationLine("[RELOAD_RESET] recreated Arke RGBA16F targets; flushed GPU & reset mFrameRes");
+        }
     }
 
     HRESULT hr = hook.mOrigCreateCommittedResource(

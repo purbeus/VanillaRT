@@ -5,7 +5,7 @@
 #include "brdf.hlsli"
 #include "ray_helpers.hlsli"
 
-static const uint kNearLightCount = 24u; // lights [0, 24) are the nearest to the camera (sorted on CPU)
+static const uint kNearLightCount = 96u; // lights [0, 24) are the nearest to the camera (sorted on CPU)
 static const uint kHardLightCount = 8u;  // nearest-contribution lights shaded deterministically with soft penumbra
 
 float EvalEmissiveTargetPdf(
@@ -70,7 +70,7 @@ float TraceEmitterVisibility(EmissiveLight sel, float3 rayOrigin, bool hasRealAt
     float3 centerDir    = toCenter * rsqrt(centerDistSq);
 
     float2 u     = NextFloat2(rng);
-    float  diskR = (solidEmitter ? 0.10 : 0.07) * sqrt(u.x);
+    float  diskR = (solidEmitter ? 0.10 : 0.05) * sqrt(u.x);
     float  sPhi, cPhi;
     sincos(2.0 * PI * u.y, sPhi, cPhi);
     float3 T, B;
@@ -106,7 +106,7 @@ float TraceEmitterVisibility(EmissiveLight sel, float3 rayOrigin, bool hasRealAt
         }
         tMax = max(tEnter - 0.015, 0.02);
     } else {
-        const float selfClear = 0.14;
+        const float selfClear = 0.06;
         if (dist <= selfClear + 0.05) {
             return 1.0;
         }
@@ -264,7 +264,7 @@ float3 EvaluateReSTIRDI(
             if (pHat > 1e-6) {
                 float vis = TraceEmitterVisibility(sel, rayOrigin, hasRealAtlas, rng);
                 if (vis > 0.5) {
-                    finalRadiance += contrib * min(r.weightSum, 6.0);
+                    finalRadiance += contrib * min(r.weightSum, 3.5);
                 } else {
                     r.weightSum = 0.0;
                 }

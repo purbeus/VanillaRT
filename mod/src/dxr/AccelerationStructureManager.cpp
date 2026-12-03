@@ -1,6 +1,8 @@
 #include "dxr/AccelerationStructureManager.h"
 
+#include "hook/D3D12ArkeHook.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -169,6 +171,7 @@ void AccelerationStructureManager::Shutdown() noexcept {
         std::lock_guard<std::mutex> lock(mDataMutex);
         mSubchunks.clear();
         mPendingSubchunks.clear();
+        mUrgentKeys.clear();
         mEntities.clear();
         mPendingEntities.clear();
         mRetiredDirect.clear();
@@ -197,11 +200,14 @@ void AccelerationStructureManager::Shutdown() noexcept {
     mActiveInstanceCount = 0u;
 }
 
-void AccelerationStructureManager::SubmitSubchunkMesh(const SubchunkKey& key, SubchunkMeshData mesh) {
+void AccelerationStructureManager::SubmitSubchunkMesh(const SubchunkKey& key, SubchunkMeshData mesh, bool urgent) {
     mGeometryPool.SetSubchunkEmissiveLights(key, mesh.emissiveLights);
 
     std::lock_guard<std::mutex> lock(mDataMutex);
     mPendingSubchunks[key] = PendingSubchunkBuild{ key, std::move(mesh) };
+    if (urgent) {
+        mUrgentKeys.insert(key);
+    }
 }
 
 void AccelerationStructureManager::RemoveSubchunk(const SubchunkKey& key) {
@@ -209,6 +215,7 @@ void AccelerationStructureManager::RemoveSubchunk(const SubchunkKey& key) {
 
     std::lock_guard<std::mutex> lock(mDataMutex);
     mPendingSubchunks.erase(key);
+    mUrgentKeys.erase(key);
 
     auto it = mSubchunks.find(key);
     if (it != mSubchunks.end()) {
@@ -434,7 +441,8 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                 const float dx = (item.mesh.chunkOrigin[0] + 8.0f) - camX;
                 const float dy = (item.mesh.chunkOrigin[1] + 8.0f) - camY;
                 const float dz = (item.mesh.chunkOrigin[2] + 8.0f) - camZ;
-                mRankedPendingScratch.push_back(RankedPending{ k, dx * dx + dy * dy + dz * dz });
+                const float rankDist = (mUrgentKeys.find(k) != mUrgentKeys.end()) ? -1.0f : (dx * dx + dy * dy + dz * dz);
+                mRankedPendingScratch.push_back(RankedPending{ k, rankDist });
             }
             std::sort(mRankedPendingScratch.begin(), mRankedPendingScratch.end(), [](const RankedPending& a, const RankedPending& b) {
                 return a.distSq < b.distSq;
@@ -450,6 +458,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     continue;
                 }
                 PendingSubchunkBuild pending = std::move(pIt->second);
+                const bool wasUrgent = (mUrgentKeys.erase(pending.key) > 0u);
                 mPendingSubchunks.erase(pIt);
 
                 const GeometrySliceData* slices[3] = {
@@ -491,6 +500,21 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                         }
                     }
                     // Keep existing BLAS live and re-queue this subchunk for the next frame
+                    if (wasUrgent) {
+                        mUrgentKeys.insert(pending.key);
+                    }
+                    static uint32_t sStageFailLogs = 0u;
+                    if (sStageFailLogs < 16u) {
+                        ++sStageFailLogs;
+                        char fBuf[192]{};
+                        std::snprintf(
+                            fBuf, sizeof(fBuf),
+                            "[BLAS_STAGE_FAIL] key=(%d,%d,%d) urgent=%d buildsDone=%u scratch=%llu",
+                            pending.key.cx, pending.key.cy, pending.key.cz,
+                            wasUrgent ? 1 : 0, buildsDone, static_cast<unsigned long long>(scratchOffset)
+                        );
+                        hook::D3D12ArkeHook::LogCalibrationLine(fBuf);
+                    }
                     mPendingSubchunks[pending.key] = std::move(pending);
                     break;
                 }

@@ -18,9 +18,11 @@ const int colortex5Format = RGBA16F;
 */
 
 // Native-resolution DLSS-RR denoised linear HDR output + G-buffer guides (CONTRACT.md §2.2)
+uniform sampler2D colortex0;
 uniform sampler2D colortex1;
 uniform sampler2D colortex2;
 uniform sampler2D colortex3;
+uniform sampler2D colortex4;
 uniform sampler2D colortex5;
 uniform sampler2D depthtex0;
 
@@ -74,7 +76,6 @@ vec3 reconstructFeetPos(vec2 uv, float depth, float nearNdcZ, float farNdcZ) {
 // while preserving crisp native albedo, reflections, entities, hand, foliage, water, and emissives.
 vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
     ivec2 gbufSize = textureSize(colortex1, 0);
-    ivec2 outSize  = textureSize(colortex5, 0);
     if (gbufSize.x <= 1 || gbufSize.y <= 1) {
         return hdrHere;
     }
@@ -191,9 +192,8 @@ vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
         return hdrHere;
     }
 
-    // Fetch DLSS-RR denoised radiance at the snapped texel center & re-modulate with native pixel albedo
-    ivec2 snapOutPx  = clamp(ivec2(floor(snapUv * vec2(outSize))), ivec2(0), outSize - 1);
-    vec3  hdrSnap    = max(texelFetch(colortex5, snapOutPx, 0).rgb, vec3(0.0));
+    // Bilinear-fetch DLSS-RR denoised radiance at the snapped texel center (prevents sub-texel noise amplification)
+    vec3  hdrSnap    = max(texture(colortex5, snapUv).rgb, vec3(0.0));
     vec3  albedoHere = clamp(col1.rgb,     vec3(0.02), vec3(0.99));
     vec3  albedoSnap = clamp(col1Snap.rgb, vec3(0.02), vec3(0.99));
     vec3  ratio      = clamp(albedoHere / max(albedoSnap, vec3(0.03)), vec3(0.25), vec3(4.0));
@@ -271,7 +271,7 @@ float interleavedGradientNoise(vec2 pixelCoord) {
 }
 
 #if SHOW_VERSION_OVERLAY
-// Crisp 3x5 bitmap font overlay in top-right corner ("VRT M3.14 U/P/B/Q/D")
+// Crisp 3x5 bitmap font overlay in top-right corner ("VRT M3.17 U/P/B/Q/D")
 vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
 #if DLSS_MODE == 0
     const int modeGlyph = 23407; // U (Ultra Performance)
@@ -290,10 +290,10 @@ vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
         29842, // T
         0,     // space
         24557, // M
-        23497, // 4
+        29391, // 3
         2,     // .
         11415, // 1
-        29391, // 3
+        29330, // 7
         0,     // space
         modeGlyph
     );
@@ -328,10 +328,39 @@ vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
 #endif
 
 void main() {
-    vec2 texel = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
-    vec3 hdr   = max(texture(colortex5, vTexCoord).rgb, vec3(0.0));
+#if DEBUG_VIEW == 3
+    vec2 mv  = texture(colortex4, vTexCoord).rg;
+    vec3 dbg = vec3(clamp(abs(mv) * 50.0, 0.0, 1.0), 0.0);
+#if SHOW_VERSION_OVERLAY
+    dbg = applyVersionOverlay(dbg, gl_FragCoord.xy);
+#endif
+    outColor = vec4(dbg, 1.0);
+    return;
+#elif DEBUG_VIEW == 4
+    vec3 nrm = texture(colortex3, vTexCoord).rgb * 0.5 + 0.5;
+    vec3 dbg = clamp(nrm, 0.0, 1.0);
+#if SHOW_VERSION_OVERLAY
+    dbg = applyVersionOverlay(dbg, gl_FragCoord.xy);
+#endif
+    outColor = vec4(dbg, 1.0);
+    return;
+#elif DEBUG_VIEW == 5
+    vec3 alb = linearToSrgb(clamp(texture(colortex1, vTexCoord).rgb, 0.0, 1.0));
+#if SHOW_VERSION_OVERLAY
+    alb = applyVersionOverlay(alb, gl_FragCoord.xy);
+#endif
+    outColor = vec4(alb, 1.0);
+    return;
+#endif
 
-#if ENABLE_POST_DLSS_TEXEL_SNAP
+    vec2 texel = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
+#if DEBUG_VIEW == 1
+    vec3 hdr   = max(texture(colortex0, vTexCoord).rgb, vec3(0.0));
+#else
+    vec3 hdr   = max(texture(colortex5, vTexCoord).rgb, vec3(0.0));
+#endif
+
+#if ENABLE_POST_DLSS_TEXEL_SNAP && (DEBUG_VIEW == 0)
     hdr = applyPostDlssTexelSnap(vTexCoord, hdr);
 #endif
 

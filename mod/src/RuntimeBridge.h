@@ -34,6 +34,7 @@ struct BridgeSubchunkMesh {
     std::vector<BridgeChunkVertex>   waterVerts;
     std::vector<uint32_t>            waterIdx;
     std::vector<BridgeEmissiveLight> emissiveLights;
+    bool urgent = false;
 };
 
 struct PlatformServices {

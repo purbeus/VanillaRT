@@ -3,6 +3,8 @@
 
 // DLSS Ray Reconstruction Mode: 0=Ultra Performance, 1=Performance, 2=Balanced, 3=Quality, 4=DLAA
 #define DLSS_MODE 2 // [0 1 2 3 4]
+// Diagnostic view: 0=Final, 1=Raw colortex0, 2=Raw colortex5, 3=Motion Vectors, 4=Normals, 5=Albedo
+#define DEBUG_VIEW 0 // [0 1 2 3 4 5]
 
 // ============================================================================
 // CONTRACT.md §2.3 Material & Emissive Bitfield (colortex1.a, 8-bit UNORM)

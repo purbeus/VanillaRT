@@ -9,6 +9,7 @@
 #include <deque>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <wrl/client.h>
 
@@ -41,7 +42,7 @@ public:
     void Shutdown() noexcept;
 
     /// Thread-safe ingestion of subchunk geometry & emissive lights from world/chunk hooks.
-    void SubmitSubchunkMesh(const SubchunkKey& key, SubchunkMeshData mesh);
+    void SubmitSubchunkMesh(const SubchunkKey& key, SubchunkMeshData mesh, bool urgent = false);
     void RemoveSubchunk(const SubchunkKey& key);
 
     /// Thread-safe ingestion of dynamic entity meshes/transforms (kRayMaskEntity).
@@ -147,6 +148,7 @@ private:
     std::mutex                                                                mDataMutex;
     std::unordered_map<SubchunkKey, SubchunkRecord, SubchunkKeyHash>          mSubchunks;
     std::unordered_map<SubchunkKey, PendingSubchunkBuild, SubchunkKeyHash>    mPendingSubchunks;
+    std::unordered_set<SubchunkKey, SubchunkKeyHash>                          mUrgentKeys;
     std::unordered_map<uint64_t, EntityRecord>                                mEntities;
     std::unordered_map<uint64_t, PendingEntityBuild>                          mPendingEntities;
     std::deque<RetiredBlasResource>                                           mRetiredDirect;

@@ -165,7 +165,7 @@ void RuntimeBridge::SubmitSubchunkMesh(BridgeSubchunkMesh&& mesh) {
         );
     }
 
-    mImpl->asManager.SubmitSubchunkMesh(key, std::move(dst));
+    mImpl->asManager.SubmitSubchunkMesh(key, std::move(dst), mesh.urgent);
 }
 
 void RuntimeBridge::RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz) {
