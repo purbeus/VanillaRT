@@ -185,6 +185,7 @@ void LogErrorAdapter(const char* msg) {
 std::atomic<bool> g_SetupCameraActive{ false };
 std::atomic<bool> g_SetupCameraLogged{ false };
 std::atomic<bool> g_RenderHookSeen{ false };
+std::atomic<bool> g_RenderHookInstalled{ false };
 std::atomic<int>  g_RenderCamLogCount{ 0 };
 
 // Camera snapshot captured on the game thread (setupCamera), later matched on the render thread
@@ -356,17 +357,14 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
     float skyZen[3]{};
     float skyHor[3]{};
 
-    // Smooth elevation weights: night (sy <= -0.14) -> twilight (~0.0) -> day (sy >= 0.28)
-    const float dayT = smoothstepf(-0.02f, 0.28f, sy);
-    const float twiT = smoothstepf(-0.14f, 0.02f, sy) * (1.0f - dayT);
+    // Wide, smooth bell-curve twilight easing: night (sy <= -0.18) <-> twilight (~0.02) <-> day (sy >= 0.32)
+    const float dayT = smoothstepf(-0.04f, 0.32f, sy);
+    const float twiT = smoothstepf(-0.18f, 0.02f, sy) * (1.0f - smoothstepf(0.02f, 0.26f, sy));
 
-    // Night base
     constexpr float kNightZen[3]{ 0.004f, 0.009f, 0.026f };
     constexpr float kNightHor[3]{ 0.012f, 0.022f, 0.052f };
-    // Twilight (sunrise/sunset)
     constexpr float kTwiZen[3]{ 0.055f, 0.095f, 0.240f };
     constexpr float kTwiHor[3]{ 0.620f, 0.260f, 0.130f };
-    // High day
     constexpr float kDayZen[3]{ 0.042f, 0.135f, 0.490f };
     constexpr float kDayHor[3]{ 0.230f, 0.435f, 0.740f };
 
@@ -377,26 +375,23 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
         skyHor[i]              = lerpf(horBase, kTwiHor[i], twiT);
     }
 
-    if (sy >= -0.05f) {
-        const float sunT = smoothstepf(-0.05f, 0.25f, sy);
-        sunRad[0]        = lerpf(5.6f, 5.5f, sunT);
-        sunRad[1]        = lerpf(2.7f, 4.7f, sunT);
-        sunRad[2]        = lerpf(1.1f, 3.8f, sunT);
-        const float riseFade = smoothstepf(-0.05f, 0.03f, sy);
-        sunRad[0] *= riseFade;
-        sunRad[1] *= riseFade;
-        sunRad[2] *= riseFade;
+    // Both sun and moon ease smoothly to zero at sy = -0.06 so flipping direction has zero visual pop
+    if (sy >= -0.06f) {
+        const float sunT     = smoothstepf(-0.06f, 0.28f, sy);
+        const float riseFade = smoothstepf(-0.06f, 0.10f, sy);
+        sunRad[0]            = lerpf(5.6f, 5.5f, sunT) * riseFade;
+        sunRad[1]            = lerpf(2.6f, 4.7f, sunT) * riseFade;
+        sunRad[2]            = lerpf(1.0f, 3.8f, sunT) * riseFade;
     } else {
         sunDir[0] = -sx;
         sunDir[1] = -sy;
         sunDir[2] = -sz;
-        const float moonFade = smoothstepf(-0.05f, -0.14f, sy);
+        const float moonFade = smoothstepf(-0.06f, -0.20f, sy);
         sunRad[0]            = 0.24f * moonFade;
         sunRad[1]            = 0.31f * moonFade;
         sunRad[2]            = 0.46f * moonFade;
     }
 
-    // Rain attenuation & overcast desaturation for both sun and sky dome
     const float rainAtten = lerpf(1.0f, 0.32f, rain);
     sunRad[0] *= rainAtten;
     sunRad[1] *= rainAtten;
@@ -444,7 +439,8 @@ LL_TYPE_INSTANCE_HOOK(
             g_CamRing[entry.seq % kCamRingSize] = entry;
         }
         // Until the render-thread hook proves it can match frames, drive the camera directly.
-        if (!g_RenderHookSeen.load(std::memory_order_relaxed)) {
+        if (!g_RenderHookInstalled.load(std::memory_order_relaxed) &&
+            !g_RenderHookSeen.load(std::memory_order_relaxed)) {
             ApplyCamEntry(inst, entry);
         }
         g_SetupCameraActive.store(true, std::memory_order_relaxed);
@@ -507,6 +503,7 @@ LL_TYPE_INSTANCE_HOOK(
             const glm::vec3 t = *vd.mCameraTargetPos;
 
             CamEntry best;
+            CamEntry newestEntry;
             float    bestCost = 1e30f;
             uint64_t newest   = 0u;
             {
@@ -516,9 +513,12 @@ LL_TYPE_INSTANCE_HOOK(
                     if (e.seq == 0u) {
                         continue;
                     }
+                    if (e.seq > newestEntry.seq) {
+                        newestEntry = e;
+                    }
                     const float dx = e.pos[0] - p.x, dy = e.pos[1] - p.y, dz = e.pos[2] - p.z;
                     const float tx = e.target[0] - t.x, ty = e.target[1] - t.y, tz = e.target[2] - t.z;
-                    const float cost = (dx * dx + dy * dy + dz * dz) + 0.01f * (tx * tx + ty * ty + tz * tz);
+                    const float cost = (dx * dx + dy * dy + dz * dz) + 0.25f * (tx * tx + ty * ty + tz * tz);
                     if (cost < bestCost || (cost == bestCost && e.seq > best.seq)) {
                         bestCost = cost;
                         best     = e;
@@ -526,10 +526,12 @@ LL_TYPE_INSTANCE_HOOK(
                 }
             }
 
-            if (best.seq != 0u && bestCost < 0.25f) {
-                if (best.seq != g_LastAppliedSeq) {
-                    ApplyCamEntry(inst, best);
-                    g_LastAppliedSeq = best.seq;
+            // Prefer exact ViewRenderObject match, fall back to newest snapshot so fast flight never stalls mCamera
+            const CamEntry& chosen = (best.seq != 0u && bestCost < 4.0f) ? best : newestEntry;
+            if (chosen.seq != 0u) {
+                if (chosen.seq != g_LastAppliedSeq) {
+                    ApplyCamEntry(inst, chosen);
+                    g_LastAppliedSeq = chosen.seq;
                 }
                 g_RenderHookSeen.store(true, std::memory_order_relaxed);
             }
@@ -541,9 +543,9 @@ LL_TYPE_INSTANCE_HOOK(
                     "[CAM_RENDER] tid=%lu renderPos=(%.3f,%.3f,%.3f) matchedSeq=%llu newestSeq=%llu lag=%lld cost=%.6f",
                     static_cast<unsigned long>(GetCurrentThreadId()),
                     p.x, p.y, p.z,
-                    static_cast<unsigned long long>(best.seq),
+                    static_cast<unsigned long long>(chosen.seq),
                     static_cast<unsigned long long>(newest),
-                    static_cast<long long>(newest) - static_cast<long long>(best.seq),
+                    static_cast<long long>(newest) - static_cast<long long>(chosen.seq),
                     bestCost
                 );
                 inst->getRuntime()->LogCalibrationLine(buf);
@@ -1099,6 +1101,7 @@ bool VanillaRTMod::enable() {
     const int camHookRc      = LevelRendererCameraPreRenderHook::hook(false);
     const int setupCamHookRc = LevelRendererPlayerSetupCameraHook::hook(false);
     const int renderHookRc   = LevelRendererCameraRenderHook::hook(false);
+    g_RenderHookInstalled.store(renderHookRc == 0, std::memory_order_relaxed);
     const int buildHookRc    = RenderChunkBuilderBuildHook::hook(false);
     const int resetHookRc    = RenderChunkGeometryResetHook::hook(false);
     {

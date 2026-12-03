@@ -3,6 +3,9 @@
 
 #include "lib/common.glsl"
 
+// Toggle top-right build verification badge (1 = show, 0 = hide)
+#define SHOW_VERSION_OVERLAY 1
+
 /*
 const int colortex0Format = RGBA16F;
 const int colortex1Format = RGBA8;
@@ -52,22 +55,6 @@ vec3 sampleBloomKaris(vec2 uv, vec2 texel) {
     return accum / max(weightSum, 1e-4);
 }
 
-// Deterministic 9-tap sparse log-average luminance probe -> smooth auto-exposure
-float computeAutoExposure() {
-    const float coords[3] = float[3](0.2, 0.5, 0.8);
-    float logSum = 0.0;
-    for (int y = 0; y < 3; ++y) {
-        for (int x = 0; x < 3; ++x) {
-            vec3 c   = max(texture(colortex5, vec2(coords[x], coords[y])).rgb, vec3(0.0));
-            float l  = clamp(luminance(c), 0.015, 6.0);
-            logSum  += log2(l);
-        }
-    }
-    float avgLum   = exp2(logSum * (1.0 / 9.0));
-    float exposure = 0.16 / max(avgLum, 0.05);
-    return clamp(exposure, 0.78, 1.32);
-}
-
 // AgX Filmic Tone Mapping (preserves warm blocklight saturation without yellow hue-shift)
 vec3 agxDefaultContrastApprox(vec3 x) {
     vec3 x2 = x * x;
@@ -108,15 +95,58 @@ float interleavedGradientNoise(vec2 pixelCoord) {
     return fract(52.9829189 * fract(dot(pixelCoord, vec2(0.06711056, 0.00583715))));
 }
 
+#if SHOW_VERSION_OVERLAY
+// Crisp 3x5 bitmap font overlay in top-right corner ("VRT M3.4")
+vec3 applyVersionOverlay(vec3 col, vec2 fragCoord) {
+    const int glyphs[8] = int[8](
+        23402, // V
+        27565, // R
+        29842, // T
+        0,     // space
+        24557, // M
+        29391, // 3
+        2,     // .
+        23497  // 4
+    );
+
+    const float scale = 3.0;
+    const float padX  = 14.0;
+    const float padY  = 14.0;
+    const float textW = 31.0 * scale;
+    const float textH = 5.0 * scale;
+
+    vec2 topRight = vec2(viewWidth - padX - textW, viewHeight - padY - textH);
+    vec2 local    = fragCoord - topRight;
+
+    if (local.x >= -6.0 && local.x <= textW + 6.0 && local.y >= -5.0 && local.y <= textH + 5.0) {
+        col = mix(col, vec3(0.03, 0.04, 0.06), 0.62);
+    }
+
+    if (local.x >= 0.0 && local.x < textW && local.y >= 0.0 && local.y < textH) {
+        int gx   = int(floor(local.x / scale));
+        int gy   = 4 - int(floor(local.y / scale));
+        int ch   = gx / 4;
+        int colX = gx - ch * 4;
+        if (ch >= 0 && ch < 8 && colX < 3) {
+            int bit = (4 - gy) * 3 + (2 - colX);
+            if (((glyphs[ch] >> bit) & 1) != 0) {
+                col = vec3(0.95, 0.98, 1.0);
+            }
+        }
+    }
+    return col;
+}
+#endif
+
 void main() {
     vec2 texel = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
     vec3 hdr   = max(texture(colortex5, vTexCoord).rgb, vec3(0.0));
 
-    // Rethinking Voxels-inspired bloom & warm-key / cool-shadow color grading
+    // Karis-weighted bloom + locked calibrated exposure (prevents panning brightness flicker)
     vec3 bloom = sampleBloomKaris(vTexCoord, texel);
     hdr       += bloom * 0.075;
 
-    float exposure = computeAutoExposure();
+    const float exposure = 1.0;
     hdr *= exposure;
 
     // Subtle filmic saturation preserving ../Revox blocklight hues
@@ -130,6 +160,12 @@ void main() {
     srgb       = clamp(mix(vec3(sLum), srgb, 1.08), 0.0, 1.0);
 
     // 8-bit dither to eliminate banding in dark caves & twilight sky
-    float dither = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) / 255.0;
-    outColor     = vec4(clamp(srgb + dither, 0.0, 1.0), 1.0);
+    float dither  = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) / 255.0;
+    vec3 finalCol = clamp(srgb + dither, 0.0, 1.0);
+
+#if SHOW_VERSION_OVERLAY
+    finalCol = applyVersionOverlay(finalCol, gl_FragCoord.xy);
+#endif
+
+    outColor = vec4(finalCol, 1.0);
 }

@@ -1,6 +1,7 @@
 #include "hook/D3D12ArkeHook.h"
 
 #include <algorithm>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -77,6 +78,22 @@ bool IsSwapchainBuffer(const std::vector<ID3D12Resource*>& backbuffers, ID3D12Re
     return res != nullptr &&
            std::find(backbuffers.begin(), backbuffers.end(), res) != backbuffers.end();
 }
+
+struct PendingCameraFrame {
+    float view[16]{};
+    float proj[16]{};
+    float pos[3]{};
+    float nearP         = 0.05f;
+    float farP          = 512.0f;
+    float fov           = 1.22173048f;
+    float aspect        = 16.0f / 9.0f;
+    bool  depthInverted = false;
+};
+
+std::deque<PendingCameraFrame> g_PendingCamQueue;
+camera::CameraHistoryTracker   g_LatchedGbufferCamera{};
+bool                           g_HasLatchedGbufferCamera = false;
+int                            g_CamPopLogCount          = 0;
 
 } // namespace
 
@@ -188,8 +205,10 @@ void D3D12ArkeHook::Uninstall() {
         mSwapChain              = nullptr;
         mTlasResource           = nullptr;
         mLastRgba16fToSrv       = nullptr;
-        mGbufferSeenThisFrame   = false;
-        mDlssEvaluatedThisFrame = false;
+        mGbufferSeenThisFrame     = false;
+        mDlssEvaluatedThisFrame   = false;
+        g_HasLatchedGbufferCamera = false;
+        g_PendingCamQueue.clear();
         mRtvDescriptorSize      = 0u;
         mFramesSinceCamera      = 0u;
         mCalibTextureCount      = 0u;
@@ -304,11 +323,28 @@ void D3D12ArkeHook::UpdateCamera(
     bool shouldLogCam = false;
     {
         std::lock_guard<std::mutex> lock(mMutex);
-        mCamera.SetCurrentCamera(
-            rowMajorView, rowMajorProjUnjittered, cameraPosWorld,
-            nearPlane, farPlane, fovRadians, aspectRatio, depthInverted
-        );
-        mCameraUpdated = true;
+        PendingCameraFrame pending{};
+        std::memcpy(pending.view, rowMajorView, sizeof(pending.view));
+        std::memcpy(pending.proj, rowMajorProjUnjittered, sizeof(pending.proj));
+        std::memcpy(pending.pos, cameraPosWorld, sizeof(pending.pos));
+        pending.nearP         = nearPlane;
+        pending.farP          = farPlane;
+        pending.fov           = fovRadians;
+        pending.aspect        = aspectRatio;
+        pending.depthInverted = depthInverted;
+
+        g_PendingCamQueue.push_back(pending);
+        while (g_PendingCamQueue.size() > 3u) {
+            g_PendingCamQueue.pop_front();
+        }
+
+        if (!mCameraUpdated) {
+            mCamera.SetCurrentCamera(
+                rowMajorView, rowMajorProjUnjittered, cameraPosWorld,
+                nearPlane, farPlane, fovRadians, aspectRatio, depthInverted
+            );
+            mCameraUpdated = true;
+        }
         if (!mCalibCameraLogged) {
             mCalibCameraLogged = true;
             shouldLogCam       = true;
@@ -547,7 +583,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         trackedStates.colortex5 = stateOf(res.colortex5, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         trackedStates.depthtex0 = stateOf(res.depthtex0, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
-        camSnap      = mCamera;
+        camSnap      = g_HasLatchedGbufferCamera ? g_LatchedGbufferCamera : mCamera;
         tlas         = mTlasResource;
         jitter       = mCurrJitter;
         frameIdx     = mFrameIndex;
@@ -1924,6 +1960,29 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
                     hook.mFrameRes.depthtex0 = dit->second;
                 }
             }
+            if (!hook.mGbufferSeenThisFrame) {
+                const size_t qBefore = g_PendingCamQueue.size();
+                if (!g_PendingCamQueue.empty()) {
+                    const PendingCameraFrame f = g_PendingCamQueue.front();
+                    g_PendingCamQueue.pop_front();
+                    hook.mCamera.SetCurrentCamera(
+                        f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
+                    );
+                    if (g_CamPopLogCount < 12) {
+                        ++g_CamPopLogCount;
+                        char popBuf[192]{};
+                        std::snprintf(
+                            popBuf, sizeof(popBuf),
+                            "[CAM_POP] tid=%lu qBefore=%zu pos=(%.3f,%.3f,%.3f)",
+                            static_cast<unsigned long>(GetCurrentThreadId()),
+                            qBefore, f.pos[0], f.pos[1], f.pos[2]
+                        );
+                        WriteCalibrationLine(popBuf);
+                    }
+                }
+                g_LatchedGbufferCamera    = hook.mCamera;
+                g_HasLatchedGbufferCamera = true;
+            }
             hook.mGbufferSeenThisFrame = true;
         }
         // Optional post-final.fsh timestamp bracket on subsequent RT switch of the same command list
@@ -2157,6 +2216,10 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         shouldCapture = hook.mCaptureActive;
         shouldPoll    = (!hook.mCaptureActive && !hook.mBenchActive && (hook.mFrameIndex % 15u == 0u));
 
+        if (!hook.mGbufferSeenThisFrame) {
+            g_PendingCamQueue.clear();
+        }
+        g_HasLatchedGbufferCamera    = false;
         hook.mLastRgba16fToSrv       = nullptr;
         hook.mGbufferSeenThisFrame   = false;
         hook.mDlssEvaluatedThisFrame = false;
@@ -2372,6 +2435,8 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             hook.mLastRgba16fToSrv       = nullptr;
             hook.mGbufferSeenThisFrame   = false;
             hook.mDlssEvaluatedThisFrame = false;
+            g_HasLatchedGbufferCamera    = false;
+            g_PendingCamQueue.clear();
             hook.mCaptureReadback.Reset();
             hook.mCaptureReadbackBytes   = 0ull;
             hook.mHdrReadbackC0.Reset();

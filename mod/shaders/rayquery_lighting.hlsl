@@ -102,22 +102,29 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
 
     bool   hasRealAtlas    = HasRealBlockAtlas();
     bool   isDynamicEntity = (col3.a > 0.5);
-    float3 N               = (dot(col3.rgb, col3.rgb) > 1e-6) ? normalize(col3.rgb) : float3(0.0, 1.0, 0.0);
+    float3 rawN            = (any(isnan(col3.rgb)) || any(isinf(col3.rgb))) ? float3(0.0, 1.0, 0.0) : col3.rgb;
+    float3 N               = (dot(rawN, rawN) > 1e-6) ? normalize(rawN) : float3(0.0, 1.0, 0.0);
     float3 sunDir          = normalize(g_SunDir.xyz);
+    bool   hasCelestial    = (g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4;
 
     // 1b. First-person viewmodel hand uses a separate projection (depth incompatible with g_InvViewProj)
     if ((matFlags & MAT_FLAG_FIRST_PERSON_HAND) != 0u) {
         float3 farRel     = ReconstructRelPos(px, (g_DepthInverted != 0u) ? 0.001 : 0.999);
         float3 handV      = normalize(-farRel);
+        if (dot(N, handV) < 0.0) {
+            N = -N;
+        }
         float  ndotl      = saturate(dot(N, sunDir));
-        float  handSunVis = TraceShadowVisibility(
-            float3(0.0, 0.0, 0.0),
-            sunDir,
-            0.25,
-            256.0,
-            RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
-            hasRealAtlas
-        );
+        float  handSunVis = hasCelestial
+            ? TraceShadowVisibility(
+                float3(0.0, 0.0, 0.0),
+                sunDir,
+                0.25,
+                256.0,
+                RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
+                hasRealAtlas
+              )
+            : 0.0;
         float  handSkyVis = TraceShadowVisibility(
             float3(0.0, 0.0, 0.0),
             float3(0.0, 1.0, 0.0),
@@ -128,7 +135,7 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
         );
         float3 handLit    = EvalEmissiveSurfaceRadiance(emissiveTier, albedo)
                         + albedo * 0.004
-                        + g_SunRadiance.rgb * saturate(sign(g_SunRadiance.w + 0.05)) * handSunVis * ndotl * EvalCookTorranceBRDF(albedo, F0, roughness, N, handV, sunDir)
+                        + g_SunRadiance.rgb * handSunVis * ndotl * EvalCookTorranceBRDF(albedo, F0, roughness, N, handV, sunDir)
                         + (1.0 - F0) * albedo * EvaluateSky(N, false) * (0.45 * handSkyVis);
         if (any(isnan(handLit)) || any(isinf(handLit))) {
             handLit = 0.0;
@@ -147,6 +154,11 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
     float  viewDist = max(length(toCam), 1e-4);
     float3 V        = toCam * rcp(viewDist);
 
+    // Ensure double-sided foliage/cutout faces always orient normal toward camera so rays never fire inward
+    if (dot(N, V) < 0.0) {
+        N = -N;
+    }
+
     // Distance-scaled normal + view bias to prevent self-intersection across quantized 24-bit depth (quadratic with distance)
     float  bias      = max(0.025, viewDist * 0.0008 + viewDist * viewDist * 0.000015);
     float3 rayOrigin = relPos + N * bias + V * max(0.012, viewDist * 0.0004);
@@ -158,6 +170,7 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
 
     // 3. Direct sun/moon lighting with soft solar disk shadow RayQuery (texel-snapped origin for blocky shadows;
     //    suppressed on dynamic entities so moving mobs never exhibit world-grid swimming)
+    bool   isFoliage   = (matFlags & MAT_FLAG_FOLIAGE_CUTOUT) != 0u;
     float3 blockRelPos = relPos;
     float3 blockOrigin = rayOrigin;
     bool   snapBlock   = ((g_Flags & FEATURE_FLAG_TEXEL_SNAP) != 0u) &&
@@ -170,23 +183,29 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
         blockOrigin = blockRelPos + N * bias;
     }
 
+    // Exclude RAY_MASK_CUTOUT when tracing from foliage so voxel leaf cubes never self-blackout canopies;
+    // opaque terrain/ground still receives crisp RAY_MASK_CUTOUT tree shadows.
+    uint sunMask = isFoliage
+        ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY)
+        : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
+
     float NdotSun = dot(N, sunDir);
     float sunVis  = 1.0;
-    if (g_SunRadiance.w > -0.05) {
+    if (hasCelestial) {
         float3 shadowDir = SampleSolarDiskDir(sunDir, g_SunDir.w, NextFloat2(rng));
         sunVis = TraceShadowVisibility(
             blockOrigin,
             shadowDir,
             0.01,
             384.0,
-            RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY,
+            sunMask,
             hasRealAtlas
         );
 
         if (NdotSun > 0.0) {
             radiance += g_SunRadiance.rgb * sunVis * EvalCookTorranceBRDF(albedo, F0, roughness, N, V, sunDir);
         }
-        if ((matFlags & MAT_FLAG_FOLIAGE_CUTOUT) != 0u) {
+        if (isFoliage) {
             // Thin foliage subsurface wrap + forward-scattered backlit translucency
             float backWrap   = saturate(-NdotSun * 0.65 + 0.35);
             float viewSun    = saturate(dot(-V, sunDir));
@@ -201,7 +220,7 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
     radiance += EvaluateReSTIRDI(px, g_RenderSize, blockRelPos, blockOrigin, N, V, albedo, F0, roughness, mvec, hasRealAtlas, rng);
 
     // 5. 1-bounce diffuse GI sharing world-locked texel-snapped origin (CONTRACT.md §7.2)
-    radiance += EvaluateDiffuseGI(blockOrigin, N, albedo, F0, hasRealAtlas, rng);
+    radiance += EvaluateDiffuseGI(blockOrigin, N, albedo, F0, isFoliage, hasRealAtlas, rng);
 
     // 6. 1-bounce GGX importance-sampled specular reflection + hit distance
     float  specHitDist = 0.0;

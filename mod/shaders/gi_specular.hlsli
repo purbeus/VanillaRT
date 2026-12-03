@@ -11,8 +11,9 @@ float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, ino
     float3 secOrigin = hit.worldPos + hit.worldNormal * 0.04;
     float3 bounce    = 0.0;
 
-    float NdotL = saturate(dot(hit.worldNormal, sunDir));
-    if (NdotL > 0.0 && g_SunRadiance.w > -0.05) {
+    float NdotL        = saturate(dot(hit.worldNormal, sunDir));
+    bool  hasCelestial = (g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4;
+    if (NdotL > 0.0 && hasCelestial) {
         float vis = TraceShadowVisibility(
             secOrigin,
             sunDir,
@@ -100,6 +101,7 @@ float3 EvaluateDiffuseGI(
     float3     N,
     float3     diffuseAlbedo,
     float3     F0,
+    bool       isFoliage,
     bool       hasRealAtlas,
     inout uint rng
 ) {
@@ -107,7 +109,10 @@ float3 EvaluateDiffuseGI(
         return 0.0;
     }
 
-    uint giMask = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY;
+    // Omit RAY_MASK_CUTOUT when tracing from foliage so leaves cannot self-trap inside voxel leaf cubes
+    uint giMask = isFoliage
+        ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY)
+        : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
 
     float3  bounceDir0 = SampleCosineHemisphere(NextFloat2(rng), N);
     HitInfo hit0;
