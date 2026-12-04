@@ -28,14 +28,32 @@ layout(location = 1) out vec4 outColortex2;
 layout(location = 2) out vec4 outColortex3;
 layout(location = 3) out vec2 outColortex4;
 
+float waterTexelHash(vec2 cell) {
+    return fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
+}
+
 vec3 perturbWaterNormal(vec3 worldPos, vec3 baseNormal, float time, float dist) {
-    vec2 p = mod(worldPos.xz, 64.0);
+    // Discrete 16x16 world texel cell + traveling broken-up wave patches
+    vec2 texelCell = floor(worldPos.xz * 16.0);
+    vec2 snappedXZ = (texelCell + 0.5) * 0.0625;
+    vec2 p         = mod(snappedXZ, 64.0);
     float distFade = 1.0 / (1.0 + dist * 0.045);
-    float dwDx = (2.3 * cos(p.x * 2.3 + time * 1.8) * cos(p.y * 2.1 - time * 1.4)) +
-                 (2.35 * cos((p.x + p.y) * 4.7 - time * 2.6));
-    float dwDz = (-2.1 * sin(p.x * 2.3 + time * 1.8) * sin(p.y * 2.1 - time * 1.4)) +
-                 (2.35 * cos((p.x + p.y) * 4.7 - time * 2.6));
-    vec3 ripple = vec3(-dwDx * (0.045 * distFade), 0.0, -dwDz * (0.045 * distFade));
+
+    float breakX = sin(p.y * 1.5708 - time * 0.65) * 0.90;
+    float breakZ = sin(p.x * 1.5708 + time * 0.55) * 0.90;
+    float rawDx  = cos(p.x * 3.14159 + breakX + time * 1.15) * 0.60 +
+                   cos(p.x * 6.28318 - p.y * 1.5708 - time * 1.55) * 0.40;
+    float rawDz  = cos(p.y * 3.14159 + breakZ - time * 1.05) * 0.60 +
+                   cos(p.y * 6.28318 + p.x * 1.5708 + time * 1.45) * 0.40;
+
+    // 4-step quantized slope + subtle animated per-16x16-texel facet jitter so individual texels catch highlights
+    float stepDx  = floor(rawDx * 2.0 + 0.5) * 0.5;
+    float stepDz  = floor(rawDz * 2.0 + 0.5) * 0.5;
+    float hPhase  = waterTexelHash(mod(texelCell, 256.0)) * 6.28318;
+    float texelFx = sin(hPhase + time * 1.6) * 0.22;
+    float texelFz = cos(hPhase - time * 1.4) * 0.22;
+
+    vec3 ripple = vec3(-(stepDx + texelFx) * (0.068 * distFade), 0.0, -(stepDz + texelFz) * (0.068 * distFade));
     return normalize(baseNormal + ripple);
 }
 

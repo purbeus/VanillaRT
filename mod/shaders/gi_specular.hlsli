@@ -6,7 +6,7 @@
 #include "sky.hlsli"
 #include "ray_helpers.hlsli"
 
-float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, inout uint rng, out float outSkyVis) {
+float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool traceSkyProbe, bool hasRealAtlas, inout uint rng, out float outSkyVis) {
     float3 sunDir    = normalize(g_SunDir.xyz);
     float3 secOrigin = hit.worldPos + hit.worldNormal * 0.04;
     float3 bounce    = 0.0;
@@ -36,36 +36,46 @@ float3 ShadeSecondaryHit(HitInfo hit, float3 incomingDir, bool hasRealAtlas, ino
         hasRealAtlas
     );
     outSkyVis = skyVis;
-    bounce   += hit.albedo * EvaluateSky(skyProbeDir, false) * (skyVis * 0.55);
+    if (skyVis > 0.0) { bounce += hit.albedo * EvaluateSkyNoClouds(skyProbeDir) * (skyVis * 0.55); }
 
     // Local World-Space Light Grid emissive bounce (0 extra rays, camera-independent)
-    if ((g_Flags & FEATURE_FLAG_LIGHT_GRID) != 0u && g_LightGridCellSize > 0u && g_LightGridIndexCount > 0u) {
-        float3 hitAbs = secOrigin + g_CameraPos.xyz;
-        int3   cell   = int3(floor((hitAbs - float3(g_LightGridOrigin)) * rcp(float(g_LightGridCellSize))));
-        if (all(cell >= 0) && all(cell < int3(g_LightGridDims))) {
-            uint cellIdx = (uint(cell.z) * g_LightGridDims.y + uint(cell.y)) * g_LightGridDims.x + uint(cell.x);
-            LightGridCell c = g_LightGridCells[cellIdx];
-            uint cnt = min(c.count, 128u);
-            float3 localEmit = 0.0;
-            for (uint i = 0u; i < cnt; ++i) {
-                uint lIdx = g_LightGridIndices[c.offset + i];
-                if (lIdx >= g_EmissiveLightCount) continue;
+    if (g_EmissiveLightCount > 0u && g_LightGridIndexCount > 0u) {
+        float3 hitAbs = hit.worldPos + g_CameraPos.xyz;
+        uint4  top4   = LoadTop4Lights(hitAbs);
+        uint   tArr[4] = { top4.x, top4.y, top4.z, top4.w };
+        [unroll] for (uint ti = 0u; ti < 4u; ++ti) {
+            uint lIdx = tArr[ti];
+            if (lIdx < g_EmissiveLightCount) {
                 EmissiveLight lgt = g_EmissiveLights[lIdx];
-                if (lgt.radius <= 0.0) continue;
-                float3 toLight = (lgt.position - g_CameraPos.xyz) - secOrigin;
-                float  distSq  = dot(toLight, toLight);
-                float  maxR    = max(lgt.radius, 0.5);
-                float  maxRSq  = maxR * maxR;
-                if (distSq > maxRSq || distSq < 1e-5) continue;
-                float  invDist = rsqrt(distSq);
-                float  ndotlL  = dot(hit.worldNormal, toLight * invDist);
-                if (ndotlL <= 0.0) continue;
-                float r2    = distSq * rcp(maxRSq);
-                float win   = saturate(1.0 - r2 * r2);
-                float atten = (win * win) * rcp(distSq + 0.35);
-                localEmit  += lgt.radiance * (atten * ndotlL);
+                float3 toL  = (lgt.position - g_CameraPos.xyz) - hit.worldPos;
+                float  dSq  = max(dot(toL, toL), 1e-4);
+                float  maxR = max(lgt.radius, 0.5);
+                if (dSq < maxR * maxR) {
+                    float  invD  = rsqrt(dSq);
+                    float  NdotL = saturate(dot(hit.worldNormal, toL * invD));
+                    float  r2    = dSq * rcp(maxR * maxR);
+                    float  win   = saturate(1.0 - r2 * r2);
+                    float  atten = (win * win) * rcp(dSq + 0.35);
+                    bounce += lgt.radiance * (atten * NdotL) * (hit.albedo * (1.0 / PI));
+                }
             }
-            bounce += hit.albedo * (0.85 / PI) * localEmit;
+        }
+        uint  lIdx;
+        float lPdf;
+        if (SampleLightTree(hitAbs, hit.worldNormal, rng, lIdx, lPdf) && !IsInTop4(lIdx, top4)) {
+            EmissiveLight lgt = g_EmissiveLights[lIdx];
+            float3 toL   = (lgt.position - g_CameraPos.xyz) - hit.worldPos;
+            float  dSq   = max(dot(toL, toL), 1e-4);
+            float  maxR  = max(lgt.radius, 0.5);
+            if (dSq < maxR * maxR) {
+                float  invD  = rsqrt(dSq);
+                float  NdotL = saturate(dot(hit.worldNormal, toL * invD));
+                float  r2    = dSq * rcp(maxR * maxR);
+                float  win   = saturate(1.0 - r2 * r2);
+                float  atten = (win * win) * rcp(dSq + 0.35);
+                float3 contrib = lgt.radiance * (atten * NdotL) * (hit.albedo * (1.0 / PI)) * rcp(lPdf);
+                bounce += min(contrib, 2.5);
+            }
         }
     }
 
@@ -92,9 +102,9 @@ float3 EvaluateDiffuseGI(
     float   skyVis0  = 1.0;
 
     if (TraceClosestHit(rayOrigin, bounceDir0, 0.01, 64.0, giMask, hasRealAtlas, hit0)) {
-        incoming = ShadeSecondaryHit(hit0, bounceDir0, hasRealAtlas, rng, skyVis0);
+        incoming = ShadeSecondaryHit(hit0, bounceDir0, true, hasRealAtlas, rng, skyVis0);
     } else {
-        incoming = EvaluateSky(bounceDir0, false);
+        incoming = EvaluateSkyNoClouds(bounceDir0);
     }
 
     // Cosine-weighted PDF = NdotL / PI cancels diffuse BRDF (1 - F0) * albedo * NdotL / PI
@@ -135,7 +145,7 @@ float3 EvaluateSpecularReflection(
     if (TraceClosestHit(rayOrigin, L, 0.01, 192.0, mask, hasRealAtlas, hit)) {
         outSpecHitDist = clamp(hit.t, 0.0, 65000.0);
         float specSkyVis = 0.0;
-        reflected        = ShadeSecondaryHit(hit, L, hasRealAtlas, rng, specSkyVis);
+        reflected        = ShadeSecondaryHit(hit, L, false, hasRealAtlas, rng, specSkyVis);
     } else {
         outSpecHitDist = 0.0;
         reflected      = EvaluateSky(L, true);

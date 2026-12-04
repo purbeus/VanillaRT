@@ -67,6 +67,20 @@ void main() {
         if (texPeak < 0.78 && texLum < 0.58) {
             emissiveTier = 0u;
         }
+    } else if (emissiveTier == 3u) {
+        // Keep only bright firefly dots / glowing lichen specks; drop dark green bush leaves to unlit
+        float texPeak = max(texSample.r, max(texSample.g, texSample.b));
+        float texLum  = dot(texSample.rgb, vec3(0.2126, 0.7152, 0.0722));
+        bool  isFireflyDot = (texSample.r > 0.72 && texSample.g > 0.65 && texSample.b < 0.52);
+        if (!isFireflyDot && !(texPeak > 0.82 && texLum > 0.68)) {
+            emissiveTier = 0u;
+        }
+    } else if (emissiveTier == 6u) {
+        // Isolate warm glowing texels only (blaze rods, glow berries, magma cracks); keep stone/green leaves unlit
+        bool isWarmGlow = (texSample.r > texSample.g * 1.08) && (texSample.r > texSample.b * 1.35) && (texSample.r > 0.45);
+        if (!isWarmGlow) {
+            emissiveTier = 0u;
+        }
     }
 
     vec3 worldNormal = normalize(vWorldNormal);

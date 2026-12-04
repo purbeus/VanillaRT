@@ -43,7 +43,7 @@ public:
 private:
     static constexpr uint32_t kFrameSlots          = 3u;
     static constexpr uint32_t kSrvCount            = 13u; // t1..t13
-    static constexpr uint32_t kUavCount            = 4u;  // u0..u3
+    static constexpr uint32_t kUavCount            = 5u;  // u0..u4
     static constexpr uint32_t kDescriptorsPerFrame = 20u; // 13 SRVs + 4 UAVs + 3 pad
     static constexpr uint32_t kCbSlotBytes         = 512u; // >= sizeof(abi::FrameConstants) (368B), 256B aligned
 
@@ -54,6 +54,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>       mFrameConstantsUpload;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mDummyBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mFallbackAtlas;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mLightTreeBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mIrradianceCacheBuffer;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature>  mTreeBuildRootSig;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTreeInitPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTreeReducePSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTop4GridPSO;
 
     ID3D12Resource* mBlockAtlasOverride  = nullptr;
     uint8_t*        mMappedFrameConstants = nullptr;

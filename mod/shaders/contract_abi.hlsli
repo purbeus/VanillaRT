@@ -45,6 +45,13 @@ struct EmissiveLight {
     uint   blockTypeId;
 };
 
+struct LightTreeNode {
+    float3 bboxMin;
+    float  totalFlux;
+    float3 bboxMax;
+    uint   lightIndex;
+};
+
 struct LightGridCell {
     uint offset;
     uint count;
@@ -99,13 +106,23 @@ StructuredBuffer<InstanceMetadata> g_InstanceMetadata : register(t8, space0);
 StructuredBuffer<EmissiveLight>    g_EmissiveLights   : register(t9, space0);
 StructuredBuffer<DIReservoir>      g_PrevReservoirs   : register(t10, space0);
 Texture2D<float4>                  g_BlockAtlas       : register(t11, space0);
-StructuredBuffer<LightGridCell>    g_LightGridCells   : register(t12, space0);
+StructuredBuffer<LightTreeNode>    g_LightTreeNodes   : register(t12, space0);
 StructuredBuffer<uint>             g_LightGridIndices : register(t13, space0);
 
 RWTexture2D<float4>                g_OutColor0        : register(u0, space0);
 RWTexture2D<unorm float>           g_OutRoughness     : register(u1, space0);
 RWTexture2D<float>                 g_OutSpecHitDist   : register(u2, space0);
-RWStructuredBuffer<DIReservoir>    g_CurrReservoirs   : register(u3, space0);
+struct IrradianceCacheEntry {
+    uint   keyLo;
+    uint   keyHi;
+    uint   lastFrame;
+    uint   sampleCount;
+    float3 irradiance;
+    float  _pad;
+};
+
+RWStructuredBuffer<DIReservoir>          g_CurrReservoirs  : register(u3, space0);
+RWStructuredBuffer<IrradianceCacheEntry> g_IrradianceCache : register(u4, space0);
 
 SamplerState g_PointClamp  : register(s0, space0);
 SamplerState g_LinearClamp : register(s1, space0);
@@ -162,6 +179,14 @@ void FetchHitTriangle(
     outUv     = uv0 * w0 + uv1 * bary.x + uv2 * bary.y;
     float3 n  = n0 * w0 + n1 * bary.x + n2 * bary.y;
     outNormal = (dot(n, n) > 1e-6) ? normalize(n) : float3(0.0, 1.0, 0.0);
+}
+
+uint FetchHitMaterialId(uint instanceId, uint primIndex) {
+    InstanceMetadata meta = g_InstanceMetadata[instanceId];
+    uint idx0   = g_ChunkIndices.Load(meta.indexByteOffset + primIndex * 12u);
+    uint stride = max(meta.vertexStrideBytes, 24u);
+    uint v0Off  = meta.vertexByteOffset + idx0 * stride;
+    return (g_ChunkVertices.Load(v0Off + 20u) >> 24u) & 0xFFu;
 }
 
 #endif // VANILLART_CONTRACT_ABI_HLSLI

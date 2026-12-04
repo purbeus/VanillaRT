@@ -271,6 +271,19 @@ float3 EvaluateBlockyClouds(
 }
 
 // Analytic sky dome with smooth Rayleigh/twilight horizon gradient + Mie halo + two-layer 3D cubic clouds
+float3 EvaluateSkyNoClouds(float3 rayDir) {
+    float3 dir       = normalize(rayDir);
+    float  upFactor  = saturate(dir.y);
+    float  oneMinusU = 1.0 - upFactor;
+    float  horizon   = oneMinusU * oneMinusU * oneMinusU;
+    float3 skyBase   = lerp(g_SkyZenith.rgb, g_SkyHorizon.rgb, horizon);
+    float  sunElev   = g_SunRadiance.w;
+    float  rainAtten = 1.0 - saturate(g_SkyZenith.w) * 0.65;
+    float  twilight  = smoothstep(-0.18, 0.02, sunElev) * (1.0 - smoothstep(0.02, 0.24, sunElev)) * rainAtten;
+    skyBase         += float3(0.38, 0.14, 0.05) * (twilight * Pow4(oneMinusU));
+    return max(skyBase, 0.0);
+}
+
 float3 EvaluateSky(float3 rayDir, bool includeSunDisk) {
     float3 dir    = normalize(rayDir);
     float3 sunDir = normalize(g_SunDir.xyz);

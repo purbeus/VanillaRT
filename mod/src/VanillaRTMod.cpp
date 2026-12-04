@@ -927,30 +927,81 @@ uint8_t ResolveBlockEmissionFallback(std::string_view name) noexcept {
 }
 
 bool IsCrossFoliageCutout(std::string_view name) noexcept {
-    return name.find("tall_grass") != std::string_view::npos ||
+    return name.find("tallgrass") != std::string_view::npos ||
+           name.find("tall_grass") != std::string_view::npos ||
            name.find("short_grass") != std::string_view::npos ||
+           name.find("double_plant") != std::string_view::npos ||
            name == "minecraft:grass" ||
            name.find("fern") != std::string_view::npos ||
+           name.find("deadbush") != std::string_view::npos ||
            name.find("dead_bush") != std::string_view::npos ||
+           name.find("reeds") != std::string_view::npos ||
            name.find("sugar_cane") != std::string_view::npos ||
            name.find("bamboo") != std::string_view::npos ||
            name.find("sweet_berry_bush") != std::string_view::npos ||
            name.find("sapling") != std::string_view::npos ||
+           name.find("flower") != std::string_view::npos ||
            name.find("dandelion") != std::string_view::npos ||
            name.find("poppy") != std::string_view::npos ||
            name.find("tulip") != std::string_view::npos ||
-           name.find("oxeye_daisy") != std::string_view::npos ||
+           name.find("daisy") != std::string_view::npos ||
            name.find("cornflower") != std::string_view::npos ||
            name.find("lily_of_the_valley") != std::string_view::npos ||
-           name.find("blue_orchid") != std::string_view::npos ||
+           name.find("orchid") != std::string_view::npos ||
            name.find("allium") != std::string_view::npos ||
            name.find("azure_bluet") != std::string_view::npos ||
            name.find("sunflower") != std::string_view::npos ||
            name.find("lilac") != std::string_view::npos ||
            name.find("rose_bush") != std::string_view::npos ||
-           name.find("peony") != std::string_view::npos;
+           name.find("peony") != std::string_view::npos ||
+           name.find("wheat") != std::string_view::npos ||
+           name.find("carrots") != std::string_view::npos ||
+           name.find("potatoes") != std::string_view::npos ||
+           name.find("beetroot") != std::string_view::npos ||
+           name.find("seagrass") != std::string_view::npos ||
+           name.find("kelp") != std::string_view::npos;
 }
 
+
+uint8_t ResolveOpaqueMaterialId(std::string_view name, int faceDir) noexcept {
+    if (name.find("grass_block") != std::string_view::npos) return (faceDir == 0) ? 3u : 4u;
+    if (name.find("moss") != std::string_view::npos)        return 3u;
+    if (name.find("dirt") != std::string_view::npos || name.find("mud") != std::string_view::npos || name.find("podzol") != std::string_view::npos) return 4u;
+    if (name.find("quartz") != std::string_view::npos || name.find("calcite") != std::string_view::npos || name.find("snow") != std::string_view::npos || name.find("white_concrete") != std::string_view::npos) return 5u;
+    if (name.find("deepslate") != std::string_view::npos || name.find("blackstone") != std::string_view::npos || name.find("obsidian") != std::string_view::npos || name.find("basalt") != std::string_view::npos) return 6u;
+    if (name.find("stone_brick") != std::string_view::npos || name.find("bricks") != std::string_view::npos) return 7u;
+    if (name.find("cobble") != std::string_view::npos || name.find("stone") != std::string_view::npos || name.find("andesite") != std::string_view::npos || name.find("diorite") != std::string_view::npos || name.find("gravel") != std::string_view::npos) return 8u;
+    if (name.find("planks") != std::string_view::npos || name.find("chest") != std::string_view::npos || name.find("barrel") != std::string_view::npos || name.find("bookshelf") != std::string_view::npos) return 9u;
+    if (name.find("log") != std::string_view::npos || name.find("wood") != std::string_view::npos || name.find("stem") != std::string_view::npos) return 10u;
+    if (name.find("copper") != std::string_view::npos)      return 11u;
+    if (name.find("sand") != std::string_view::npos)        return 12u;
+    if (name.find("terracotta") != std::string_view::npos || name.find("granite") != std::string_view::npos) return 13u;
+    if (name.find("purple") != std::string_view::npos || name.find("amethyst") != std::string_view::npos || name.find("magenta") != std::string_view::npos) return 14u;
+    if (name.find("sea_lantern") != std::string_view::npos || name.find("prismarine") != std::string_view::npos) return 15u;
+    if (name.find("glowstone") != std::string_view::npos || name.find("lantern") != std::string_view::npos || name.find("lamp") != std::string_view::npos) return 16u;
+    return 8u;
+}
+
+uint8_t ResolveStainedGlassTintId(std::string_view name) noexcept {
+    if (name.find("stained_glass") == std::string_view::npos) return 0u;
+    if (name.find("light_blue") != std::string_view::npos) return 4u;
+    if (name.find("light_gray") != std::string_view::npos || name.find("silver") != std::string_view::npos) return 9u;
+    if (name.find("white")      != std::string_view::npos) return 1u;
+    if (name.find("orange")     != std::string_view::npos) return 2u;
+    if (name.find("magenta")    != std::string_view::npos) return 3u;
+    if (name.find("yellow")     != std::string_view::npos) return 5u;
+    if (name.find("lime")       != std::string_view::npos) return 6u;
+    if (name.find("pink")       != std::string_view::npos) return 7u;
+    if (name.find("gray")       != std::string_view::npos) return 8u;
+    if (name.find("cyan")       != std::string_view::npos) return 10u;
+    if (name.find("purple")     != std::string_view::npos) return 11u;
+    if (name.find("blue")       != std::string_view::npos) return 12u;
+    if (name.find("brown")      != std::string_view::npos) return 13u;
+    if (name.find("green")      != std::string_view::npos) return 14u;
+    if (name.find("red")        != std::string_view::npos) return 15u;
+    if (name.find("black")      != std::string_view::npos) return 16u;
+    return 17u;
+}
 
 uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
     if (blk.isAir()) {
@@ -960,10 +1011,10 @@ uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
     if (occ == BlockOcclusionType::IsLiquid) {
         return 3u;
     }
-    if (occ == BlockOcclusionType::Leaf) {
+    const std::string_view name = blk.getTypeName();
+    if (occ == BlockOcclusionType::Leaf || IsCrossFoliageCutout(name)) {
         return 2u;
     }
-    const std::string_view name = blk.getTypeName();
     // Explicit partial shapes handled by GetOrBuildBlockShape (must not become full cubes)
     if (occ == BlockOcclusionType::HalfSlab ||
         name.find("door") != std::string_view::npos ||
@@ -972,7 +1023,10 @@ uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
         (name.find("slab") != std::string_view::npos && name.find("double_") == std::string_view::npos)) {
         return 0u;
     }
-    // Clear glass lets sunlight through until M4 tinted-shadow traversal
+    // M4: Stained glass enters RAY_MASK_WATER (3u) for RGB tinted shadows; clear glass stays open
+    if (name.find("stained_glass") != std::string_view::npos) {
+        return 3u;
+    }
     if (name.find("glass") != std::string_view::npos &&
         name.find("tinted_glass") == std::string_view::npos) {
         return 0u;
@@ -1420,6 +1474,62 @@ bool BuildSubchunkMeshFromChunk(
                     continue;
                 }
 
+                if (selfType == 2u) {
+                    const Block* pCutBlk = blockPtrs[x][y][z];
+                    if (pCutBlk != nullptr && IsCrossFoliageCutout(pCutBlk->getTypeName())) {
+                        const std::string_view pName = pCutBlk->getTypeName();
+                        auto emitBladeQuad = [&](float ax, float by0, float az, float bx, float by1, float bz, float nx, float nz) {
+                            const uint32_t packedN =
+                                (static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(nx * 127.0f)))) |
+                                (static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(nz * 127.0f))) << 16u) |
+                                (1u << 24u);
+                            const uint32_t base = static_cast<uint32_t>(mesh.cutoutVerts.size());
+                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { ax, by0, az }, { -1.0f, -1.0f }, packedN });
+                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { bx, by0, bz }, { -1.0f, -1.0f }, packedN });
+                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { bx, by1, bz }, { -1.0f, -1.0f }, packedN });
+                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { ax, by1, az }, { -1.0f, -1.0f }, packedN });
+                            mesh.cutoutIdx.insert(mesh.cutoutIdx.end(), {
+                                base + 0u, base + 1u, base + 2u, base + 0u, base + 2u, base + 3u,
+                                base + 0u, base + 2u, base + 1u, base + 0u, base + 3u, base + 2u
+                            });
+                        };
+                        const float fx = static_cast<float>(x);
+                        const float fy = static_cast<float>(y);
+                        const float fz = static_cast<float>(z);
+                        const bool isFlower =
+                            pName.find("flower") != std::string_view::npos ||
+                            pName.find("dandelion") != std::string_view::npos ||
+                            pName.find("poppy") != std::string_view::npos ||
+                            pName.find("tulip") != std::string_view::npos ||
+                            pName.find("daisy") != std::string_view::npos ||
+                            pName.find("orchid") != std::string_view::npos ||
+                            pName.find("allium") != std::string_view::npos ||
+                            pName.find("bluet") != std::string_view::npos ||
+                            pName.find("cornflower") != std::string_view::npos ||
+                            pName.find("lily") != std::string_view::npos;
+                        if (isFlower) {
+                            // 16x16-aligned slender stem (2 texels wide) + small petal head (4 texels wide)
+                            emitBladeQuad(fx + 0.4375f, fy,          fz + 0.4375f, fx + 0.5625f, fy + 0.4375f, fz + 0.5625f, 0.707f, -0.707f);
+                            emitBladeQuad(fx + 0.4375f, fy,          fz + 0.5625f, fx + 0.5625f, fy + 0.4375f, fz + 0.4375f, 0.707f,  0.707f);
+                            emitBladeQuad(fx + 0.375f,  fy + 0.375f, fz + 0.375f,  fx + 0.625f,  fy + 0.5625f, fz + 0.625f,  0.707f, -0.707f);
+                            emitBladeQuad(fx + 0.375f,  fy + 0.375f, fz + 0.625f,  fx + 0.625f,  fy + 0.5625f, fz + 0.375f,  0.707f,  0.707f);
+                        } else {
+                            // 3 staggered 2-texel grass/plant blades on the 16x16 grid (no solid full-block curtain)
+                            const bool isTall = (pName.find("double_plant") != std::string_view::npos ||
+                                                 pName.find("reeds") != std::string_view::npos ||
+                                                 pName.find("sugar_cane") != std::string_view::npos ||
+                                                 pName.find("bamboo") != std::string_view::npos);
+                            const float h1 = isTall ? 0.9375f : 0.625f;
+                            const float h2 = isTall ? 0.875f  : 0.50f;
+                            const float h3 = isTall ? 0.8125f : 0.4375f;
+                            emitBladeQuad(fx + 0.1875f, fy, fz + 0.25f,   fx + 0.3125f, fy + h1, fz + 0.375f,  0.707f, -0.707f);
+                            emitBladeQuad(fx + 0.4375f, fy, fz + 0.5625f, fx + 0.5625f, fy + h2, fz + 0.4375f, 0.707f,  0.707f);
+                            emitBladeQuad(fx + 0.6875f, fy, fz + 0.3125f, fx + 0.8125f, fy + h3, fz + 0.4375f, 0.707f, -0.707f);
+                        }
+                        continue;
+                    }
+                }
+
                 for (int d = 0; d < 6; ++d) {
                     const int nx = x + kDx[d];
                     const int ny = y + kDy[d];
@@ -1432,11 +1542,21 @@ bool BuildSubchunkMeshFromChunk(
                         continue;
                     }
                     if (selfType == 1u) {
-                        EmitVoxelFace(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, d, 0u);
+                        EmitVoxelFace(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, d, (blockPtrs[x][y][z] != nullptr) ? ResolveOpaqueMaterialId(blockPtrs[x][y][z]->getTypeName(), d) : 8u);
                     } else if (selfType == 2u) {
                         EmitVoxelFace(mesh.cutoutVerts, mesh.cutoutIdx, x, y, z, d, 1u);
                     } else if (selfType == 3u) {
+                        const Block* pWatBlk = blockPtrs[x][y][z];
+                        const uint8_t tintId = (pWatBlk != nullptr) ? ResolveStainedGlassTintId(pWatBlk->getTypeName()) : 0u;
+                        const size_t  vBefore = mesh.waterVerts.size();
                         EmitVoxelFace(mesh.waterVerts, mesh.waterIdx, x, y, z, d, 2u);
+                        if (tintId > 0u) {
+                            const float sentinelU = -static_cast<float>(tintId);
+                            for (size_t vi = vBefore; vi < mesh.waterVerts.size(); ++vi) {
+                                mesh.waterVerts[vi].uv[0] = sentinelU;
+                                mesh.waterVerts[vi].uv[1] = -1.0f;
+                            }
+                        }
                     }
                 }
             }
@@ -1545,7 +1665,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    uint32_t budget = (dirtyBudget < 12u) ? 8u : 16u;
+    uint32_t budget = (dirtyBudget < 12u) ? 6u : 8u;
 
     // 2. Stream full vertical columns around player (radius 8 chunks = 128 blocks XZ)
     constexpr int32_t kRadiusXZ = 8;

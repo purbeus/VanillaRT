@@ -60,6 +60,47 @@ float3 SnapToTexel(float3 relPos, float3 N, float viewDist, float density) {
     return resultFrac - camFrac;
 }
 
+float3 UpdateIrradianceCache16x16(float3 absPos, float3 N, float3 rawIrradiance) {
+    int3   cell   = int3(floor(absPos * 16.0));
+    float3 absN   = abs(N);
+    uint   faceId = (absN.y >= absN.x && absN.y >= absN.z) ? ((N.y >= 0.0) ? 0u : 1u)
+                  : (absN.x >= absN.z)                     ? ((N.x >= 0.0) ? 2u : 3u)
+                                                           : ((N.z >= 0.0) ? 4u : 5u);
+    uint kLo = (asuint(cell.x) * 73856093u) ^ (asuint(cell.y) * 19349663u) ^ (asuint(cell.z) * 83492791u) ^ (faceId * 2654435761u);
+    uint kHi = (asuint(cell.x) * 2654435761u) ^ (asuint(cell.y) * 2246822519u) ^ (asuint(cell.z) * 3266489917u) ^ (faceId + 1u);
+    if (kLo == 0u && kHi == 0u) kLo = 1u;
+
+    uint baseSlot = (kLo ^ (kLo >> 16u)) & 0x7FFFFu;
+    [unroll] for (uint p = 0u; p < 4u; ++p) {
+        uint slot = (baseSlot + p) & 0x7FFFFu;
+        IrradianceCacheEntry e = g_IrradianceCache[slot];
+        bool match = (e.keyLo == kLo && e.keyHi == kHi && (g_FrameIndex - e.lastFrame) <= 90u);
+        bool stale = (e.keyLo == 0u && e.keyHi == 0u) || ((g_FrameIndex - e.lastFrame) > 90u);
+        if (match) {
+            uint   nCnt    = min(e.sampleCount + 1u, 24u);
+            float3 safeIrr = min(rawIrradiance, max(e.irradiance * 4.0 + 2.0, 6.0));
+            float  alpha   = (nCnt >= 8u) ? 0.0625 : rcp(float(nCnt));
+            float3 merged  = lerp(e.irradiance, safeIrr, alpha);
+            e.irradiance  = merged;
+            e.sampleCount = nCnt;
+            e.lastFrame   = g_FrameIndex;
+            g_IrradianceCache[slot] = e;
+            return merged;
+        }
+        if (stale) {
+            e.keyLo       = kLo;
+            e.keyHi       = kHi;
+            e.lastFrame   = g_FrameIndex;
+            e.sampleCount = 1u;
+            e.irradiance  = rawIrradiance;
+            e._pad        = 0.0;
+            g_IrradianceCache[slot] = e;
+            return rawIrradiance;
+        }
+    }
+    return rawIrradiance;
+}
+
 [numthreads(8, 8, 1)]
 void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
     uint2 px = dispatchThreadId.xy;
@@ -193,12 +234,13 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
     if (!isFoliage)       sunMask |= RAY_MASK_CUTOUT;
     if (!isDynamicEntity) sunMask |= RAY_MASK_ENTITY;
 
-    float NdotSun = dot(N, sunDir);
-    float sunVis  = 1.0;
+    bool   isTransmissive = (matFlags & MAT_FLAG_WATER_TRANSMISSIVE) != 0u;
+    float  NdotSun        = dot(N, sunDir);
+    float3 sunVisRgb      = 1.0;
     if (hasCelestial && (NdotSun > 0.0 || isFoliage)) {
         float  shadowSunRad = max(g_SunDir.w, 0.00465) * 4.5;
         float3 shadowDir    = SampleSolarDiskDir(sunDir, shadowSunRad, NextFloat2(rng));
-        sunVis = TraceShadowVisibility(
+        sunVisRgb = TraceTintedShadowVisibility(
             blockOrigin,
             shadowDir,
             0.01,
@@ -207,33 +249,67 @@ void CSMain(uint3 dispatchThreadId : SV_DispatchThreadID) {
             hasRealAtlas
         );
 
-        if (NdotSun > 0.0) {
-            radiance += g_SunRadiance.rgb * sunVis * EvalCookTorranceBRDF(albedo, F0, roughness, N, blockV, sunDir);
+        if (NdotSun > 0.0 && !isTransmissive) {
+            radiance += g_SunRadiance.rgb * sunVisRgb * EvalCookTorranceBRDF(albedo, F0, roughness, N, blockV, sunDir);
+        } else if (NdotSun > 0.0 && isTransmissive) {
+            // Keep crisp specular sun glint on water/glass without opaque diffuse wash
+            radiance += g_SunRadiance.rgb * sunVisRgb * EvalCookTorranceBRDF(float3(0.0, 0.0, 0.0), F0, roughness, N, V, sunDir);
         }
         if (isFoliage) {
             float backWrap   = saturate(-NdotSun * 0.65 + 0.35);
             float viewSun    = saturate(dot(-V, sunDir));
             float fwdScatter = viewSun * viewSun * viewSun;
-            float sssWeight  = (0.28 * backWrap + 0.52 * fwdScatter) * sunVis;
+            float3 sssWeight = (0.28 * backWrap + 0.52 * fwdScatter) * sunVisRgb;
             float3 leafTint  = albedo * float3(1.08, 1.18, 0.82);
             radiance        += g_SunRadiance.rgb * leafTint * (sssWeight * (1.0 / PI));
         }
     }
 
-    // 4. ReSTIR DI for voxel emissive block lights (texel-snapped origin + uncorrelated far-light RNG)
-    radiance += EvaluateReSTIRDI(px, g_RenderSize, blockRelPos, blockOrigin, N, blockV, albedo, F0, roughness, mvec, hasRealAtlas, rng);
+    // 4 & 5. ReSTIR DI + Diffuse GI (opaque/cutout surfaces only; transmissive water/glass refracts instead)
+    if (!isTransmissive) {
+        radiance += EvaluateReSTIRDI(px, g_RenderSize, blockRelPos, blockOrigin, N, blockV, albedo, F0, roughness, mvec, hasRealAtlas, rng);
+        if (dot(relPos, relPos) < 4096.0) {
+            uint giMask = sunMask & ~RAY_MASK_CUTOUT;
+            radiance += EvaluateDiffuseGI(blockOrigin, N, albedo, F0, giMask, hasRealAtlas, rng);
+        } else {
+            radiance += albedo * g_SkyHorizon.rgb * 0.045;
+        }
+        // Non-atomic cache bypassed so DLSS-RR receives clean uncorrelated 1-spp input
+    }
 
-    // 5. Path-traced diffuse GI (uncorrelated per-pixel hemisphere sampling for optimal DLSS-RR convergence)
-    radiance += EvaluateDiffuseGI(blockOrigin, N, albedo, F0, sunMask, hasRealAtlas, rng);
-
-    // 6. 1-bounce GGX importance-sampled specular reflection + hit distance (smooth per-pixel for water/mirrors)
+    // 6. 1-bounce GGX specular reflection + transparent refracted water/glass
     float  specHitDist = 0.0;
     float3 specRefl    = EvaluateSpecularReflection(rayOrigin, N, V, F0, roughness, matFlags, hasRealAtlas, rng, specHitDist);
-    if ((matFlags & MAT_FLAG_WATER_TRANSMISSIVE) != 0u) {
-        float ndotv        = saturate(dot(N, V));
-        float omv          = saturate(1.0 - ndotv);
-        float fresnelBoost = 1.0 + 0.45 * (omv * omv * sqrt(omv));
-        radiance          += specRefl * fresnelBoost + albedo * (0.012 + 0.34 * saturate(NdotSun) * sunVis);
+    if (isTransmissive) {
+        bool   isWaterLike = (albedo.b > albedo.r * 1.45) && (albedo.g > albedo.r * 1.25);
+        float  eta         = isWaterLike ? 0.75 : 0.98;
+        float3 transDir    = refract(-V, N, eta);
+        if (dot(transDir, transDir) < 1e-4) {
+            transDir = -V;
+        }
+        float  surfDist    = max(length(-relPos), 1e-4);
+        float3 transOrigin = relPos - N * max(0.03, surfDist * 0.001);
+        HitInfo transHit;
+        float3 transmitted = 0.0;
+        if (TraceClosestHit(transOrigin, transDir, 0.02, 96.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas, transHit)) {
+            float  transSkyVis = 0.0;
+            float3 behindCol   = ShadeSecondaryHit(transHit, transDir, false, hasRealAtlas, rng, transSkyVis);
+            if (isWaterLike) {
+                float3 absorb = exp(-float3(0.32, 0.11, 0.06) * max(transHit.t, 0.20));
+                transmitted   = behindCol * absorb;
+            } else {
+                float3 glassTint = lerp(float3(0.90, 0.90, 0.90), saturate(albedo * 1.75 + 0.15), 0.55);
+                transmitted      = behindCol * glassTint;
+            }
+        } else {
+            float3 skyBehind = EvaluateSky(transDir, true);
+            transmitted      = isWaterLike
+                ? (skyBehind * float3(0.20, 0.45, 0.60))
+                : (skyBehind * lerp(float3(0.90, 0.90, 0.90), saturate(albedo * 1.75 + 0.15), 0.55));
+        }
+
+        float3 fresnel = F_Schlick(saturate(dot(N, V)), F0);
+        radiance      += specRefl + (1.0 - fresnel) * transmitted;
     } else {
         radiance += specRefl;
     }

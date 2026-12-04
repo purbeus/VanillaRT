@@ -1,5 +1,8 @@
 #include "dxr/RayQueryLightingPass.h"
 #include "dxr/RayQueryLightingDXIL.h"
+#include "dxr/LightTreeInitDXIL.h"
+#include "dxr/LightTreeReduceDXIL.h"
+#include "dxr/LightTreeTop4DXIL.h"
 
 #include <algorithm>
 #include <cstring>
@@ -258,6 +261,82 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     }
 
     mSlotCursor  = 0u;
+    // GPU Light Tree buffer: 32,768 nodes x 32 bytes = 1 MB
+    D3D12_RESOURCE_DESC treeDesc{};
+    treeDesc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+    treeDesc.Width            = 32768ull * sizeof(abi::LightTreeNode);
+    treeDesc.Height           = 1;
+    treeDesc.DepthOrArraySize = 1;
+    treeDesc.MipLevels        = 1;
+    treeDesc.Format           = DXGI_FORMAT_UNKNOWN;
+    treeDesc.SampleDesc.Count = 1;
+    treeDesc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    treeDesc.Flags            = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    D3D12_HEAP_PROPERTIES treeHeap{};
+    treeHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    if (FAILED(mDevice->CreateCommittedResource(
+            &treeHeap, D3D12_HEAP_FLAG_NONE, &treeDesc,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+            IID_PPV_ARGS(&mLightTreeBuffer)))) {
+        return false;
+    }
+
+    D3D12_ROOT_PARAMETER treeParams[5]{};
+    treeParams[0].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    treeParams[0].Constants.ShaderRegister  = 0;
+    treeParams[0].Constants.Num32BitValues  = 8;
+    treeParams[0].ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
+    treeParams[1].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    treeParams[1].Descriptor.ShaderRegister = 0;
+    treeParams[1].ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
+    treeParams[2].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    treeParams[2].Descriptor.ShaderRegister = 1;
+    treeParams[2].ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
+    treeParams[3].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    treeParams[3].Descriptor.ShaderRegister = 0;
+    treeParams[3].ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
+    treeParams[4].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    treeParams[4].Descriptor.ShaderRegister = 1;
+    treeParams[4].ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_ROOT_SIGNATURE_DESC treeRsDesc{};
+    treeRsDesc.NumParameters = 5;
+    treeRsDesc.pParameters   = treeParams;
+    Microsoft::WRL::ComPtr<ID3DBlob> treeSigBlob, treeErrBlob;
+    if (FAILED(D3D12SerializeRootSignature(&treeRsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &treeSigBlob, &treeErrBlob)) ||
+        FAILED(mDevice->CreateRootSignature(0, treeSigBlob->GetBufferPointer(), treeSigBlob->GetBufferSize(), IID_PPV_ARGS(&mTreeBuildRootSig)))) {
+        return false;
+    }
+
+    D3D12_COMPUTE_PIPELINE_STATE_DESC initPsoDesc{};
+    initPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
+    initPsoDesc.CS             = { kLightTreeInitDXIL, sizeof(kLightTreeInitDXIL) };
+    if (FAILED(mDevice->CreateComputePipelineState(&initPsoDesc, IID_PPV_ARGS(&mTreeInitPSO)))) {
+        return false;
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC redPsoDesc{};
+    redPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
+    redPsoDesc.CS             = { kLightTreeReduceDXIL, sizeof(kLightTreeReduceDXIL) };
+    if (FAILED(mDevice->CreateComputePipelineState(&redPsoDesc, IID_PPV_ARGS(&mTreeReducePSO)))) {
+        return false;
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC top4PsoDesc{};
+    top4PsoDesc.pRootSignature = mTreeBuildRootSig.Get();
+    top4PsoDesc.CS             = { kLightTreeTop4DXIL, sizeof(kLightTreeTop4DXIL) };
+    if (FAILED(mDevice->CreateComputePipelineState(&top4PsoDesc, IID_PPV_ARGS(&mTop4GridPSO)))) {
+        return false;
+    }
+
+    // 16x16 World-Space Texel Irradiance Cache: 524,288 entries x 32 bytes = 16 MB VRAM
+    D3D12_RESOURCE_DESC cacheDesc = treeDesc;
+    cacheDesc.Width = 524288ull * sizeof(abi::IrradianceCacheEntry);
+    if (FAILED(mDevice->CreateCommittedResource(
+            &treeHeap, D3D12_HEAP_FLAG_NONE, &cacheDesc,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+            IID_PPV_ARGS(&mIrradianceCacheBuffer)))) {
+        return false;
+    }
+
     mInitialized = true;
     return true;
 }
@@ -268,6 +347,12 @@ void RayQueryLightingPass::Shutdown() noexcept {
         mMappedFrameConstants = nullptr;
     }
     mFallbackAtlas.Reset();
+    mTop4GridPSO.Reset();
+    mTreeReducePSO.Reset();
+    mTreeInitPSO.Reset();
+    mTreeBuildRootSig.Reset();
+    mIrradianceCacheBuffer.Reset();
+    mLightTreeBuffer.Reset();
     mDummyBuffer.Reset();
     mFrameConstantsUpload.Reset();
     mDescriptorHeap.Reset();
@@ -316,9 +401,9 @@ void RayQueryLightingPass::Dispatch(
     fc.lightGridOrigin[1]   = lgOrg ? lgOrg[1] : 0;
     fc.lightGridOrigin[2]   = lgOrg ? lgOrg[2] : 0;
     fc.lightGridIndexCount  = asManager.LightGridIndexCount();
-    fc.lightGridDims[0]     = 32u;
-    fc.lightGridDims[1]     = 32u;
-    fc.lightGridDims[2]     = 32u;
+    fc.lightGridDims[0]     = 16u;
+    fc.lightGridDims[1]     = 16u;
+    fc.lightGridDims[2]     = 16u;
     fc._pad0                = 0u;
 
     const float cdx = fc.cameraPos[0] - fc.prevCameraPos[0];
@@ -370,7 +455,7 @@ void RayQueryLightingPass::Dispatch(
     CreateStructuredBufferSRV(mDevice.Get(), emitters, sizeof(abi::EmissiveLight), cpuAt(8));
     CreateStructuredBufferSRV(mDevice.Get(), prevRes, sizeof(abi::DIReservoir), cpuAt(9));
     CreateTexture2DSRV(mDevice.Get(), atlas, atlas->GetDesc().Format, cpuAt(10));
-    CreateStructuredBufferSRV(mDevice.Get(), lgCells, sizeof(abi::LightGridCell), cpuAt(11));
+    CreateStructuredBufferSRV(mDevice.Get(), mLightTreeBuffer ? mLightTreeBuffer.Get() : mDummyBuffer.Get(), sizeof(abi::LightTreeNode), cpuAt(11));
     CreateStructuredBufferSRV(mDevice.Get(), lgIndices, sizeof(uint32_t), cpuAt(12));
 
     // UAVs u0..u3 -> descriptor slots 13..16
@@ -378,6 +463,71 @@ void RayQueryLightingPass::Dispatch(
     CreateTexture2DUAV(mDevice.Get(), stateTracker.RoughnessResource(), DXGI_FORMAT_R8_UNORM, cpuAt(14));
     CreateTexture2DUAV(mDevice.Get(), stateTracker.SpecHitDistResource(), DXGI_FORMAT_R16_FLOAT, cpuAt(15));
     CreateStructuredBufferUAV(mDevice.Get(), currRes, sizeof(abi::DIReservoir), cpuAt(16));
+    CreateStructuredBufferUAV(mDevice.Get(), mIrradianceCacheBuffer ? mIrradianceCacheBuffer.Get() : mDummyBuffer.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(17));
+
+    // 2.5. Build GPU Implicit Binary Light Tree (CSInitLeaves + 14 bottom-up reduction levels, < 0.08ms)
+    if (mLightTreeBuffer && mTreeInitPSO && mTreeReducePSO && emitters != mDummyBuffer.Get()) {
+        D3D12_RESOURCE_BARRIER toUav{};
+        toUav.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        toUav.Transition.pResource   = mLightTreeBuffer.Get();
+        toUav.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        toUav.Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        toUav.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cmdList->ResourceBarrier(1, &toUav);
+
+        cmdList->SetComputeRootSignature(mTreeBuildRootSig.Get());
+        cmdList->SetComputeRootShaderResourceView(1, emitters->GetGPUVirtualAddress());
+        cmdList->SetComputeRootShaderResourceView(2, lgIndices->GetGPUVirtualAddress());
+        cmdList->SetComputeRootUnorderedAccessView(3, mLightTreeBuffer->GetGPUVirtualAddress());
+
+        const uint32_t sortedCount = std::min<uint32_t>(asManager.LightGridIndexCount(), 16384u);
+        const uint32_t maxLights   = asManager.ActiveEmissiveLightCount();
+        uint32_t initCB[4] = { sortedCount, 16384u, 16384u, maxLights };
+        cmdList->SetPipelineState(mTreeInitPSO.Get());
+        cmdList->SetComputeRoot32BitConstants(0, 4, initCB, 0);
+        cmdList->Dispatch(64u, 1u, 1u);
+
+        D3D12_RESOURCE_BARRIER uavB{};
+        uavB.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uavB.UAV.pResource = mLightTreeBuffer.Get();
+        cmdList->ResourceBarrier(1, &uavB);
+
+        cmdList->SetPipelineState(mTreeReducePSO.Get());
+        for (uint32_t levelStart = 8192u; levelStart >= 1u; levelStart >>= 1u) {
+            uint32_t redCB[8] = { sortedCount, levelStart, levelStart, maxLights, 0u, 0u, 0u, 0u };
+            cmdList->SetComputeRoot32BitConstants(0, 8, redCB, 0);
+            cmdList->Dispatch((levelStart + 255u) / 256u, 1u, 1u);
+            cmdList->ResourceBarrier(1, &uavB);
+        }
+
+        if (mTop4GridPSO && mIrradianceCacheBuffer) {
+            const float* camPos = camera.CameraPos();
+            const int32_t gMinX = static_cast<int32_t>(std::floor(camPos[0] * 0.125f)) * 8 - 128;
+            const int32_t gMinY = static_cast<int32_t>(std::floor(camPos[1] * 0.125f)) * 8 - 128;
+            const int32_t gMinZ = static_cast<int32_t>(std::floor(camPos[2] * 0.125f)) * 8 - 128;
+            uint32_t top4CB[8] = {
+                sortedCount, 0u, 0u, maxLights,
+                static_cast<uint32_t>(gMinX),
+                static_cast<uint32_t>(gMinY),
+                static_cast<uint32_t>(gMinZ),
+                0u
+            };
+            cmdList->SetComputeRootUnorderedAccessView(4, mIrradianceCacheBuffer->GetGPUVirtualAddress());
+            cmdList->SetPipelineState(mTop4GridPSO.Get());
+            cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
+            cmdList->Dispatch(512u, 1u, 1u);
+
+            D3D12_RESOURCE_BARRIER top4B{};
+            top4B.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            top4B.UAV.pResource = mIrradianceCacheBuffer.Get();
+            cmdList->ResourceBarrier(1, &top4B);
+        }
+
+        D3D12_RESOURCE_BARRIER toSrv = toUav;
+        toSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        toSrv.Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        cmdList->ResourceBarrier(1, &toSrv);
+    }
 
     // 3. Bind pipeline, root parameters, and dispatch [numthreads(8,8,1)]
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() };

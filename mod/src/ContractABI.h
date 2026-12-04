@@ -85,6 +85,24 @@ struct EmissiveLight {              // 32 bytes
 };
 static_assert(sizeof(EmissiveLight) == 32, "EmissiveLight ABI mismatch with CONTRACT.md §4.2");
 
+struct alignas(16) LightTreeNode {
+    float    bboxMin[3]{};
+    float    totalFlux  = 0.0f;
+    float    bboxMax[3]{};
+    uint32_t lightIndex = 0xFFFFFFFFu;
+};
+static_assert(sizeof(LightTreeNode) == 32u, "LightTreeNode must be 32 bytes");
+
+struct alignas(16) IrradianceCacheEntry {
+    uint32_t keyLo       = 0u;
+    uint32_t keyHi       = 0u;
+    uint32_t lastFrame   = 0u;
+    uint32_t sampleCount = 0u;
+    float    irradiance[3]{};
+    float    _pad        = 0.0f;
+};
+static_assert(sizeof(IrradianceCacheEntry) == 32u, "IrradianceCacheEntry must be 32 bytes");
+
 struct LightGridCell {              // 8 bytes (CONTRACT.md §4.2 v2.1)
     uint32_t offset;                // Start index in g_LightGridIndices
     uint32_t count;                 // Overlapping emitter count in this cell (<= 32)

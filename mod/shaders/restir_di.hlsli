@@ -6,22 +6,69 @@
 #include "ray_helpers.hlsli"
 
 static const uint  kHardLightCount = 4u;   // Top-4 deterministic + 1 RIS inside local Light Grid cell
-static const uint  kMaxCellScan    = 128u; // CONTRACT.md §4.4: max lights per 8x8x8 world cell
+static const uint  kMaxCellScan    = 64u; // CONTRACT.md §4.4: max lights per 8x8x8 world cell
 static const float kMaxTemporalM   = 12.0; // CONTRACT.md §4.4: clamp ONLY M, never W
 
-bool LookupLightGridCell(float3 worldPos, out LightGridCell outCell) {
-    outCell.offset = 0u;
-    outCell.count  = 0u;
-    if ((g_Flags & FEATURE_FLAG_LIGHT_GRID) == 0u || g_LightGridCellSize == 0u || g_LightGridIndexCount == 0u) {
-        return false;
+float EvalLightTreeNodeWeight(LightTreeNode node, float3 worldPos, float3 N) {
+    if (node.totalFlux <= 0.0) return 0.0;
+    float3 d   = max(max(node.bboxMin - worldPos, worldPos - node.bboxMax), 0.0);
+    // Reject boxes completely behind the surface normal plane (with 0.5-block margin for grazing)
+    float3 bestCorner = float3(
+        (N.x >= 0.0) ? node.bboxMax.x : node.bboxMin.x,
+        (N.y >= 0.0) ? node.bboxMax.y : node.bboxMin.y,
+        (N.z >= 0.0) ? node.bboxMax.z : node.bboxMin.z
+    );
+    float side = dot(bestCorner - worldPos, N);
+    float hemi = (side < -0.25) ? 0.02 : 1.0;
+    return node.totalFlux * hemi * rcp(dot(d, d) + 1.0);
+}
+
+uint4 LoadTop4Lights(float3 absPos) {
+    int3 gridMin = int3(floor(g_CameraPos.xyz * 0.125)) * 8 - 128;
+    int3 cell    = int3(floor((absPos - float3(gridMin)) * 0.125));
+    if (all(cell >= 0) && all(cell < 32)) {
+        uint cellIdx = (uint)cell.x + (uint)cell.y * 32u + (uint)cell.z * 1024u;
+        IrradianceCacheEntry e = g_IrradianceCache[cellIdx];
+        return uint4(e.keyLo, e.keyHi, e.lastFrame, e.sampleCount);
     }
-    int3 cell = int3(floor((worldPos - float3(g_LightGridOrigin)) * rcp(float(g_LightGridCellSize))));
-    if (any(cell < 0) || any(cell >= int3(g_LightGridDims))) {
-        return false;
+    return uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+}
+
+bool IsInTop4(uint idx, uint4 top4) {
+    return (idx == top4.x) || (idx == top4.y) || (idx == top4.z) || (idx == top4.w);
+}
+
+bool SampleLightTree(float3 worldPos, float3 N, inout uint rng, out uint outLightIdx, out float outPdf) {
+    outLightIdx = 0xFFFFFFFFu;
+    outPdf      = 0.0;
+    LightTreeNode root = g_LightTreeNodes[1u];
+    if (root.totalFlux <= 0.0) return false;
+
+    uint  nodeIdx = 1u;
+    float pdf     = 1.0;
+    [unroll] for (uint depth = 0u; depth < 14u; ++depth) {
+        uint leftIdx  = nodeIdx * 2u;
+        uint rightIdx = leftIdx + 1u;
+        float wL = EvalLightTreeNodeWeight(g_LightTreeNodes[leftIdx],  worldPos, N);
+        float wR = EvalLightTreeNodeWeight(g_LightTreeNodes[rightIdx], worldPos, N);
+        float wSum = wL + wR;
+        if (wSum <= 0.0) return false;
+
+        float pL = wL * rcp(wSum);
+        if (NextFloat(rng) < pL) {
+            nodeIdx = leftIdx;
+            pdf    *= pL;
+        } else {
+            nodeIdx = rightIdx;
+            pdf    *= (1.0 - pL);
+        }
     }
-    uint cellIdx = (uint(cell.z) * g_LightGridDims.y + uint(cell.y)) * g_LightGridDims.x + uint(cell.x);
-    outCell = g_LightGridCells[cellIdx];
-    return outCell.count > 0u;
+
+    LightTreeNode leaf = g_LightTreeNodes[nodeIdx];
+    if (leaf.lightIndex >= g_EmissiveLightCount || leaf.totalFlux <= 0.0) return false;
+    outLightIdx = leaf.lightIndex;
+    outPdf      = max(pdf, 1e-4);
+    return true;
 }
 
 float EvalEmissiveTargetPdf(
@@ -63,6 +110,22 @@ float EvalEmissiveTargetPdf(
     return Luminance(outContrib);
 }
 
+float EvalEmissiveLambertPdf(EmissiveLight light, float3 relPos, float3 N) {
+    if (light.radius <= 0.0) return 0.0;
+    float3 toLight = (light.position - g_CameraPos.xyz) - relPos;
+    float  distSq  = dot(toLight, toLight);
+    float  maxR    = max(light.radius, 0.5);
+    float  maxRSq  = maxR * maxR;
+    if (distSq > maxRSq || distSq < 1e-5) return 0.0;
+    float  invDist = rsqrt(distSq);
+    float  NdotL   = dot(N, toLight * invDist);
+    if (NdotL <= 0.0) return 0.0;
+    float r2    = distSq * rcp(maxRSq);
+    float win   = saturate(1.0 - r2 * r2);
+    float atten = (win * win) * rcp(distSq + 0.35);
+    return Luminance(light.radiance) * (atten * NdotL);
+}
+
 void UpdateReservoir(
     inout DIReservoir r,
     uint              lightIdx,
@@ -80,7 +143,7 @@ void UpdateReservoir(
     }
 }
 
-float TraceEmitterVisibility(EmissiveLight sel, float3 rayOrigin, bool hasRealAtlas, inout uint rng) {
+float3 TraceEmitterVisibility(EmissiveLight sel, float3 rayOrigin, bool hasRealAtlas, inout uint rng) {
     bool   solidEmitter = (sel.blockTypeId & 0x80000000u) != 0u;
     float3 center       = sel.position - g_CameraPos.xyz;
     float3 toCenter     = center - rayOrigin;
@@ -129,7 +192,7 @@ float TraceEmitterVisibility(EmissiveLight sel, float3 rayOrigin, bool hasRealAt
         tMax = max(dist - selfClear, 0.02);
     }
 
-    return TraceShadowVisibility(
+    return TraceTintedShadowVisibility(
         rayOrigin,
         L,
         0.01,
@@ -165,158 +228,153 @@ float3 EvaluateReSTIRDI(
         return 0.0;
     }
 
-    LightGridCell cell;
-    if (!LookupLightGridCell(rayOrigin + g_CameraPos.xyz, cell)) {
+    if (g_EmissiveLightCount == 0u || g_LightGridIndexCount == 0u) {
         g_CurrReservoirs[pixelIdx] = r;
         return 0.0;
     }
 
-    uint cellCount = min(cell.count, kMaxCellScan);
-    uint  topIdx[kHardLightCount];
-    float topPdf[kHardLightCount];
-    [unroll] for (uint t = 0u; t < kHardLightCount; ++t) {
-        topIdx[t] = 0xFFFFFFFFu;
-        topPdf[t] = 0.0;
-    }
-
-    // 1. Scan local world cell for top-2 deterministic lights (camera-independent)
-    for (uint i = 0u; i < cellCount; ++i) {
-        uint lIdx = g_LightGridIndices[cell.offset + i];
-        if (lIdx >= g_EmissiveLightCount) {
-            continue;
-        }
-        float3 dummyContrib;
-        float  pHat = EvalEmissiveTargetPdf(g_EmissiveLights[lIdx], relPos, N, V, albedo, F0, roughness, dummyContrib);
-        if (pHat <= 1e-6) {
-            continue;
-        }
-        uint  curIdx = lIdx;
-        float curPdf = pHat;
-        [unroll] for (uint k = 0u; k < kHardLightCount; ++k) {
-            if (curPdf > topPdf[k]) {
-                uint  si = topIdx[k];
-                float sp = topPdf[k];
-                topIdx[k] = curIdx;
-                topPdf[k] = curPdf;
-                curIdx    = si;
-                curPdf    = sp;
-            }
-        }
-    }
-
+    bool   farNoShadow   = (dot(relPos, relPos) > 3136.0); // > 56 blocks: keep lit, skip shadow rays
     float3 finalRadiance = 0.0;
+    float3 absPos        = rayOrigin + g_CameraPos.xyz;
+    uint4  top4          = LoadTop4Lights(absPos);
 
-    [unroll] for (uint h = 0u; h < kHardLightCount; ++h) {
-        if (topIdx[h] == 0xFFFFFFFFu) {
-            continue;
-        }
-        EmissiveLight sel = g_EmissiveLights[topIdx[h]];
-        float3 contrib;
-        float  pHat = EvalEmissiveTargetPdf(sel, relPos, N, V, albedo, F0, roughness, contrib);
-        if (pHat > 1e-6) {
-            float vis = TraceEmitterVisibility(sel, rayOrigin, hasRealAtlas, rng);
-            finalRadiance += contrib * vis;
+    // 0) Deterministic Top-4 local lights (zero variance, restores original wall/ceiling stability)
+    uint topArr[4] = { top4.x, top4.y, top4.z, top4.w };
+    [unroll] for (uint ti = 0u; ti < 4u; ++ti) {
+        uint lIdx = topArr[ti];
+        if (lIdx < g_EmissiveLightCount) {
+            EmissiveLight sel = g_EmissiveLights[lIdx];
+            float3 contrib;
+            float  pHat = EvalEmissiveTargetPdf(sel, relPos, N, V, albedo, F0, roughness, contrib);
+            if (pHat > 1e-6) {
+                float3 vis = farNoShadow ? 1.0 : TraceEmitterVisibility(sel, rayOrigin, hasRealAtlas, rng);
+                finalRadiance += contrib * vis;
+            }
         }
     }
 
-    // 2. Local RIS over remaining cell lights (if > kHardLightCount) — NO clamp on W
-    if (cellCount > kHardLightCount) {
-        uint remCount = 0u;
-        for (uint i = 0u; i < cellCount; ++i) {
-            uint lIdx = g_LightGridIndices[cell.offset + i];
-            if (lIdx >= g_EmissiveLightCount || lIdx == topIdx[0] || lIdx == topIdx[1] ||
-                lIdx == topIdx[2] || lIdx == topIdx[3]) {
-                continue;
+    // 1) GPU Light Tree importance sampling for remaining tail lights (skips Top-4, zero cell seams)
+    [unroll] for (uint s = 0u; s < 16u; ++s) {
+        uint  candIdx;
+        float treePdf;
+        if (SampleLightTree(absPos, N, rng, candIdx, treePdf)) {
+            if (!IsInTop4(candIdx, top4)) {
+                float pHat = EvalEmissiveLambertPdf(g_EmissiveLights[candIdx], relPos, N);
+                if (pHat > 1e-6) {
+                    UpdateReservoir(r, candIdx, pHat, pHat * rcp(treePdf), relPos, rng);
+                }
             }
-            float3 dummyContrib;
-            float  pHat = EvalEmissiveTargetPdf(g_EmissiveLights[lIdx], relPos, N, V, albedo, F0, roughness, dummyContrib);
-            if (pHat > 1e-6) {
-                UpdateReservoir(r, lIdx, pHat, pHat, relPos, rng);
-                ++remCount;
+        }
+    }
+    if (r.targetPdf > 1e-6 && r.M > 0.0) {
+        r.weightSum = (r.weightSum * (1.0 / 16.0)) * rcp(r.targetPdf);
+        r.M         = 1.0;
+    } else {
+        r.weightSum  = 0.0;
+        r.M          = 0.0;
+        r.lightIndex = 0xFFFFFFFFu;
+    }
+
+    if (true) {
+        // RTXDI-style initial visibility check: discard blocked initial candidate BEFORE temporal merge
+        if (!farNoShadow && r.lightIndex < g_EmissiveLightCount && r.weightSum > 0.0) {
+            float3 initVis = TraceEmitterVisibility(g_EmissiveLights[r.lightIndex], rayOrigin, hasRealAtlas, rng);
+            if (max(initVis.r, max(initVis.g, initVis.b)) <= 0.05) {
+                r.weightSum  = 0.0;
+                r.M          = 0.0;
+                r.lightIndex = 0xFFFFFFFFu;
             }
         }
 
-        // Exact local RIS over all remaining cell candidates: M = 1, W = W_sum / p_hat
-        r.M = 1.0;
-        if (r.targetPdf > 1e-6 && remCount > 0u) {
-            r.weightSum = r.weightSum * rcp(r.targetPdf);
-        } else {
-            r.weightSum  = 0.0;
-            r.lightIndex = 0xFFFFFFFFu;
-        }
-
-        // Temporal reuse (validated against current cell & reset flags)
+        // 1) Lightweight temporal reuse ONLY (M <= 6.0, tight 0.25 distSq � no spatial blobs, no ghosting)
         if ((g_Flags & FEATURE_FLAG_RESET_RESERVOIRS) == 0u) {
             float2 currUv = (float2(px) + 0.5) / float2(renderSize);
             float2 prevUv = currUv + motionVec;
             if (all(prevUv >= 0.0) && all(prevUv < 1.0)) {
-                int2 prevPx  = clamp((int2)(prevUv * float2(renderSize)), int2(0, 0), int2(renderSize) - 1);
-                uint prevIdx = (uint)prevPx.y * renderSize.x + (uint)prevPx.x;
-                DIReservoir prevR = g_PrevReservoirs[prevIdx];
+                int2 prevCenter = clamp((int2)(prevUv * float2(renderSize)), int2(0, 0), int2(renderSize) - 1);
+                uint prevIdx0   = (uint)prevCenter.y * renderSize.x + (uint)prevCenter.x;
+                DIReservoir prevR0 = g_PrevReservoirs[prevIdx0];
+                float3 prevRel0 = prevR0.hitPos + (g_PrevCameraPos.xyz - g_CameraPos.xyz);
+                float3 dP0      = prevRel0 - relPos;
 
-                float3 prevInCurrRel = prevR.hitPos + (g_PrevCameraPos.xyz - g_CameraPos.xyz);
-                float3 deltaP        = prevInCurrRel - relPos;
-                if (prevR.lightIndex < g_EmissiveLightCount &&
-                    prevR.lightIndex != topIdx[0] &&
-                    prevR.lightIndex != topIdx[1] &&
-                    prevR.lightIndex != topIdx[2] &&
-                    prevR.lightIndex != topIdx[3] &&
-                    prevR.M > 0.0 &&
-                    dot(deltaP, deltaP) < 0.75 &&
-                    g_EmissiveLights[prevR.lightIndex].radius > 0.0) {
+                if (prevR0.lightIndex < g_EmissiveLightCount && !IsInTop4(prevR0.lightIndex, top4) &&
+                    prevR0.M > 0.0 &&
+                    dot(dP0, dP0) < 0.25 &&
+                    g_EmissiveLights[prevR0.lightIndex].radius > 0.0) {
 
-                    // Verify prevR.lightIndex still belongs to this pixel's current cell
-                    bool inCell = false;
-                    for (uint ci = 0u; ci < cellCount; ++ci) {
-                        if (g_LightGridIndices[cell.offset + ci] == prevR.lightIndex) {
-                            inCell = true;
-                            break;
-                        }
+                    float prevM0    = min(prevR0.M, 6.0);
+                    float currPHat0 = EvalEmissiveLambertPdf(g_EmissiveLights[prevR0.lightIndex], relPos, N);
+                    DIReservoir tempC = (DIReservoir)0;
+                    tempC.lightIndex  = 0xFFFFFFFFu;
+                    tempC.hitPos      = relPos;
+                    tempC.rngState    = rng;
+
+                    float wCurr  = r.targetPdf * r.weightSum * r.M;
+                    float mTotal = r.M + prevM0;
+                    if (r.lightIndex < g_EmissiveLightCount && wCurr > 0.0) {
+                        UpdateReservoir(tempC, r.lightIndex, r.targetPdf, wCurr, relPos, rng);
                     }
-
-                    if (inCell) {
-                        float  prevM = min(prevR.M, kMaxTemporalM);
-                        float3 dummyContrib;
-                        float  currPHat = EvalEmissiveTargetPdf(g_EmissiveLights[prevR.lightIndex], relPos, N, V, albedo, F0, roughness, dummyContrib);
-
-                        DIReservoir combined = (DIReservoir)0;
-                        combined.lightIndex  = 0xFFFFFFFFu;
-                        combined.hitPos      = relPos;
-                        combined.rngState    = rng;
-
-                        float wCurr = r.targetPdf * r.weightSum * r.M;
-                        float wPrev = currPHat * prevR.weightSum * prevM;
-
-                        UpdateReservoir(combined, r.lightIndex, r.targetPdf, wCurr, relPos, rng);
-                        UpdateReservoir(combined, prevR.lightIndex, currPHat, wPrev, relPos, rng);
-
-                        float mTotal = r.M + prevM;
-                        if (combined.targetPdf > 1e-6 && mTotal > 0.0) {
-                            combined.weightSum = (combined.weightSum * rcp(mTotal)) * rcp(combined.targetPdf);
-                        } else {
-                            combined.weightSum  = 0.0;
-                            combined.lightIndex = 0xFFFFFFFFu;
-                        }
-                        combined.M = min(mTotal, kMaxTemporalM);
-                        r = combined;
+                    if (currPHat0 > 1e-6) {
+                        float wPrev0 = currPHat0 * prevR0.weightSum * prevM0;
+                        UpdateReservoir(tempC, prevR0.lightIndex, currPHat0, wPrev0, relPos, rng);
+                    }
+                    if (tempC.targetPdf > 1e-6 && mTotal > 0.0) {
+                        tempC.weightSum = (tempC.weightSum * rcp(mTotal)) * rcp(tempC.targetPdf);
+                        tempC.M         = min(mTotal, 6.0);
+                        r = tempC;
                     }
                 }
             }
         }
 
+        // Shade Sample 1 (lightweight temporal reservoir r)
+        float3 rad1 = 0.0;
         if (r.lightIndex < g_EmissiveLightCount && r.weightSum > 0.0) {
             EmissiveLight sel = g_EmissiveLights[r.lightIndex];
             float3 contrib;
             float  pHat = EvalEmissiveTargetPdf(sel, relPos, N, V, albedo, F0, roughness, contrib);
             if (pHat > 1e-6) {
-                float vis = TraceEmitterVisibility(sel, rayOrigin, hasRealAtlas, rng);
-                if (vis > 0.5) {
-                    finalRadiance += contrib * r.weightSum;
+                float3 vis = farNoShadow ? 1.0 : TraceEmitterVisibility(sel, rayOrigin, hasRealAtlas, rng);
+                if (max(vis.r, max(vis.g, vis.b)) > 0.05) {
+                    rad1 = contrib * vis * r.weightSum;
                 } else {
-                    r.weightSum = 0.0;
+                    r.weightSum  = 0.0;
+                    r.M          = 0.0;
+                    r.lightIndex = 0xFFFFFFFFu;
                 }
             }
         }
+
+        // Shade Sample 2 (fresh 8-descent uncorrelated Light Tree sample � halves variance cleanly for DLSS-RR)
+        DIReservoir r2 = (DIReservoir)0;
+        r2.lightIndex  = 0xFFFFFFFFu;
+        r2.hitPos      = relPos;
+        r2.rngState    = rng;
+        [unroll] for (uint s2 = 0u; s2 < 8u; ++s2) {
+            uint  candIdx2;
+            float treePdf2;
+            if (SampleLightTree(absPos, N, rng, candIdx2, treePdf2) && !IsInTop4(candIdx2, top4)) {
+                float pHat2 = EvalEmissiveLambertPdf(g_EmissiveLights[candIdx2], relPos, N);
+                if (pHat2 > 1e-6) {
+                    UpdateReservoir(r2, candIdx2, pHat2, pHat2 * rcp(treePdf2), relPos, rng);
+                }
+            }
+        }
+        float3 rad2 = 0.0;
+        if (r2.targetPdf > 1e-6 && r2.M > 0.0 && r2.lightIndex < g_EmissiveLightCount) {
+            float w2 = (r2.weightSum * (1.0 / 8.0)) * rcp(r2.targetPdf);
+            EmissiveLight sel2 = g_EmissiveLights[r2.lightIndex];
+            float3 contrib2;
+            float  pHat2Full = EvalEmissiveTargetPdf(sel2, relPos, N, V, albedo, F0, roughness, contrib2);
+            if (pHat2Full > 1e-6) {
+                float3 vis2 = farNoShadow ? 1.0 : TraceEmitterVisibility(sel2, rayOrigin, hasRealAtlas, rng);
+                if (max(vis2.r, max(vis2.g, vis2.b)) > 0.05) {
+                    rad2 = contrib2 * vis2 * w2;
+                }
+            }
+        }
+
+        finalRadiance += 0.5 * (rad1 + rad2);
     }
 
     r.rngState                 = rng;

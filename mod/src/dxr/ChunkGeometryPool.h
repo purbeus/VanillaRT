@@ -154,11 +154,11 @@ public:
 
 private:
     static constexpr uint32_t kEmissiveUploadSlots  = 3u;
-    static constexpr uint32_t kLightGridDim         = 32u;
-    static constexpr uint32_t kLightGridCellSize    = 8u;
+    static constexpr uint32_t kLightGridDim         = 16u;
+    static constexpr uint32_t kLightGridCellSize    = 16u;
     static constexpr uint32_t kLightGridTotalCells  = kLightGridDim * kLightGridDim * kLightGridDim;
-    static constexpr uint32_t kMaxLightsPerCell     = 128u;
-    static constexpr uint32_t kMaxLightGridIndices  = 2097152u;
+    static constexpr uint32_t kMaxLightsPerCell     = 64u;
+    static constexpr uint32_t kMaxLightGridIndices  = 1048576u;
 
     struct RetiredAlloc {
         PoolAllocation vert;

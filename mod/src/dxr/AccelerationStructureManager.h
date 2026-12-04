@@ -16,7 +16,7 @@
 namespace vanillart::dxr {
 
 struct BlasBudgetConfig {
-    uint32_t maxBlasBuildsPerFrame   = 24u;
+    uint32_t maxBlasBuildsPerFrame = 3u;
     uint64_t maxScratchBytesPerFrame = 16ull * 1024ull * 1024ull;
     uint32_t maxTlasInstances        = 16384u;
 };
