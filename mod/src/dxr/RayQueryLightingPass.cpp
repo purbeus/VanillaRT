@@ -331,7 +331,7 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     }
 
     D3D12_RESOURCE_DESC top4Desc = treeDesc;
-    top4Desc.Width = 32768ull * 32ull;
+    top4Desc.Width = 32768ull * 512ull;
     if (FAILED(mDevice->CreateCommittedResource(
             &treeHeap, D3D12_HEAP_FLAG_NONE, &top4Desc,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
@@ -632,6 +632,13 @@ void RayQueryLightingPass::Dispatch(
                 cmdList->SetPipelineState(mTop4GridPSO.Get());
                 cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
                 cmdList->Dispatch(32768u / 64u, 1u, 1u);
+                D3D12_RESOURCE_BARRIER uavGrid{};
+                uavGrid.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                uavGrid.UAV.pResource = mTop4GridBuffer.Get();
+                cmdList->ResourceBarrier(1, &uavGrid);
+                top4CB[1] = 1u;
+                cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
+                cmdList->Dispatch(16384u / 64u, 1u, 1u);
                 std::swap(bTop4.Transition.StateBefore, bTop4.Transition.StateAfter);
                 cmdList->ResourceBarrier(1, &bTop4);
                 mTop4GridValid = true;

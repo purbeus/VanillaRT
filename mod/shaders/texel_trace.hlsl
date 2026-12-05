@@ -68,7 +68,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
     float3 relPos = ReconstructRelPosTexel(px, depth);
     float  distToCam = length(relPos);
     float  nDotV = abs(dot(N, relPos * rcp(max(distToCam, 1e-4))));
-    if (lod == 0u && nDotV >= 0.40 && (((px.x ^ px.y) & 1u) != (g_FrameIndex & 1u)) && UnpackAge(g_TexelCache[slot].age16_lastFrame16) >= 6u) return;
+    if (UnpackAge(g_TexelCache[slot].age16_lastFrame16) >= 2u && (((px.x & 1u) != (g_FrameIndex & 1u)) || ((px.y & 1u) != ((g_FrameIndex >> 1u) & 1u)))) return;
     float3 snappedWorld = SnapToTexelCenter(g_CameraPos.xyz + relPos, DominantFaceIndex(N), lod);
     float3 originRel = (snappedWorld - g_CameraPos.xyz) + N * 0.025;
 
@@ -97,12 +97,16 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
     if (hasTopGrid) {
         int3 tc = int3(floor((snappedWorld - float3(g_LightGridOrigin)) * 0.125));
         if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
-            uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 8u;
-            uint maxDetRays = 8u, detTraced = 0u;
-            [loop]
-            for (uint k = 0u; k < 8u; ++k) {
-                uint lSlot = g_LightGridIndices[cBase + k];
-                if (lSlot >= g_EmissiveLightCount) break;
+            uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 128u;
+            uint bestId[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            float bestSc[4] = { 0.0, 0.0, 0.0, 0.0 };
+            float3 bestC[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+            [loop] for (uint b = 0u; b < 2u; ++b) {
+                uint bOff = b * 64u;
+                uint nCell = min(g_LightGridIndices[cBase + bOff], 63u);
+                [loop] for (uint k = 0u; k < nCell; ++k) {
+                uint lSlot = g_LightGridIndices[cBase + bOff + 1u + k];
+                if (lSlot >= g_EmissiveLightCount) continue;
                 EmissiveLight cl = g_EmissiveLights[lSlot];
                 if (cl.radius <= 0.0) continue;
                 float3 toL = cl.position - snappedWorld;
@@ -113,15 +117,30 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                 float r2 = (dist / max(cl.radius, 0.5)); r2 *= r2;
                 float win = saturate(1.0 - r2 * r2);
                 float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) / (d2 + 0.35) * nl);
-                if (dot(contrib, float3(0.2126, 0.7152, 0.0722)) <= 0.002) continue;
-                if (distToCam > 120.0 || detTraced >= maxDetRays) continue;
-                topIds[k] = lSlot;
-                ++detTraced;
+                float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                if (sc > bestSc[3]) {
+                    bestSc[3] = sc; bestId[3] = lSlot; bestC[3] = contrib;
+                    [unroll] for (int s = 2; s >= 0; --s) {
+                        if (bestSc[s + 1] > bestSc[s]) {
+                            float ts = bestSc[s]; bestSc[s] = bestSc[s + 1]; bestSc[s + 1] = ts;
+                            uint ti = bestId[s]; bestId[s] = bestId[s + 1]; bestId[s + 1] = ti;
+                            float3 tc3 = bestC[s]; bestC[s] = bestC[s + 1]; bestC[s + 1] = tc3;
+                        }
+                    }
+                }
+            }
+            }
+            [loop] for (uint m = 0u; m < 4u; ++m) {
+                uint lSlot = bestId[m];
+                if (lSlot == 0xFFFFFFFFu || distToCam > 120.0) break;
+                topIds[m] = lSlot;
+                EmissiveLight cl = g_EmissiveLights[lSlot];
+                float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                 float area = (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.16 : 0.10) * max(g_ShadowSoftness, 0.0);
                 float3 toS = (cl.position + (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area) - snappedWorld;
                 float sDist = length(toS);
                 float3 vis = TraceEmitterVisibilityTexel(cl, originRel, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasRealAtlas);
-                irrad += contrib * vis;
+                irrad += bestC[m] * vis;
             }
         }
     }

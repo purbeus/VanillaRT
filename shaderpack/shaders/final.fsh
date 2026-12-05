@@ -6,7 +6,7 @@
 // Toggle top-right build verification badge (1 = show, 0 = hide)
 #define SHOW_VERSION_OVERLAY 1
 // Option A: Post-DLSS-RR demodulated world-space 16x16 texel snap (1 = enabled, 0 = raw DLSS-RR)
-#define ENABLE_POST_DLSS_TEXEL_SNAP 0
+#define ENABLE_POST_DLSS_TEXEL_SNAP 1
 #define CRUSH_BITS 5
 
 /*
@@ -125,7 +125,7 @@ vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
 
     vec3  feetPos  = reconstructFeetPos(uv, depth, nearNdcZ, farNdcZ);
     float viewDist = length(feetPos);
-    float distFade = 1.0 - smoothstep(28.0, 48.0, viewDist);
+    float distFade = 1.0 - smoothstep(48.0, 80.0, viewDist);
     if (distFade <= 0.01 || viewDist <= 1e-4) {
         return hdrHere;
     }
@@ -209,6 +209,39 @@ vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
     return mix(hdrHere, snappedHdr, weight * motionFade);
 }
 #endif
+
+vec3 sampleBloomRevoxDual(vec2 uv, vec2 texel) {
+    const vec2 wideOff[12] = vec2[12](
+        vec2(-4.0, -4.0), vec2( 4.0, -4.0), vec2(-4.0,  4.0), vec2( 4.0,  4.0),
+        vec2(-9.5,  0.0), vec2( 9.5,  0.0), vec2( 0.0, -9.5), vec2( 0.0,  9.5),
+        vec2(-14.5,-7.5), vec2(14.5, -7.5), vec2(-14.5, 7.5), vec2(14.5,  7.5)
+    );
+    vec3 accum = vec3(0.0); float wSum = 0.0;
+    for (int i = 0; i < 12; ++i) {
+        vec3 s = max(texture(colortex5, clamp(uv + wideOff[i] * texel, vec2(0.002), vec2(0.998))).rgb, vec3(0.0));
+        float lum = luminance(s);
+        float soft = max(lum - 0.65, 0.0) / max(lum, 1e-4);
+        vec3 br = s * soft;
+        float kw = 1.0 / (1.0 + luminance(br) * 1.25);
+        accum += br * kw; wSum += kw;
+    }
+    return accum / max(wSum, 1e-4);
+}
+
+float computeRevoxAutoExposure() {
+    float logSum = 0.0; float wSum = 0.0;
+    for (int y = 0; y < 5; ++y) {
+        for (int x = 0; x < 5; ++x) {
+            vec2 suv = vec2(0.18 + float(x) * 0.16, 0.18 + float(y) * 0.16);
+            float w = 1.0 - 0.55 * length(suv - vec2(0.5));
+            vec3 c = max(texture(colortex5, suv).rgb, vec3(0.0));
+            float l = clamp(luminance(c), 0.025, 2.2);
+            logSum += l * w; wSum += w;
+        }
+    }
+    float avgL = logSum / max(wSum, 1e-4);
+    return clamp(0.42 / (avgL + 0.34), 0.88, 1.18);
+}
 
 vec3 sampleBloomKaris(vec2 uv, vec2 texel) {
     const vec2 offsets[12] = vec2[12](
@@ -375,6 +408,9 @@ void main() {
     vec3 hdr = max(texture(colortex0, sampleUv).rgb, vec3(0.0));
 #else
     vec3 hdr = max(texture(colortex5, sampleUv).rgb, vec3(0.0));
+#if ENABLE_POST_DLSS_TEXEL_SNAP
+    hdr = applyPostDlssTexelSnap(sampleUv, hdr);
+#endif
 #endif
 
 #if ENABLE_UNDERWATER_FX
@@ -396,13 +432,21 @@ void main() {
 #endif
 
 #if ENABLE_BLOOM
-    hdr += sampleBloomKaris(sampleUv, texel) * (0.085 * float(BLOOM_STRENGTH) * 0.01);
+    float bloomAmt = float(BLOOM_STRENGTH) * 0.01;
+    hdr += sampleBloomKaris(sampleUv, texel) * (0.070 * bloomAmt);
+    hdr += sampleBloomRevoxDual(sampleUv, texel) * (0.055 * bloomAmt);
 #endif
-    hdr *= float(EXPOSURE_PCT) * 0.01;
-    hdr  = mix(vec3(luminance(hdr)), hdr, 1.04);
-
-    vec3 srgb = pow(max(toneMapAgX(hdr), vec3(0.0)), vec3(1.04));
-    srgb      = clamp(mix(vec3(luminance(srgb)), srgb, float(SATURATION_PCT) * 0.01), 0.0, 1.0);
+    hdr *= computeRevoxAutoExposure() * (float(EXPOSURE_PCT) * 0.01);
+    float preLum = luminance(hdr);
+    hdr += vec3(0.0042, 0.0038, 0.0035) * (1.0 - smoothstep(0.0, 0.14, preLum));
+    float satRolloff = mix(1.03, 0.88, smoothstep(0.55, 2.20, preLum));
+    hdr = mix(vec3(luminance(hdr)), hdr, satRolloff);
+    vec3 srgb = pow(max(toneMapAgX(hdr), vec3(0.0)), vec3(1.02));
+    float postLum = luminance(srgb);
+    srgb *= mix(vec3(0.97, 0.99, 1.03), vec3(1.02, 1.00, 0.97), smoothstep(0.08, 0.65, postLum));
+    srgb  = clamp(mix(vec3(luminance(srgb)), srgb, float(SATURATION_PCT) * 0.01), 0.0, 1.0);
+    float vig = 1.0 - smoothstep(0.48, 1.18, length(vTexCoord - vec2(0.5))) * 0.14;
+    srgb *= vig;
 
     // Clean 8-bit dither after AgX (16x16 texel-locked Bayer lighting crush runs in CSComposite)
     float dither  = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) / 255.0;

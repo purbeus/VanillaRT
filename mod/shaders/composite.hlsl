@@ -16,14 +16,25 @@ float3 DecodeHitEmissive(uint instFlags) {
     return float3(0, 0, 0);
 }
 
+float EvalProceduralTexelDetail(float3 worldPos, float3 N) {
+    uint face = DominantFaceIndex(N); int3 bp; float2 uv;
+    FacePlaneCoords(worldPos, face, bp, uv);
+    int2 cell = clamp(int2(floor(uv * 16.0)), int2(0, 0), int2(15, 15));
+    uint h = uint(bp.x * 73856093) ^ uint(bp.y * 19349663) ^ uint(bp.z * 83492791) ^ (face * 2654435761u) ^ (uint(cell.x) * 374761393u) ^ (uint(cell.y) * 668265263u);
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    float grain = float((h ^ (h >> 16u)) & 255u) * (1.0 / 255.0);
+    float edge = (cell.x == 0 || cell.x == 15 || cell.y == 0 || cell.y == 15) ? 0.93 : 1.0;
+    return (0.90 + grain * 0.20) * edge;
+}
+
+float3 TangentJitter(float3 N, inout uint rng, float radius) {
+    float3 T = normalize(cross((abs(N.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), N));
+    float3 B = cross(N, T);
+    float2 j = (NextFloat2(rng) - 0.5) * (2.0 * radius);
+    return T * j.x + B * j.y;
+}
+
 float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, out float outSkyVis) {
-    uint lod = SelectTexelLod(ComputeTexelFootprintPx(hitDist));
-    uint s   = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hitWorld, hitNormal, lod), g_TableMask, 12u);
-    if (s == TEXEL_SLOT_INVALID && lod > 0u) s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hitWorld, hitNormal, 0u), g_TableMask, 12u);
-    if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) > 0u) {
-        outSkyVis = UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
-        return UnpackRGB9E5(g_TexelCache[s].historyRGB9E5);
-    }
     float3 hitRel = hitWorld - g_CameraPos.xyz + hitNormal * 0.03;
     float3 sunDir = normalize(g_SunDir.xyz);
     float  ndotl  = saturate(dot(hitNormal, sunDir));
@@ -38,13 +49,17 @@ float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, o
     if (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u) {
         int3 tc = int3(floor((hitWorld - float3(g_LightGridOrigin)) * 0.125));
         if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
-            uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 8u;
+            uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 128u;
             float3 blScale = g_BlocklightTint.rgb * g_BlocklightTint.w;
-            uint traced = 0u;
-            [loop]
-            for (uint k = 0u; k < 8u && traced < 4u; ++k) {
-                uint lSlot = g_LightGridIndices[cBase + k];
-                if (lSlot >= g_EmissiveLightCount) break;
+            uint bestId[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            float bestSc[4] = { 0.0, 0.0, 0.0, 0.0 };
+            float3 bestC[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+            [loop] for (uint b = 0u; b < 2u; ++b) {
+                uint bOff = b * 64u;
+                uint nCell = min(g_LightGridIndices[cBase + bOff], 63u);
+                [loop] for (uint k = 0u; k < nCell; ++k) {
+                uint lSlot = g_LightGridIndices[cBase + bOff + 1u + k];
+                if (lSlot >= g_EmissiveLightCount) continue;
                 EmissiveLight cl = g_EmissiveLights[lSlot];
                 if (cl.radius <= 0.0) continue;
                 float3 toL = cl.position - hitWorld;
@@ -55,18 +70,50 @@ float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, o
                 float r2 = (dist / max(cl.radius, 0.5)); r2 *= r2;
                 float win = saturate(1.0 - r2 * r2);
                 float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) / (d2 + 0.35) * nl);
-                if (dot(contrib, float3(0.2126, 0.7152, 0.0722)) <= 0.005) continue;
-                ++traced;
+                float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                if (sc > bestSc[3]) {
+                    bestSc[3] = sc; bestId[3] = lSlot; bestC[3] = contrib;
+                    [unroll] for (int s = 2; s >= 0; --s) {
+                        if (bestSc[s + 1] > bestSc[s]) {
+                            float ts = bestSc[s]; bestSc[s] = bestSc[s + 1]; bestSc[s + 1] = ts;
+                            uint ti = bestId[s]; bestId[s] = bestId[s + 1]; bestId[s + 1] = ti;
+                            float3 tc3 = bestC[s]; bestC[s] = bestC[s + 1]; bestC[s + 1] = tc3;
+                        }
+                    }
+                }
+            }
+            }
+            [loop] for (uint m = 0u; m < 4u; ++m) {
+                uint lSlot = bestId[m];
+                if (lSlot == 0xFFFFFFFFu) break;
+                EmissiveLight cl = g_EmissiveLights[lSlot];
+                float3 toL = cl.position - hitWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                 float tMax = max(dist - 0.18, 0.02);
                 if ((cl.blockTypeId & 0x80000000u) != 0u) { tMax = max(dist - 0.55, 0.02); }
                 float vis = (dist <= 0.25) ? 1.0 : TraceShadowVisibility(hitRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas);
-                irrad += contrib * vis;
+                irrad += bestC[m] * vis;
             }
         }
     }
     float hSky = saturate(hitNormal.y * 0.5 + 0.5);
-    outSkyVis = max(sunVis, hSky * 0.25);
-    return irrad + lerp(g_SkyHorizon.rgb * 0.08, g_SkyZenith.rgb * 0.14 + g_SkyHorizon.rgb * 0.08, hSky) * (0.25 + 0.75 * sunVis);
+    float3 T = normalize(cross((abs(hitNormal.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hitNormal));
+    float3 B = cross(hitNormal, T);
+    float3 giSum = 0.0; float giW = 0.0; float skyAcc = 0.0;
+    static const float2 kJit[4] = { float2(-0.14,-0.14), float2(0.14,-0.14), float2(-0.14,0.14), float2(0.14,0.14) };
+    [unroll] for (uint j = 0u; j < 4u; ++j) {
+        float3 jw = hitWorld + T * kJit[j].x + B * kJit[j].y;
+        uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jw, hitNormal, 2u), g_TableMask, 8u);
+        if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) > 0u) {
+            giSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), float3(3.5, 3.5, 3.5));
+            skyAcc += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
+            giW += 1.0;
+        }
+    }
+    outSkyVis = (giW > 0.0) ? max(sunVis, skyAcc * rcp(giW)) : max(sunVis, hSky * 0.25);
+    float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.14, g_SkyZenith.rgb * 0.24 + g_SkyHorizon.rgb * 0.14, hSky) * (0.28 + 0.72 * outSkyVis);
+    float3 sharcGi = (giW > 0.0) ? (giSum * rcp(giW) * 0.42) : float3(0.0, 0.0, 0.0);
+    float3 caveFill = float3(0.024, 0.021, 0.019);
+    return irrad + max(skyAmb, sharcGi) + caveFill;
 }
 
 float3 SampleWorldCacheProbe(float3 probeWorld, float3 N, out float outSkyVis) {
@@ -76,8 +123,7 @@ float3 SampleWorldCacheProbe(float3 probeWorld, float3 N, out float outSkyVis) {
     [loop]
     for (uint i = 0u; i < 6u; ++i) {
         int3 bp = baseBlk + kOffs[i];
-        uint s = TexelCacheLookup(g_TexelCache, MakeTexelKey(bp, 2u, uint2(8u, 8u), 0u), g_TableMask, 8u);
-        if (s == TEXEL_SLOT_INVALID) s = TexelCacheLookup(g_TexelCache, MakeTexelKey(bp, 2u, uint2(4u, 4u), 1u), g_TableMask, 8u);
+        uint s = TexelCacheLookup(g_TexelCache, MakeTexelKey(bp, 2u, uint2(2u, 2u), 2u), g_TableMask, 8u);
         if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) > 0u) {
             sum += UnpackRGB9E5(g_TexelCache[s].historyRGB9E5); skySum += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16); wSum += 1.0;
         }
@@ -201,6 +247,56 @@ float3 ApplyTexelLockedBayerLightingCrush(float3 irrad, float3 worldPos, float3 
     return q * rcp(max(1.0 - q, 0.005));
 }
 
+float EvalTreeNodeWeightPT(LightTreeNode node, float3 worldPos, float3 N) {
+    if (node.totalFlux <= 0.0) return 0.0;
+    float3 d = clamp(worldPos, node.bboxMin, node.bboxMax) - worldPos;
+    float3 toC = 0.5 * (node.bboxMin + node.bboxMax) - worldPos;
+    float lenC = length(toC);
+    float cosB = (lenC > 1e-4) ? saturate(dot(N, toC / lenC) * 0.5 + 0.5) : 1.0;
+    return node.totalFlux * max(cosB, 0.15) * rcp(dot(d, d) + 1.0);
+}
+bool SampleLightTreePT(float3 worldPos, float3 N, inout uint rng, out uint outSlot, out float outPdf) {
+    outSlot = 0xFFFFFFFFu; outPdf = 1.0;
+    if (g_EmissiveLightCount == 0u || g_LightTreeNodes[1u].totalFlux <= 0.0) return false;
+    uint idx = 1u; float pdf = 1.0;
+    [loop]
+    for (uint depth = 0u; depth < 14u; ++depth) {
+        uint lC = idx * 2u, rC = lC + 1u;
+        float wL = EvalTreeNodeWeightPT(g_LightTreeNodes[lC], worldPos, N);
+        float wR = EvalTreeNodeWeightPT(g_LightTreeNodes[rC], worldPos, N);
+        float wS = wL + wR; if (wS <= 0.0) return false;
+        float pL = wL / wS;
+        if (NextFloat(rng) < pL) { idx = lC; pdf *= max(pL, 1e-6); } else { idx = rC; pdf *= max(1.0 - pL, 1e-6); }
+    }
+    LightTreeNode leaf = g_LightTreeNodes[idx];
+    if (leaf.lightIndex == 0xFFFFFFFFu || leaf.lightIndex >= g_EmissiveLightCount) return false;
+    outSlot = leaf.lightIndex; outPdf = pdf; return true;
+}
+float3 SampleSoftSunDirPT(inout uint rng) {
+    float3 sunDir = normalize(g_SunDir.xyz);
+    float  angRad = clamp(max(g_SunDir.w, 0.048) * max(g_ShadowSoftness, 0.0), 0.002, 0.10);
+    float2 xi     = NextFloat2(rng);
+    float  r = angRad * sqrt(xi.x), phi = 6.2831853 * xi.y;
+    float3 T = normalize(cross((abs(sunDir.y) < 0.99) ? float3(0,1,0) : float3(1,0,0), sunDir));
+    return normalize(sunDir + (T * cos(phi) + cross(sunDir, T) * sin(phi)) * r);
+}
+float3 TraceEmitterVisPT(EmissiveLight l, float3 originRel, float3 L, float dist, bool hasAtlas) {
+    if (dist <= 0.19) return float3(1.0, 1.0, 1.0);
+    float tMax = max(dist - 0.14, 0.02);
+    if ((l.blockTypeId & 0x80000000u) != 0u) {
+        float3 bMin = (l.position - g_CameraPos.xyz) - 0.51, bMax = (l.position - g_CameraPos.xyz) + 0.51;
+        float3 invD = rcp(select(abs(L) > 1e-6, L, float3(1e-6, 1e-6, 1e-6)));
+        float3 tS   = min((bMin - originRel) * invD, (bMax - originRel) * invD);
+        float  tEnt = max(tS.x, max(tS.y, tS.z));
+        if (tEnt <= 0.03) return float3(1.0, 1.0, 1.0);
+        tMax = min(tMax, max(tEnt - 0.015, 0.02));
+    }
+    uint mask = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY;
+    return ((g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u)
+        ? TraceTintedShadowVisibility(originRel, L, 0.01, tMax, mask, hasAtlas)
+        : TraceShadowVisibility(originRel, L, 0.01, tMax, mask, hasAtlas).xxx;
+}
+
 float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float skyVis) {
     float outdoor = smoothstep(0.06, 0.32, skyVis);
     float3 fogCol = EvaluateSkyNoCloudsEx(normalize(float3(worldPos.x - g_CameraPos.x, 0.04, worldPos.z - g_CameraPos.z)), 0.0, g_SkyCloudParams.y);
@@ -278,43 +374,208 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
         float glassAlpha = saturate((c3.a / 0.45) * g_MaterialParams.z);
         float3 F = F_Schlick(max(dot(gN, V), 0.001), float3(0.04, 0.04, 0.04)), R = reflect(-V, gN), reflCol = 0.0, transCol = 0.0;
-        HitInfo rHit, tHit;
+        HitInfo rHit, tHit; float rDist = 64.0, tDist = 96.0;
         if (TraceClosestHit(relPos + gN * 0.03, R, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
-            float rSky; reflCol = rHit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmissive(rHit.instanceFlags); outHitDist = rHit.t;
-        } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); outHitDist = 64.0; }
+            float3 rw = g_CameraPos.xyz + rHit.worldPos; float rSky;
+            float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProceduralTexelDetail(rw, rHit.worldNormal));
+            reflCol = rAlb * LookupCacheAtWorldHit(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmissive(rHit.instanceFlags); rDist = rHit.t;
+        } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); }
         if (TraceClosestHit(relPos - gN * 0.04, -V, 0.01, 96.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, tHit)) {
-            float tSky; transCol = tHit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + tHit.worldPos, tHit.worldNormal, length(tHit.worldPos), tSky) + DecodeHitEmissive(tHit.instanceFlags); skyVis = tSky;
+            float3 tw = g_CameraPos.xyz + tHit.worldPos; float tSky;
+            float3 tAlb = hasAtlas ? tHit.albedo : (tHit.albedo * EvalProceduralTexelDetail(tw, tHit.worldNormal));
+            transCol = tAlb * LookupCacheAtWorldHit(tw, tHit.worldNormal, length(tHit.worldPos), tSky) + DecodeHitEmissive(tHit.instanceFlags); skyVis = tSky; tDist = tHit.t;
         } else { transCol = EvaluateSkyEx(-V, true, skySteps, sunsetW, cloudSss); skyVis = 1.0; }
-        float pSky; float3 pIrr = SampleWorldCacheProbe(worldPos, gN, pSky); skyVis = max(skyVis, pSky);
-        float3 tint = lerp(float3(1,1,1), saturate(albedo * 1.95 + 0.06), saturate(glassAlpha * 0.92));
-        radiance = ApplyOutdoorFog(lerp(transCol * tint, albedo * pIrr, saturate((glassAlpha - 0.65) * 1.10) * 0.25) * (1.0 - F) + reflCol * F, worldPos, distToCam, skyVis);
+        float pSky; float3 pIrr = max(SampleWorldCacheProbe(worldPos, gN, pSky), float3(0.06, 0.055, 0.05)); skyVis = max(skyVis, pSky);
+        float frameW = saturate((glassAlpha - 0.52) * 1.65);
+        float3 tint = lerp(float3(1,1,1), saturate(albedo * 1.75 + 0.12), saturate(glassAlpha * 0.78));
+        radiance = ApplyOutdoorFog(lerp(transCol * tint, albedo * pIrr, frameW * 0.62) * (1.0 - F) + reflCol * F, worldPos, distToCam, skyVis);
+        outHitDist = lerp(tDist, rDist, saturate(F.r * 3.0));
         outRough = 0.06;
     } else {
-        uint packedSlot = g_InTexelSlot.Load(int3(px, 0));
-        uint slot = UnpackSlotIndex(packedSlot), lod = UnpackSlotLod(packedSlot);
+        outRough = roughness;
         float3 irrad = 0.0;
-        if (slot != TEXEL_SLOT_INVALID) {
-            skyVis = UnpackSkyVis(g_TexelCache[slot].age16_lastFrame16);
-            irrad  = FilterTexelCacheBilateral(slot, worldPos, N, lod);
-        } else {
-            irrad = SampleWorldCacheProbe(isHand ? g_CameraPos.xyz : worldPos, N, skyVis);
+        float3 specRad = 0.0;
+        if (isHand) {
+            irrad = SampleWorldCacheProbe(g_CameraPos.xyz, N, skyVis);
             float3 sunDir = normalize(g_SunDir.xyz); float ndotl = saturate(dot(N, sunDir));
             if (ndotl > 0.001 && (g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-                float vis = isHand ? (skyVis > 0.15 ? 1.0 : 0.0) : TraceShadowVisibility(relPos + N * 0.03, sunDir, 0.01, 256.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT, hasAtlas);
+                float vis = (skyVis > 0.15) ? 1.0 : 0.0;
                 irrad += g_SunRadiance.rgb * (ndotl * vis * ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z) * 0.85);
             }
-        }
-        float3 specRad = 0.0;
-        if (!isHand && roughness < 0.25 && distToCam <= 96.0) {
-            uint rng = InitRng(px, g_FrameIndex ^ 0x9E3779B9u);
-            float3 H = (roughness <= 0.04) ? N : SampleGGXVNDF(V, N, roughness, NextFloat2(rng)), L = reflect(-V, H);
-            if (dot(N, L) > 0.001) {
-                float3 F = F_Schlick(max(dot(V, H), 0.0), F0); float fadeR = saturate((0.25 - roughness) / 0.12);
-                HitInfo hit;
-                if (TraceClosestHit(relPos + N * 0.03, L, 0.01, 96.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, hit)) {
-                    float hSky; specRad = F * (hit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + hit.worldPos, hit.worldNormal, length(hit.worldPos), hSky) + DecodeHitEmissive(hit.instanceFlags)) * fadeR;
-                    outHitDist = hit.t; outRough = roughness;
-                } else { specRad = F * EvaluateSkyEx(L, true, skySteps, sunsetW, cloudSss) * fadeR; outHitDist = 96.0; outRough = roughness; }
+        } else {
+            bool isFoliage = (matFlags & MAT_FLAG_FOLIAGE_CUTOUT) != 0u;
+            if (dot(N, V) < 0.0) N = -N;
+            float bias = max(0.025, distToCam * 0.0008 + distToCam * distToCam * 0.000015);
+            float3 rayOrigin = relPos + N * bias + V * max(0.012, distToCam * 0.0004);
+            float3 shadeWorld = g_CameraPos.xyz + rayOrigin;
+            float3 directOrigin = rayOrigin;
+            float3 directWorld  = shadeWorld;
+            if (!isFoliage && c3.a <= 0.5 && distToCam <= 72.0) {
+                float3 snapW = SnapToTexelCenter(worldPos, DominantFaceIndex(N), 0u);
+                float3 snapDelta = snapW - worldPos;
+                float  snapLenSq = dot(snapDelta, snapDelta);
+                if (snapLenSq > 0.002025) snapW = worldPos + snapDelta * (0.045 * rsqrt(snapLenSq));
+                directWorld  = snapW + N * bias;
+                directOrigin = (snapW - g_CameraPos.xyz) + N * bias;
+            }
+            uint rng = InitRng(px, g_FrameIndex);
+            bool skyExposed = false;
+            uint sunMask = isFoliage ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY) : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
+            if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
+                float3 sunDir = SampleSoftSunDirPT(rng);
+                float  ndotl  = dot(N, sunDir);
+                float  cScale = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
+                if (ndotl > 0.001 || isFoliage) {
+                    float3 vis = ((g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u && distToCam <= 128.0)
+                        ? TraceTintedShadowVisibility(directOrigin, sunDir, 0.01, 512.0, sunMask, hasAtlas)
+                        : TraceShadowVisibility(directOrigin, sunDir, 0.01, 512.0, sunMask, hasAtlas).xxx;
+                    if (max(vis.r, max(vis.g, vis.b)) > 0.05) skyExposed = true;
+                    if (ndotl > 0.001) irrad += g_SunRadiance.rgb * vis * (ndotl * cScale);
+                    if (isFoliage) {
+                        float backWrap = saturate(-ndotl * 0.65 + 0.35);
+                        float viewSun  = saturate(dot(-V, sunDir));
+                        float sssW     = 0.24 * backWrap + 0.42 * (viewSun * viewSun * viewSun);
+                        irrad += g_SunRadiance.rgb * vis * (sssW * cScale);
+                    }
+                }
+            }
+            float3 blScale = g_BlocklightTint.rgb * g_BlocklightTint.w;
+            bool inGrid = false;
+            if (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u) {
+                int3 tc = int3(floor((directWorld - float3(g_LightGridOrigin)) * 0.125));
+                if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
+                    inGrid = true;
+                    uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 128u;
+                    uint topIds[8] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+                    float bestSc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+                    float3 bestC[8] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+                    uint risSlot = 0xFFFFFFFFu; float risWSum = 0.0, risTarget = 0.0; float3 risContrib = 0.0;
+                    [loop] for (uint b = 0u; b < 2u; ++b) {
+                        uint bOff = b * 64u;
+                        uint nCell = min(g_LightGridIndices[cBase + bOff], 63u);
+                        [loop] for (uint k = 0u; k < nCell; ++k) {
+                            uint lSlot = g_LightGridIndices[cBase + bOff + 1u + k];
+                            if (lSlot >= g_EmissiveLightCount) continue;
+                            EmissiveLight cl = g_EmissiveLights[lSlot];
+                            if (cl.radius <= 0.0) continue;
+                            float3 toL = cl.position - directWorld;
+                            float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
+                            if (dist >= cl.radius) continue;
+                            float3 L = toL / dist; float nl = saturate(dot(N, L));
+                            if (nl <= 0.001) continue;
+                            float r2 = (dist / max(cl.radius, 0.5)); r2 *= r2;
+                            float win = saturate(1.0 - r2 * r2);
+                            float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) / (d2 + 0.35) * nl);
+                            float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                            if (sc <= 0.002) continue;
+                            uint evSlot = lSlot; float evSc = sc; float3 evC = contrib;
+                            if (sc > bestSc[7]) {
+                                evSlot = topIds[7]; evSc = bestSc[7]; evC = bestC[7];
+                                bestSc[7] = sc; topIds[7] = lSlot; bestC[7] = contrib;
+                                [unroll] for (int s = 6; s >= 0; --s) {
+                                    if (bestSc[s + 1] > bestSc[s]) {
+                                        float ts = bestSc[s]; bestSc[s] = bestSc[s + 1]; bestSc[s + 1] = ts;
+                                        uint ti = topIds[s]; topIds[s] = topIds[s + 1]; topIds[s + 1] = ti;
+                                        float3 tc3 = bestC[s]; bestC[s] = bestC[s + 1]; bestC[s + 1] = tc3;
+                                    }
+                                }
+                            }
+                            if (evSlot != 0xFFFFFFFFu && evSc > 0.0) {
+                                risWSum += evSc;
+                                if (NextFloat(rng) * risWSum < evSc) { risSlot = evSlot; risTarget = evSc; risContrib = evC; }
+                            }
+                        }
+                    }
+                    [loop] for (uint m = 0u; m < 8u; ++m) {
+                        uint lSlot = topIds[m];
+                        if (lSlot == 0xFFFFFFFFu) break;
+                        EmissiveLight cl = g_EmissiveLights[lSlot];
+                        float3 toL = cl.position - directWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
+                        float area = (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.18 : 0.11) * max(g_ShadowSoftness, 0.0);
+                        float3 toS = (cl.position + (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area) - directWorld;
+                        float sDist = length(toS);
+                        float3 vis = TraceEmitterVisPT(cl, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas);
+                        irrad += bestC[m] * vis;
+                    }
+                    if (risSlot != 0xFFFFFFFFu && risTarget > 1e-6) {
+                        EmissiveLight l = g_EmissiveLights[risSlot];
+                        float3 toL = l.position - directWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
+                        float area = (((l.blockTypeId & 0x80000000u) != 0u) ? 0.18 : 0.11) * max(g_ShadowSoftness, 0.0);
+                        float3 toS = (l.position + (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area) - directWorld;
+                        float sDist = length(toS);
+                        float3 vis = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas);
+                        irrad += min(risContrib * (vis * risWSum * rcp(risTarget)), float3(4.5, 4.5, 4.5));
+                    }
+                }
+            }
+            if (!inGrid) {
+                uint bestSlot = 0xFFFFFFFFu; float bestTarget = 0.0, wSum = 0.0; float3 bestContrib = 0.0, bestL = float3(0,1,0);
+                [loop] for (uint c = 0u; c < 6u; ++c) {
+                    uint cSlot; float cPdf;
+                    if (SampleLightTreePT(directWorld, N, rng, cSlot, cPdf)) {
+                        EmissiveLight cl = g_EmissiveLights[cSlot];
+                        if (cl.radius > 0.0) {
+                            float3 toL = cl.position - directWorld; float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
+                            if (dist < cl.radius) {
+                                float3 L = toL / dist; float nl = saturate(dot(N, L));
+                                if (nl > 0.001) {
+                                    float r2 = (dist / max(cl.radius, 0.5)); r2 *= r2; float win = saturate(1.0 - r2 * r2);
+                                    float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) / (d2 + 0.35) * nl);
+                                    float pHat = dot(contrib, float3(0.2126, 0.7152, 0.0722)), w = pHat / max(cPdf, 1e-6);
+                                    wSum += w;
+                                    if (w > 0.0 && NextFloat(rng) * wSum < w) { bestSlot = cSlot; bestTarget = pHat; bestContrib = contrib; bestL = L; }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (bestSlot != 0xFFFFFFFFu && bestTarget > 1e-6) {
+                    EmissiveLight l = g_EmissiveLights[bestSlot];
+                    float area = (((l.blockTypeId & 0x80000000u) != 0u) ? 0.18 : 0.11) * max(g_ShadowSoftness, 0.0);
+                    float3 toS = (l.position + (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area) - directWorld;
+                    float sDist = length(toS);
+                    float3 vis = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : bestL, sDist, hasAtlas);
+                    irrad += min(bestContrib * (vis * (wSum * (1.0 / 6.0)) / max(bestTarget, 1e-6)), float3(3.5, 3.5, 3.5));
+                }
+            }
+            float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
+            HitInfo giHit;
+            float giMaxT = (distToCam <= 64.0) ? 64.0 : 40.0;
+            if (TraceClosestHit(rayOrigin, bDir, 0.01, giMaxT, RAY_MASK_OPAQUE | RAY_MASK_ENTITY, hasAtlas, giHit)) {
+                float3 hWorld = g_CameraPos.xyz + giHit.worldPos;
+                float3 jWorld = hWorld + TangentJitter(giHit.worldNormal, rng, 0.14);
+                uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jWorld, giHit.worldNormal, 2u), g_TableMask, 12u);
+                float3 hIrr = (hSlot != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[hSlot].age16_lastFrame16) > 0u)
+                    ? UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5)
+                    : (lerp(g_SkyHorizon.rgb * 0.05, g_SkyZenith.rgb * 0.10 + g_SkyHorizon.rgb * 0.06, saturate(giHit.worldNormal.y * 0.5 + 0.5)));
+                hIrr = min(hIrr, float3(5.0, 5.0, 5.0));
+                float bLuma = dot(giHit.albedo, float3(0.2126, 0.7152, 0.0722));
+                float3 bounceAlb = lerp(bLuma.xxx, giHit.albedo, 0.60);
+                irrad += min((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.35) * clamp(g_MaterialParams.w, 0.0, 1.0), float3(4.5, 4.5, 4.5));
+            } else {
+                skyExposed = true;
+                irrad += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0));
+            }
+            uint packedSlot = g_InTexelSlot.Load(int3(px, 0));
+            uint slot = UnpackSlotIndex(packedSlot);
+            bool hasCacheSlot = (slot != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[slot].age16_lastFrame16) > 0u);
+            skyVis = hasCacheSlot ? UnpackSkyVis(g_TexelCache[slot].age16_lastFrame16) : (skyExposed ? 1.0 : 0.0);
+            if (hasCacheSlot) {
+                float cLum = dot(UnpackRGB9E5(g_TexelCache[slot].historyRGB9E5), float3(0.2126, 0.7152, 0.0722));
+                float iLum = dot(irrad, float3(0.2126, 0.7152, 0.0722));
+                float boilCap = max(cLum * 3.2 + 1.4, 3.8);
+                if (iLum > boilCap) irrad *= (boilCap + (iLum - boilCap) * 0.25) * rcp(max(iLum, 1e-4));
+            }
+            if (roughness < 0.35 && distToCam <= 96.0) {
+                float3 H = (roughness <= 0.04) ? N : SampleGGXVNDF(V, N, roughness, NextFloat2(rng)), L = reflect(-V, H);
+                if (dot(N, L) > 0.001) {
+                    float3 F = F_Schlick(max(dot(V, H), 0.0), F0); float fadeR = saturate((0.35 - roughness) / 0.14);
+                    HitInfo hit;
+                    if (TraceClosestHit(rayOrigin, L, 0.01, 96.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, hit)) {
+                        float hSky; specRad = F * (hit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + hit.worldPos, hit.worldNormal, length(hit.worldPos), hSky) + DecodeHitEmissive(hit.instanceFlags)) * fadeR;
+                        outHitDist = hit.t;
+                    } else { specRad = F * EvaluateSkyEx(L, true, skySteps, sunsetW, cloudSss) * fadeR; outHitDist = 96.0; }
+                }
             }
         }
         radiance = albedo * irrad + specRad + emissive;

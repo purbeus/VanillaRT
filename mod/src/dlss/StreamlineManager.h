@@ -9,7 +9,7 @@
 #include <string>
 
 #ifndef VANILLART_LEGACY_RR
-#define VANILLART_LEGACY_RR 0
+#define VANILLART_LEGACY_RR 1
 #endif
 
 #ifdef VANILLART_HAS_STREAMLINE
