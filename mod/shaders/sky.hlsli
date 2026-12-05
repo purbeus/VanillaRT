@@ -1,328 +1,193 @@
 #ifndef VANILLART_SKY_HLSLI
 #define VANILLART_SKY_HLSLI
-
 #include "contract_abi.hlsli"
 
-float CloudHash2(float2 cell) {
-    float h = dot(cell, float2(127.1, 311.7));
-    return frac(sin(h) * 43758.5453123);
-}
-
-// Smooth 2D value noise evaluated strictly at integer cloud-cell centers for cohesive Complementary Reimagined cloud banks
+float CloudHash2(float2 cell) { return frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453123); }
 float CloudValueNoise(float2 p) {
-    float2 i = floor(p);
-    float2 f = p - i;
-    float2 u = f * f * (3.0 - 2.0 * f);
-
-    float a = CloudHash2(i);
-    float b = CloudHash2(i + float2(1.0, 0.0));
-    float c = CloudHash2(i + float2(0.0, 1.0));
-    float d = CloudHash2(i + float2(1.0, 1.0));
-    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+    float2 i = floor(p), f = p - i, u = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(CloudHash2(i), CloudHash2(i + float2(1,0)), u.x), lerp(CloudHash2(i + float2(0,1)), CloudHash2(i + float2(1,1)), u.x), u.y);
 }
-
-// Fast algebraic powers to avoid transcendental pow() in per-pixel sky/cloud loops
 float Pow4(float x) { float x2 = x * x; return x2 * x2; }
 float Pow8(float x) { float x4 = Pow4(x); return x4 * x4; }
 
 struct CloudLayerParams {
-    float  bottomY;
-    float  topY;
-    float  cellSize;
-    float  macroScale;
-    float  detailScale;
-    float  driftSpeed;
-    float  baseThresh;
-    float  rainThresh;
-    float  baseAlpha;
-    float  rainAlpha;
-    float  maxDist;
-    float  fadeDist;
+    float bottomY, topY, cellSize, macroScale, detailScale, driftSpeed, baseThresh, rainThresh, baseAlpha, rainAlpha, maxDist, fadeDist;
     float2 cellAspect;
 };
 
 float SampleCloudCell(int2 cell, CloudLayerParams lp) {
-    float2 p       = float2(cell) + 0.5;
-    float  nMacro  = CloudValueNoise(p * lp.macroScale);
-    float  nDetail = CloudValueNoise(p * lp.detailScale + float2(19.3, 7.1));
-    return nMacro * 0.74 + nDetail * 0.26;
+    float2 p = float2(cell) + 0.5;
+    return CloudValueNoise(p * lp.macroScale) * 0.74 + CloudValueNoise(p * lp.detailScale + float2(19.3, 7.1)) * 0.26;
 }
 
-float3 EvaluateSingleCloudDeck(
-    float3           dir,
-    float3           sunDir,
-    float            rainStrength,
-    float            timeOfDayNorm,
-    CloudLayerParams lp,
-    out float        outAlpha,
-    out float        outHitT
-) {
-    outAlpha = 0.0;
-    outHitT  = 1e9;
-
-    float  camY        = g_CameraPos.y;
-    float  tStart      = 0.0;
-    float  tEnd        = 0.0;
-    float3 entryNormal = float3(0.0, -1.0, 0.0);
-
-    if (camY < lp.bottomY) {
-        if (dir.y <= 0.014) return 0.0;
-        float invDirY = rcp(dir.y);
-        tStart        = (lp.bottomY - camY) * invDirY;
-        tEnd          = (lp.topY    - camY) * invDirY;
-        entryNormal   = float3(0.0, -1.0, 0.0);
-    } else if (camY > lp.topY) {
-        if (dir.y >= -0.014) return 0.0;
-        float invDirY = rcp(dir.y);
-        tStart        = (lp.topY    - camY) * invDirY;
-        tEnd          = (lp.bottomY - camY) * invDirY;
-        entryNormal   = float3(0.0, 1.0, 0.0);
-    } else {
-        tStart = 0.0;
-        tEnd   = (abs(dir.y) > 0.014)
-            ? ((dir.y >= 0.0 ? (lp.topY - camY) : (lp.bottomY - camY)) * rcp(dir.y))
-            : lp.maxDist;
-        entryNormal = float3(0.0, (dir.y >= 0.0) ? -1.0 : 1.0, 0.0);
-    }
-
-    tEnd = min(tEnd, lp.maxDist);
-    if (tStart >= tEnd || tStart > lp.maxDist) {
-        return 0.0;
-    }
-
-    (void)timeOfDayNorm;
-    float  thresh    = lerp(lp.baseThresh, lp.rainThresh, rainStrength);
-    float  slabH     = max(lp.topY - lp.bottomY, 1.0);
-    float  cloudTime = float(g_FrameIndex & 0xFFFFFFu) * 0.008;
-    float2 drift     = float2(cloudTime * lp.driftSpeed, cloudTime * (lp.driftSpeed * 0.14));
-
-    // Strict 2D grid DDA through uniform-thickness 3D cubic slab [bottomY, topY] (zero fine steps)
-    float2 gridScale = lp.cellAspect * rcp(lp.cellSize);
-    float2 p0        = (g_CameraPos.xz + dir.xz * tStart + drift) * gridScale;
-    float2 dGrid     = dir.xz * gridScale;
-
-    int2   cell  = int2(floor(p0));
-    int2   stepI = int2(dGrid.x >= 0.0 ? 1 : -1, dGrid.y >= 0.0 ? 1 : -1);
-    float2 invD  = float2(
-        abs(dGrid.x) > 1e-6 ? rcp(abs(dGrid.x)) : 1e9,
-        abs(dGrid.y) > 1e-6 ? rcp(abs(dGrid.y)) : 1e9
-    );
-    float2 fracP = p0 - floor(p0);
-    float2 tNext = float2(
-        (dGrid.x >= 0.0 ? (1.0 - fracP.x) : fracP.x) * invD.x,
-        (dGrid.y >= 0.0 ? (1.0 - fracP.y) : fracP.y) * invD.y
-    );
-
-    bool   hit       = false;
-    float  tHit      = tStart;
-    float3 hitNormal = entryNormal;
-
-    if (SampleCloudCell(cell, lp) > thresh) {
-        hit = true;
-    } else {
-        [loop]
-        for (int i = 0; i < 24; ++i) {
-            float tStep;
-            if (tNext.x < tNext.y) {
-                tStep      = tNext.x;
-                tNext.x   += invD.x;
-                cell.x    += stepI.x;
-                hitNormal  = float3(-float(stepI.x), 0.0, 0.0);
-            } else {
-                tStep      = tNext.y;
-                tNext.y   += invD.y;
-                cell.y    += stepI.y;
-                hitNormal  = float3(0.0, 0.0, -float(stepI.y));
-            }
-
-            float tCurr = tStart + tStep;
-            if (tCurr >= tEnd) {
-                break;
-            }
-            if (SampleCloudCell(cell, lp) > thresh) {
-                hit  = true;
-                tHit = tCurr;
-                break;
-            }
+float ComputeCloudOpticalDepth(float2 hitGridXZ, float hitY, float3 sunDir, CloudLayerParams lp, float thresh) {
+    float slabH = max(lp.topY - lp.bottomY, 1.0);
+    float2 gridStep = sunDir.xz * lp.cellAspect * rcp(lp.cellSize);
+    float occ = 0.0;
+    [loop]
+    for (int s = 1; s <= 9; ++s) {
+        float stepDist = float(s) * lp.cellSize * 0.32;
+        float sy = hitY + sunDir.y * stepDist;
+        if (sy > lp.topY) break;
+        if (SampleCloudCell(int2(floor(hitGridXZ + gridStep * stepDist)), lp) > thresh) {
+            occ += 0.13 + 0.16 * saturate((lp.topY - sy) / slabH);
         }
     }
+    return occ;
+}
 
-    if (!hit) {
-        return 0.0;
-    }
-
-    float hitY       = camY + dir.y * tHit;
-    float heightFrac = saturate((hitY - lp.bottomY) * rcp(slabH));
-
-    // Neighbor occlusion toward sun + perimeter edge detection for crisp Complementary Reimagined cloud lighting
-    float  sunElev    = g_SunRadiance.w;
-    float2 lightHoriz = (dot(sunDir.xz, sunDir.xz) > 1e-6) ? normalize(sunDir.xz) : float2(1.0, 0.0);
-    int2   sunStep    = int2(round(lightHoriz.x), round(lightHoriz.y));
-    float  occNear    = step(thresh, SampleCloudCell(cell + sunStep, lp));
-    float  occFar     = step(thresh, SampleCloudCell(cell + sunStep * 2, lp));
-    float  selfShad   = saturate(occNear * 0.55 + occFar * 0.45);
-
-    // Count occupied 4-neighbors to softly brighten exposed perimeter blocks on undersides
-    float nbOcc =
-        step(thresh, SampleCloudCell(cell + int2( 1,  0), lp)) +
-        step(thresh, SampleCloudCell(cell + int2(-1,  0), lp)) +
-        step(thresh, SampleCloudCell(cell + int2( 0,  1), lp)) +
-        step(thresh, SampleCloudCell(cell + int2( 0, -1), lp));
-    float edgeExposure = saturate(1.0 - nbOcc * 0.25);
-
-    // Smooth day -> twilight -> night weights
-    float dayWeight = smoothstep(-0.16, 0.22, sunElev);
-    float twilight  = smoothstep(-0.18, 0.02, sunElev) * (1.0 - smoothstep(0.02, 0.24, sunElev));
-
-    float3 dayTop   = lerp(float3(0.98, 0.99, 1.02), clamp(g_SunRadiance.rgb * 0.24 + 0.58, 0.22, 1.85), 0.70);
-    float3 nightTop = float3(0.055, 0.075, 0.125);
-    float3 twiTint  = float3(1.15, 0.48, 0.24) * (twilight * (1.0 - rainStrength * 0.75));
-    float3 skyUnder = lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.62) * 0.62 + float3(0.04, 0.06, 0.11) * dayWeight;
-
-    float3 cloudTop = (lerp(nightTop, dayTop, dayWeight) + twiTint * 0.55) * lerp(1.0, 0.52, rainStrength);
-    float3 cloudBot = skyUnder * lerp(1.0, 0.58, rainStrength);
-
-    // Clean cubic 3D face shading: cool flat underside, bright sunlit vertical cube walls, full-bright top
-    float sideSun  = saturate(dot(hitNormal.xz, lightHoriz) * 0.5 + 0.5);
-    float axisBias = abs(hitNormal.x) * 0.08;
-    float litFactor;
-    if (hitNormal.y > 0.5) {
-        litFactor = 1.0;
-    } else if (hitNormal.y < -0.5) {
-        litFactor = lerp(0.18, 0.40, (1.0 - selfShad * 0.65) * 0.55 + edgeExposure * 0.45);
+float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, float sssScale, CloudLayerParams lp, out float outAlpha, out float outHitT) {
+    outAlpha = 0.0; outHitT = 1e9;
+    float camY = g_CameraPos.y, tStart = 0.0, tEnd = 0.0;
+    float3 entryNormal = float3(0, -1, 0);
+    if (camY < lp.bottomY) {
+        if (dir.y <= 0.014) return 0.0;
+        float invY = rcp(dir.y); tStart = (lp.bottomY - camY) * invY; tEnd = (lp.topY - camY) * invY;
+    } else if (camY > lp.topY) {
+        if (dir.y >= -0.014) return 0.0;
+        float invY = rcp(dir.y); tStart = (lp.topY - camY) * invY; tEnd = (lp.bottomY - camY) * invY; entryNormal = float3(0, 1, 0);
     } else {
-        float wallBase = lerp(0.46, 0.92, sideSun * (1.0 - selfShad * 0.30)) + axisBias;
-        litFactor      = saturate(lerp(wallBase * 0.68, wallBase * 1.08, heightFrac));
+        tEnd = (abs(dir.y) > 0.014) ? ((dir.y >= 0.0 ? (lp.topY - camY) : (lp.bottomY - camY)) * rcp(dir.y)) : lp.maxDist;
+        entryNormal = float3(0, (dir.y >= 0.0) ? -1.0 : 1.0, 0);
     }
+    tEnd = min(tEnd, lp.maxDist);
+    if (tStart >= tEnd || tStart > lp.maxDist) return 0.0;
 
-    float3 litCol = lerp(cloudBot, cloudTop, litFactor);
-
-    // Subtle silver-lining forward scattering near sun/moon disk
-    float cosSun = saturate(dot(dir, sunDir));
-    float silver = Pow8(cosSun) * cosSun * cosSun;
-    litCol += g_SunRadiance.rgb * (silver * 0.12 * (1.0 - selfShad * 0.5) * (1.0 - rainStrength * 0.6));
-
-    float distFade    = exp(-tHit * rcp(lp.fadeDist));
-    float horizonFade = smoothstep(0.014, 0.14, abs(dir.y));
-    outAlpha = saturate(lerp(lp.baseAlpha, lp.rainAlpha, rainStrength) * distFade * horizonFade);
-    outHitT  = tHit;
-    return max(litCol, 0.0);
-}
-
-// Two-layer Complementary Reimagined-style 3D cubic clouds:
-// Lower cumulus deck: strict 16x16x16 block cubes (y=[192,208], flat bottom & flat top)
-// Upper wispy deck:   strict 6-block tall thin wispy slabs topping at topY=324 (y=[318,324])
-float3 EvaluateBlockyClouds(
-    float3    dir,
-    float3    sunDir,
-    float     rainStrength,
-    float     timeOfDayNorm,
-    out float outAlpha
-) {
-    CloudLayerParams lowerDeck;
-    lowerDeck.bottomY     = 192.0;
-    lowerDeck.topY        = 208.0;
-    lowerDeck.cellSize    = 16.0;
-    lowerDeck.macroScale  = 0.12;
-    lowerDeck.detailScale = 0.30;
-    lowerDeck.driftSpeed  = 1.65;
-    lowerDeck.baseThresh  = 0.56;
-    lowerDeck.rainThresh  = 0.36;
-    lowerDeck.baseAlpha   = 0.94;
-    lowerDeck.rainAlpha   = 0.97;
-    lowerDeck.maxDist     = 1800.0;
-    lowerDeck.fadeDist    = 820.0;
-    lowerDeck.cellAspect  = float2(1.0, 1.0);
-
-    CloudLayerParams upperDeck;
-    upperDeck.bottomY     = 318.0;
-    upperDeck.topY        = 324.0;
-    upperDeck.cellSize    = 12.0;
-    upperDeck.macroScale  = 0.14;
-    upperDeck.detailScale = 0.36;
-    upperDeck.driftSpeed  = 0.80;
-    upperDeck.baseThresh  = 0.67;
-    upperDeck.rainThresh  = 0.49;
-    upperDeck.baseAlpha   = 0.34;
-    upperDeck.rainAlpha   = 0.48;
-    upperDeck.maxDist     = 2600.0;
-    upperDeck.fadeDist    = 1300.0;
-    upperDeck.cellAspect  = float2(0.50, 1.80);
-
-    float  aLower = 0.0, tLower = 1e9;
-    float  aUpper = 0.0, tUpper = 1e9;
-    float3 cLower = EvaluateSingleCloudDeck(dir, sunDir, rainStrength, timeOfDayNorm, lowerDeck, aLower, tLower);
-    float3 cUpper = EvaluateSingleCloudDeck(dir, sunDir, rainStrength, timeOfDayNorm, upperDeck, aUpper, tUpper);
-
-    bool   lowerFront = (tLower <= tUpper);
-    float3 frontCol   = lowerFront ? cLower : cUpper;
-    float  frontA     = lowerFront ? aLower : aUpper;
-    float3 backCol    = lowerFront ? cUpper : cLower;
-    float  backA      = lowerFront ? aUpper : aLower;
-
-    float  remA   = 1.0 - frontA;
-    float  totalA = frontA + remA * backA;
-    outAlpha      = saturate(totalA);
-
-    if (totalA <= 1e-4) {
-        return 0.0;
+    float thresh = lerp(lp.baseThresh, lp.rainThresh, rainStrength), slabH = max(lp.topY - lp.bottomY, 1.0);
+    float cloudTime = float(g_FrameIndex & 0xFFFFFFu) * 0.008;
+    float2 drift = float2(cloudTime * lp.driftSpeed, cloudTime * lp.driftSpeed * 0.14);
+    float2 gridScale = lp.cellAspect * rcp(lp.cellSize);
+    float2 p0 = (g_CameraPos.xz + dir.xz * tStart + drift) * gridScale, dGrid = dir.xz * gridScale;
+    int2 cell = int2(floor(p0)), stepI = int2(dGrid.x >= 0.0 ? 1 : -1, dGrid.y >= 0.0 ? 1 : -1);
+    float2 invD = float2(abs(dGrid.x) > 1e-5 ? rcp(abs(dGrid.x)) : 1e9, abs(dGrid.y) > 1e-5 ? rcp(abs(dGrid.y)) : 1e9);
+    float2 nextB = float2(dGrid.x >= 0.0 ? (float(cell.x) + 1.0 - p0.x) : (p0.x - float(cell.x)),
+                          dGrid.y >= 0.0 ? (float(cell.y) + 1.0 - p0.y) : (p0.y - float(cell.y)));
+    float2 tMax = tStart + nextB * invD;
+    float tCur = tStart; float3 hitNorm = entryNormal; bool hit = false;
+    [loop]
+    for (int i = 0; i < 36; ++i) {
+        if (tCur > tEnd) break;
+        if (SampleCloudCell(cell, lp) > thresh) { hit = true; break; }
+        if (tMax.x < tMax.y) { tCur = tMax.x; tMax.x += invD.x; cell.x += stepI.x; hitNorm = float3(-float(stepI.x), 0, 0); }
+        else                 { tCur = tMax.y; tMax.y += invD.y; cell.y += stepI.y; hitNorm = float3(0, 0, -float(stepI.y)); }
     }
-    return (frontCol * frontA + backCol * (remA * backA)) * rcp(totalA);
+    if (!hit || tCur > lp.maxDist) return 0.0;
+
+    float hitY = camY + dir.y * tCur, heightFrac = saturate((hitY - lp.bottomY) / slabH);
+    float2 hitGridXZ = (g_CameraPos.xz + dir.xz * tCur + drift) * gridScale - hitNorm.xz * 0.025;
+    float trans = exp(-ComputeCloudOpticalDepth(hitGridXZ, hitY, sunDir, lp, thresh) * 1.05);
+    float g = 0.65, hgD = max(1.0 + g * g - 2.0 * g * dot(dir, sunDir), 0.08);
+    float sss = trans * (0.35 + (1.0 - g * g) * rcp(hgD * sqrt(hgD)) * 0.297) * (1.0 - 0.55 * rainStrength) * sssScale;
+    float faceShade = (hitNorm.y > 0.5) ? 1.0 : ((hitNorm.y < -0.5) ? (0.56 + 0.24 * trans) : (0.64 + 0.34 * saturate(dot(hitNorm, sunDir) * 0.55 + 0.45)));
+    float3 skyBounce = (hitNorm.y < -0.5) ? ((g_SkyHorizon.rgb * 0.28 + g_SkyZenith.rgb * 0.14) * (1.0 - 0.4 * rainStrength)) : float3(0,0,0);
+    float3 cloudCol = (g_SkyZenith.rgb * 0.52 + g_SkyHorizon.rgb * 0.48) * (faceShade * lerp(0.80, 1.08, heightFrac) * 0.92) +
+                      skyBounce + (g_SunRadiance.rgb * 0.22) * (faceShade * trans * 0.85 + sss * 0.90);
+    outAlpha = saturate(lerp(lp.baseAlpha, lp.rainAlpha, rainStrength) * (1.0 - smoothstep(lp.fadeDist, lp.maxDist, tCur)));
+    outHitT  = tCur;
+    return cloudCol;
 }
 
-// Analytic sky dome with smooth Rayleigh/twilight horizon gradient + Mie halo + two-layer 3D cubic clouds
-float3 EvaluateSkyNoClouds(float3 rayDir) {
-    float3 dir       = normalize(rayDir);
-    float  upFactor  = saturate(dir.y);
-    float  oneMinusU = 1.0 - upFactor;
-    float  horizon   = oneMinusU * oneMinusU * oneMinusU;
-    float3 skyBase   = lerp(g_SkyZenith.rgb, g_SkyHorizon.rgb, horizon);
-    float  sunElev   = g_SunRadiance.w;
-    float  rainAtten = 1.0 - saturate(g_SkyZenith.w) * 0.65;
-    float  twilight  = smoothstep(-0.18, 0.02, sunElev) * (1.0 - smoothstep(0.02, 0.24, sunElev)) * rainAtten;
-    skyBase         += float3(0.38, 0.14, 0.05) * (twilight * Pow4(oneMinusU));
-    return max(skyBase, 0.0);
+float3 EvaluateBlockyClouds(float3 rayDir, float3 sunDir, float rainStrength, float sssScale, out float outAlpha) {
+    CloudLayerParams lower = { 192.0, 216.0, 12.0, 0.07, 0.21, 0.55, 0.56, 0.42, 1.00, 1.00, 1850.0, 1100.0, float2(1.0, 1.0) };
+    CloudLayerParams upper = { 318.0, 324.0,  9.0, 0.09, 0.26, 0.95, 0.68, 0.56, 0.55, 0.72, 2200.0, 1350.0, float2(0.65, 1.45) };
+    float aL, tL, aH, tH;
+    float3 cL = EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssScale, lower, aL, tL);
+    float3 cH = EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssScale, upper, aH, tH);
+    float3 nC = (tL <= tH) ? cL : cH, fC = (tL <= tH) ? cH : cL;
+    float  nA = (tL <= tH) ? aL : aH, fA = (tL <= tH) ? aH : aL;
+    outAlpha = nA + fA * (1.0 - nA);
+    return (outAlpha > 1e-4) ? ((nC * nA + fC * fA * (1.0 - nA)) * rcp(outAlpha)) : float3(0,0,0);
 }
 
-float3 EvaluateSky(float3 rayDir, bool includeSunDisk) {
-    float3 dir    = normalize(rayDir);
-    float3 sunDir = normalize(g_SunDir.xyz);
-
-    float upFactor  = saturate(dir.y);
-    float oneMinusU = 1.0 - upFactor;
-    float horizon   = oneMinusU * oneMinusU * oneMinusU;
-    float3 skyBase  = lerp(g_SkyZenith.rgb, g_SkyHorizon.rgb, horizon);
-
-    float rainStrength = saturate(g_SkyZenith.w);
-    float rainAtten    = 1.0 - rainStrength * 0.65;
-    float sunElev      = g_SunRadiance.w;
-
-    float  twilightWeight = smoothstep(-0.18, 0.02, sunElev) * (1.0 - smoothstep(0.02, 0.24, sunElev)) * rainAtten;
-    float3 trueSunHoriz   = (sunElev < -0.06) ? float3(-sunDir.x, 0.0, -sunDir.z) : float3(sunDir.x, 0.0, sunDir.z);
-    float  sunAzimuthGlow = saturate(dot(normalize(float3(dir.x, 0.0, dir.z) + 1e-5), normalize(trueSunHoriz + 1e-5)) * 0.5 + 0.5);
-    float  horizonBand    = Pow4(oneMinusU);
-    skyBase += float3(0.46, 0.17, 0.06) * (twilightWeight * horizonBand * (0.30 + 0.70 * sunAzimuthGlow));
-
-    float cosSun = saturate(dot(dir, sunDir));
-    float c4     = Pow4(cosSun);
-    float c8     = c4 * c4;
-    float c12    = c8 * c4;
-    float c32    = Pow4(c8);
-    float c96    = c32 * c32 * c32;
-    float mie    = c12 * 0.35 + c96 * 0.85;
-    float3 skyColor = skyBase + g_SunRadiance.rgb * (mie * 0.14 * rainAtten);
-
-    if (includeSunDisk) {
-        float diskCos = cos(max(g_SunDir.w, 0.00465) * 2.2);
-        float disk    = smoothstep(diskCos - 0.0005, diskCos + 0.0002, dot(dir, sunDir));
-        skyColor     += g_SunRadiance.rgb * (disk * 4.0 * rainAtten);
+static const float kSkyBayer4x4[16] = {
+    0.0/16.0, 8.0/16.0, 2.0/16.0, 10.0/16.0, 12.0/16.0, 4.0/16.0, 14.0/16.0, 6.0/16.0,
+    3.0/16.0, 11.0/16.0, 1.0/16.0, 9.0/16.0, 15.0/16.0, 7.0/16.0, 13.0/16.0, 5.0/16.0
+};
+float SkyBayerAtDir(float3 d) {
+    float2 p = d.xz * rcp(abs(d.y) + 0.35);
+    uint2 cell = uint2(int2(floor(p * 84.0))) & 3u;
+    return kSkyBayer4x4[(cell.y << 2u) | cell.x];
+}
+float3 EvaluateCelestialAndStars(float3 d, float3 sunDir, float sunEl, float rain) {
+    float3 outC = float3(0, 0, 0);
+    float vis = (1.0 - 0.85 * rain) * smoothstep(-0.04, 0.04, d.y);
+    if (vis <= 1e-4) return outC;
+    float3 refAxis = (abs(sunDir.z) < 0.9) ? float3(0, 0, 1) : float3(1, 0, 0);
+    float3 sR = normalize(cross(refAxis, sunDir)), sU = cross(sunDir, sR);
+    float cosD = dot(d, sunDir);
+    if (cosD > 0.0) {
+        float2 uv = float2(dot(d, sR), dot(d, sU)) * rcp(max(cosD, 0.15));
+        float box = max(abs(uv.x), abs(uv.y));
+        if (sunEl >= -0.02) {
+            float sunMask = 1.0 - smoothstep(0.048, 0.054, box);
+            float core    = 1.0 - smoothstep(0.022, 0.048, box);
+            float halo    = exp(-box * 18.0) * 0.65;
+            float3 sCol   = lerp(float3(1.0, 0.42, 0.08), float3(1.0, 0.94, 0.78), saturate(sunEl * 3.5));
+            outC += sCol * (sunMask * (9.0 + 7.0 * core) + halo * 2.2) * vis * smoothstep(-0.02, 0.05, sunEl);
+        } else {
+            float moonMask = 1.0 - smoothstep(0.038, 0.043, box);
+            int2 mPx = int2(floor((uv * rcp(0.042) * 0.5 + 0.5) * 8.0));
+            uint mh = uint(mPx.x * 73 + mPx.y * 151) ^ 0x5Au; mh = (mh ^ (mh >> 4u)) * 0x27d4eb2du;
+            float crater = lerp(0.72, 1.08, float(mh & 7u) * (1.0 / 7.0));
+            float mHalo = exp(-box * 22.0) * 0.35;
+            outC += float3(0.76, 0.86, 1.05) * (moonMask * 4.8 * crater + mHalo) * vis * smoothstep(0.0, -0.08, sunEl);
+        }
     }
-
-    float cloudAlpha = 0.0;
-    float3 cloudCol  = EvaluateBlockyClouds(dir, sunDir, rainStrength, g_SkyHorizon.w, cloudAlpha);
-    skyColor = lerp(skyColor, cloudCol, cloudAlpha);
-
-    return max(skyColor, 0.0);
+    float nightF = saturate((-sunEl - 0.02) / 0.16) * vis * smoothstep(0.04, 0.22, d.y);
+    if (nightF > 0.01) {
+        int3 sCell = int3(floor(d * 115.0));
+        uint sh = uint(sCell.x * 374761393 + sCell.y * 668265263 + sCell.z * 2147483647);
+        sh = (sh ^ (sh >> 13u)) * 1274126177u; sh ^= (sh >> 16u);
+        if ((sh & 0x3FFu) < 7u) {
+            float br = 0.55 + 0.95 * (float((sh >> 10u) & 0xFFu) * (1.0 / 255.0));
+            float3 stCol = lerp(float3(0.68, 0.80, 1.0), float3(1.0, 0.88, 0.70), float((sh >> 18u) & 0xFFu) * (1.0 / 255.0));
+            outC += stCol * (br * nightF * 1.45);
+        }
+    }
+    return outC;
 }
-
-#endif // VANILLART_SKY_HLSLI
+float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) {
+    float3 d = normalize(rayDir), sunDir = normalize(g_SunDir.xyz);
+    float up = saturate(d.y), sunEl = g_SunRadiance.w, rain = saturate(g_SkyZenith.w);
+    float upS = up;
+    float bayer = 0.5;
+    if (skySteps >= 2.0) {
+        bayer = SkyBayerAtDir(d);
+        float effS = clamp(skySteps, 4.0, 18.0);
+        float eWarp = pow(up, 0.65);
+        float eStep = saturate(floor(eWarp * effS + bayer) * rcp(effS));
+        upS = pow(eStep, 1.0 / 0.65);
+    }
+    float hC = Pow4(1.0 - upS), midC = saturate(1.0 - abs(upS - 0.24) * 3.0);
+    float3 dayMid = lerp(g_SkyZenith.rgb, g_SkyHorizon.rgb, 0.44);
+    float3 daySky = lerp(lerp(g_SkyZenith.rgb, dayMid, smoothstep(0.58, 0.16, upS)), g_SkyHorizon.rgb, hC);
+    float twilight = saturate(1.0 - abs(sunEl - 0.03) / 0.17) * smoothstep(-0.14, -0.02, sunEl) * (1.0 - 0.65 * rain);
+    float cosSun = saturate(dot(d, sunDir));
+    float sunAz  = Pow4(cosSun) * saturate(1.0 - upS * 2.0);
+    if (skySteps >= 2.0) { float hs = clamp(skySteps * 0.5, 4.0, 10.0); sunAz = saturate(floor(sunAz * hs + bayer) * rcp(hs)); }
+    float3 twiSky = lerp(float3(0.032, 0.025, 0.200), float3(0.460, 0.085, 0.340), smoothstep(0.66, 0.24, upS));
+    twiSky = lerp(twiSky, float3(1.180, 0.210, 0.120) * sunsetWarmth, smoothstep(0.30, 0.07, upS));
+    twiSky = lerp(twiSky, float3(1.780, 0.540, 0.065) * sunsetWarmth, hC * (0.68 + 0.55 * sunAz));
+    twiSky += float3(1.550, 0.440, 0.055) * (sunAz * 0.42 * sunsetWarmth);
+    float3 nightSky = lerp(float3(0.0012, 0.0026, 0.011), float3(0.0055, 0.0110, 0.030), hC);
+    float  nightF   = saturate((-sunEl - 0.02) / 0.14);
+    float3 skyCol   = lerp(lerp(daySky, nightSky, nightF), twiSky, twilight * 0.94);
+    float mie = Pow8(cosSun) * (0.18 + 0.36 * hC + 0.14 * midC);
+    if (skySteps >= 2.0) { float ms = clamp(skySteps * 0.5, 4.0, 10.0); mie = saturate(floor(mie * ms + bayer) * rcp(ms)); }
+    return max(skyCol + g_SunRadiance.rgb * (mie * 0.14), 0.0);
+}
+float3 EvaluateSkyNoClouds(float3 rayDir) { return EvaluateSkyNoCloudsEx(rayDir, 0.0, 1.15); }
+float3 EvaluateSkyEx(float3 rayDir, bool includeSunDisk, float skySteps, float sunsetWarmth, float cloudSss) {
+    float3 d = normalize(rayDir), sunDir = normalize(g_SunDir.xyz), skyCol = EvaluateSkyNoCloudsEx(d, skySteps, sunsetWarmth);
+    if (includeSunDisk) skyCol += EvaluateCelestialAndStars(d, sunDir, g_SunRadiance.w, saturate(g_SkyZenith.w));
+    float ca = 0.0; float3 cc = EvaluateBlockyClouds(d, sunDir, g_SkyZenith.w, cloudSss, ca);
+    return lerp(skyCol, cc, ca);
+}
+float3 EvaluateSky(float3 rayDir, bool includeSunDisk) { return EvaluateSkyEx(rayDir, includeSunDisk, 0.0, 1.15, 1.0); }
+float3 EvaluateSkyWithVanillaCelestialEx(float3 rayDir, float3 vanillaCel, float skySteps, float sunsetWarmth, float cloudSss) {
+    float3 d = normalize(rayDir), sunDir = normalize(g_SunDir.xyz);
+    float3 skyCol = EvaluateSkyNoCloudsEx(d, skySteps, sunsetWarmth) + EvaluateCelestialAndStars(d, sunDir, g_SunRadiance.w, saturate(g_SkyZenith.w)) + vanillaCel * 2.0;
+    float ca = 0.0; float3 cc = EvaluateBlockyClouds(d, sunDir, g_SkyZenith.w, cloudSss, ca);
+    return lerp(skyCol, cc, ca);
+}
+#endif

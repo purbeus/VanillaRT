@@ -130,8 +130,7 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
 
     DeferReleaseResources();
 
-    const uint64_t pixelCount = static_cast<uint64_t>(renderWidth) * static_cast<uint64_t>(renderHeight);
-    const uint64_t reservoirBytes = pixelCount * sizeof(abi::DIReservoir);
+    const uint64_t reservoirBytes = 256ull; // Legacy ReSTIR unused by TexelCache; saves ~300-530 MB VRAM
 
     const bool ok =
         CreateCommittedTexture2D(

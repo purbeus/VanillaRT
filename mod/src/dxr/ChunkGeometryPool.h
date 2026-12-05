@@ -143,6 +143,8 @@ public:
     [[nodiscard]] ID3D12Resource* LightGridCellsResource() const noexcept { return mLightGridCellsBuffer.Get(); }
     [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return mLightGridIndicesBuffer.Get(); }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mActiveEmissiveCount; }
+    [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mEmissiveGeneration; }
+    uint32_t                      DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_t maxPairs) noexcept;
     [[nodiscard]] uint32_t        LightGridIndexCount() const noexcept { return mLightGridIndexCount; }
     [[nodiscard]] uint32_t        LightGridCellSize() const noexcept { return kLightGridCellSize; }
     [[nodiscard]] const int32_t*  LightGridOrigin() const noexcept { return mLightGridOrigin; }
@@ -213,6 +215,12 @@ private:
     std::vector<uint64_t>                    mSlotTieHash;
     std::vector<abi::EmissiveLight>          mSlotLights;
     std::vector<uint32_t>                    mFreeSlots;
+    std::unordered_map<SubchunkKey, std::vector<uint32_t>, SubchunkKeyHash> mSubchunkSlots;
+    std::vector<uint32_t>                    mDirtyEmitterSlots;
+    struct DirtyAabb { float minPos[3]; float maxPos[3]; };
+    std::vector<DirtyAabb>                   mDirtyAabbs;
+    uint32_t                                 mSlotHighWater      = 0u;
+    uint64_t                                 mEmissiveGeneration = 0ull;
     std::vector<std::vector<uint32_t>>       mCellBuckets;
     bool       mEmissivesDirty     = false;
     bool       mHasLightGridOrigin = false;

@@ -1,0 +1,72 @@
+#pragma once
+
+#include "ContractABI.h"
+#include "dxr/AccelerationStructureManager.h"
+
+#include <cstdint>
+#include <d3d12.h>
+#include <wrl/client.h>
+
+namespace vanillart::dxr {
+
+/// Owns the M3a world-space texel irradiance cache (2^21 x 32 B = 64 MB),
+/// per-pixel mod_texel_slot (R32_UINT), TexelCacheParams CBV ring (b1),
+/// and Stage B1-B4 compute pipelines (CSVisibility, CSTrace, CSResolve, CSComposite).
+class TexelCache {
+public:
+    TexelCache() = default;
+    ~TexelCache() { Shutdown(); }
+
+    TexelCache(const TexelCache&)            = delete;
+    TexelCache& operator=(const TexelCache&) = delete;
+
+    bool Initialize(ID3D12Device* device);
+    void Shutdown() noexcept;
+
+    bool EnsureSlotTexture(uint32_t width, uint32_t height);
+
+    void Dispatch(
+        ID3D12GraphicsCommandList*          cmdList,
+        const abi::ArkeFrameResources&      arkeRes,
+        const AccelerationStructureManager& asManager,
+        ID3D12Resource*                     lightTreeBuffer,
+        ID3D12Resource*                     top4GridBuffer,
+        ID3D12Resource*                     blockAtlas,
+        ID3D12Resource*                     dummyBuffer,
+        ID3D12Resource*                     roughnessRes,
+        ID3D12Resource*                     specHitDistRes,
+        D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa,
+        const abi::TexelCacheParams&        params
+    );
+
+    [[nodiscard]] bool            IsReady() const noexcept { return mInitialized; }
+    [[nodiscard]] ID3D12Resource* CacheBuffer() const noexcept { return mCacheTable.Get(); }
+    [[nodiscard]] ID3D12Resource* SlotTexture() const noexcept { return mTexelSlotTex.Get(); }
+
+private:
+    static constexpr uint32_t kFrameSlots          = 3u;
+    static constexpr uint32_t kSrvCount            = 14u; // t1..t14
+    static constexpr uint32_t kUavCount            = 7u;  // u0..u6
+    static constexpr uint32_t kDescriptorsPerFrame = 24u; // 14 SRVs + 7 UAVs + 3 pad
+    static constexpr uint32_t kParamsSlotBytes     = 1024u; // >= sizeof(TexelCacheParams) (560B), 256B aligned
+
+    Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature>  mRootSignature;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mVisibilityPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTracePSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mResolvePSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mCompositePSO;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mDescriptorHeap;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mCacheTable;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mTexelSlotTex;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mParamsUpload;
+
+    uint8_t* mMappedParams   = nullptr;
+    uint32_t mDescriptorSize = 0u;
+    uint32_t mSlotCursor     = 0u;
+    uint32_t mSlotTexWidth   = 0u;
+    uint32_t mSlotTexHeight  = 0u;
+    bool     mInitialized    = false;
+};
+
+} // namespace vanillart::dxr

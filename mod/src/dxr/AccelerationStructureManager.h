@@ -16,7 +16,7 @@
 namespace vanillart::dxr {
 
 struct BlasBudgetConfig {
-    uint32_t maxBlasBuildsPerFrame = 3u;
+    uint32_t maxBlasBuildsPerFrame   = 4u;
     uint64_t maxScratchBytesPerFrame = 16ull * 1024ull * 1024ull;
     uint32_t maxTlasInstances        = 16384u;
 };
@@ -61,6 +61,8 @@ public:
     [[nodiscard]] ID3D12Resource* LightGridCellsResource() const noexcept { return mGeometryPool.LightGridCellsResource(); }
     [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return mGeometryPool.LightGridIndicesResource(); }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mGeometryPool.ActiveEmissiveLightCount(); }
+    [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mGeometryPool.EmissiveGeneration(); }
+    uint32_t                      DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_t maxPairs) noexcept { return mGeometryPool.DrainDirtyAabbs(outMinMaxPairs, maxPairs); }
     [[nodiscard]] uint32_t        LightGridIndexCount() const noexcept { return mGeometryPool.LightGridIndexCount(); }
     [[nodiscard]] uint32_t        LightGridCellSize() const noexcept { return mGeometryPool.LightGridCellSize(); }
     [[nodiscard]] const int32_t*  LightGridOrigin() const noexcept { return mGeometryPool.LightGridOrigin(); }
@@ -77,6 +79,7 @@ private:
         uint32_t                               indexCount  = 0u;
         float                                  origin[3]{};
         Microsoft::WRL::ComPtr<ID3D12Resource> blasResource;
+        D3D12_GPU_VIRTUAL_ADDRESS              gpuVa = 0ull;
     };
 
     struct SubchunkRecord {

@@ -35,6 +35,34 @@ inline constexpr uint32_t kFeatureFlagSpecular        = 1u << 2;
 inline constexpr uint32_t kFeatureFlagTexelSnap       = 1u << 3;
 inline constexpr uint32_t kFeatureFlagLightGrid       = 1u << 4;
 inline constexpr uint32_t kFeatureFlagResetReservoirs = 1u << 5;
+inline constexpr uint32_t kFeatureFlagTexelCache      = 1u << 6;
+
+// ============================================================================
+// M3a World-Space Texel Irradiance Cache Constants (CONTRACT.md §10)
+// ============================================================================
+inline constexpr uint32_t kTexelCacheCapacity         = 1u << 21; // 2,097,152 entries (64 MB)
+inline constexpr uint32_t kTexelCacheMask             = kTexelCacheCapacity - 1u;
+inline constexpr uint32_t kTexelCacheMaxProbes        = 32u;
+inline constexpr uint32_t kTexelMaxSamplesPerFrame    = 4096u;
+inline constexpr float    kTexelMaxSampleRadiance     = 32.0f;
+inline constexpr float    kTexelAccumFixedScale       = 16384.0f;
+inline constexpr uint32_t kEmitterSortCapacity        = 16384u; // 2^14
+
+inline constexpr uint32_t kTexelCacheFlagLodEnabled   = 1u << 0; // Approved default ON
+inline constexpr uint32_t kTexelCacheFlagBayerBlend   = 1u << 1;
+inline constexpr uint32_t kTexelCacheFlagSunChanged   = 1u << 2;
+inline constexpr uint32_t kTexelCacheFlagForceReset   = 1u << 3;
+constexpr uint32_t kTexelCacheFlagDistFog    = 1u << 4u;
+constexpr uint32_t kTexelCacheFlagGroundFog  = 1u << 5u;
+constexpr uint32_t kTexelCacheFlagTintedShadows = 1u << 6u;
+constexpr uint32_t kTexelCacheFlagSteppedSky    = 1u << 7u;
+
+enum class SrMode : uint32_t {
+    Off      = 0u,
+    Dlaa     = 1u,
+    Quality  = 2u,
+    Balanced = 3u
+};
 
 // ============================================================================
 // C++ / HLSL Shared Structs (Row-Major Matrices, CONTRACT.md §4.2)
@@ -102,6 +130,47 @@ struct alignas(16) IrradianceCacheEntry {
     float    _pad        = 0.0f;
 };
 static_assert(sizeof(IrradianceCacheEntry) == 32u, "IrradianceCacheEntry must be 32 bytes");
+
+struct alignas(16) TexelCacheEntry {
+    uint32_t keyLo             = 0u; // 0 = empty; non-zero 32-bit atomic hash tag
+    uint32_t keyHi             = 0u; // Packed world block coords (X11 | Y10<<11 | Z11<<21)
+    uint32_t accumR            = 0u; // Fixed-point atomic accumulator (scale 16384.0)
+    uint32_t accumG            = 0u;
+    uint32_t accumB            = 0u;
+    uint32_t sampleCount       = 0u; // Atomic sample counter (cap 4096)
+    uint32_t historyRGB9E5     = 0u; // Converged linear HDR irradiance (RGB9E5)
+    uint32_t age16_lastFrame16 = 0u; // Low 16: age, High 16: frameIndex & 0xFFFF
+};
+static_assert(sizeof(TexelCacheEntry) == 32u, "TexelCacheEntry ABI mismatch with CONTRACT.md §10");
+
+struct alignas(16) TexelCacheParams {
+    uint32_t tableMask       = kTexelCacheMask;
+    uint32_t maxProbes       = kTexelCacheMaxProbes;
+    uint32_t ageMax          = 64u;
+    uint32_t evictFrames     = 120u;
+    float    alphaMin        = 0.02f;
+    float    lodFootprintPx  = 1.5f;
+    float    bayerLevels     = 31.0f;
+    float    shadowSoftness  = 1.0f;
+    uint32_t flags           = kTexelCacheFlagLodEnabled | kTexelCacheFlagDistFog | kTexelCacheFlagGroundFog |
+                               kTexelCacheFlagTintedShadows | kTexelCacheFlagSteppedSky;
+    uint32_t srMode          = static_cast<uint32_t>(SrMode::Dlaa);
+    uint32_t dirtyAabbCount  = 0u;
+    uint32_t _pad0           = 0u;
+    float    blocklightTint[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float    blocklightGroupScale[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.35f, 1.0f, 0.35f };
+    float    skyCloudParams[4]{ 16.0f, 1.15f, 192.0f, 1.0f };
+    float    fogParams[4]{ 96.0f, 0.85f, 32.0f, 0.45f };
+    float    materialParams[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float    dirtyAabbs[32][4]{};
+};
+static_assert(sizeof(TexelCacheParams) == 656u, "TexelCacheParams ABI mismatch with CONTRACT.md");
+
+struct EmitterSortKey {
+    uint32_t mortonKey   = 0xFFFFFFFFu;
+    uint32_t emitterSlot = 0xFFFFFFFFu;
+};
+static_assert(sizeof(EmitterSortKey) == 8u, "EmitterSortKey ABI mismatch with CONTRACT.md §10");
 
 struct LightGridCell {              // 8 bytes (CONTRACT.md §4.2 v2.1)
     uint32_t offset;                // Start index in g_LightGridIndices

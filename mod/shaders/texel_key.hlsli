@@ -1,0 +1,194 @@
+#ifndef VANILLART_TEXEL_KEY_HLSLI
+#define VANILLART_TEXEL_KEY_HLSLI
+#include "contract_abi.hlsli"
+
+cbuffer TexelCacheParamsCB : register(b1, space0) {
+    uint   g_TableMask;
+    uint   g_MaxProbes;
+    uint   g_AgeMax;
+    uint   g_EvictFrames;
+    float  g_AlphaMin;
+    float  g_LodFootprintPx;
+    float  g_BayerLevels;
+    float  g_ShadowSoftness;
+    uint   g_CacheFlags;
+    uint   g_SrMode;
+    uint   g_DirtyAabbCount;
+    uint   g_CachePad0;
+    float4 g_BlocklightTint;
+    float4 g_BlocklightGroupScale0; // x=Torch/Lantern, y=Sea/Glow, z=Soul, w=Lava/Magma
+    float4 g_BlocklightGroupScale1; // x=Redstone, y=Firefly/Subtle, z=SunMult, w=MoonMult
+    float4 g_SkyCloudParams;        // x=skySteps, y=sunsetWarmth, z=cloudY, w=cloudSSS
+    float4 g_FogParams;             // x=distStart, y=distDens, z=gndStart, w=gndDens
+    float4 g_MaterialParams;        // x=waterClarity, y=waterRefl, z=glassOpac, w=giBounce
+    float4 g_DirtyAabbs[32];
+};
+
+Texture2D<uint>                     g_InTexelSlot  : register(t14, space0);
+RWTexture2D<uint>                   g_OutTexelSlot : register(u5, space0);
+RWStructuredBuffer<TexelCacheEntry> g_TexelCache   : register(u6, space0);
+
+float GetBlocklightGroupScale(uint blockTypeId) {
+    uint g = (blockTypeId >> 24u) & 7u;
+    if (g == 0u) return g_BlocklightGroupScale0.x;
+    if (g == 1u) return g_BlocklightGroupScale0.y;
+    if (g == 2u) return g_BlocklightGroupScale0.z;
+    if (g == 3u) return g_BlocklightGroupScale0.w;
+    if (g == 4u) return g_BlocklightGroupScale1.x;
+    if (g == 5u) return g_BlocklightGroupScale1.y;
+    return 1.0;
+}
+
+uint PackSlotLod(uint slot, uint lod)   { return (slot == TEXEL_SLOT_INVALID) ? TEXEL_SLOT_INVALID : ((slot & 0x1FFFFFFFu) | ((lod & 7u) << 29u)); }
+uint UnpackSlotIndex(uint packed)       { return (packed == TEXEL_SLOT_INVALID) ? TEXEL_SLOT_INVALID : (packed & 0x1FFFFFFFu); }
+uint UnpackSlotLod(uint packed)         { return (packed == TEXEL_SLOT_INVALID) ? 0u : ((packed >> 29u) & 7u); }
+
+float3 ReconstructRelPosTexel(uint2 px, float depth) {
+    float2 uv   = (float2(px) + 0.5 - g_JitterPx) / float2(g_RenderSize);
+    float2 ndc  = float2(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0);
+    float4 relH = mul(float4(ndc, depth, 1.0), g_InvViewProj);
+    return relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
+}
+
+bool IsSkyPixel(uint matFlags, float depth) {
+    if ((matFlags & MAT_FLAG_SKY_UNLIT) != 0u) return true;
+    return (g_DepthInverted != 0u) ? (depth <= 1e-5) : (depth >= 0.99999);
+}
+
+float ComputeTexelFootprintPx(float distToCam) {
+    float focalPx = float(g_RenderSize.y) * 0.5 * max(abs(g_ViewProj[1][1]), 0.5);
+    return (focalPx / max(distToCam, 0.25)) / 16.0;
+}
+
+uint SelectTexelLod(float texelPx) {
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_LOD_ENABLED) == 0u) return 0u;
+    float thresh = max(g_LodFootprintPx, 0.5);
+    if (texelPx >= thresh) return 0u;
+    return uint(clamp(ceil(log2(thresh / max(texelPx, 1e-4))), 0.0, 4.0));
+}
+
+uint PackRGB9E5(float3 rgb) {
+    float3 c = clamp(rgb, 0.0, 65408.0);
+    float maxC = max(c.r, max(c.g, c.b));
+    if (maxC <= 1e-7) return 0u;
+    int expShared = max(-16, int(floor(log2(maxC))) + 1);
+    float denom = exp2(float(expShared - 9));
+    if (int(floor(maxC / denom + 0.5)) >= 512) { expShared += 1; denom *= 2.0; }
+    uint e = uint(clamp(expShared + 15, 0, 31));
+    uint r = uint(clamp(int(floor(c.r / denom + 0.5)), 0, 511));
+    uint g = uint(clamp(int(floor(c.g / denom + 0.5)), 0, 511));
+    uint b = uint(clamp(int(floor(c.b / denom + 0.5)), 0, 511));
+    return r | (g << 9u) | (b << 18u) | (e << 27u);
+}
+
+float3 UnpackRGB9E5(uint packed) {
+    if (packed == 0u) return float3(0.0, 0.0, 0.0);
+    float scale = exp2(float(int((packed >> 27u) & 31u) - 24));
+    return float3(float(packed & 511u), float((packed >> 9u) & 511u), float((packed >> 18u) & 511u)) * scale;
+}
+
+// [0..7]=age, [8..15]=skyVis8, [16..31]=lastFrame
+uint  PackAgeSkyLastFrame(uint age, uint skyVis8, uint frameIndex) { return (age & 0xFFu) | ((skyVis8 & 0xFFu) << 8u) | ((frameIndex & 0xFFFFu) << 16u); }
+uint  PackAgeLastFrame(uint age, uint frameIndex)                  { return PackAgeSkyLastFrame(age, 0u, frameIndex); }
+uint  UnpackAge(uint packed)                                       { return packed & 0xFFu; }
+float UnpackSkyVis(uint packed)                                    { return float((packed >> 8u) & 0xFFu) * (1.0 / 255.0); }
+uint  UnpackLastFrame(uint packed)                                 { return (packed >> 16u) & 0xFFFFu; }
+
+uint DominantFaceIndex(float3 n) {
+    float3 a = abs(n);
+    if (a.x >= a.y && a.x >= a.z) return (n.x >= 0.0) ? 0u : 1u;
+    if (a.y >= a.x && a.y >= a.z) return (n.y >= 0.0) ? 2u : 3u;
+    return (n.z >= 0.0) ? 4u : 5u;
+}
+
+float3 FaceNormalFromIndex(uint face) {
+    if (face == 0u) return float3( 1,0,0); if (face == 1u) return float3(-1,0,0);
+    if (face == 2u) return float3( 0,1,0); if (face == 3u) return float3( 0,-1,0);
+    return (face == 4u) ? float3(0,0,1) : float3(0,0,-1);
+}
+
+void FacePlaneCoords(float3 worldPos, uint face, out int3 blockPos, out float2 faceUv) {
+    float3 p = worldPos - FaceNormalFromIndex(face) * 1e-3;
+    blockPos = int3(floor(p));
+    float3 fp = p - float3(blockPos);
+    faceUv = saturate((face <= 1u) ? fp.zy : ((face <= 3u) ? fp.xz : fp.xy));
+}
+
+float3 SnapToTexelCenter(float3 worldPos, uint face, uint lod) {
+    int3 blockPos; float2 faceUv;
+    FacePlaneCoords(worldPos, face, blockPos, faceUv);
+    float fRes = float(max(16u >> lod, 1u));
+    float2 cc  = (floor(faceUv * fRes) + 0.5) / fRes;
+    float3 s   = float3(blockPos);
+    if (face == 0u)      { s.x += 1.0; s.z += cc.x; s.y += cc.y; }
+    else if (face == 1u) {             s.z += cc.x; s.y += cc.y; }
+    else if (face == 2u) { s.y += 1.0; s.x += cc.x; s.z += cc.y; }
+    else if (face == 3u) {             s.x += cc.x; s.z += cc.y; }
+    else if (face == 4u) { s.z += 1.0; s.x += cc.x; s.y += cc.y; }
+    else                 {             s.x += cc.x; s.y += cc.y; }
+    return s;
+}
+
+uint HashMix32(uint h) { h ^= h >> 16u; h *= 0x7FEB352Du; h ^= h >> 15u; h *= 0x846CA68Bu; return h ^ (h >> 16u); }
+uint PackBlockCoords32(int3 bp) { return (uint(bp.x) & 0x7FFu) | ((uint(bp.y + 128) & 0x3FFu) << 11u) | ((uint(bp.z) & 0x7FFu) << 21u); }
+
+bool IsPosKeyInsideAabb(uint posKey, float3 aabbMin, float3 aabbMax) {
+    int bx = int(posKey & 0x7FFu), by = int((posKey >> 11u) & 0x3FFu) - 128, bz = int((posKey >> 21u) & 0x7FFu);
+    float3 c = 0.5 * (aabbMin + aabbMax), he = 0.5 * (aabbMax - aabbMin);
+    int dx = ((bx - (int(floor(c.x)) & 0x7FF)) << 21) >> 21;
+    int dz = ((bz - (int(floor(c.z)) & 0x7FF)) << 21) >> 21;
+    return (abs(float(dx)) <= he.x + 1.0) && (abs(float(by) - c.y) <= he.y + 1.0) && (abs(float(dz)) <= he.z + 1.0);
+}
+
+struct TexelKey { uint bucket; uint tag; uint posKey; };
+
+TexelKey MakeTexelKey(int3 bp, uint face, uint2 cell, uint lod) {
+    uint h0   = HashMix32(uint(bp.x) * 73856093u ^ uint(bp.y) * 19349663u ^ uint(bp.z) * 83492791u);
+    uint meta = (face & 7u) | ((lod & 7u) << 3u) | ((cell.x & 15u) << 6u) | ((cell.y & 15u) << 10u);
+    TexelKey k;
+    k.bucket = HashMix32(h0 ^ (meta * 0x9E3779B9u));
+    k.tag    = HashMix32((h0 * 0x85EBCA6Bu) ^ (meta * 0xC2B2AE35u) ^ 0xA5A5A5A5u);
+    if (k.tag == 0u) k.tag = 1u;
+    k.posKey = PackBlockCoords32(bp);
+    return k;
+}
+
+TexelKey BuildTexelKeyFromWorld(float3 worldPos, float3 geomNormal, uint lod) {
+    uint face = DominantFaceIndex(geomNormal);
+    int3 bp; float2 uv; FacePlaneCoords(worldPos, face, bp, uv);
+    uint res = max(16u >> lod, 1u);
+    return MakeTexelKey(bp, face, min(uint2(floor(uv * float(res))), uint2(res - 1u, res - 1u)), lod);
+}
+
+uint TexelCacheInsert(RWStructuredBuffer<TexelCacheEntry> table, TexelKey k, uint tableMask, uint maxProbes, uint frameIndex, uint evictFrames) {
+    uint base = k.bucket & tableMask, staleSlot = TEXEL_SLOT_INVALID, staleTag = 0u;
+    [loop]
+    for (uint p = 0u; p < maxProbes; ++p) {
+        uint slot = (base + p) & tableMask, curTag = table[slot].keyLo;
+        if (curTag == k.tag) return slot;
+        if (curTag == 0u) {
+            uint prev = 0u; InterlockedCompareExchange(table[slot].keyLo, 0u, k.tag, prev);
+            if (prev == 0u) { table[slot].keyHi = k.posKey; table[slot].historyRGB9E5 = 0u; table[slot].age16_lastFrame16 = PackAgeLastFrame(0u, frameIndex); return slot; }
+            if (prev == k.tag) return slot;
+        } else if (staleSlot == TEXEL_SLOT_INVALID && (((frameIndex - UnpackLastFrame(table[slot].age16_lastFrame16)) & 0xFFFFu) >= evictFrames)) {
+            staleSlot = slot; staleTag = curTag;
+        }
+    }
+    if (staleSlot != TEXEL_SLOT_INVALID) {
+        uint prev = 0u; InterlockedCompareExchange(table[staleSlot].keyLo, staleTag, k.tag, prev);
+        if (prev == staleTag || prev == k.tag) { table[staleSlot].keyHi = k.posKey; table[staleSlot].historyRGB9E5 = 0u; table[staleSlot].age16_lastFrame16 = PackAgeLastFrame(0u, frameIndex); return staleSlot; }
+    }
+    return TEXEL_SLOT_INVALID;
+}
+
+uint TexelCacheLookup(RWStructuredBuffer<TexelCacheEntry> table, TexelKey k, uint tableMask, uint maxProbes) {
+    uint base = k.bucket & tableMask;
+    [loop]
+    for (uint p = 0u; p < maxProbes; ++p) {
+        uint slot = (base + p) & tableMask, curTag = table[slot].keyLo;
+        if (curTag == k.tag) return slot;
+        if (curTag == 0u)    return TEXEL_SLOT_INVALID;
+    }
+    return TEXEL_SLOT_INVALID;
+}
+#endif

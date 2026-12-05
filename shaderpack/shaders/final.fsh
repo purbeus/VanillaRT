@@ -6,7 +6,8 @@
 // Toggle top-right build verification badge (1 = show, 0 = hide)
 #define SHOW_VERSION_OVERLAY 1
 // Option A: Post-DLSS-RR demodulated world-space 16x16 texel snap (1 = enabled, 0 = raw DLSS-RR)
-#define ENABLE_POST_DLSS_TEXEL_SNAP 1
+#define ENABLE_POST_DLSS_TEXEL_SNAP 0
+#define CRUSH_BITS 5
 
 /*
 const int colortex0Format = RGBA16F;
@@ -35,6 +36,8 @@ uniform float near;
 uniform float far;
 uniform float viewWidth;
 uniform float viewHeight;
+uniform int   isEyeInWater;
+uniform float frameTimeCounter;
 
 in vec2 vTexCoord;
 
@@ -356,35 +359,52 @@ void main() {
     return;
 #endif
 
-    vec2 texel = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
+    vec2 texel    = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
+    vec2 sampleUv = vTexCoord;
+
+#if ENABLE_UNDERWATER_FX
+    if (isEyeInWater == 1) {
+        float distAmt = float(UNDERWATER_DISTORTION) * 0.000022;
+        sampleUv.x += sin(vTexCoord.y * 18.0 + frameTimeCounter * 2.4) * distAmt;
+        sampleUv.y += cos(vTexCoord.x * 15.0 - frameTimeCounter * 2.0) * distAmt;
+        sampleUv    = clamp(sampleUv, vec2(0.002), vec2(0.998));
+    }
+#endif
+
 #if DEBUG_VIEW == 1
-    vec3 hdr   = max(texture(colortex0, vTexCoord).rgb, vec3(0.0));
+    vec3 hdr = max(texture(colortex0, sampleUv).rgb, vec3(0.0));
 #else
-    vec3 hdr   = max(texture(colortex5, vTexCoord).rgb, vec3(0.0));
+    vec3 hdr = max(texture(colortex5, sampleUv).rgb, vec3(0.0));
 #endif
 
-#if ENABLE_POST_DLSS_TEXEL_SNAP && (DEBUG_VIEW == 0)
-    hdr = applyPostDlssTexelSnap(vTexCoord, hdr);
+#if ENABLE_UNDERWATER_FX
+    if (isEyeInWater == 1) {
+        float rawD  = texture(depthtex0, sampleUv).r;
+        float linD  = clamp((2.0 * near * far) / max(far + near - (rawD * 2.0 - 1.0) * (far - near), 1e-4), 0.0, 96.0);
+        float dens  = float(UNDERWATER_FOG_DENSITY) * 0.01;
+        vec3 absorb = exp(-linD * dens * vec3(0.055, 0.018, 0.009));
+        float fogT  = 1.0 - exp(-linD * dens * 0.028);
+        float caus  = 0.5 + 0.5 * sin(sampleUv.x * 42.0 + frameTimeCounter * 1.9 + cos(sampleUv.y * 36.0 - frameTimeCounter * 1.5));
+        float vig   = 1.0 - smoothstep(0.38, 1.08, length(vTexCoord - vec2(0.5))) * 0.32;
+        hdr         = hdr * absorb + vec3(0.02, 0.08, 0.10) * (caus * 0.08 * exp(-linD * 0.06));
+        hdr         = mix(hdr, vec3(0.014, 0.085, 0.130), clamp(fogT, 0.0, 0.92)) * vig;
+    } else if (isEyeInWater == 2) {
+        float rawD = texture(depthtex0, sampleUv).r;
+        float linD = (2.0 * near * far) / max(far + near - (rawD * 2.0 - 1.0) * (far - near), 1e-4);
+        hdr        = mix(hdr, vec3(0.85, 0.22, 0.03), clamp(1.0 - exp(-clamp(linD, 0.0, 12.0) * 0.55), 0.0, 0.96));
+    }
 #endif
 
-    // Karis-weighted bloom + locked calibrated exposure (prevents panning brightness flicker)
-    vec3 bloom = sampleBloomKaris(vTexCoord, texel);
-    hdr       += bloom * 0.075;
+#if ENABLE_BLOOM
+    hdr += sampleBloomKaris(sampleUv, texel) * (0.085 * float(BLOOM_STRENGTH) * 0.01);
+#endif
+    hdr *= float(EXPOSURE_PCT) * 0.01;
+    hdr  = mix(vec3(luminance(hdr)), hdr, 1.04);
 
-    const float exposure = 1.0;
-    hdr *= exposure;
+    vec3 srgb = pow(max(toneMapAgX(hdr), vec3(0.0)), vec3(1.04));
+    srgb      = clamp(mix(vec3(luminance(srgb)), srgb, float(SATURATION_PCT) * 0.01), 0.0, 1.0);
 
-    // Subtle filmic saturation preserving ../Revox blocklight hues
-    float lum = luminance(hdr);
-    hdr       = mix(vec3(lum), hdr, 1.04);
-
-    // toneMapAgX outputs display-encoded sRGB (~2.2); calibrate AgX Punchy without hue-shifting
-    vec3 srgb  = toneMapAgX(hdr);
-    srgb       = pow(max(srgb, vec3(0.0)), vec3(1.04));
-    float sLum = luminance(srgb);
-    srgb       = clamp(mix(vec3(sLum), srgb, 1.08), 0.0, 1.0);
-
-    // 8-bit dither to eliminate banding in dark caves & twilight sky
+    // Clean 8-bit dither after AgX (16x16 texel-locked Bayer lighting crush runs in CSComposite)
     float dither  = (interleavedGradientNoise(gl_FragCoord.xy) - 0.5) / 255.0;
     vec3 finalCol = clamp(srgb + dither, 0.0, 1.0);
 

@@ -1,4 +1,5 @@
 #include "hook/D3D12ArkeHook.h"
+#include <dxgi1_4.h>
 
 #include <algorithm>
 #include "dxr/GBufferDownsamplePass.h"
@@ -140,67 +141,123 @@ void FlushCommandQueueIdle(ID3D12Device* device, ID3D12CommandQueue* queue) noex
 }
 
 
-bool PollDlssModeFromShaderpackTxt(dlss::StreamlineManager* slMgr) noexcept {
-    if (slMgr == nullptr) {
-        return false;
-    }
-    if (g_DlssPollCounter++ % 30u != 0u) {
-        return false;
-    }
-    const std::wstring& modDir = slMgr->PluginDirectory();
-    if (modDir.empty()) {
-        return false;
-    }
-    std::error_code ec;
-    const std::filesystem::path optPath =
-        std::filesystem::path(modDir).parent_path() / L"arke" / L"shaderpacks" / L"shaderpack.txt";
+std::mutex                g_LiveTuningMutex;
+D3D12ArkeHook::LiveTuning g_LiveTuning{};
 
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(optPath.c_str(), GetFileExInfoStandard, &fad)) {
-        return false;
-    }
-    if (g_HasDlssOptWrite &&
-        fad.ftLastWriteTime.dwLowDateTime == g_LastDlssOptWrite.dwLowDateTime &&
-        fad.ftLastWriteTime.dwHighDateTime == g_LastDlssOptWrite.dwHighDateTime) {
-        return false;
-    }
-    g_LastDlssOptWrite = fad.ftLastWriteTime;
-    g_HasDlssOptWrite  = true;
-
-    std::ifstream in(optPath);
-    if (!in.is_open()) {
-        return false;
-    }
-
-    int parsed = -1;
-    std::string line;
-    while (std::getline(in, line)) {
-        if (line.rfind("DLSS_MODE=", 0) == 0) {
-            parsed = std::atoi(line.c_str() + 10);
-            break;
-        }
-    }
-    if (parsed < 0) {
-        return false;
-    }
-
-    sl::DLSSMode newMode = sl::DLSSMode::eBalanced;
-    switch (parsed) {
-    case 0: newMode = sl::DLSSMode::eUltraPerformance; break;
-    case 1: newMode = sl::DLSSMode::eMaxPerformance;   break;
-    case 2: newMode = sl::DLSSMode::eBalanced;         break;
-    case 3: newMode = sl::DLSSMode::eMaxQuality;       break;
-    case 4: newMode = sl::DLSSMode::eDLAA;             break;
-    default: newMode = sl::DLSSMode::eBalanced;        break;
-    }
-
-    if (newMode != slMgr->QualityMode()) {
-        slMgr->SetQualityMode(newMode);
-    }
-    return true;
+const char* GetTempCaptureTriggerPath() noexcept {
+    static const std::string p = [] {
+        char tmp[MAX_PATH]{}; GetTempPathA(MAX_PATH, tmp);
+        return std::string(tmp) + "vanillart_trigger_capture.txt";
+    }();
+    return p.c_str();
+}
+const char* GetTempBenchTriggerPath() noexcept {
+    static const std::string p = [] {
+        char tmp[MAX_PATH]{}; GetTempPathA(MAX_PATH, tmp);
+        return std::string(tmp) + "vanillart_trigger_bench.txt";
+    }();
+    return p.c_str();
 }
 
+void QueryLocalVramMb(ID3D12Device* dev, uint32_t& outUsedMb, uint32_t& outBudgetMb) noexcept {
+    outUsedMb   = 0u;
+    outBudgetMb = 0u;
+    if (dev == nullptr) return;
+    Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) return;
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
+    const LUID luid = dev->GetAdapterLuid();
+    if (FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter3))) || !adapter3) return;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+        outUsedMb   = static_cast<uint32_t>(info.CurrentUsage / (1024ull * 1024ull));
+        outBudgetMb = static_cast<uint32_t>(info.Budget / (1024ull * 1024ull));
+    }
+}
+
+bool PollDlssModeFromShaderpackTxt(dlss::StreamlineManager* slMgr) noexcept {
+    if (slMgr == nullptr || (g_DlssPollCounter++ % 30u != 0u)) return false;
+    const std::wstring& modDir = slMgr->PluginDirectory();
+    if (modDir.empty()) return false;
+    const std::filesystem::path optPath = std::filesystem::path(modDir).parent_path() / L"arke" / L"shaderpacks" / L"shaderpack.txt";
+
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(optPath.c_str(), GetFileExInfoStandard, &fad)) return false;
+    if (g_HasDlssOptWrite && fad.ftLastWriteTime.dwLowDateTime == g_LastDlssOptWrite.dwLowDateTime && fad.ftLastWriteTime.dwHighDateTime == g_LastDlssOptWrite.dwHighDateTime) return false;
+    g_LastDlssOptWrite = fad.ftLastWriteTime; g_HasDlssOptWrite = true;
+
+    std::ifstream in(optPath);
+    if (!in.is_open()) return false;
+
+    D3D12ArkeHook::LiveTuning next{};
+    int parsedMode = 4; std::string line;
+    auto pct = [](const std::string& l, size_t off, int lo, int hi) noexcept { return static_cast<float>(std::clamp(std::atoi(l.c_str() + off), lo, hi)) * 0.01f; };
+    while (std::getline(in, line)) {
+        if      (line.rfind("DLSS_MODE=", 0) == 0)             parsedMode                = std::atoi(line.c_str() + 10);
+        else if (line.rfind("ENABLE_DLSS_RR=", 0) == 0)        next.enableDlssRr         = (std::atoi(line.c_str() + 15) != 0);
+        else if (line.rfind("SUN_BRIGHTNESS=", 0) == 0)        next.sunBrightness        = pct(line, 15, 10, 400);
+        else if (line.rfind("MOON_BRIGHTNESS=", 0) == 0)       next.moonBrightness       = pct(line, 16,  0, 300);
+        else if (line.rfind("GI_BOUNCE_STRENGTH=", 0) == 0)    next.giBounceStrength     = pct(line, 19,  0, 300);
+        else if (line.rfind("TINTED_SHADOWS=", 0) == 0)        next.tintedShadows        = (std::atoi(line.c_str() + 15) != 0);
+        else if (line.rfind("SHADOW_SOFTNESS=", 0) == 0)       next.shadowSoftness       = pct(line, 16,  0, 300);
+        else if (line.rfind("BAYER_CRUSH=", 0) == 0)           next.bayerCrush           = (std::atoi(line.c_str() + 12) != 0);
+        else if (line.rfind("BAYER_LEVELS=", 0) == 0)          next.bayerLevels          = static_cast<float>(std::clamp(std::atoi(line.c_str() + 13), 4, 256) - 1);
+        else if (line.rfind("BLOCKLIGHT_BRIGHTNESS=", 0) == 0) next.blocklightBrightness = pct(line, 22, 10, 500);
+        else if (line.rfind("BLOCKLIGHT_R=", 0) == 0)          next.blocklightR          = pct(line, 13, 10, 300);
+        else if (line.rfind("BLOCKLIGHT_G=", 0) == 0)          next.blocklightG          = pct(line, 13, 10, 300);
+        else if (line.rfind("BLOCKLIGHT_B=", 0) == 0)          next.blocklightB          = pct(line, 13, 10, 300);
+        else if (line.rfind("BL_TORCH_LANTERN=", 0) == 0)      next.groupScale[0]        = pct(line, 17,  5, 400);
+        else if (line.rfind("BL_SEA_GLOWSTONE=", 0) == 0)      next.groupScale[1]        = pct(line, 17,  5, 400);
+        else if (line.rfind("BL_SOUL=", 0) == 0)               next.groupScale[2]        = pct(line,  8,  5, 400);
+        else if (line.rfind("BL_LAVA_MAGMA=", 0) == 0)         next.groupScale[3]        = pct(line, 14,  5, 400);
+        else if (line.rfind("BL_REDSTONE=", 0) == 0)           next.groupScale[4]        = pct(line, 12,  5, 400);
+        else if (line.rfind("BL_FIREFLY_SUBTLE=", 0) == 0)     next.groupScale[5]        = pct(line, 18,  5, 400);
+        else if (line.rfind("SKY_GRADIENT_STEPS=", 0) == 0)    next.skySteps             = static_cast<float>(std::clamp(std::atoi(line.c_str() + 19), 0, 64));
+        else if (line.rfind("SUNSET_WARMTH=", 0) == 0)         next.sunsetWarmth         = pct(line, 14, 25, 250);
+        else if (line.rfind("CLOUD_SSS_STRENGTH=", 0) == 0)    next.cloudSss             = pct(line, 19,  0, 300);
+        else if (line.rfind("ENABLE_DISTANCE_FOG=", 0) == 0)   next.distanceFog          = (std::atoi(line.c_str() + 20) != 0);
+        else if (line.rfind("DIST_FOG_START=", 0) == 0)        next.distFogStart         = static_cast<float>(std::clamp(std::atoi(line.c_str() + 15), 24, 300));
+        else if (line.rfind("DIST_FOG_DENSITY=", 0) == 0)      next.distFogDensity       = pct(line, 17,  0, 150);
+        else if (line.rfind("ENABLE_GROUND_FOG=", 0) == 0)     next.groundFog            = (std::atoi(line.c_str() + 18) != 0);
+        else if (line.rfind("GROUND_FOG_START=", 0) == 0)      next.groundFogStart       = static_cast<float>(std::clamp(std::atoi(line.c_str() + 17), 8, 200));
+        else if (line.rfind("GROUND_FOG_DENSITY=", 0) == 0)    next.groundFogDensity     = pct(line, 19,  0, 150);
+        else if (line.rfind("WATER_CLARITY=", 0) == 0)         next.waterClarity         = pct(line, 14, 15, 300);
+        else if (line.rfind("WATER_REFLECTIVITY=", 0) == 0)    next.waterReflectivity    = pct(line, 19,  0, 200);
+        else if (line.rfind("GLASS_OPACITY=", 0) == 0)         next.glassOpacity         = pct(line, 14, 10, 200);
+    }
+    bool prevEnableRr = true;
+    {
+        std::lock_guard<std::mutex> lk(g_LiveTuningMutex);
+        prevEnableRr = g_LiveTuning.enableDlssRr;
+        g_LiveTuning = next;
+    }
+
+    sl::DLSSMode m = sl::DLSSMode::eDLAA;
+    switch (parsedMode) {
+        case 0: m = sl::DLSSMode::eUltraPerformance; break;
+        case 1: m = sl::DLSSMode::eMaxPerformance;   break;
+        case 2: m = sl::DLSSMode::eBalanced;         break;
+        case 3: m = sl::DLSSMode::eMaxQuality;       break;
+        default: m = sl::DLSSMode::eDLAA;            break;
+    }
+    const bool modeChanged     = (m != slMgr->QualityMode());
+    const bool rrToggleChanged = (next.enableDlssRr != prevEnableRr);
+    if (modeChanged) slMgr->SetQualityMode(m);
+    return modeChanged || rrToggleChanged;
+}
 } // namespace
+
+std::atomic<double> g_LastCpuStreamerMs{ 0.0 };
+
+void D3D12ArkeHook::RecordStreamerMs(double ms) noexcept {
+    double prev = g_LastCpuStreamerMs.load(std::memory_order_relaxed);
+    if (ms > prev) g_LastCpuStreamerMs.store(ms, std::memory_order_relaxed);
+}
+
+D3D12ArkeHook::LiveTuning D3D12ArkeHook::GetLiveTuning() noexcept {
+    std::lock_guard<std::mutex> lk(g_LiveTuningMutex);
+    return g_LiveTuning;
+}
 
 D3D12ArkeHook& D3D12ArkeHook::Instance() noexcept {
     static D3D12ArkeHook instance;
@@ -783,7 +840,11 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         scaledH = std::clamp(scaledH & ~1u, 16u, res.renderHeight);
     }
 
+    // P3: M3a Texel Cache + DLSS SR (off | dlaa | quality | balanced; default dlaa)
+    const bool srOff = !GetLiveTuning().enableDlssRr || (activeMode == sl::DLSSMode::eOff);
     bool useScaled =
+        !srOff &&
+        (activeMode != sl::DLSSMode::eDLAA) &&
         (scaledW < res.renderWidth || scaledH < res.renderHeight) &&
         mStreamline != nullptr && mStreamline->IsDLSSRRSupported();
     if (useScaled) {
@@ -897,8 +958,8 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 2u);
     }
 
-    // Stage C: NVIDIA Streamline DLSS-RR evaluation (upscales internal -> native colortex5)
-    const bool dlssOk = mStreamline->Evaluate(
+    // Stage C: P3 DLSS SR (or bypass CopyResource when SR_MODE=off)
+    const bool dlssOk = srOff ? false : mStreamline->Evaluate(
         cmdList,
         execRes,
         mStateTracker->RoughnessResource(),
@@ -1250,10 +1311,10 @@ void D3D12ArkeHook::RecordHdrTapCopy(
 }
 
 void D3D12ArkeHook::PollControlFiles() noexcept {
-    static constexpr const char* kCaptureTrigger =
-        "C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\.agents\\captures\\trigger_capture.txt";
-    static constexpr const char* kBenchTrigger =
-        "C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\.agents\\perf\\trigger_bench.txt";
+    static const char* kCaptureTrigger =
+        GetTempCaptureTriggerPath();
+    static const char* kBenchTrigger =
+        GetTempBenchTriggerPath();
 
     // Prefer benchmark or capture one at a time so captures never skew perf CSVs.
     {
@@ -1483,7 +1544,7 @@ void D3D12ArkeHook::CaptureFrameBeforePresent() noexcept {
     if (mCaptureWrittenCount >= mCaptureTargetFrames) {
         std::error_code ec;
         std::filesystem::remove(
-            "C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\.agents\\captures\\trigger_capture.txt", ec
+            GetTempCaptureTriggerPath(), ec
         );
         std::ofstream df(mCaptureOutDir + "\\capture.done", std::ios::trunc);
         if (df.is_open()) {
@@ -1716,13 +1777,15 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommittedResource(
         }
         if (needReload) {
             FlushCommandQueueIdle(dev, q);
-            if (hook.mStreamline != nullptr) {
-                hook.mStreamline->FreeViewportResources();
-            }
-            if (hook.mStateTracker != nullptr) {
-                hook.mStateTracker->DeferReleaseScaledResources();
-            }
-            D3D12ArkeHook::LogCalibrationLine("[RELOAD_RESET] recreated Arke RGBA16F targets; flushed GPU & reset mFrameRes");
+            uint32_t vramUsedMb = 0u, vramBudgetMb = 0u;
+            QueryLocalVramMb(dev, vramUsedMb, vramBudgetMb);
+            char rBuf[192]{};
+            std::snprintf(
+                rBuf, sizeof(rBuf),
+                "[RELOAD_RESET] recreated Arke RGBA16F targets; flushed GPU & reset mFrameRes (kept DLSS-RR ctx) vram=%uMB/%uMB",
+                vramUsedMb, vramBudgetMb
+            );
+            D3D12ArkeHook::LogCalibrationLine(rBuf);
         }
     }
 
@@ -2493,6 +2556,58 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         }
     }
 
+    // Embedded Hitch Profiler: automatically log any frame > 16.67 ms with per-stage culprit attribution
+    if (presentMs > 16.67) {
+        double cPre = 0.0, cDxr = 0.0, cPres = 0.0;
+        uint32_t hTlas = 0u, hEmit = 0u;
+        ID3D12Device* hDev = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            cPre  = hook.mLastCpuPreDxrMs;
+            cDxr  = hook.mLastCpuDxrMs;
+            cPres = hook.mLastCpuPresentMs;
+            hTlas = hook.mActiveTlasInstances;
+            hEmit = hook.mActiveEmissiveCount;
+            hDev  = hook.mDevice;
+        }
+        uint32_t hVramUsedMb = 0u, hVramBudgetMb = 0u;
+        QueryLocalVramMb(hDev, hVramUsedMb, hVramBudgetMb);
+        const double cStream = g_LastCpuStreamerMs.exchange(0.0, std::memory_order_relaxed);
+        const char* culprit = "HOST_SYNC/DWM";
+        double maxStage = 6.0;
+        if (rayqueryMs > maxStage) { maxStage = rayqueryMs; culprit = "GPU_RAYQUERY"; }
+        if (tlasMs     > maxStage) { maxStage = tlasMs;     culprit = "GPU_TLAS"; }
+        if (dlssRrMs   > maxStage) { maxStage = dlssRrMs;   culprit = "GPU_DLSS"; }
+        if (finalMs    > maxStage) { maxStage = finalMs;    culprit = "GPU_FINAL"; }
+        if (cPre       > maxStage) { maxStage = cPre;       culprit = "CPU_PREDXR"; }
+        if (cDxr       > maxStage) { maxStage = cDxr;       culprit = "CPU_DXR"; }
+        if (cPres      > maxStage) { maxStage = cPres;      culprit = "CPU_PRESENT"; }
+        if (cStream    > maxStage) { maxStage = cStream;    culprit = "CPU_STREAMER"; }
+
+        static std::ofstream sHitchLog;
+        if (!sHitchLog.is_open()) {
+            char tmpDir[MAX_PATH]{};
+            GetTempPathA(MAX_PATH, tmpDir);
+            sHitchLog.open(std::string(tmpDir) + "vanillart_hitch.log", std::ios::trunc);
+            if (sHitchLog.is_open()) {
+                sHitchLog << "frame,present_ms,culprit,tlas_ms,rayquery_ms,dlss_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms,cpu_streamer_ms,tlas,emit,vram_mb,budget_mb\n";
+            }
+        }
+        if (sHitchLog.is_open()) {
+            char hBuf[320]{};
+            std::snprintf(
+                hBuf, sizeof(hBuf),
+                "%u,%.2f,%s,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u\n",
+                curFrameIdx, presentMs, culprit, tlasMs, rayqueryMs, dlssRrMs, finalMs,
+                cPre, cDxr, cPres, cStream, hTlas, hEmit, hVramUsedMb, hVramBudgetMb
+            );
+            sHitchLog << hBuf;
+            sHitchLog.flush();
+        }
+    } else {
+        g_LastCpuStreamerMs.store(0.0, std::memory_order_relaxed);
+    }
+
     if (presentMs > 0.0 && hook.mBenchActive) {
         std::vector<PerfSampleRow> flushRows;
         std::string                flushPath;
@@ -2537,7 +2652,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             }
             std::error_code ec;
             std::filesystem::remove(
-                "C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\.agents\\perf\\trigger_bench.txt", ec
+                GetTempBenchTriggerPath(), ec
             );
             std::ofstream doneF(flushPath + ".done", std::ios::trunc);
             if (doneF.is_open()) {

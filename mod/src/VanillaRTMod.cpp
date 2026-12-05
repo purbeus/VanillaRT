@@ -364,12 +364,12 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
     const float dayT = smoothstepf(-0.04f, 0.32f, sy);
     const float twiT = smoothstepf(-0.18f, 0.02f, sy) * (1.0f - smoothstepf(0.02f, 0.26f, sy));
 
-    constexpr float kNightZen[3]{ 0.004f, 0.009f, 0.026f };
-    constexpr float kNightHor[3]{ 0.012f, 0.022f, 0.052f };
-    constexpr float kTwiZen[3]{ 0.055f, 0.095f, 0.240f };
-    constexpr float kTwiHor[3]{ 0.620f, 0.260f, 0.130f };
-    constexpr float kDayZen[3]{ 0.042f, 0.135f, 0.490f };
-    constexpr float kDayHor[3]{ 0.230f, 0.435f, 0.740f };
+    constexpr float kNightZen[3]{ 0.0012f, 0.0028f, 0.0120f };
+    constexpr float kNightHor[3]{ 0.0045f, 0.0095f, 0.0280f };
+    constexpr float kTwiZen[3]{ 0.045f, 0.036f, 0.240f };
+    constexpr float kTwiHor[3]{ 1.250f, 0.340f, 0.110f };
+    constexpr float kDayZen[3]{ 0.026f, 0.128f, 0.640f };
+    constexpr float kDayHor[3]{ 0.175f, 0.485f, 0.920f };
 
     for (int i = 0; i < 3; ++i) {
         const float nightToDay = lerpf(kNightZen[i], kDayZen[i], dayT);
@@ -965,6 +965,7 @@ bool IsCrossFoliageCutout(std::string_view name) noexcept {
 
 uint8_t ResolveOpaqueMaterialId(std::string_view name, int faceDir) noexcept {
     if (name.find("grass_block") != std::string_view::npos) return (faceDir == 0) ? 3u : 4u;
+    if (name.find("mossy_") != std::string_view::npos)      return (name.find("brick") != std::string_view::npos) ? 7u : 8u;
     if (name.find("moss") != std::string_view::npos)        return 3u;
     if (name.find("dirt") != std::string_view::npos || name.find("mud") != std::string_view::npos || name.find("podzol") != std::string_view::npos) return 4u;
     if (name.find("quartz") != std::string_view::npos || name.find("calcite") != std::string_view::npos || name.find("snow") != std::string_view::npos || name.find("white_concrete") != std::string_view::npos) return 5u;
@@ -1147,9 +1148,37 @@ bool TryBuildEmissiveLight(
     outLight.radiance[0] = std::pow(spec.srgb[0], 2.2f) * scale;
     outLight.radiance[1] = std::pow(spec.srgb[1], 2.2f) * scale;
     outLight.radiance[2] = std::pow(spec.srgb[2], 2.2f) * scale;
+    uint32_t blGroup = 0u;
+    if (typeName.find("firefly") != std::string_view::npos || typeName.find("glow_lichen") != std::string_view::npos ||
+        typeName.find("amethyst") != std::string_view::npos || typeName.find("candle") != std::string_view::npos ||
+        typeName.find("cave_vines") != std::string_view::npos || typeName.find("glow_berries") != std::string_view::npos ||
+        typeName.find("sculk") != std::string_view::npos || typeName.find("eyeblossom") != std::string_view::npos ||
+        typeName.find("sea_pickle") != std::string_view::npos || typeName.find("enchanting") != std::string_view::npos ||
+        typeName.find("ender_chest") != std::string_view::npos || typeName.find("crying_obsidian") != std::string_view::npos ||
+        typeName.find("portal") != std::string_view::npos || typeName.find("respawn_anchor") != std::string_view::npos ||
+        typeName.find("spawner") != std::string_view::npos || typeName.find("brewing") != std::string_view::npos ||
+        typeName.find("dragon_egg") != std::string_view::npos || typeName.find("chorus_flower") != std::string_view::npos) {
+        blGroup = 5u;
+    } else if (typeName.find("soul_") != std::string_view::npos) {
+        blGroup = 2u;
+    } else if (typeName.find("redstone_lamp") != std::string_view::npos || typeName.find("sea_lantern") != std::string_view::npos ||
+               typeName.find("glowstone") != std::string_view::npos || typeName.find("shroomlight") != std::string_view::npos ||
+               typeName.find("froglight") != std::string_view::npos || typeName.find("copper_bulb") != std::string_view::npos ||
+               typeName.find("end_rod") != std::string_view::npos || typeName.find("beacon") != std::string_view::npos ||
+               typeName.find("conduit") != std::string_view::npos) {
+        blGroup = 1u;
+    } else if (typeName.find("redstone") != std::string_view::npos || typeName.find("repeater") != std::string_view::npos ||
+               typeName.find("comparator") != std::string_view::npos) {
+        blGroup = 4u;
+    } else if (typeName.find("lava") != std::string_view::npos || typeName.find("magma") != std::string_view::npos ||
+               typeName.find("furnace") != std::string_view::npos || typeName.find("smoker") != std::string_view::npos) {
+        blGroup = 3u;
+    } else if (spec.brightness <= 15.0f && typeName.find("torch") == std::string_view::npos && typeName.find("lantern") == std::string_view::npos) {
+        blGroup = 5u;
+    }
     const bool solidFlag = !spec.smallEmitter && isSolidOrLiquid;
     outLight.blockTypeId =
-        static_cast<uint32_t>(blk.getBlockItemId()) | (solidFlag ? 0x80000000u : 0u);
+        (static_cast<uint32_t>(blk.getBlockItemId()) & 0x00FFFFFFu) | ((blGroup & 7u) << 24u) | (solidFlag ? 0x80000000u : 0u);
     return true;
 }
 
@@ -1574,34 +1603,48 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     if (chunkSrc == nullptr) {
         return;
     }
+    LARGE_INTEGER streamQpc0{}, streamFreq{};
+    QueryPerformanceFrequency(&streamFreq);
+    QueryPerformanceCounter(&streamQpc0);
+    auto streamerElapsedMs = [&]() noexcept -> double {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return (streamFreq.QuadPart > 0)
+            ? (static_cast<double>(now.QuadPart - streamQpc0.QuadPart) * 1000.0 / static_cast<double>(streamFreq.QuadPart))
+            : 0.0;
+    };
 
     const int32_t pcx = static_cast<int32_t>(std::floor(camPos[0])) >> 4;
     const int32_t pcy = static_cast<int32_t>(std::floor(camPos[1])) >> 4;
     const int32_t pcz = static_cast<int32_t>(std::floor(camPos[2])) >> 4;
 
     static int32_t sLastCenterCx = 0x7FFFFFFF;
+    static int32_t sLastCenterCy = 0x7FFFFFFF;
     static int32_t sLastCenterCz = 0x7FFFFFFF;
     const bool teleported =
         (sLastCenterCx == 0x7FFFFFFF) ||
-        (std::abs(pcx - sLastCenterCx) >= 4 || std::abs(pcz - sLastCenterCz) >= 4);
+        (std::abs(pcx - sLastCenterCx) >= 4 || std::abs(pcy - sLastCenterCy) >= 4 || std::abs(pcz - sLastCenterCz) >= 4);
     if (teleported) {
         sLastCenterCx = pcx;
+        sLastCenterCy = pcy;
         sLastCenterCz = pcz;
         std::lock_guard<std::mutex> lk(g_StreamerMutex);
         g_StreamedSubchunks.clear();
-    } else if (pcx != sLastCenterCx || pcz != sLastCenterCz) {
+    } else if (pcx != sLastCenterCx || pcy != sLastCenterCy || pcz != sLastCenterCz) {
         sLastCenterCx = pcx;
+        sLastCenterCy = pcy;
         sLastCenterCz = pcz;
         std::lock_guard<std::mutex> lk(g_StreamerMutex);
-        // Prune keys beyond 13 chunks (208 blocks XZ, strictly inside ASManager's 256-block 3D eviction radius)
-        // so returning to previously visited builds always re-streams evicted ceiling/wall BLASes.
+        // Prune keys beyond 13 chunks 3D (208 blocks, strictly inside ASManager's 256-block 3D eviction radius)
         for (auto it = g_StreamedSubchunks.begin(); it != g_StreamedSubchunks.end();) {
             const uint64_t k  = *it;
             const int32_t  sx = static_cast<int32_t>(static_cast<uint32_t>(k >> 40u) & 0xFFFFFFu) - 0x100000;
             const int32_t  sz = static_cast<int32_t>(static_cast<uint32_t>(k >> 16u) & 0xFFFFFFu) - 0x100000;
+            const int32_t  sy = static_cast<int32_t>(static_cast<uint32_t>(k & 0xFFFFu)) - 0x100;
             const int32_t  dx = sx - pcx;
+            const int32_t  dy = sy - pcy;
             const int32_t  dz = sz - pcz;
-            if (dx * dx + dz * dz > 13 * 13) {
+            if (dx * dx + dy * dy + dz * dz > 13 * 13) {
                 it = g_StreamedSubchunks.erase(it);
             } else {
                 ++it;
@@ -1632,8 +1675,8 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     }
 
     // 1. High-priority drain of dirty subchunks invalidated by block break/place (up to 12/frame for instant updates)
-    uint32_t dirtyBudget = 12u;
-    while (dirtyBudget > 0u) {
+    uint32_t dirtyBudget = 4u;
+    while (dirtyBudget > 0u && streamerElapsedMs() < 2.0) {
         SubchunkCoord coord{};
         {
             std::lock_guard<std::mutex> lk(g_StreamerMutex);
@@ -1665,7 +1708,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    uint32_t budget = (dirtyBudget < 12u) ? 6u : 8u;
+    uint32_t budget = (dirtyBudget < 4u) ? 1u : 3u;
 
     // 2. Stream full vertical columns around player (radius 8 chunks = 128 blocks XZ)
     constexpr int32_t kRadiusXZ = 8;
@@ -1718,6 +1761,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     });
 
     for (const Candidate& cand : best) {
+        if (streamerElapsedMs() >= 1.5) break;
         std::shared_ptr<LevelChunk> lc = chunkSrc->getAvailableChunk(ChunkPos{ cand.cx, cand.cz });
         if (lc == nullptr) {
             continue;
@@ -1750,6 +1794,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
             g_StreamedSubchunks.insert(PackSubchunkId(cand.cx, cand.cy, cand.cz));
         }
     }
+    inst->getRuntime()->RecordStreamerMs(streamerElapsedMs());
 }
 
 void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[3]) {

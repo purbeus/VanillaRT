@@ -3,6 +3,7 @@
 #include "ContractABI.h"
 #include "camera/HaltonJitter.h"
 #include "dxr/AccelerationStructureManager.h"
+#include "dxr/TexelCache.h"
 #include "hook/ResourceStateTracker.h"
 
 #include <cstdint>
@@ -55,11 +56,24 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>       mDummyBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mFallbackAtlas;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mLightTreeBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mTop4GridBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mIrradianceCacheBuffer;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>  mTreeBuildRootSig;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mEmitterSortKeysBuffer;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mEmitterMortonPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mEmitterSortPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTreeInitPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTreeReducePSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTop4GridPSO;
+
+    TexelCache mTexelCache;
+    uint64_t   mLastSortedEmissiveGen = UINT64_MAX;
+    int32_t    mLastSortCamCell[3]{ INT32_MIN, INT32_MIN, INT32_MIN };
+    int32_t    mTop4GridOrigin[3]{ 0, 0, 0 };
+    bool       mTop4GridValid         = false;
+    bool       mUseTexelCache         = true; // A/B flag: true = M3a TexelCache, false = legacy ReSTIR
+    float      mPrevSunDir[3]{ 0.0f, 1.0f, 0.0f };
+    bool       mHasPrevSunDir         = false;
 
     ID3D12Resource* mBlockAtlasOverride  = nullptr;
     uint8_t*        mMappedFrameConstants = nullptr;

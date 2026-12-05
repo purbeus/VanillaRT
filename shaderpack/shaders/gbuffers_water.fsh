@@ -90,6 +90,6 @@ void main() {
 
     outColortex1 = vec4(linearAlbedo, packMaterialFlags(0u, MAT_FLAG_WATER_TRANSMISSIVE));
     outColortex2 = vec4(mat.specularF0, mat.linearRoughness);
-    outColortex3 = vec4(worldNormal, 0.0);
+    float glassAlphaPack = (effectiveId == BLOCK_ID_GLASS_ICE) ? clamp(texSample.a * 0.45, 0.05, 0.45) : 0.0; outColortex3 = vec4(worldNormal, glassAlphaPack);
     outColortex4 = mvec;
 }

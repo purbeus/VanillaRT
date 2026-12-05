@@ -8,10 +8,17 @@
 #include <dxgi1_6.h>
 #include <string>
 
+#ifndef VANILLART_LEGACY_RR
+#define VANILLART_LEGACY_RR 0
+#endif
+
 #ifdef VANILLART_HAS_STREAMLINE
 #include <sl.h>
 #include <sl_consts.h>
+#include <sl_dlss.h>
+#if VANILLART_LEGACY_RR
 #include <sl_dlss_d.h>
+#endif
 #else
 namespace sl {
 enum class DLSSMode : uint32_t {
@@ -89,7 +96,7 @@ public:
 
 private:
     std::wstring mPluginDirectory;
-    sl::DLSSMode mMode            = sl::DLSSMode::eBalanced; // Default for 4K RTX 4070 Super
+    sl::DLSSMode mMode            = sl::DLSSMode::eDLAA; // M3a P3 default: DLAA (sharp 16x16 texel edges)
     const char*  mLastErrorStep   = "none";
     int          mLastSlResult    = 0;
     bool         mInitAttempted   = false;
@@ -112,9 +119,15 @@ private:
     PFun_slAllocateResources*  mFnAllocateResources  = nullptr;
     PFun_slFreeResources*      mFnFreeResources      = nullptr;
 
+#if VANILLART_LEGACY_RR
     PFun_slDLSSDGetOptimalSettings* mFnDLSSDGetOptimalSettings = nullptr;
     PFun_slDLSSDSetOptions*         mFnDLSSDSetOptions         = nullptr;
     PFun_slDLSSDGetState*           mFnDLSSDGetState           = nullptr;
+#else
+    PFun_slDLSSGetOptimalSettings*  mFnDLSSGetOptimalSettings  = nullptr;
+    PFun_slDLSSSetOptions*          mFnDLSSSetOptions          = nullptr;
+    PFun_slDLSSGetState*            mFnDLSSGetState            = nullptr;
+#endif
 #endif
 };
 

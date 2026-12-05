@@ -23,8 +23,27 @@ static const uint FEATURE_FLAG_GI              = 1u << 0;
 static const uint FEATURE_FLAG_RESTIR          = 1u << 1;
 static const uint FEATURE_FLAG_SPECULAR        = 1u << 2;
 static const uint FEATURE_FLAG_TEXEL_SNAP      = 1u << 3;
-static const uint FEATURE_FLAG_LIGHT_GRID      = 1u << 4;
+static const uint FEATURE_FLAG_LIGHT_GRID       = 1u << 4;
 static const uint FEATURE_FLAG_RESET_RESERVOIRS = 1u << 5;
+static const uint FEATURE_FLAG_TEXEL_CACHE      = 1u << 6;
+
+// M3a World-Space Texel Irradiance Cache Constants (CONTRACT.md §10)
+static const uint  TEXEL_CACHE_CAPACITY         = 1u << 21;
+static const uint  TEXEL_CACHE_MASK             = TEXEL_CACHE_CAPACITY - 1u;
+static const uint  TEXEL_CACHE_MAX_PROBES       = 32u;
+static const uint  TEXEL_MAX_SAMPLES_PER_FRAME  = 4096u;
+static const float TEXEL_MAX_SAMPLE_RADIANCE    = 32.0;
+static const float TEXEL_ACCUM_FIXED_SCALE      = 16384.0;
+static const uint  TEXEL_SLOT_INVALID           = 0xFFFFFFFFu;
+
+static const uint  TEXEL_CACHE_FLAG_LOD_ENABLED = 1u << 0;
+static const uint  TEXEL_CACHE_FLAG_BAYER_BLEND = 1u << 1;
+static const uint  TEXEL_CACHE_FLAG_SUN_CHANGED = 1u << 2;
+static const uint  TEXEL_CACHE_FLAG_FORCE_RESET = 1u << 3;
+static const uint TEXEL_CACHE_FLAG_DIST_FOG    = (1u << 4u);
+static const uint TEXEL_CACHE_FLAG_GROUND_FOG  = (1u << 5u);
+static const uint TEXEL_CACHE_FLAG_TINTED_SHADOWS = (1u << 6u);
+static const uint TEXEL_CACHE_FLAG_STEPPED_SKY    = (1u << 7u);
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)
@@ -50,6 +69,22 @@ struct LightTreeNode {
     float  totalFlux;
     float3 bboxMax;
     uint   lightIndex;
+};
+
+struct TexelCacheEntry {
+    uint keyLo;
+    uint keyHi;
+    uint accumR;
+    uint accumG;
+    uint accumB;
+    uint sampleCount;
+    uint historyRGB9E5;
+    uint age16_lastFrame16;
+};
+
+struct EmitterSortKey {
+    uint mortonKey;
+    uint emitterSlot;
 };
 
 struct LightGridCell {

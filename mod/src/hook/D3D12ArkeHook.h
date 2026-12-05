@@ -95,6 +95,18 @@ public:
     [[nodiscard]] uint32_t FrameIndex() const noexcept { return mFrameIndex; }
     [[nodiscard]] const camera::JitterSample& CurrentJitter() const noexcept { return mCurrJitter; }
 
+    struct LiveTuning {
+        bool  enableDlssRr = true, bayerCrush = false, tintedShadows = true, distanceFog = true, groundFog = true;
+        float bayerLevels = 31.0f, shadowSoftness = 1.0f, sunBrightness = 1.0f, moonBrightness = 0.35f, giBounceStrength = 1.0f;
+        float blocklightBrightness = 1.0f, blocklightR = 1.0f, blocklightG = 1.0f, blocklightB = 1.0f;
+        float groupScale[6]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.35f };
+        float skySteps = 16.0f, sunsetWarmth = 1.15f, cloudSss = 1.0f;
+        float distFogStart = 96.0f, distFogDensity = 0.85f, groundFogStart = 32.0f, groundFogDensity = 0.45f;
+        float waterClarity = 1.0f, waterReflectivity = 1.0f, glassOpacity = 1.0f;
+    };
+    static LiveTuning GetLiveTuning() noexcept;
+    static void RecordStreamerMs(double ms) noexcept;
+
 private:
     D3D12ArkeHook() = default;
     ~D3D12ArkeHook() { Uninstall(); }

@@ -66,7 +66,7 @@ float TraceShadowVisibility(
     return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
 }
 
-// Milestone 4: Two-query sequential first-hit tinted shadow traversal (CONTRACT.md §4.7: single live RayQuery)
+// Milestone 4: Two-query sequential first-hit tinted shadow traversal (CONTRACT.md ï¿½4.7: single live RayQuery)
 float3 DecodeTransmissiveTint(uint tintId) {
     static const float3 kTintPalette[18] = {
         float3(0.28, 0.68, 0.92), // 0: Water (clear aqua)
@@ -212,7 +212,7 @@ bool TraceClosestHit(
     } else if ((instFlags & 2u) != 0u || matId == 2u) {
         fallbackAlbedo = float3(0.03, 0.15, 0.22); // Water
     } else if (matId == 3u) {
-        fallbackAlbedo = float3(0.16, 0.34, 0.08) * (0.85 + 0.30 * tNoise); // Grass top / moss
+        fallbackAlbedo = float3(0.18, 0.30, 0.11) * (0.85 + 0.30 * tNoise); // Grass top / moss
     } else if (matId == 4u) {
         fallbackAlbedo = float3(0.24, 0.14, 0.07) * (0.82 + 0.36 * tNoise); // Dirt / mud
     } else if (matId == 5u) {
@@ -253,7 +253,7 @@ bool TraceClosestHit(
     outHit.albedo        = hasRealAtlas
         ? clamp(SrgbToLinear(g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).rgb), 0.02, 0.99)
         : fallbackAlbedo;
-    outHit.instanceFlags = instFlags;
+    outHit.instanceFlags = (instFlags & 0xFFu) | ((matId & 0xFFu) << 8u);
     return true;
 }
 

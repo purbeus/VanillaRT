@@ -1,4 +1,7 @@
 #include "dxr/RayQueryLightingPass.h"
+#include "hook/D3D12ArkeHook.h"
+#include "dxr/EmitterMortonDXIL.h"
+#include "dxr/EmitterSortDXIL.h"
 #include "dxr/RayQueryLightingDXIL.h"
 #include "dxr/LightTreeInitDXIL.h"
 #include "dxr/LightTreeReduceDXIL.h"
@@ -327,6 +330,52 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
         return false;
     }
 
+    D3D12_RESOURCE_DESC top4Desc = treeDesc;
+    top4Desc.Width = 32768ull * 32ull;
+    if (FAILED(mDevice->CreateCommittedResource(
+            &treeHeap, D3D12_HEAP_FLAG_NONE, &top4Desc,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+            IID_PPV_ARGS(&mTop4GridBuffer)))) {
+        return false;
+    }
+    mTop4GridValid = false;
+
+    // Stage B0: GPU Emitter Morton Codes + Bitonic Sort (2^14 entries, 128 KB)
+    D3D12_RESOURCE_DESC sortDesc{};
+    sortDesc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+    sortDesc.Width            = static_cast<uint64_t>(abi::kEmitterSortCapacity) * sizeof(abi::EmitterSortKey);
+    sortDesc.Height           = 1;
+    sortDesc.DepthOrArraySize = 1;
+    sortDesc.MipLevels        = 1;
+    sortDesc.Format           = DXGI_FORMAT_UNKNOWN;
+    sortDesc.SampleDesc.Count = 1;
+    sortDesc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    sortDesc.Flags            = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if (FAILED(mDevice->CreateCommittedResource(
+            &treeHeap, D3D12_HEAP_FLAG_NONE, &sortDesc,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+            IID_PPV_ARGS(&mEmitterSortKeysBuffer)))) {
+        return false;
+    }
+
+    D3D12_COMPUTE_PIPELINE_STATE_DESC mortonPsoDesc{};
+    mortonPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
+    mortonPsoDesc.CS             = { kEmitterMortonDXIL, sizeof(kEmitterMortonDXIL) };
+    if (FAILED(mDevice->CreateComputePipelineState(&mortonPsoDesc, IID_PPV_ARGS(&mEmitterMortonPSO)))) {
+        return false;
+    }
+
+    D3D12_COMPUTE_PIPELINE_STATE_DESC sortPsoDesc{};
+    sortPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
+    sortPsoDesc.CS             = { kEmitterSortDXIL, sizeof(kEmitterSortDXIL) };
+    if (FAILED(mDevice->CreateComputePipelineState(&sortPsoDesc, IID_PPV_ARGS(&mEmitterSortPSO)))) {
+        return false;
+    }
+
+    mTexelCache.Initialize(mDevice.Get());
+    mLastSortedEmissiveGen = UINT64_MAX;
+    mLastSortCamCell[0] = mLastSortCamCell[1] = mLastSortCamCell[2] = INT32_MIN;
+
     // 16x16 World-Space Texel Irradiance Cache: 524,288 entries x 32 bytes = 16 MB VRAM
     D3D12_RESOURCE_DESC cacheDesc = treeDesc;
     cacheDesc.Width = 524288ull * sizeof(abi::IrradianceCacheEntry);
@@ -347,11 +396,17 @@ void RayQueryLightingPass::Shutdown() noexcept {
         mMappedFrameConstants = nullptr;
     }
     mFallbackAtlas.Reset();
+    mTexelCache.Shutdown();
+    mEmitterSortPSO.Reset();
+    mEmitterMortonPSO.Reset();
+    mEmitterSortKeysBuffer.Reset();
     mTop4GridPSO.Reset();
     mTreeReducePSO.Reset();
     mTreeInitPSO.Reset();
     mTreeBuildRootSig.Reset();
     mIrradianceCacheBuffer.Reset();
+    mTop4GridBuffer.Reset();
+    mTop4GridValid = false;
     mLightTreeBuffer.Reset();
     mDummyBuffer.Reset();
     mFrameConstantsUpload.Reset();
@@ -465,71 +520,204 @@ void RayQueryLightingPass::Dispatch(
     CreateStructuredBufferUAV(mDevice.Get(), currRes, sizeof(abi::DIReservoir), cpuAt(16));
     CreateStructuredBufferUAV(mDevice.Get(), mIrradianceCacheBuffer ? mIrradianceCacheBuffer.Get() : mDummyBuffer.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(17));
 
-    // 2.5. Build GPU Implicit Binary Light Tree (CSInitLeaves + 14 bottom-up reduction levels, < 0.08ms)
-    if (mLightTreeBuffer && mTreeInitPSO && mTreeReducePSO && emitters != mDummyBuffer.Get()) {
-        D3D12_RESOURCE_BARRIER toUav{};
-        toUav.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        toUav.Transition.pResource   = mLightTreeBuffer.Get();
-        toUav.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        toUav.Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        toUav.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        cmdList->ResourceBarrier(1, &toUav);
+    // 2.5. Stage B0: GPU Emitter Morton Codes + Bitonic Sort (2^14) + Implicit Binary Light Tree
+    // Runs ONLY when the emitter set or 16-block camera cell changed.
+    if (mLightTreeBuffer && mEmitterSortKeysBuffer && mEmitterMortonPSO && mEmitterSortPSO &&
+        mTreeInitPSO && mTreeReducePSO && emitters != mDummyBuffer.Get()) {
+        const float*   camPos    = camera.CameraPos();
+        const int32_t  camCell[3] = {
+            static_cast<int32_t>(std::floor(camPos[0] / 16.0f)),
+            static_cast<int32_t>(std::floor(camPos[1] / 16.0f)),
+            static_cast<int32_t>(std::floor(camPos[2] / 16.0f))
+        };
+        const uint64_t emGen = asManager.EmissiveGeneration();
+        const bool     needSort =
+            (emGen != mLastSortedEmissiveGen) ||
+            (camCell[0] != mLastSortCamCell[0]) ||
+            (camCell[1] != mLastSortCamCell[1]) ||
+            (camCell[2] != mLastSortCamCell[2]);
 
-        cmdList->SetComputeRootSignature(mTreeBuildRootSig.Get());
-        cmdList->SetComputeRootShaderResourceView(1, emitters->GetGPUVirtualAddress());
-        cmdList->SetComputeRootShaderResourceView(2, lgIndices->GetGPUVirtualAddress());
-        cmdList->SetComputeRootUnorderedAccessView(3, mLightTreeBuffer->GetGPUVirtualAddress());
+        if (needSort) {
+            mLastSortedEmissiveGen = emGen;
+            mLastSortCamCell[0]    = camCell[0];
+            mLastSortCamCell[1]    = camCell[1];
+            mLastSortCamCell[2]    = camCell[2];
 
-        const uint32_t sortedCount = std::min<uint32_t>(asManager.LightGridIndexCount(), 16384u);
-        const uint32_t maxLights   = asManager.ActiveEmissiveLightCount();
-        uint32_t initCB[4] = { sortedCount, 16384u, 16384u, maxLights };
-        cmdList->SetPipelineState(mTreeInitPSO.Get());
-        cmdList->SetComputeRoot32BitConstants(0, 4, initCB, 0);
-        cmdList->Dispatch(64u, 1u, 1u);
-
-        D3D12_RESOURCE_BARRIER uavB{};
-        uavB.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        uavB.UAV.pResource = mLightTreeBuffer.Get();
-        cmdList->ResourceBarrier(1, &uavB);
-
-        cmdList->SetPipelineState(mTreeReducePSO.Get());
-        for (uint32_t levelStart = 8192u; levelStart >= 1u; levelStart >>= 1u) {
-            uint32_t redCB[8] = { sortedCount, levelStart, levelStart, maxLights, 0u, 0u, 0u, 0u };
-            cmdList->SetComputeRoot32BitConstants(0, 8, redCB, 0);
-            cmdList->Dispatch((levelStart + 255u) / 256u, 1u, 1u);
-            cmdList->ResourceBarrier(1, &uavB);
-        }
-
-        if (mTop4GridPSO && mIrradianceCacheBuffer) {
-            const float* camPos = camera.CameraPos();
-            const int32_t gMinX = static_cast<int32_t>(std::floor(camPos[0] * 0.125f)) * 8 - 128;
-            const int32_t gMinY = static_cast<int32_t>(std::floor(camPos[1] * 0.125f)) * 8 - 128;
-            const int32_t gMinZ = static_cast<int32_t>(std::floor(camPos[2] * 0.125f)) * 8 - 128;
-            uint32_t top4CB[8] = {
-                sortedCount, 0u, 0u, maxLights,
-                static_cast<uint32_t>(gMinX),
-                static_cast<uint32_t>(gMinY),
-                static_cast<uint32_t>(gMinZ),
-                0u
+            const uint32_t maxLights = asManager.ActiveEmissiveLightCount();
+            auto floatBits = [](float f) noexcept -> uint32_t {
+                uint32_t u = 0u;
+                std::memcpy(&u, &f, sizeof(u));
+                return u;
             };
-            cmdList->SetComputeRootUnorderedAccessView(4, mIrradianceCacheBuffer->GetGPUVirtualAddress());
-            cmdList->SetPipelineState(mTop4GridPSO.Get());
-            cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
-            cmdList->Dispatch(512u, 1u, 1u);
 
-            D3D12_RESOURCE_BARRIER top4B{};
-            top4B.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            top4B.UAV.pResource = mIrradianceCacheBuffer.Get();
-            cmdList->ResourceBarrier(1, &top4B);
+            cmdList->SetComputeRootSignature(mTreeBuildRootSig.Get());
+            cmdList->SetComputeRootShaderResourceView(1, emitters->GetGPUVirtualAddress());
+            cmdList->SetComputeRootUnorderedAccessView(3, mEmitterSortKeysBuffer->GetGPUVirtualAddress());
+
+            uint32_t sortCB[8] = {
+                maxLights, 0u, 0u, 0u,
+                floatBits(static_cast<float>(camCell[0] * 16)),
+                floatBits(static_cast<float>(camCell[1] * 16)),
+                floatBits(static_cast<float>(camCell[2] * 16)),
+                floatBits(256.0f)
+            };
+            cmdList->SetPipelineState(mEmitterMortonPSO.Get());
+            cmdList->SetComputeRoot32BitConstants(0, 8, sortCB, 0);
+            cmdList->Dispatch(64u, 1u, 1u);
+
+            D3D12_RESOURCE_BARRIER uavSort{};
+            uavSort.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            uavSort.UAV.pResource = mEmitterSortKeysBuffer.Get();
+            cmdList->ResourceBarrier(1, &uavSort);
+
+            cmdList->SetPipelineState(mEmitterSortPSO.Get());
+            for (uint32_t k = 2u; k <= abi::kEmitterSortCapacity; k <<= 1u) {
+                for (uint32_t j = k >> 1u; j >= 1u; j >>= 1u) {
+                    sortCB[1] = k;
+                    sortCB[2] = j;
+                    cmdList->SetComputeRoot32BitConstants(0, 8, sortCB, 0);
+                    cmdList->Dispatch(32u, 1u, 1u);
+                    cmdList->ResourceBarrier(1, &uavSort);
+                }
+            }
+
+            D3D12_RESOURCE_BARRIER bTree[2]{};
+            bTree[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            bTree[0].Transition.pResource   = mEmitterSortKeysBuffer.Get();
+            bTree[0].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            bTree[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            bTree[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            bTree[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            bTree[1].Transition.pResource   = mLightTreeBuffer.Get();
+            bTree[1].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            bTree[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            bTree[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            cmdList->ResourceBarrier(2, bTree);
+
+            cmdList->SetComputeRootShaderResourceView(2, mEmitterSortKeysBuffer->GetGPUVirtualAddress());
+            cmdList->SetComputeRootUnorderedAccessView(3, mLightTreeBuffer->GetGPUVirtualAddress());
+
+            const uint32_t sortedCount = abi::kEmitterSortCapacity;
+            uint32_t initCB[8] = { sortedCount, 16384u, 16384u, maxLights, 0u, 0u, 0u, 0u };
+            cmdList->SetPipelineState(mTreeInitPSO.Get());
+            cmdList->SetComputeRoot32BitConstants(0, 8, initCB, 0);
+            cmdList->Dispatch(64u, 1u, 1u);
+
+            D3D12_RESOURCE_BARRIER uavTree{};
+            uavTree.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            uavTree.UAV.pResource = mLightTreeBuffer.Get();
+            cmdList->ResourceBarrier(1, &uavTree);
+
+            cmdList->SetPipelineState(mTreeReducePSO.Get());
+            for (uint32_t levelStart = 8192u; levelStart >= 1u; levelStart >>= 1u) {
+                uint32_t redCB[8] = { sortedCount, levelStart, levelStart, maxLights, 0u, 0u, 0u, 0u };
+                cmdList->SetComputeRoot32BitConstants(0, 8, redCB, 0);
+                cmdList->Dispatch((levelStart + 255u) / 256u, 1u, 1u);
+                cmdList->ResourceBarrier(1, &uavTree);
+            }
+
+            if (mTop4GridBuffer && mTop4GridPSO) {
+                D3D12_RESOURCE_BARRIER bTop4{};
+                bTop4.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                bTop4.Transition.pResource   = mTop4GridBuffer.Get();
+                bTop4.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                bTop4.Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                bTop4.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                cmdList->ResourceBarrier(1, &bTop4);
+                mTop4GridOrigin[0] = camCell[0] * 16 - 128;
+                mTop4GridOrigin[1] = camCell[1] * 16 - 128;
+                mTop4GridOrigin[2] = camCell[2] * 16 - 128;
+                uint32_t top4CB[8] = { sortedCount, 0u, 0u, maxLights, static_cast<uint32_t>(mTop4GridOrigin[0]), static_cast<uint32_t>(mTop4GridOrigin[1]), static_cast<uint32_t>(mTop4GridOrigin[2]), 0u };
+                cmdList->SetComputeRootUnorderedAccessView(4, mTop4GridBuffer->GetGPUVirtualAddress());
+                cmdList->SetPipelineState(mTop4GridPSO.Get());
+                cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
+                cmdList->Dispatch(32768u / 64u, 1u, 1u);
+                std::swap(bTop4.Transition.StateBefore, bTop4.Transition.StateAfter);
+                cmdList->ResourceBarrier(1, &bTop4);
+                mTop4GridValid = true;
+            }
+
+            std::swap(bTree[0].Transition.StateBefore, bTree[0].Transition.StateAfter);
+            std::swap(bTree[1].Transition.StateBefore, bTree[1].Transition.StateAfter);
+            cmdList->ResourceBarrier(2, bTree);
         }
-
-        D3D12_RESOURCE_BARRIER toSrv = toUav;
-        toSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        toSrv.Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        cmdList->ResourceBarrier(1, &toSrv);
     }
 
-    // 3. Bind pipeline, root parameters, and dispatch [numthreads(8,8,1)]
+    // 2.75. Stage B1-B4: M3a World-Space Texel Irradiance Cache (flag-gated alongside legacy ReSTIR)
+    if (mUseTexelCache && mTexelCache.IsReady()) {
+        const auto tuning = hook::D3D12ArkeHook::GetLiveTuning();
+        abi::TexelCacheParams tcParams{};
+        tcParams.flags = abi::kTexelCacheFlagLodEnabled |
+                         (tuning.bayerCrush    ? abi::kTexelCacheFlagBayerBlend    : 0u) |
+                         (tuning.distanceFog   ? abi::kTexelCacheFlagDistFog       : 0u) |
+                         (tuning.groundFog     ? abi::kTexelCacheFlagGroundFog     : 0u) |
+                         (tuning.tintedShadows ? abi::kTexelCacheFlagTintedShadows : 0u) |
+                         ((tuning.skySteps >= 2.0f) ? abi::kTexelCacheFlagSteppedSky : 0u);
+        tcParams.bayerLevels       = tuning.bayerLevels;
+        tcParams.shadowSoftness    = tuning.shadowSoftness;
+        tcParams.blocklightTint[0] = tuning.blocklightR;
+        tcParams.blocklightTint[1] = tuning.blocklightG;
+        tcParams.blocklightTint[2] = tuning.blocklightB;
+        tcParams.blocklightTint[3] = tuning.blocklightBrightness;
+        for (uint32_t g = 0u; g < 6u; ++g) tcParams.blocklightGroupScale[g] = tuning.groupScale[g];
+        tcParams.blocklightGroupScale[6] = tuning.sunBrightness;
+        tcParams.blocklightGroupScale[7] = tuning.moonBrightness;
+        tcParams.skyCloudParams[0] = tuning.skySteps;
+        tcParams.skyCloudParams[1] = tuning.sunsetWarmth;
+        tcParams.skyCloudParams[2] = 192.0f;
+        tcParams.skyCloudParams[3] = tuning.cloudSss;
+        tcParams.fogParams[0]      = tuning.distFogStart;
+        tcParams.fogParams[1]      = tuning.distFogDensity;
+        tcParams.fogParams[2]      = tuning.groundFogStart;
+        tcParams.fogParams[3]      = tuning.groundFogDensity;
+        tcParams.materialParams[0] = tuning.waterClarity;
+        tcParams.materialParams[1] = tuning.waterReflectivity;
+        tcParams.materialParams[2] = tuning.glassOpacity;
+        tcParams.materialParams[3] = tuning.giBounceStrength;
+        tcParams.srMode            = static_cast<uint32_t>(abi::SrMode::Dlaa);
+
+        const float* curSun = fc.sunDir;
+        const float curSunLum = fc.sunRadiance[0] * 0.2126f + fc.sunRadiance[1] * 0.7152f + fc.sunRadiance[2] * 0.0722f;
+        const float curSunEl  = fc.sunRadiance[3];
+        static float sPrevSunLum = -1.0f;
+        static float sPrevSunEl  = 0.0f;
+        if (mHasPrevSunDir) {
+            const float d = mPrevSunDir[0] * curSun[0] + mPrevSunDir[1] * curSun[1] + mPrevSunDir[2] * curSun[2];
+            const float lumDiff = (curSunLum > sPrevSunLum) ? (curSunLum - sPrevSunLum) : (sPrevSunLum - curSunLum);
+            const float lumThr  = (0.10f * sPrevSunLum > 0.08f) ? (0.10f * sPrevSunLum) : 0.08f;
+            const bool  elFlip  = (sPrevSunLum >= 0.0f) && ((sPrevSunEl < 0.0f) != (curSunEl < 0.0f));
+            const bool  lumJump = (sPrevSunLum >= 0.0f) && (lumDiff > lumThr);
+            if (d < 0.9996f || elFlip || lumJump) tcParams.flags |= abi::kTexelCacheFlagSunChanged;
+        }
+        mPrevSunDir[0] = curSun[0]; mPrevSunDir[1] = curSun[1]; mPrevSunDir[2] = curSun[2]; mHasPrevSunDir = true;
+        sPrevSunLum = curSunLum; sPrevSunEl = curSunEl;
+        tcParams.dirtyAabbCount = const_cast<AccelerationStructureManager&>(asManager).DrainDirtyAabbs(tcParams.dirtyAabbs, 16u);
+
+        if (mTop4GridValid && mTop4GridBuffer) {
+            fc.lightGridCellSize   = 8u;
+            fc.lightGridOrigin[0]  = mTop4GridOrigin[0];
+            fc.lightGridOrigin[1]  = mTop4GridOrigin[1];
+            fc.lightGridOrigin[2]  = mTop4GridOrigin[2];
+            fc.lightGridDims[0]    = 32u;
+            fc.lightGridDims[1]    = 32u;
+            fc.lightGridDims[2]    = 32u;
+            fc.lightGridIndexCount = 32768u;
+            std::memcpy(mMappedFrameConstants + cbOffset, &fc, sizeof(fc));
+        } else {
+            fc.lightGridIndexCount = 0u;
+            std::memcpy(mMappedFrameConstants + cbOffset, &fc, sizeof(fc));
+        }
+        mTexelCache.Dispatch(
+            cmdList, arkeRes, asManager,
+            mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(),
+            stateTracker.RoughnessResource(), stateTracker.SpecHitDistResource(),
+            mFrameConstantsUpload->GetGPUVirtualAddress() + cbOffset,
+            tcParams
+        );
+        return;
+    }
+
+    // 3. Legacy ReSTIR/RR A/B path (kept behind mUseTexelCache until P5)
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() };
     cmdList->SetDescriptorHeaps(1, heaps);
     cmdList->SetComputeRootSignature(mRootSignature.Get());

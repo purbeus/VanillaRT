@@ -267,13 +267,24 @@ void AccelerationStructureManager::RetireBlasEntry(BlasEntry& entry) {
     }
 }
 
+namespace {
+thread_local std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> sBlasDestroyQueue;
+thread_local std::vector<D3D12_RAYTRACING_INSTANCE_DESC>         sInstStaging;
+thread_local std::vector<abi::InstanceMetadata>                  sMetaStaging;
+} // namespace
+
 void AccelerationStructureManager::ReclaimDirectRetired() {
-    while (!mRetiredDirect.empty()) {
+    uint32_t reclaimed = 0u;
+    while (!mRetiredDirect.empty() && reclaimed < 16u) {
         auto& front = mRetiredDirect.front();
         if (mDirectFrameCounter < front.retireDirectFrame + 4ull) {
             break;
         }
+        ++reclaimed;
         mGeometryPool.DeferFree(front.vertAlloc, front.idxAlloc, mDirectFrameCounter);
+        if (front.resource) {
+            sBlasDestroyQueue.push_back(std::move(front.resource));
+        }
         mRetiredDirect.pop_front();
     }
     mGeometryPool.ReclaimRetired(mDirectFrameCounter);
@@ -308,28 +319,30 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
         std::lock_guard<std::mutex> lock(mDataMutex);
         ReclaimDirectRetired();
 
-        // Distance-based eviction (> 256 blocks) to bound TLAS/pool growth during streaming
-        constexpr float kEvictDistSq = 256.0f * 256.0f;
-        mEvictKeysScratch.clear();
-        for (const auto& [k, rec] : mSubchunks) {
-            (void)rec;
-            const float cx = static_cast<float>(k.cx * 16 + 8) - camX;
-            const float cy = static_cast<float>(k.cy * 16 + 8) - camY;
-            const float cz = static_cast<float>(k.cz * 16 + 8) - camZ;
-            if (cx * cx + cy * cy + cz * cz > kEvictDistSq) {
-                mEvictKeysScratch.push_back(k);
-            }
-        }
-        for (const SubchunkKey& ek : mEvictKeysScratch) {
-            auto it = mSubchunks.find(ek);
-            if (it != mSubchunks.end()) {
-                for (size_t i = 0; i < 3; ++i) {
-                    if (it->second.hasSlice[i]) {
-                        RetireBlasEntry(it->second.slices[i]);
-                    }
+        // Distance-based eviction (> 256 blocks) every 8 frames
+        if ((mDirectFrameCounter & 7ull) == 0ull) {
+            constexpr float kEvictDistSq = 256.0f * 256.0f;
+            mEvictKeysScratch.clear();
+            for (const auto& [k, rec] : mSubchunks) {
+                (void)rec;
+                const float cx = static_cast<float>(k.cx * 16 + 8) - camX;
+                const float cy = static_cast<float>(k.cy * 16 + 8) - camY;
+                const float cz = static_cast<float>(k.cz * 16 + 8) - camZ;
+                if (cx * cx + cy * cy + cz * cz > kEvictDistSq) {
+                    mEvictKeysScratch.push_back(k);
                 }
-                mSubchunks.erase(it);
-                mGeometryPool.RemoveSubchunkEmissiveLights(ek);
+            }
+            for (const SubchunkKey& ek : mEvictKeysScratch) {
+                auto it = mSubchunks.find(ek);
+                if (it != mSubchunks.end()) {
+                    for (size_t i = 0; i < 3; ++i) {
+                        if (it->second.hasSlice[i]) {
+                            RetireBlasEntry(it->second.slices[i]);
+                        }
+                    }
+                    mSubchunks.erase(it);
+                    mGeometryPool.RemoveSubchunkEmissiveLights(ek);
+                }
             }
         }
 
@@ -428,6 +441,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             outEntry.origin[1]   = origin[1];
             outEntry.origin[2]   = origin[2];
             outEntry.blasResource = blasRes;
+            outEntry.gpuVa        = blasRes->GetGPUVirtualAddress();
 
             QueuedBlasBuild q{};
             q.geomDesc      = geomDesc;
@@ -634,18 +648,21 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             cmdList4->ResourceBarrier(1u, &blasUav);
         }
 
-        // 3. Populate triple-buffered instance descriptors and metadata for this direct frame slot
-        const size_t instByteOff = static_cast<size_t>(frameSlot) * static_cast<size_t>(mInstDescSlotBytes);
-        const size_t metaByteOff = static_cast<size_t>(frameSlot) * static_cast<size_t>(mMetaSlotBytes);
-        auto* dstDescs = reinterpret_cast<D3D12_RAYTRACING_INSTANCE_DESC*>(mMappedInstanceDescs + instByteOff);
-        auto* dstMeta  = reinterpret_cast<abi::InstanceMetadata*>(mMappedMetadata + metaByteOff);
+        // 3. Stage descriptors in cached system RAM (avoids 3255 COM calls + scattered WC writes)
+        sInstStaging.clear();
+        sMetaStaging.clear();
+        const size_t estInst = mSubchunks.size() * 2u + mEntities.size();
+        if (sInstStaging.capacity() < estInst) {
+            sInstStaging.reserve(estInst);
+            sMetaStaging.reserve(estInst);
+        }
 
         auto appendInstance = [&](const BlasEntry& entry, const float transform3x4[12], const float relOrigin[3]) {
             if (instCount >= mConfig.maxTlasInstances || !entry.blasResource) {
                 return;
             }
 
-            D3D12_RAYTRACING_INSTANCE_DESC& desc = dstDescs[instCount];
+            D3D12_RAYTRACING_INSTANCE_DESC desc{};
             std::memcpy(desc.Transform, transform3x4, sizeof(desc.Transform));
             desc.InstanceID                          = instCount;
             desc.InstanceMask                        = MaskForClass(entry.geomClass);
@@ -654,9 +671,10 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                 (entry.geomClass == GeometryClass::Entity)
                     ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE
                     : D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
-            desc.AccelerationStructure               = entry.blasResource->GetGPUVirtualAddress();
+            desc.AccelerationStructure               = entry.gpuVa ? entry.gpuVa : entry.blasResource->GetGPUVirtualAddress();
+            sInstStaging.push_back(desc);
 
-            abi::InstanceMetadata& meta = dstMeta[instCount];
+            abi::InstanceMetadata meta{};
             meta.vertexByteOffset  = entry.vertAlloc.byteOffset;
             meta.indexByteOffset   = entry.idxAlloc.byteOffset;
             meta.vertexStrideBytes = sizeof(ChunkVertex);
@@ -665,6 +683,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             meta.chunkOrigin[1]    = relOrigin[1];
             meta.chunkOrigin[2]    = relOrigin[2];
             meta._pad              = 0u;
+            sMetaStaging.push_back(meta);
 
             ++instCount;
         };
@@ -701,6 +720,14 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                 appendInstance(ent.blas, relXform, relOrigin);
             }
         }
+    }
+
+    sBlasDestroyQueue.clear();
+    if (instCount > 0u) {
+        const size_t instByteOff = static_cast<size_t>(frameSlot) * static_cast<size_t>(mInstDescSlotBytes);
+        const size_t metaByteOff = static_cast<size_t>(frameSlot) * static_cast<size_t>(mMetaSlotBytes);
+        std::memcpy(mMappedInstanceDescs + instByteOff, sInstStaging.data(), static_cast<size_t>(instCount) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
+        std::memcpy(mMappedMetadata + metaByteOff, sMetaStaging.data(), static_cast<size_t>(instCount) * sizeof(abi::InstanceMetadata));
     }
 
     mActiveInstanceCount = instCount;

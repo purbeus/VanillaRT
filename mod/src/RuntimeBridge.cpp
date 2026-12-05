@@ -32,7 +32,7 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
 
     // Default to Balanced (1.7x) for 4K on RTX 4070 Super.
     // Defer sl.interposer.dll LoadLibrary/slInit out of ll_mod_load() to avoid Windows Loader Lock deadlock!
-    mImpl->streamline.SetQualityMode(sl::DLSSMode::eBalanced);
+    mImpl->streamline.SetQualityMode(sl::DLSSMode::eDLAA);
     mImpl->streamline.SetPluginDirectory(modDirectory);
     diag.streamlineInitialized = false;
     if (services.logInfo) services.logInfo("[VanillaRT] RuntimeBridge: Streamline deferred until first Present (avoids Loader Lock)");
@@ -256,6 +256,10 @@ void RuntimeBridge::RemoveDynamicEntity(uint64_t entityId) {
 
 void RuntimeBridge::LogCalibrationLine(const char* line) noexcept {
     hook::D3D12ArkeHook::LogCalibrationLine(line);
+}
+
+void RuntimeBridge::RecordStreamerMs(double ms) noexcept {
+    hook::D3D12ArkeHook::RecordStreamerMs(ms);
 }
 
 } // namespace vanillart

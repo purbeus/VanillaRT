@@ -1,0 +1,87 @@
+// VanillaRT Stage B0: GPU Emitter Morton Codes & In-Place Bitonic Sort (2^14 = 16,384)
+// CONTRACT.md §10.2 (cs_6_5)
+
+struct EmissiveLight {
+    float3 position;
+    float  radius;
+    float3 radiance;
+    uint   blockTypeId;
+};
+
+struct EmitterSortKey {
+    uint mortonKey;
+    uint emitterSlot;
+};
+
+cbuffer EmitterSortCB : register(b0, space0) {
+    uint   g_MaxLights;
+    uint   g_StageK;
+    uint   g_StageJ;
+    uint   g_Pad0;
+    float3 g_CamCellOrigin; // World-aligned 16-block cell origin near camera
+    float  g_MaxRadius;     // Gather radius (256.0 blocks)
+};
+
+StructuredBuffer<EmissiveLight>    g_EmissiveLights : register(t0, space0);
+RWStructuredBuffer<EmitterSortKey> g_SortKeys       : register(u0, space0);
+
+uint ExpandBits10(uint v) {
+    v &= 0x3FFu;
+    v = (v | (v << 16u)) & 0x030000FFu;
+    v = (v | (v <<  8u)) & 0x0300F00Fu;
+    v = (v | (v <<  4u)) & 0x030C30C3u;
+    v = (v | (v <<  2u)) & 0x09249249u;
+    return v;
+}
+
+[numthreads(256, 1, 1)]
+void CSMortonCodes(uint3 dtid : SV_DispatchThreadID) {
+    uint i = dtid.x;
+    if (i >= 16384u) return;
+
+    EmitterSortKey outKey;
+    outKey.mortonKey   = 0xFFFFFFFFu;
+    outKey.emitterSlot = 0xFFFFFFFFu;
+
+    if (i < g_MaxLights) {
+        EmissiveLight l = g_EmissiveLights[i];
+        if (l.radius > 0.0) {
+            float3 rel = l.position - g_CamCellOrigin;
+            if (all(abs(rel) <= g_MaxRadius)) {
+                int3 q = clamp(int3(floor(rel)) + 512, int3(0, 0, 0), int3(1023, 1023, 1023));
+                uint code = (ExpandBits10(uint(q.x)) << 2u) |
+                            (ExpandBits10(uint(q.y)) << 1u) |
+                             ExpandBits10(uint(q.z));
+                // Keep < 0xFFFFFFFFu so dead/culled emitters strictly sort last
+                outKey.mortonKey   = min(code, 0xFFFFFFFEu);
+                outKey.emitterSlot = i;
+            }
+        }
+    }
+
+    g_SortKeys[i] = outKey;
+}
+
+[numthreads(256, 1, 1)]
+void CSBitonicSort(uint3 dtid : SV_DispatchThreadID) {
+    uint i = dtid.x;
+    if (i >= 8192u) return;
+
+    uint j       = g_StageJ;
+    uint k       = g_StageK;
+    uint lowMask = j - 1u;
+    uint idxA    = ((i & ~lowMask) << 1u) | (i & lowMask);
+    uint idxB    = idxA | j;
+
+    EmitterSortKey a = g_SortKeys[idxA];
+    EmitterSortKey b = g_SortKeys[idxB];
+
+    bool ascending = ((idxA & k) == 0u);
+    bool aGreater  = (a.mortonKey > b.mortonKey) ||
+                     (a.mortonKey == b.mortonKey && a.emitterSlot > b.emitterSlot);
+
+    if (ascending == aGreater) {
+        g_SortKeys[idxA] = b;
+        g_SortKeys[idxB] = a;
+    }
+}

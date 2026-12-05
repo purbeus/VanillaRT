@@ -90,6 +90,7 @@ public:
     void UpdateDynamicEntity(uint64_t entityId, const float transform3x4[12], bool meshDirty);
     void RemoveDynamicEntity(uint64_t entityId);
     void LogCalibrationLine(const char* line) noexcept;
+    void RecordStreamerMs(double ms) noexcept;
 
 private:
     struct Impl;

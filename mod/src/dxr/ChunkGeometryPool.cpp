@@ -345,295 +345,195 @@ void ChunkGeometryPool::ReclaimRetired(uint64_t completedFenceValue) {
 }
 
 void ChunkGeometryPool::SetSubchunkEmissiveLights(
-    const SubchunkKey&                  key,
+    const SubchunkKey&             key,
     std::vector<abi::EmissiveLight> lights
 ) {
     std::lock_guard<std::mutex> lock(mEmissiveMutex);
+    const uint32_t cap = (mMaxEmissiveLights > 0u) ? mMaxEmissiveLights : abi::kEmitterSortCapacity;
+    if (mSlotLights.size() < cap) {
+        mSlotLights.resize(cap, abi::EmissiveLight{});
+    }
+
     auto it = mSubchunkEmissives.find(key);
     if (lights.empty()) {
         if (it == mSubchunkEmissives.end()) {
-            return; // Emissive list unchanged (still empty)
+            return;
         }
         mSubchunkEmissives.erase(it);
     } else {
         if (it != mSubchunkEmissives.end() &&
             it->second.size() == lights.size() &&
             std::memcmp(it->second.data(), lights.data(), lights.size() * sizeof(abi::EmissiveLight)) == 0) {
-            return; // Emissive list unchanged
+            return;
         }
-        mSubchunkEmissives[key] = std::move(lights);
+        mSubchunkEmissives[key] = lights;
     }
 
-    if (!mHasLightGridOrigin) {
-        mEmissivesDirty = true;
-    } else {
-        const int32_t minX = key.cx * 16;
-        const int32_t minY = key.cy * 16;
-        const int32_t minZ = key.cz * 16;
-        const int32_t span = static_cast<int32_t>(kLightGridDim * kLightGridCellSize);
-        if (minX + 16 >= mLightGridOrigin[0] - 24 && minX <= mLightGridOrigin[0] + span + 24 &&
-            minY + 16 >= mLightGridOrigin[1] - 24 && minY <= mLightGridOrigin[1] + span + 24 &&
-            minZ + 16 >= mLightGridOrigin[2] - 24 && minZ <= mLightGridOrigin[2] + span + 24) {
-            mEmissivesDirty = true;
+    // Free previous slots owned by this subchunk (O(old subchunk lights))
+    auto sit = mSubchunkSlots.find(key);
+    if (sit != mSubchunkSlots.end()) {
+        for (uint32_t slot : sit->second) {
+            if (slot < cap) {
+                mSlotLights[slot] = abi::EmissiveLight{}; // radius = 0 -> culled on GPU
+                mFreeSlots.push_back(slot);
+                mDirtyEmitterSlots.push_back(slot);
+            }
+        }
+        if (lights.empty()) {
+            mSubchunkSlots.erase(sit);
+        } else {
+            sit->second.clear();
         }
     }
+
+    // Assign persistent slots for new lights (O(new subchunk lights))
+    if (!lights.empty()) {
+        auto& assigned = mSubchunkSlots[key];
+        assigned.reserve(lights.size());
+        for (const abi::EmissiveLight& l : lights) {
+            uint32_t slot = UINT32_MAX;
+            if (!mFreeSlots.empty()) {
+                slot = mFreeSlots.back();
+                mFreeSlots.pop_back();
+            } else if (mSlotHighWater < cap) {
+                slot = mSlotHighWater++;
+            } else {
+                break;
+            }
+            mSlotLights[slot] = l;
+            if (slot + 1u > mSlotHighWater) {
+                mSlotHighWater = slot + 1u;
+            }
+            assigned.push_back(slot);
+            mDirtyEmitterSlots.push_back(slot);
+        }
+    }
+
+    mActiveEmissiveCount = mSlotHighWater;
+    ++mEmissiveGeneration;
+    mEmissivesDirty = true;
+    const float bx = static_cast<float>(key.cx * 16);
+    const float by = static_cast<float>(key.cy * 16);
+    const float bz = static_cast<float>(key.cz * 16);
+    const DirtyAabb da{ { bx - 16.0f, by - 16.0f, bz - 16.0f }, { bx + 32.0f, by + 32.0f, bz + 32.0f } };
+    if (mDirtyAabbs.size() < 16u) { mDirtyAabbs.push_back(da); } else { mDirtyAabbs.back() = da; }
+}
+
+uint32_t ChunkGeometryPool::DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_t maxPairs) noexcept {
+    std::lock_guard<std::mutex> lock(mEmissiveMutex);
+    const uint32_t n = std::min<uint32_t>(static_cast<uint32_t>(mDirtyAabbs.size()), std::min(maxPairs, 16u));
+    for (uint32_t i = 0u; i < n; ++i) {
+        outMinMaxPairs[i * 2u][0]     = mDirtyAabbs[i].minPos[0];
+        outMinMaxPairs[i * 2u][1]     = mDirtyAabbs[i].minPos[1];
+        outMinMaxPairs[i * 2u][2]     = mDirtyAabbs[i].minPos[2];
+        outMinMaxPairs[i * 2u][3]     = 0.0f;
+        outMinMaxPairs[i * 2u + 1u][0] = mDirtyAabbs[i].maxPos[0];
+        outMinMaxPairs[i * 2u + 1u][1] = mDirtyAabbs[i].maxPos[1];
+        outMinMaxPairs[i * 2u + 1u][2] = mDirtyAabbs[i].maxPos[2];
+        outMinMaxPairs[i * 2u + 1u][3] = 0.0f;
+    }
+    mDirtyAabbs.clear();
+    return n;
 }
 
 void ChunkGeometryPool::RemoveSubchunkEmissiveLights(const SubchunkKey& key) {
     std::lock_guard<std::mutex> lock(mEmissiveMutex);
-    if (mSubchunkEmissives.erase(key) > 0u) {
-        mEmissivesDirty = true;
+    mSubchunkEmissives.erase(key);
+    auto sit = mSubchunkSlots.find(key);
+    if (sit == mSubchunkSlots.end()) {
+        return;
     }
+    for (uint32_t slot : sit->second) {
+        if (slot < mSlotLights.size()) {
+            mSlotLights[slot] = abi::EmissiveLight{};
+            mFreeSlots.push_back(slot);
+            mDirtyEmitterSlots.push_back(slot);
+        }
+    }
+    mSubchunkSlots.erase(sit);
+    ++mEmissiveGeneration;
+    mEmissivesDirty = true;
+    const float bx = static_cast<float>(key.cx * 16);
+    const float by = static_cast<float>(key.cy * 16);
+    const float bz = static_cast<float>(key.cz * 16);
+    const DirtyAabb da{ { bx - 16.0f, by - 16.0f, bz - 16.0f }, { bx + 32.0f, by + 32.0f, bz + 32.0f } };
+    if (mDirtyAabbs.size() < 16u) { mDirtyAabbs.push_back(da); } else { mDirtyAabbs.back() = da; }
 }
 
 void ChunkGeometryPool::FlushEmissiveLights(
     ID3D12GraphicsCommandList* cmdList,
-    const float                cameraPos[3],
+    const float                /*cameraPos*/[3],
     uint32_t                   slotIndex,
     uint32_t                   numSlots
 ) {
-    if (cmdList == nullptr || !mEmissiveBuffer || !mEmissiveUpload || mMappedEmissive == nullptr ||
-        !mLightGridCellsBuffer || !mLightGridIndicesBuffer ||
-        mMappedLightGridCells == nullptr || mMappedLightGridIndices == nullptr) {
+    if (cmdList == nullptr || !mEmissiveBuffer || !mEmissiveUpload || mMappedEmissive == nullptr) {
         return;
     }
 
-    auto packBlockKey = [](int32_t bx, int32_t by, int32_t bz) noexcept -> uint64_t {
-        return (static_cast<uint64_t>(static_cast<uint32_t>(bx + 0x100000) & 0x3FFFFFu) << 42u) |
-               (static_cast<uint64_t>(static_cast<uint32_t>(bz + 0x100000) & 0x3FFFFFu) << 20u) |
-               static_cast<uint64_t>(static_cast<uint32_t>(by + 0x10000) & 0xFFFFFu);
-    };
-    auto splitMix64 = [](uint64_t x) noexcept -> uint64_t {
-        x += 0x9E3779B97F4A7C15ull;
-        x = (x ^ (x >> 30u)) * 0xBF58476D1CE4E5B9ull;
-        x = (x ^ (x >> 27u)) * 0x94D049BB133111EBull;
-        return x ^ (x >> 31u);
-    };
-
-    const float    camX        = cameraPos ? cameraPos[0] : 0.0f;
-    const float    camY        = cameraPos ? cameraPos[1] : 0.0f;
-    const float    camZ        = cameraPos ? cameraPos[2] : 0.0f;
+    static thread_local std::vector<uint32_t> dirtyLocal;
+    dirtyLocal.clear();
     const uint32_t safeSlots   = std::clamp(numSlots, 1u, kEmissiveUploadSlots);
     const uint32_t safeSlot    = slotIndex % safeSlots;
     const uint64_t emUploadOff = static_cast<uint64_t>(safeSlot) * mEmissiveSlotBytes;
-    const uint64_t clUploadOff = static_cast<uint64_t>(safeSlot) * mLightGridCellsBytes;
-    const uint64_t ixUploadOff = static_cast<uint64_t>(safeSlot) * mLightGridIndicesBytes;
-
-    constexpr int32_t kCellSz   = static_cast<int32_t>(kLightGridCellSize);
-    constexpr int32_t kGridSpan = static_cast<int32_t>(kLightGridDim * kLightGridCellSize);
-    constexpr int32_t kHalfSpan = kGridSpan / 2;
-
-    const int32_t newOrigin[3] = {
-        ((static_cast<int32_t>(std::floor(camX)) >> 3) * kCellSz) - kHalfSpan,
-        ((static_cast<int32_t>(std::floor(camY)) >> 3) * kCellSz) - kHalfSpan,
-        ((static_cast<int32_t>(std::floor(camZ)) >> 3) * kCellSz) - kHalfSpan
-    };
-
-    uint32_t highWaterCount   = 0u;
-    uint32_t totalGridIndices = 0u;
+    auto* dstEmissives = reinterpret_cast<abi::EmissiveLight*>(mMappedEmissive + emUploadOff);
 
     {
         std::lock_guard<std::mutex> lock(mEmissiveMutex);
-        // GPU Light Tree only needs a flat upload when subchunk emitters actually change (zero traversal hitches)
-        if (!mEmissivesDirty) {
+        if (!mEmissivesDirty || mDirtyEmitterSlots.empty()) {
+            mEmissivesDirty = false;
             return;
         }
+        dirtyLocal.swap(mDirtyEmitterSlots);
+        mEmissivesDirty = false;
 
-                const float minX = camX - 256.0f;
-        const float minY = camY - 256.0f;
-        const float minZ = camZ - 256.0f;
-        const float maxX = camX + 256.0f;
-        const float maxY = camY + 256.0f;
-        const float maxZ = camZ + 256.0f;
+        std::sort(dirtyLocal.begin(), dirtyLocal.end());
+        dirtyLocal.erase(std::unique(dirtyLocal.begin(), dirtyLocal.end()), dirtyLocal.end());
 
-        mCandidatesScratch.clear();
-        for (const auto& [sk, list] : mSubchunkEmissives) {
-            (void)sk;
-            for (const auto& light : list) {
-                const float r = std::max(light.radius, 0.5f);
-                if (light.position[0] + r < minX || light.position[0] - r >= maxX ||
-                    light.position[1] + r < minY || light.position[1] - r >= maxY ||
-                    light.position[2] + r < minZ || light.position[2] - r >= maxZ) {
-                    continue;
-                }
-                const int32_t  bx     = static_cast<int32_t>(std::floor(light.position[0]));
-                const int32_t  by     = static_cast<int32_t>(std::floor(light.position[1]));
-                const int32_t  bz     = static_cast<int32_t>(std::floor(light.position[2]));
-                const uint64_t bkey   = packBlockKey(bx, by, bz);
-                const float    lum    = 0.2126f * light.radiance[0] + 0.7152f * light.radiance[1] + 0.0722f * light.radiance[2];
-                const float    cdx    = light.position[0] - camX;
-                const float    cdy    = light.position[1] - camY;
-                const float    cdz    = light.position[2] - camZ;
-                const float    distSq = cdx * cdx + cdy * cdy + cdz * cdz;
-                const float    score  = (lum * r * r) / (distSq + 256.0f);
-                mCandidatesScratch.push_back(CandidateLight{ bkey, splitMix64(bkey), score, light });
+        for (uint32_t s : dirtyLocal) {
+            if (s < mSlotLights.size() && s < mMaxEmissiveLights) {
+                dstEmissives[s] = mSlotLights[s];
             }
         }
+        mActiveEmissiveCount = mSlotHighWater;
+    }
 
-        if (mCandidatesScratch.size() > mMaxEmissiveLights) {
-            static bool sEmitCapLogged = false;
-            if (!sEmitCapLogged) {
-                sEmitCapLogged = true;
-                char cBuf[160]{};
-                std::snprintf(
-                    cBuf, sizeof(cBuf),
-                    "[LIGHTGRID_EMIT_CAP] candidates=%zu cap=%u",
-                    mCandidatesScratch.size(), mMaxEmissiveLights
-                );
-                hook::D3D12ArkeHook::LogCalibrationLine(cBuf);
-            }
-            std::partial_sort(
-                mCandidatesScratch.begin(),
-                mCandidatesScratch.begin() + static_cast<ptrdiff_t>(mMaxEmissiveLights),
-                mCandidatesScratch.end(),
-                [](const CandidateLight& a, const CandidateLight& b) noexcept {
-                    if (a.power != b.power) return a.power > b.power;
-                    return a.tieHash < b.tieHash;
-                }
+    if (dirtyLocal.empty()) {
+        return;
+    }
+
+    D3D12_RESOURCE_BARRIER toCopy{};
+    toCopy.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toCopy.Transition.pResource   = mEmissiveBuffer.Get();
+    toCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    toCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    toCopy.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+    cmdList->ResourceBarrier(1, &toCopy);
+
+    // Coalesce contiguous dirty slots into minimal CopyBufferRegion calls (strictly O(changed))
+    size_t i = 0;
+    while (i < dirtyLocal.size()) {
+        const uint32_t runStart = dirtyLocal[i];
+        uint32_t       runEnd   = runStart;
+        ++i;
+        while (i < dirtyLocal.size() && dirtyLocal[i] == runEnd + 1u) {
+            runEnd = dirtyLocal[i];
+            ++i;
+        }
+        if (runStart < mMaxEmissiveLights) {
+            const uint32_t clampedEnd = std::min(runEnd, mMaxEmissiveLights - 1u);
+            const uint64_t byteOff    = static_cast<uint64_t>(runStart) * sizeof(abi::EmissiveLight);
+            const uint64_t byteLen    = static_cast<uint64_t>(clampedEnd - runStart + 1u) * sizeof(abi::EmissiveLight);
+            cmdList->CopyBufferRegion(
+                mEmissiveBuffer.Get(), byteOff,
+                mEmissiveUpload.Get(), emUploadOff + byteOff,
+                byteLen
             );
-            mCandidatesScratch.resize(mMaxEmissiveLights);
-        }
-
-        static std::unordered_map<uint64_t, size_t> wantedIdx;
-        wantedIdx.clear();
-        for (size_t i = 0; i < mCandidatesScratch.size(); ++i) {
-            wantedIdx[mCandidatesScratch[i].blockKey] = i;
-        }
-
-        for (uint32_t s = 0u; s < mMaxEmissiveLights; ++s) {
-            const uint64_t curKey = mSlotKeys[s];
-            if (curKey != UINT64_MAX && wantedIdx.find(curKey) == wantedIdx.end()) {
-                mKeyToSlot.erase(curKey);
-                mSlotKeys[s]          = UINT64_MAX;
-                mSlotTieHash[s]       = 0ull;
-                mSlotLights[s].radius = 0.0f;
-                mFreeSlots.push_back(s);
-            }
-        }
-
-        for (const auto& [bkey, cIdx] : wantedIdx) {
-            const CandidateLight& cand = mCandidatesScratch[cIdx];
-            auto it = mKeyToSlot.find(bkey);
-            if (it != mKeyToSlot.end()) {
-                mSlotLights[it->second] = cand.light;
-            } else if (!mFreeSlots.empty()) {
-                const uint32_t slot = mFreeSlots.back();
-                mFreeSlots.pop_back();
-                mKeyToSlot[bkey]    = slot;
-                mSlotKeys[slot]     = bkey;
-                mSlotTieHash[slot]  = cand.tieHash;
-                mSlotLights[slot]   = cand.light;
-            }
-        }
-
-        for (uint32_t s = 0u; s < mMaxEmissiveLights; ++s) {
-            if (mSlotKeys[s] != UINT64_MAX) {
-                highWaterCount = s + 1u;
-            }
-        }
-
-        auto* dstEmissives = reinterpret_cast<abi::EmissiveLight*>(mMappedEmissive + emUploadOff);
-        if (highWaterCount > 0u) {
-            std::memcpy(dstEmissives, mSlotLights.data(), static_cast<size_t>(highWaterCount) * sizeof(abi::EmissiveLight));
-        }
-
-        // Morton-sort active light slot indices (zero heap allocs, < 0.15ms) for coherent GPU BVH construction
-        auto expandBits = [](uint32_t v) noexcept -> uint32_t {
-            v &= 0x3FFu;
-            v = (v | (v << 16u)) & 0x030000FFu;
-            v = (v | (v <<  8u)) & 0x0300F00Fu;
-            v = (v | (v <<  4u)) & 0x030C30C3u;
-            v = (v | (v <<  2u)) & 0x09249249u;
-            return v;
-        };
-        static std::vector<std::pair<uint32_t, uint32_t>> sMortonPairs;
-        sMortonPairs.clear();
-        sMortonPairs.reserve(highWaterCount);
-        for (uint32_t s = 0u; s < highWaterCount; ++s) {
-            if (mSlotKeys[s] == UINT64_MAX || mSlotLights[s].radius <= 0.0f) {
-                continue;
-            }
-            const auto& l = mSlotLights[s];
-            const uint32_t mx = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(std::floor(l.position[0] - minX)) + 256, 0, 1023));
-            const uint32_t my = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(std::floor(l.position[1] - minY)) + 256, 0, 1023));
-            const uint32_t mz = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(std::floor(l.position[2] - minZ)) + 256, 0, 1023));
-            const uint32_t code = (expandBits(mx) << 2u) | (expandBits(my) << 1u) | expandBits(mz);
-            sMortonPairs.emplace_back(code, s);
-        }
-        std::sort(sMortonPairs.begin(), sMortonPairs.end(), [](const auto& a, const auto& b) noexcept {
-            return a.first < b.first;
-        });
-
-        auto* dstIndices = reinterpret_cast<uint32_t*>(mMappedLightGridIndices + ixUploadOff);
-        totalGridIndices = static_cast<uint32_t>(std::min<size_t>(sMortonPairs.size(), 16384u));
-        for (uint32_t i = 0u; i < totalGridIndices; ++i) {
-            dstIndices[i] = sMortonPairs[i].second;
-        }
-
-        const bool wasDirty  = mEmissivesDirty;
-        mActiveEmissiveCount = highWaterCount;
-        mLightGridIndexCount = totalGridIndices;
-        mLightGridOrigin[0]  = newOrigin[0];
-        mLightGridOrigin[1]  = newOrigin[1];
-        mLightGridOrigin[2]  = newOrigin[2];
-        mEmissivesDirty      = false;
-        mHasLightGridOrigin  = true;
-
-        static uint32_t sResortLogCount = 0u;
-        if (sResortLogCount < 40u) {
-            ++sResortLogCount;
-            char rBuf[224]{};
-            std::snprintf(
-                rBuf, sizeof(rBuf),
-                "[LIGHTGRID_BUILD] reason=%s slots=%u indices=%u origin=(%d,%d,%d)",
-                wasDirty ? "dirty" : "origin", highWaterCount, totalGridIndices,
-                newOrigin[0], newOrigin[1], newOrigin[2]
-            );
-            hook::D3D12ArkeHook::LogCalibrationLine(rBuf);
         }
     }
 
-    D3D12_RESOURCE_BARRIER toCopy[3]{};
-    uint32_t numCopy = 0u;
-    auto pushBarrier = [&](ID3D12Resource* res) {
-        D3D12_RESOURCE_BARRIER& b = toCopy[numCopy++];
-        b.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b.Transition.pResource   = res;
-        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        b.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        b.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
-    };
-
-    if (highWaterCount > 0u)   pushBarrier(mEmissiveBuffer.Get());
-    pushBarrier(mLightGridCellsBuffer.Get());
-    if (totalGridIndices > 0u) pushBarrier(mLightGridIndicesBuffer.Get());
-    cmdList->ResourceBarrier(numCopy, toCopy);
-
-    if (highWaterCount > 0u) {
-        cmdList->CopyBufferRegion(
-            mEmissiveBuffer.Get(), 0,
-            mEmissiveUpload.Get(), emUploadOff,
-            static_cast<uint64_t>(highWaterCount) * sizeof(abi::EmissiveLight)
-        );
-    }
-    cmdList->CopyBufferRegion(
-        mLightGridCellsBuffer.Get(), 0,
-        mLightGridCellsUpload.Get(), clUploadOff,
-        static_cast<uint64_t>(kLightGridTotalCells) * sizeof(abi::LightGridCell)
-    );
-    if (totalGridIndices > 0u) {
-        cmdList->CopyBufferRegion(
-            mLightGridIndicesBuffer.Get(), 0,
-            mLightGridIndicesUpload.Get(), ixUploadOff,
-            static_cast<uint64_t>(totalGridIndices) * sizeof(uint32_t)
-        );
-    }
-
-    for (uint32_t i = 0u; i < numCopy; ++i) {
-        toCopy[i].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-        toCopy[i].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    }
-    cmdList->ResourceBarrier(numCopy, toCopy);
+    D3D12_RESOURCE_BARRIER toSrv = toCopy;
+    toSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    toSrv.Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    cmdList->ResourceBarrier(1, &toSrv);
 }
-
 } // namespace vanillart::dxr

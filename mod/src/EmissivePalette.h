@@ -64,7 +64,7 @@ inline RevoxEmitterSpec LookupRevoxEmitter(
     // End / Beacon / Conduit / Portal / Amethyst / Nether
     if (has("beacon"))         return { { 0.35f, 1.00f, 0.95f }, 24.0f, false };
     if (has("conduit"))        return { { 0.60f, 0.95f, 1.00f }, 16.0f, true  };
-    if (has("end_rod"))        return { { 1.00f, 0.90f, 0.85f }, 22.0f, true  };
+    if (has("end_rod"))        return { { 1.00f, 0.90f, 0.85f }, 12.5f, true  };
     if (has("end_portal"))     return { { 0.70f, 1.00f, 0.80f }, 10.0f, false };
     if (has("ender_chest"))    return { { 0.70f, 1.00f, 0.80f },  6.0f, false };
     if (has("dragon_egg"))     return { { 0.50f, 0.05f, 0.60f }, 15.0f, true  };
