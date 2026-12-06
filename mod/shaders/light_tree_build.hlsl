@@ -1,4 +1,4 @@
-// VanillaRT GPU Light Tree Builder & 126-Light (63 Near + 63 Far) Direct-Scatter Grid (cs_6_5)
+// VanillaRT GPU Light Tree Builder & Deterministic Top-64 (32 Near + 32 Far) BVH Cell Grid (cs_6_5)
 struct EmissiveLight { float3 position; float radius; float3 radiance; uint blockTypeId; };
 struct LightTreeNode { float3 bboxMin; float totalFlux; float3 bboxMax; uint lightIndex; };
 struct EmitterSortKey { uint mortonKey; uint emitterSlot; };
@@ -41,40 +41,66 @@ void CSReduceLevel(uint3 dtid : SV_DispatchThreadID) {
 }
 [numthreads(64, 1, 1)]
 void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
-    if (g_LevelStart == 0u) {
-        uint cellIdx = dtid.x;
-        if (cellIdx < 32768u) {
-            uint cBase = cellIdx * 128u;
-            g_Top4Grid[cBase] = 0u;
-            g_Top4Grid[cBase + 64u] = 0u;
-        }
-        return;
-    }
-    uint lSlot = dtid.x;
-    if (lSlot >= g_MaxLights 
+    if (g_LevelStart != 0u) return;
+    uint cellIdx = dtid.x;
+    if (cellIdx >= 32768u) return;
+    uint cx = cellIdx & 31u, cy = (cellIdx >> 5u) & 31u, cz = cellIdx >> 10u;
+    float3 cMin = float3(float(g_GridMinX), float(g_GridMinY), float(g_GridMinZ)) + float3(float(cx), float(cy), float(cz)) * 8.0;
+    float3 cMax = cMin + 8.0;
+    float3 qMin = cMin - 24.0, qMax = cMax + 24.0;
+    uint cBase = cellIdx * 128u;
+    uint nearIds[32]; float nearSc[32]; uint nNear = 0u, minNearIdx = 0u; float minNearSc = 1e30;
+    uint farIds[32];  float farSc[32];  uint nFar  = 0u, minFarIdx  = 0u; float minFarSc  = 1e30;
+    if (g_MaxLights > 0u && g_TreeNodes[1u].totalFlux > 0.0) {
+        uint stack[24]; int sp = 0; stack[sp++] = 1u;
+        [loop] while (sp > 0) {
+            uint nIdx = stack[--sp];
+            LightTreeNode nd = g_TreeNodes[nIdx];
+            if (nd.totalFlux <= 0.0 
 ||
- lSlot >= 16384u) return;
-    EmissiveLight l = g_EmissiveLights[lSlot];
-    if (l.radius <= 0.0) return;
-    float3 gMin = float3(float(g_GridMinX), float(g_GridMinY), float(g_GridMinZ));
-    int3 lo = max(int3(floor((l.position - l.radius - gMin) * 0.125)), int3(0, 0, 0));
-    int3 hi = min(int3(floor((l.position + l.radius - gMin) * 0.125)), int3(31, 31, 31));
-    if (any(lo > hi)) return;
-    float r2 = l.radius * l.radius;
-    [loop] for (int z = lo.z; z <= hi.z; ++z) {
-        [loop] for (int y = lo.y; y <= hi.y; ++y) {
-            [loop] for (int x = lo.x; x <= hi.x; ++x) {
-                float3 cMin = gMin + float3(float(x), float(y), float(z)) * 8.0;
-                float3 d = max(max(cMin - l.position, l.position - (cMin + 8.0)), 0.0);
+ any(nd.bboxMax < qMin) 
+||
+ any(nd.bboxMin > qMax)) continue;
+            if (nIdx >= 16384u) {
+                uint lSlot = nd.lightIndex;
+                if (lSlot >= g_MaxLights) continue;
+                EmissiveLight l = g_EmissiveLights[lSlot];
+                if (l.radius <= 0.0) continue;
+                float3 d = max(max(cMin - l.position, l.position - cMax), 0.0);
                 float d2 = dot(d, d);
-                if (d2 < r2) {
-                    uint cBase = (uint(z) * 1024u + uint(y) * 32u + uint(x)) * 128u;
-                    uint bOff = (d2 <= 64.0) ? 0u : 64u;
-                    uint dst = 0u;
-                    InterlockedAdd(g_Top4Grid[cBase + bOff], 1u, dst);
-                    if (dst < 63u) g_Top4Grid[cBase + bOff + 1u + dst] = lSlot;
+                if (d2 >= l.radius * l.radius) continue;
+                float rn2 = d2 * rcp(max(l.radius * l.radius, 0.25));
+                float win = saturate(1.0 - rn2 * rn2);
+                float sc = dot(l.radiance, float3(0.2126, 0.7152, 0.0722)) * (win * win) * rcp(d2 + 0.35);
+                if (d2 <= 64.0) {
+                    if (nNear < 32u) {
+                        nearIds[nNear] = lSlot; nearSc[nNear] = sc;
+                        if (sc < minNearSc) { minNearSc = sc; minNearIdx = nNear; }
+                        ++nNear;
+                    } else if (sc > minNearSc) {
+                        nearIds[minNearIdx] = lSlot; nearSc[minNearIdx] = sc;
+                        minNearSc = nearSc[0]; minNearIdx = 0u;
+                        [loop] for (uint k = 1u; k < 32u; ++k) { if (nearSc[k] < minNearSc) { minNearSc = nearSc[k]; minNearIdx = k; } }
+                    }
+                } else {
+                    if (nFar < 32u) {
+                        farIds[nFar] = lSlot; farSc[nFar] = sc;
+                        if (sc < minFarSc) { minFarSc = sc; minFarIdx = nFar; }
+                        ++nFar;
+                    } else if (sc > minFarSc) {
+                        farIds[minFarIdx] = lSlot; farSc[minFarIdx] = sc;
+                        minFarSc = farSc[0]; minFarIdx = 0u;
+                        [loop] for (uint k = 1u; k < 32u; ++k) { if (farSc[k] < minFarSc) { minFarSc = farSc[k]; minFarIdx = k; } }
+                    }
                 }
+            } else {
+                uint lC = nIdx * 2u, rC = lC + 1u;
+                if (sp < 23) { stack[sp++] = rC; stack[sp++] = lC; }
             }
         }
     }
+    g_Top4Grid[cBase] = nNear;
+    [loop] for (uint a = 0u; a < nNear; ++a) g_Top4Grid[cBase + 1u + a] = nearIds[a];
+    g_Top4Grid[cBase + 64u] = nFar;
+    [loop] for (uint b = 0u; b < nFar; ++b) g_Top4Grid[cBase + 65u + b] = farIds[b];
 }

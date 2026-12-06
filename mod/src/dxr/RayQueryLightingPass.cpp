@@ -496,6 +496,7 @@ void RayQueryLightingPass::Dispatch(
     ID3D12Resource* currRes    = stateTracker.CurrReservoirBuffer() ? stateTracker.CurrReservoirBuffer() : mDummyBuffer.Get();
     ID3D12Resource* atlas      = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
     ID3D12Resource* lgCells    = asManager.LightGridCellsResource() ? asManager.LightGridCellsResource() : mDummyBuffer.Get();
+    (void)lgCells;
     ID3D12Resource* lgIndices  = asManager.LightGridIndicesResource() ? asManager.LightGridIndicesResource() : mDummyBuffer.Get();
 
     // SRVs t1..t13 -> descriptor slots 0..12

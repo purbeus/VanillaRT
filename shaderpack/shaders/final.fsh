@@ -451,7 +451,7 @@ void main() {
     hdr += sampleBloomKaris(sampleUv, texel) * (0.070 * bloomAmt);
     hdr += sampleBloomRevoxDual(sampleUv, texel) * (0.055 * bloomAmt);
 #endif
-    hdr *= computeRevoxAutoExposure() * (float(EXPOSURE_PCT) * 0.01);
+    hdr *= (float(EXPOSURE_PCT) * 0.01);
     float preLum = luminance(hdr);
     hdr += vec3(0.0042, 0.0038, 0.0035) * (1.0 - smoothstep(0.0, 0.14, preLum));
     float satRolloff = mix(1.03, 0.88, smoothstep(0.55, 2.20, preLum));

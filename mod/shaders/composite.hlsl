@@ -644,7 +644,8 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             DIReservoir prevR = g_PrevReservoirs[uint(qPx.y) * g_RenderSize.x + uint(qPx.x)];
                             bool inTop8 = (prevR.lightIndex == topIds[0] || prevR.lightIndex == topIds[1] || prevR.lightIndex == topIds[2] || prevR.lightIndex == topIds[3] || prevR.lightIndex == topIds[4] || prevR.lightIndex == topIds[5] || prevR.lightIndex == topIds[6] || prevR.lightIndex == topIds[7]);
                             float3 dHit = prevR.hitPos - directWorld;
-                            if (!inTop8 && prevR.lightIndex < g_EmissiveLightCount && prevR.M > 0.0 && prevR.weightSum > 0.0 && prevR.targetPdf > 1e-6 && dot(dHit, dHit) < 0.25) {
+                            float hitTolSq = max(0.25, distToCam * distToCam * 0.0014);
+                            if (!inTop8 && prevR.lightIndex < g_EmissiveLightCount && prevR.M > 0.0 && prevR.weightSum > 0.0 && prevR.targetPdf > 1e-6 && dot(dHit, dHit) < hitTolSq) {
                                 EmissiveLight pl = g_EmissiveLights[prevR.lightIndex];
                                 if (pl.radius > 0.0) {
                                     float3 toL = pl.position - directWorld; float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
@@ -680,8 +681,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 float sDist = length(toS);
                 float3 vis = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas);
                 if (max(vis.r, max(vis.g, vis.b)) > 0.01) {
-                    float tailMult = min(risWSum * rcp(max(risM * risTarget, 1e-6)), 1.75);
-                    stochIrr += min(risContrib * (vis * tailMult), float3(1.15, 1.15, 1.15));
+                    float tailMult = min(risWSum * rcp(max(risM * risTarget, 1e-6)), 1.50);
+                    float tailFade = saturate(1.0 - max(distToCam - 22.0, 0.0) * 0.035);
+                    stochIrr += min(risContrib * (vis * tailMult * tailFade), float3(1.0, 1.0, 1.0));
                     outRes.lightIndex = risSlot; outRes.targetPdf = risTarget; outRes.weightSum = min(risWSum, risM * risTarget * 1.75); outRes.M = min(risM, 20.0); outRes.hitPos = directWorld; outRes.rngState = rng;
                 }
             }
