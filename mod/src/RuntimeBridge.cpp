@@ -55,6 +55,9 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
         h.SetTlasStats(mImpl->asManager.ActiveTlasInstanceCount(), mImpl->asManager.ActiveEmissiveLightCount());
     });
 
+    hook.SetTranslucentCallback([this](ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& arkeRes, ID3D12Resource* opaqueDepth) {
+        mImpl->lightingPass.DispatchTranslucent(cmdList, arkeRes, opaqueDepth);
+    });
     hook.SetRayQueryCallback([this](
         ID3D12GraphicsCommandList*          cmdList,
         const abi::ArkeFrameResources&      arkeRes,
@@ -88,6 +91,7 @@ void RuntimeBridge::Disable() {
     hook.SetDeviceReadyCallback({});
     hook.SetPreDXRCallback({});
     hook.SetRayQueryCallback({});
+    hook.SetTranslucentCallback({});
     hook.Uninstall();
     mImpl->hooksInstalled = false;
 

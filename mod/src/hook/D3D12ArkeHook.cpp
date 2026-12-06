@@ -728,7 +728,8 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
     bool                         doCaptureHdr = false;
     bool                         logSkip      = false;
 
-    Microsoft::WRL::ComPtr<ID3D12Resource> keepC0, keepC1, keepC2, keepC3, keepC4, keepC5, keepD0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> keepC0, keepC1, keepC2, keepC3, keepC4, keepC5, keepC6, keepC7, keepD0, keepOpqD;
+    bool hasOpaqueDepth = false;
     {
         std::lock_guard<std::mutex> lock(mMutex);
         if (g_ReloadCooldownFrames > 0u) {
@@ -746,7 +747,11 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         keepC3 = res.colortex3;
         keepC4 = res.colortex4;
         keepC5 = res.colortex5;
+        keepC6 = res.colortex6;
+        keepC7 = res.colortex7;
         keepD0 = res.depthtex0;
+        hasOpaqueDepth = (mOpaqueDepthCopiedThisFrame && mOpaqueDepthTex != nullptr);
+        if (hasOpaqueDepth) keepOpqD = mOpaqueDepthTex;
 
         auto stateOf = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES fallback) noexcept {
             auto it = mTrackedResourceStates.find(r);
@@ -758,6 +763,8 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         trackedStates.colortex3 = stateOf(res.colortex3, D3D12_RESOURCE_STATE_RENDER_TARGET);
         trackedStates.colortex4 = stateOf(res.colortex4, D3D12_RESOURCE_STATE_RENDER_TARGET);
         trackedStates.colortex5 = stateOf(res.colortex5, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        trackedStates.colortex6 = stateOf(res.colortex6, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        trackedStates.colortex7 = stateOf(res.colortex7, D3D12_RESOURCE_STATE_RENDER_TARGET);
         trackedStates.depthtex0 = stateOf(res.depthtex0, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 
         camSnap      = g_HasLatchedGbufferCamera ? g_LatchedGbufferCamera : mCamera;
@@ -854,7 +861,9 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         }
     }
 
-    abi::ArkeFrameResources execRes = res;
+    abi::ArkeFrameResources opaqueRes = res;
+    if (hasOpaqueDepth && keepOpqD) { opaqueRes.depthtex0 = keepOpqD.Get(); }
+    abi::ArkeFrameResources execRes = opaqueRes;
     if (useScaled) {
         execRes.colortex0    = mStateTracker->ScaledColor0();
         execRes.colortex1    = mStateTracker->ScaledColor1();
@@ -932,7 +941,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
 
     if (useScaled) {
         g_DownsamplePass.Dispatch(
-            cmdList, res, *mStateTracker,
+            cmdList, opaqueRes, *mStateTracker,
             res.renderWidth, res.renderHeight,
             execRes.renderWidth, execRes.renderHeight
         );
@@ -990,6 +999,15 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         std::swap(fromCopy[0].Transition.StateBefore, fromCopy[0].Transition.StateAfter);
         std::swap(fromCopy[1].Transition.StateBefore, fromCopy[1].Transition.StateAfter);
         cmdList->ResourceBarrier(2u, fromCopy);
+    }
+
+    // Stage C2: Native-res Revox translucent glass & water composite onto colortex5
+    if (mTranslucentCb && res.colortex6 != nullptr && res.colortex7 != nullptr) {
+        D3D12_RESOURCE_BARRIER uavC5{};
+        uavC5.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uavC5.UAV.pResource = res.colortex5;
+        cmdList->ResourceBarrier(1u, &uavC5);
+        mTranslucentCb(cmdList, res, opaqueRes.depthtex0);
     }
 
     // Barrier Set 3: colortex5 -> PIXEL_SHADER_RESOURCE (or saved SRV state) and restore Arke G-buffers
@@ -1762,7 +1780,10 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommittedResource(
                 hook.mFrameRes.colortex3     = nullptr;
                 hook.mFrameRes.colortex4     = nullptr;
                 hook.mFrameRes.colortex5     = nullptr;
+                hook.mFrameRes.colortex6     = nullptr;
+                hook.mFrameRes.colortex7     = nullptr;
                 hook.mFrameRes.depthtex0     = nullptr;
+                hook.mOpaqueDepthCopiedThisFrame = false;
                 hook.mFrameRes.renderWidth   = 0u;
                 hook.mFrameRes.renderHeight  = 0u;
                 hook.mArkeRgba16fTargets.clear();
@@ -2035,6 +2056,8 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
     }
 
     bool             triggerPostGBuffer = false;
+    ID3D12Resource*       copySrcD0          = nullptr;
+    D3D12_RESOURCE_STATES copyD0State        = D3D12_RESOURCE_STATE_DEPTH_WRITE;
     CommandListState savedState{};
 
     {
@@ -2271,6 +2294,37 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
             }
             hook.mGbufferSeenThisFrame = true;
         }
+        // Detect gbuffers_water (colortex6, colortex7 RGBA8) and snapshot pre-water opaque depth
+        else if (hook.mGbufferSeenThisFrame && !hook.mDlssEvaluatedThisFrame &&
+                 NumRenderTargetDescriptors == 2u && pRenderTargetDescriptors != nullptr &&
+                 pDepthStencilDescriptor != nullptr) {
+            const D3D12_CPU_DESCRIPTOR_HANDLE h0 = hook.ResolveRtvHandle(pRenderTargetDescriptors, 0u, RTsSingleHandleToDescriptorRange);
+            const D3D12_CPU_DESCRIPTOR_HANDLE h1 = hook.ResolveRtvHandle(pRenderTargetDescriptors, 1u, RTsSingleHandleToDescriptorRange);
+            auto it0 = hook.mRtvToResource.find(h0.ptr);
+            auto it1 = hook.mRtvToResource.find(h1.ptr);
+            ID3D12Resource* r0 = (it0 != hook.mRtvToResource.end()) ? it0->second : nullptr;
+            ID3D12Resource* r1 = (it1 != hook.mRtvToResource.end()) ? it1->second : nullptr;
+            if (r0 && r1 && r0 != r1 && r0 != hook.mFrameRes.colortex1 && r0 != hook.mFrameRes.colortex2 && r1 != hook.mFrameRes.colortex1 && r1 != hook.mFrameRes.colortex2) {
+                const D3D12_RESOURCE_DESC d0 = r0->GetDesc();
+                const D3D12_RESOURCE_DESC d1 = r1->GetDesc();
+                if (d0.Format == DXGI_FORMAT_R8G8B8A8_UNORM && d1.Format == DXGI_FORMAT_R8G8B8A8_UNORM &&
+                    static_cast<uint32_t>(d0.Width) == hook.mFrameRes.renderWidth && d0.Height == hook.mFrameRes.renderHeight &&
+                    static_cast<uint32_t>(d1.Width) == hook.mFrameRes.renderWidth && d1.Height == hook.mFrameRes.renderHeight) {
+                    hook.mFrameRes.colortex6 = r0;
+                    hook.mFrameRes.colortex7 = r1;
+                    if (!hook.mOpaqueDepthCopiedThisFrame) {
+                        auto dit = hook.mDsvToResource.find(pDepthStencilDescriptor->ptr);
+                        ID3D12Resource* srcD = (dit != hook.mDsvToResource.end() && dit->second != nullptr) ? dit->second : hook.mFrameRes.depthtex0;
+                        if (srcD != nullptr) {
+                            auto sit = hook.mTrackedResourceStates.find(srcD);
+                            copyD0State = (sit != hook.mTrackedResourceStates.end()) ? sit->second : D3D12_RESOURCE_STATE_DEPTH_WRITE;
+                            copySrcD0   = srcD;
+                            hook.mOpaqueDepthCopiedThisFrame = true;
+                        }
+                    }
+                }
+            }
+        }
         // Optional post-final.fsh timestamp bracket on subsequent RT switch of the same command list
         else if (hook.mDlssEvaluatedThisFrame && hook.mActiveTsFrameValid &&
                  self == hook.mActiveTsCmdList && !hook.mTsSlotHasFinal[hook.mActiveTsSlot] &&
@@ -2298,7 +2352,9 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
                  target == hook.mFrameRes.colortex2 ||
                  target == hook.mFrameRes.colortex3 ||
                  target == hook.mFrameRes.colortex4 ||
-                 target == hook.mFrameRes.colortex5);
+                 target == hook.mFrameRes.colortex5 ||
+                 target == hook.mFrameRes.colortex6 ||
+                 target == hook.mFrameRes.colortex7);
             if (target != nullptr && !isArkeColorTex) {
                 const D3D12_RESOURCE_DESC td = target->GetDesc();
                 const bool isFullOutputTarget =
@@ -2324,6 +2380,28 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
                     triggerPostGBuffer           = true;
                 }
             }
+        }
+    }
+
+    if (copySrcD0 != nullptr) {
+        ScopedInternalGuard guard;
+        if (hook.EnsureOpaqueDepthCopy(copySrcD0)) {
+            D3D12_RESOURCE_BARRIER pre[2]{}; uint32_t pn = 0u;
+            if (copyD0State != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+                pre[pn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; pre[pn].Transition.pResource = copySrcD0; pre[pn].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; pre[pn].Transition.StateBefore = copyD0State; pre[pn].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE; ++pn;
+            }
+            if (hook.mOpaqueDepthState != D3D12_RESOURCE_STATE_COPY_DEST) {
+                pre[pn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; pre[pn].Transition.pResource = hook.mOpaqueDepthTex.Get(); pre[pn].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; pre[pn].Transition.StateBefore = hook.mOpaqueDepthState; pre[pn].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST; ++pn;
+            }
+            if (pn > 0u) self->ResourceBarrier(pn, pre);
+            self->CopyResource(hook.mOpaqueDepthTex.Get(), copySrcD0);
+            D3D12_RESOURCE_BARRIER post[2]{}; uint32_t qn = 0u;
+            if (copyD0State != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+                post[qn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; post[qn].Transition.pResource = copySrcD0; post[qn].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; post[qn].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; post[qn].Transition.StateAfter = copyD0State; ++qn;
+            }
+            post[qn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; post[qn].Transition.pResource = hook.mOpaqueDepthTex.Get(); post[qn].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; post[qn].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; post[qn].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; ++qn;
+            self->ResourceBarrier(qn, post);
+            hook.mOpaqueDepthState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         }
     }
 
@@ -2507,8 +2585,9 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         }
         g_HasLatchedGbufferCamera    = false;
         hook.mLastRgba16fToSrv       = nullptr;
-        hook.mGbufferSeenThisFrame   = false;
-        hook.mDlssEvaluatedThisFrame = false;
+        hook.mGbufferSeenThisFrame       = false;
+        hook.mDlssEvaluatedThisFrame     = false;
+        hook.mOpaqueDepthCopiedThisFrame = false;
     }
 
     if (PollDlssModeFromShaderpackTxt(hook.mStreamline)) {
@@ -2783,7 +2862,11 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             hook.mFrameRes.colortex3    = nullptr;
             hook.mFrameRes.colortex4    = nullptr;
             hook.mFrameRes.colortex5    = nullptr;
+            hook.mFrameRes.colortex6    = nullptr;
+            hook.mFrameRes.colortex7    = nullptr;
             hook.mFrameRes.depthtex0    = nullptr;
+            hook.mOpaqueDepthCopiedThisFrame = false;
+            hook.mOpaqueDepthTex.Reset();
             hook.mFrameRes.renderWidth  = 0u;
             hook.mFrameRes.renderHeight = 0u;
             hook.mFrameRes.outputWidth  = Width;
@@ -2813,4 +2896,22 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
     return hr;
 }
 
+bool D3D12ArkeHook::EnsureOpaqueDepthCopy(ID3D12Resource* srcDepth) {
+    if (mDevice == nullptr 
+||
+ srcDepth == nullptr) return false;
+    const D3D12_RESOURCE_DESC sd = srcDepth->GetDesc();
+    if (mOpaqueDepthTex && mOpaqueDepthW == static_cast<uint32_t>(sd.Width) && mOpaqueDepthH == sd.Height && mOpaqueDepthFmt == sd.Format) return true;
+    mOpaqueDepthTex.Reset();
+    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC dd = sd; dd.Flags = D3D12_RESOURCE_FLAG_NONE;
+    if (FAILED(mDevice->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&mOpaqueDepthTex)))) {
+        mOpaqueDepthTex.Reset(); return false;
+    }
+    mOpaqueDepthState = D3D12_RESOURCE_STATE_COPY_DEST;
+    mOpaqueDepthW     = static_cast<uint32_t>(sd.Width);
+    mOpaqueDepthH     = sd.Height;
+    mOpaqueDepthFmt   = sd.Format;
+    return true;
+}
 } // namespace vanillart::hook

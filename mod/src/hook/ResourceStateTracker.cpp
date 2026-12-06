@@ -243,6 +243,8 @@ void ResourceStateTracker::TransitionPreDXR(
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex2, trackedStates.colortex2, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex3, trackedStates.colortex3, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex4, trackedStates.colortex4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (arkeRes.colortex6) PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex6, trackedStates.colortex6, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if (arkeRes.colortex7) PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex7, trackedStates.colortex7, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.depthtex0, trackedStates.depthtex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
     if (useScaledInternal) {
@@ -353,6 +355,8 @@ void ResourceStateTracker::TransitionPreFinal(
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex2, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex2);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex3, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex3);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex4);
+    if (arkeRes.colortex6) PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex6, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex6);
+    if (arkeRes.colortex7) PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.colortex7, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.colortex7);
     PushTransition(barriers, barrierCount, kMaxBarriers, arkeRes.depthtex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSavedArkeStates.depthtex0);
 
     if (barrierCount > 0u) {

@@ -55,6 +55,8 @@ public:
 
     void SetDeviceReadyCallback(DeviceReadyCallback cb) { mDeviceReadyCb = std::move(cb); }
     void SetPreDXRCallback(PreDXRCallback cb) { mPreDxrCb = std::move(cb); }
+    using TranslucentCallback = std::function<void(ID3D12GraphicsCommandList*, const abi::ArkeFrameResources&, ID3D12Resource*)>;
+    void SetTranslucentCallback(TranslucentCallback cb) { std::lock_guard<std::mutex> lock(mMutex); mTranslucentCb = std::move(cb); }
     void SetRayQueryCallback(RayQueryCallback cb) { mRayQueryCb = std::move(cb); }
     void SetTLASResource(ID3D12Resource* tlas) noexcept { mTlasResource = tlas; }
 
@@ -363,6 +365,14 @@ private:
     std::unordered_map<ID3D12GraphicsCommandList*, CommandListState> mCmdListStates;
     std::vector<ID3D12Resource*>                                     mSwapchainBackbuffers;
     std::vector<ID3D12Resource*>                                     mArkeRgba16fTargets;
+    TranslucentCallback                                              mTranslucentCb;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                           mOpaqueDepthTex;
+    D3D12_RESOURCE_STATES                                            mOpaqueDepthState = D3D12_RESOURCE_STATE_COPY_DEST;
+    uint32_t                                                         mOpaqueDepthW     = 0u;
+    uint32_t                                                         mOpaqueDepthH     = 0u;
+    DXGI_FORMAT                                                      mOpaqueDepthFmt   = DXGI_FORMAT_UNKNOWN;
+    bool                                                             mOpaqueDepthCopiedThisFrame = false;
+    bool EnsureOpaqueDepthCopy(ID3D12Resource* srcDepth);
 
     // Frame-level G-buffer/DLSS-RR state (survives nvoglv64 command-list splits)
     ID3D12Resource* mLastRgba16fToSrv       = nullptr;

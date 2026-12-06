@@ -1013,8 +1013,11 @@ uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
         return 3u;
     }
     const std::string_view name = blk.getTypeName();
-    if (occ == BlockOcclusionType::Leaf || IsCrossFoliageCutout(name)) {
+    if (occ == BlockOcclusionType::Leaf) {
         return 2u;
+    }
+    if (IsCrossFoliageCutout(name)) {
+        return 0u;
     }
     // Explicit partial shapes handled by GetOrBuildBlockShape (must not become full cubes)
     if (occ == BlockOcclusionType::HalfSlab ||

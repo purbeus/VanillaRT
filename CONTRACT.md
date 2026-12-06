@@ -1,4 +1,4 @@
-# VanillaRT ABI & Rendering Contract (v4.0 - Option B: RTX Remix Path Tracing)
+# VanillaRT ABI & Rendering Contract (v4.1 - Option B: RTX Remix + Translucent Split)
 
 Single source of truth across C++ (`mod/src/ContractABI.h`), HLSL (`mod/shaders/contract_abi.hlsli`, `texel_key.hlsli`), and GLSL (`shaderpack/shaders/lib/common.glsl`, `shaders.properties`).
 
@@ -21,7 +21,8 @@ Single source of truth across C++ (`mod/src/ContractABI.h`), HLSL (`mod/shaders/
    - 1-bounce uncorrelated cosine-hemisphere GI querying tangent-jittered `lod=2` SHaRC + SHaRC-guided boiling/firefly guard.
    - Per-pixel water, glass (with 4-tap SHaRC indirect fill + 16x16 procedural micro-texel detail until live block atlas UVs are bound), glossy GGX reflections, Bayer sky + 2-layer SSS clouds, and outdoor fog.
    - Writes clean linear HDR `colortex0` (`u0`), `mod_dlss_roughness` (`u1`), `mod_dlss_spec_hit_dist` (`u2`), and `g_CurrReservoirs` (`u3`).
-5. **Stage C (`StreamlineManager`):** Evaluates **DLSS Ray Reconstruction (`sl::kFeatureDLSS_RR`, Preset F, `VANILLART_LEGACY_RR=1`)** into native-res `colortex5`.
+5. **Stage C (`StreamlineManager`):** Evaluates **DLSS Ray Reconstruction (`sl::kFeatureDLSS_RR`, Preset F, `VANILLART_LEGACY_RR=1`)** on the opaque world (`colortex1..4` + `mOpaqueDepthTex`) into native-res `colortex5`.
+5b. **Stage C2 (`CSTranslucent`):** Native-res DXR composite reading `colortex6` (`RGBA8` translucent albedo+alpha), `colortex7` (`RGBA8` world normal+tag), `depthtex0` (translucent depth), `mOpaqueDepthTex` (opaque depth), and `colortex5` (real textured DLSS-RR opaque scene) -> composites Revox glass borders/tint, context-aware refracted water, and DXR Fresnel reflections into `colortex5`.
 6. **Stage D (`final.fsh`):** Post-DLSS 16x16 world-texel snap (`ENABLE_POST_DLSS_TEXEL_SNAP`), underwater FX, Revox dual-radius Karis bloom, damped 5x5 auto-exposure, shadow toe lift, highlight saturation roll-off, AgX tonemapping, warm/cool split toning, subtle vignette, and 8-bit dither.
 
 ## 2. Key Binary Layouts

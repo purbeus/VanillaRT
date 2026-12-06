@@ -209,6 +209,8 @@ struct ArkeFrameResources {
     ID3D12Resource* colortex3 = nullptr;
     ID3D12Resource* colortex4 = nullptr;
     ID3D12Resource* colortex5 = nullptr;
+    ID3D12Resource* colortex6 = nullptr;
+    ID3D12Resource* colortex7 = nullptr;
     ID3D12Resource* depthtex0 = nullptr;
 
     uint32_t renderWidth  = 0;

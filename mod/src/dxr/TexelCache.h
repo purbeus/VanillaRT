@@ -41,6 +41,18 @@ public:
         const abi::TexelCacheParams&        params
     );
 
+    void DispatchTranslucent(
+        ID3D12GraphicsCommandList*          cmdList,
+        const abi::ArkeFrameResources&      arkeRes,
+        ID3D12Resource*                     opaqueDepth,
+        const AccelerationStructureManager& asManager,
+        ID3D12Resource*                     lightTreeBuffer,
+        ID3D12Resource*                     top4GridBuffer,
+        ID3D12Resource*                     blockAtlas,
+        ID3D12Resource*                     dummyBuffer,
+        D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa
+    );
+
     [[nodiscard]] bool            IsReady() const noexcept { return mInitialized; }
     [[nodiscard]] ID3D12Resource* CacheBuffer() const noexcept { return mCacheTable.Get(); }
     [[nodiscard]] ID3D12Resource* SlotTexture() const noexcept { return mTexelSlotTex.Get(); }
@@ -58,6 +70,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTracePSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mResolvePSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mCompositePSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTranslucentPSO;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mDescriptorHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mCacheTable;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mTexelSlotTex;
@@ -66,6 +79,8 @@ private:
     uint8_t* mMappedParams   = nullptr;
     uint32_t mDescriptorSize = 0u;
     uint32_t mSlotCursor     = 0u;
+    uint32_t mLastSlot       = 0u;
+    D3D12_GPU_VIRTUAL_ADDRESS mLastParamsGpuVa = 0ull;
     uint32_t mSlotTexWidth   = 0u;
     uint32_t mSlotTexHeight  = 0u;
     bool     mInitialized    = false;

@@ -16,6 +16,8 @@ const int colortex2Format = RGBA8;
 const int colortex3Format = RGBA16F;
 const int colortex4Format = RG16F;
 const int colortex5Format = RGBA16F;
+const int colortex6Format = RGBA8;
+const int colortex7Format = RGBA8;
 */
 
 // Native-resolution DLSS-RR denoised linear HDR output + G-buffer guides (CONTRACT.md §2.2)
@@ -25,6 +27,8 @@ uniform sampler2D colortex2;
 uniform sampler2D colortex3;
 uniform sampler2D colortex4;
 uniform sampler2D colortex5;
+uniform sampler2D colortex6;
+uniform sampler2D colortex7;
 uniform sampler2D depthtex0;
 
 uniform mat4  gbufferModelView;
@@ -100,7 +104,7 @@ vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
     // Skip sky, hand, foliage, water, emissives, and dynamic entities (col3.a > 0.5)
     const uint kSkipFlags = MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND |
                             MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE;
-    if (isFarSky || emissiveTier > 0u || (matFlags & kSkipFlags) != 0u || col3.a > 0.5) {
+    if (isFarSky || emissiveTier > 0u || (matFlags & kSkipFlags) != 0u || col3.a > 0.5 || (texelFetch(colortex7, herePx, 0).a > 0.1 && texelFetch(colortex6, herePx, 0).a > 0.0)) {
         return hdrHere;
     }
 
@@ -195,12 +199,23 @@ vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
         return hdrHere;
     }
 
-    // Match bilinear footprint between colortex5 and colortex1 so high-contrast texture seams don't stripe on motion
-    vec3  hdrSnap    = max(texture(colortex5, snapUv).rgb, vec3(0.0));
+    // 5-tap intra-texel demodulated average around snapUv so texel snap smooths instead of amplifying DLSS-RR grain
+    vec2  outTexel   = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
     vec3  albedoHere = clamp(col1.rgb, vec3(0.02), vec3(0.99));
-    vec3  albedoSnap = clamp(texture(colortex1, snapUv).rgb, vec3(0.02), vec3(0.99));
-    vec3  ratio      = clamp(albedoHere / max(albedoSnap, vec3(0.06)), vec3(0.5), vec3(2.0));
-    vec3  snappedHdr = hdrSnap * ratio;
+    vec3  irrSum     = max(texture(colortex5, snapUv).rgb, vec3(0.0)) / clamp(texture(colortex1, snapUv).rgb, vec3(0.04), vec3(0.99));
+    float wSum       = 2.0;
+    irrSum          *= 2.0;
+    const vec2 kDiag[4] = vec2[4](vec2(-0.85, -0.85), vec2(0.85, -0.85), vec2(-0.85, 0.85), vec2(0.85, 0.85));
+    for (int i = 0; i < 4; ++i) {
+        vec2 suv = clamp(snapUv + kDiag[i] * outTexel, vec2(0.001), vec2(0.999));
+        ivec2 gp = clamp(ivec2(floor(suv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
+        vec3 nt  = texelFetch(colortex3, gp, 0).rgb;
+        if (dot(nt, N) > 0.94 && abs(texelFetch(depthtex0, gp, 0).r - depthSnap) < 0.002) {
+            irrSum += max(texture(colortex5, suv).rgb, vec3(0.0)) / clamp(texture(colortex1, suv).rgb, vec3(0.04), vec3(0.99));
+            wSum   += 1.0;
+        }
+    }
+    vec3  snappedHdr = (irrSum / wSum) * albedoHere;
 
     // Gently relax snap during rapid camera pan so DLSS-RR temporal phase lag never creates moire lines
     vec2  mvPx       = texelFetch(colortex4, herePx, 0).rg * vec2(gbufSize);

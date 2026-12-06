@@ -531,11 +531,9 @@ void RayQueryLightingPass::Dispatch(
             static_cast<int32_t>(std::floor(camPos[2] / 16.0f))
         };
         const uint64_t emGen = asManager.EmissiveGeneration();
-        const bool     needSort =
-            (emGen != mLastSortedEmissiveGen) ||
-            (camCell[0] != mLastSortCamCell[0]) ||
-            (camCell[1] != mLastSortCamCell[1]) ||
-            (camCell[2] != mLastSortCamCell[2]);
+        auto cellDist = [](int32_t a, int32_t b) noexcept { return (a >= b) ? (a - b) : (b - a); };
+        const bool camCellMoved = (mLastSortCamCell[0] == INT32_MIN) || (cellDist(camCell[0], mLastSortCamCell[0]) >= 3) || (cellDist(camCell[1], mLastSortCamCell[1]) >= 3) || (cellDist(camCell[2], mLastSortCamCell[2]) >= 3);
+        const bool     needSort = (emGen != mLastSortedEmissiveGen) || camCellMoved;
 
         if (needSort) {
             mLastSortedEmissiveGen = emGen;
@@ -714,6 +712,8 @@ void RayQueryLightingPass::Dispatch(
             fc.lightGridIndexCount = 0u;
             std::memcpy(mMappedFrameConstants + cbOffset, &fc, sizeof(fc));
         }
+        mLastAsManager           = &asManager;
+        mLastFrameConstantsGpuVa = mFrameConstantsUpload->GetGPUVirtualAddress() + cbOffset;
         mTexelCache.Dispatch(
             cmdList, arkeRes, asManager,
             mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(),
@@ -747,4 +747,17 @@ void RayQueryLightingPass::Dispatch(
     cmdList->Dispatch(groupsX, groupsY, 1u);
 }
 
+void RayQueryLightingPass::DispatchTranslucent(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& arkeRes, ID3D12Resource* opaqueDepth) {
+    if (!mInitialized 
+||
+ !mUseTexelCache 
+||
+ !mTexelCache.IsReady() 
+||
+ mLastAsManager == nullptr 
+||
+ mLastFrameConstantsGpuVa == 0ull) return;
+    ID3D12Resource* atlas = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
+    mTexelCache.DispatchTranslucent(cmdList, arkeRes, opaqueDepth, *mLastAsManager, mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(), mLastFrameConstantsGpuVa);
+}
 } // namespace vanillart::dxr

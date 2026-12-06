@@ -39,6 +39,8 @@ public:
         uint32_t                            frameIndex
     );
 
+    void DispatchTranslucent(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& arkeRes, ID3D12Resource* opaqueDepth);
+
     [[nodiscard]] bool IsReady() const noexcept { return mInitialized; }
 
 private:
@@ -75,7 +77,9 @@ private:
     float      mPrevSunDir[3]{ 0.0f, 1.0f, 0.0f };
     bool       mHasPrevSunDir         = false;
 
-    ID3D12Resource* mBlockAtlasOverride  = nullptr;
+    ID3D12Resource*                     mBlockAtlasOverride      = nullptr;
+    const AccelerationStructureManager* mLastAsManager           = nullptr;
+    D3D12_GPU_VIRTUAL_ADDRESS           mLastFrameConstantsGpuVa = 0ull;
     uint8_t*        mMappedFrameConstants = nullptr;
     uint32_t        mDescriptorSize       = 0u;
     uint32_t        mSlotCursor           = 0u;
