@@ -1,4 +1,4 @@
-// VanillaRT GPU Light Tree Builder & Deterministic Top-64 (32 Near + 32 Far) BVH Cell Grid (cs_6_5)
+// VanillaRT GPU Light Tree Builder & Concentric Direct-Scatter Local Grid (191 Primary + 63 Secondary, cs_6_5)
 struct EmissiveLight { float3 position; float radius; float3 radiance; uint blockTypeId; };
 struct LightTreeNode { float3 bboxMin; float totalFlux; float3 bboxMax; uint lightIndex; };
 struct EmitterSortKey { uint mortonKey; uint emitterSlot; };
@@ -41,66 +41,64 @@ void CSReduceLevel(uint3 dtid : SV_DispatchThreadID) {
 }
 [numthreads(64, 1, 1)]
 void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
-    if (g_LevelStart != 0u) return;
-    uint cellIdx = dtid.x;
-    if (cellIdx >= 32768u) return;
-    uint cx = cellIdx & 31u, cy = (cellIdx >> 5u) & 31u, cz = cellIdx >> 10u;
-    float3 cMin = float3(float(g_GridMinX), float(g_GridMinY), float(g_GridMinZ)) + float3(float(cx), float(cy), float(cz)) * 8.0;
-    float3 cMax = cMin + 8.0;
-    float3 qMin = cMin - 24.0, qMax = cMax + 24.0;
-    uint cBase = cellIdx * 128u;
-    uint nearIds[32]; float nearSc[32]; uint nNear = 0u, minNearIdx = 0u; float minNearSc = 1e30;
-    uint farIds[32];  float farSc[32];  uint nFar  = 0u, minFarIdx  = 0u; float minFarSc  = 1e30;
-    if (g_MaxLights > 0u && g_TreeNodes[1u].totalFlux > 0.0) {
-        uint stack[24]; int sp = 0; stack[sp++] = 1u;
-        [loop] while (sp > 0) {
-            uint nIdx = stack[--sp];
-            LightTreeNode nd = g_TreeNodes[nIdx];
-            if (nd.totalFlux <= 0.0 
-||
- any(nd.bboxMax < qMin) 
-||
- any(nd.bboxMin > qMax)) continue;
-            if (nIdx >= 16384u) {
-                uint lSlot = nd.lightIndex;
-                if (lSlot >= g_MaxLights) continue;
-                EmissiveLight l = g_EmissiveLights[lSlot];
-                if (l.radius <= 0.0) continue;
-                float3 d = max(max(cMin - l.position, l.position - cMax), 0.0);
+    if (g_LevelStart == 0u) {
+        uint cellIdx = dtid.x;
+        if (cellIdx >= 32768u) return;
+        uint cBase = cellIdx * 256u;
+        g_Top4Grid[cBase] = 0u;
+        g_Top4Grid[cBase + 192u] = 0u;
+        return;
+    }
+    uint i = dtid.x;
+    if (i >= g_MaxLights || i >= 65536u) return;
+    EmissiveLight l = g_EmissiveLights[i];
+    if (l.radius <= 0.0) return;
+    uint grp = (l.blockTypeId >> 24u) & 7u;
+    bool isPrimary = (grp <= 2u);
+    if (g_LevelStart <= 4u && !isPrimary) return;
+    if ((g_LevelStart == 5u || g_LevelStart == 7u) && grp != 3u) return;
+    if ((g_LevelStart == 6u || g_LevelStart == 8u) && grp < 4u) return;
+    float r = min(l.radius, 24.0);
+    float rScan = r;
+    if (g_LevelStart == 1u)      rScan = 0.05;
+    else if (g_LevelStart == 2u) rScan = min(r, 4.0);
+    else if (g_LevelStart == 3u) rScan = min(r, 10.0);
+    else if (g_LevelStart == 5u || g_LevelStart == 6u) rScan = min(r, 6.0);
+    float r2Max = r * r;
+    float3 gMin = float3(float(g_GridMinX), float(g_GridMinY), float(g_GridMinZ));
+    int3 c0 = max(int3(floor((l.position - rScan - gMin) * 0.125)), int3(0, 0, 0));
+    int3 c1 = min(int3(floor((l.position + rScan - gMin) * 0.125)), int3(31, 31, 31));
+    if (any(c0 > c1)) return;
+    [loop] for (int cz = c0.z; cz <= c1.z; ++cz) {
+        [loop] for (int cy = c0.y; cy <= c1.y; ++cy) {
+            [loop] for (int cx = c0.x; cx <= c1.x; ++cx) {
+                float3 cellMin = gMin + float3(float(cx), float(cy), float(cz)) * 8.0;
+                float3 d = max(max(cellMin - l.position, l.position - (cellMin + 8.0)), 0.0);
                 float d2 = dot(d, d);
-                if (d2 >= l.radius * l.radius) continue;
-                float rn2 = d2 * rcp(max(l.radius * l.radius, 0.25));
-                float win = saturate(1.0 - rn2 * rn2);
-                float sc = dot(l.radiance, float3(0.2126, 0.7152, 0.0722)) * (win * win) * rcp(d2 + 0.35);
-                if (d2 <= 64.0) {
-                    if (nNear < 32u) {
-                        nearIds[nNear] = lSlot; nearSc[nNear] = sc;
-                        if (sc < minNearSc) { minNearSc = sc; minNearIdx = nNear; }
-                        ++nNear;
-                    } else if (sc > minNearSc) {
-                        nearIds[minNearIdx] = lSlot; nearSc[minNearIdx] = sc;
-                        minNearSc = nearSc[0]; minNearIdx = 0u;
-                        [loop] for (uint k = 1u; k < 32u; ++k) { if (nearSc[k] < minNearSc) { minNearSc = nearSc[k]; minNearIdx = k; } }
+                if (d2 >= r2Max) continue;
+                if (g_LevelStart == 1u && d2 > 0.0001) continue;
+                if (g_LevelStart == 2u && (d2 <= 0.0001 || d2 > 16.0)) continue;
+                if (g_LevelStart == 3u && (d2 <= 16.0 || d2 > 100.0)) continue;
+                if (g_LevelStart == 4u && d2 <= 100.0) continue;
+                if ((g_LevelStart == 5u || g_LevelStart == 6u) && d2 > 36.0) continue;
+                if ((g_LevelStart == 7u || g_LevelStart == 8u) && d2 <= 36.0) continue;
+                uint cBase = (uint(cz) * 1024u + uint(cy) * 32u + uint(cx)) * 256u;
+                if (isPrimary) {
+                    uint slot;
+                    InterlockedAdd(g_Top4Grid[cBase], 1u, slot);
+                    if (slot < 191u) {
+                        g_Top4Grid[cBase + 1u + slot] = i;
+                    } else {
+                        uint fSlot;
+                        InterlockedAdd(g_Top4Grid[cBase + 192u], 1u, fSlot);
+                        if (fSlot < 63u) g_Top4Grid[cBase + 193u + fSlot] = i;
                     }
                 } else {
-                    if (nFar < 32u) {
-                        farIds[nFar] = lSlot; farSc[nFar] = sc;
-                        if (sc < minFarSc) { minFarSc = sc; minFarIdx = nFar; }
-                        ++nFar;
-                    } else if (sc > minFarSc) {
-                        farIds[minFarIdx] = lSlot; farSc[minFarIdx] = sc;
-                        minFarSc = farSc[0]; minFarIdx = 0u;
-                        [loop] for (uint k = 1u; k < 32u; ++k) { if (farSc[k] < minFarSc) { minFarSc = farSc[k]; minFarIdx = k; } }
-                    }
+                    uint fSlot;
+                    InterlockedAdd(g_Top4Grid[cBase + 192u], 1u, fSlot);
+                    if (fSlot < 63u) g_Top4Grid[cBase + 193u + fSlot] = i;
                 }
-            } else {
-                uint lC = nIdx * 2u, rC = lC + 1u;
-                if (sp < 23) { stack[sp++] = rC; stack[sp++] = lC; }
             }
         }
     }
-    g_Top4Grid[cBase] = nNear;
-    [loop] for (uint a = 0u; a < nNear; ++a) g_Top4Grid[cBase + 1u + a] = nearIds[a];
-    g_Top4Grid[cBase + 64u] = nFar;
-    [loop] for (uint b = 0u; b < nFar; ++b) g_Top4Grid[cBase + 65u + b] = farIds[b];
 }

@@ -171,6 +171,8 @@ void AccelerationStructureManager::Shutdown() noexcept {
         std::lock_guard<std::mutex> lock(mDataMutex);
         mSubchunks.clear();
         mPendingSubchunks.clear();
+        mBlasFreePool.clear();
+        mBlasFreePoolCount = 0u;
         mUrgentKeys.clear();
         mEntities.clear();
         mPendingEntities.clear();
@@ -283,7 +285,18 @@ void AccelerationStructureManager::ReclaimDirectRetired() {
         ++reclaimed;
         mGeometryPool.DeferFree(front.vertAlloc, front.idxAlloc, mDirectFrameCounter);
         if (front.resource) {
-            sBlasDestroyQueue.push_back(std::move(front.resource));
+            if (front.vertAlloc.Valid()) {
+                const uint64_t w = front.resource->GetDesc().Width;
+                auto& bucket = mBlasFreePool[w];
+                if (mBlasFreePoolCount < 512u && w >= 65536ull && w <= (16ull * 1024ull * 1024ull) && bucket.size() < 96u) {
+                    bucket.push_back(std::move(front.resource));
+                    ++mBlasFreePoolCount;
+                } else {
+                    sBlasDestroyQueue.push_back(std::move(front.resource));
+                }
+            } else {
+                sBlasDestroyQueue.push_back(std::move(front.resource));
+            }
         }
         mRetiredDirect.pop_front();
     }
@@ -332,7 +345,11 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     mEvictKeysScratch.push_back(k);
                 }
             }
+            uint32_t evicted = 0u;
             for (const SubchunkKey& ek : mEvictKeysScratch) {
+                if (evicted >= 24u) {
+                    break;
+                }
                 auto it = mSubchunks.find(ek);
                 if (it != mSubchunks.end()) {
                     for (size_t i = 0; i < 3; ++i) {
@@ -342,6 +359,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     }
                     mSubchunks.erase(it);
                     mGeometryPool.RemoveSubchunkEmissiveLights(ek);
+                    ++evicted;
                 }
             }
         }
@@ -418,10 +436,22 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                 return false;
             }
 
+            uint64_t bucketBytes = 65536ull;
+            while (bucketBytes < prebuild.ResultDataMaxSizeInBytes && bucketBytes < (1ull << 30u)) {
+                bucketBytes <<= 1u;
+            }
             Microsoft::WRL::ComPtr<ID3D12Resource> blasRes;
-            if (!CreateBuffer(
+            auto poolIt = mBlasFreePool.find(bucketBytes);
+            if (poolIt != mBlasFreePool.end() && !poolIt->second.empty()) {
+                blasRes = std::move(poolIt->second.back());
+                poolIt->second.pop_back();
+                if (mBlasFreePoolCount > 0u) {
+                    --mBlasFreePoolCount;
+                }
+            }
+            if (!blasRes && !CreateBuffer(
                     mDevice5.Get(),
-                    prebuild.ResultDataMaxSizeInBytes,
+                    bucketBytes,
                     D3D12_HEAP_TYPE_DEFAULT,
                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                     D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
@@ -722,7 +752,11 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
         }
     }
 
-    sBlasDestroyQueue.clear();
+    uint32_t destroyed = 0u;
+    while (!sBlasDestroyQueue.empty() && destroyed < 2u) {
+        sBlasDestroyQueue.pop_back();
+        ++destroyed;
+    }
     if (instCount > 0u) {
         const size_t instByteOff = static_cast<size_t>(frameSlot) * static_cast<size_t>(mInstDescSlotBytes);
         const size_t metaByteOff = static_cast<size_t>(frameSlot) * static_cast<size_t>(mMetaSlotBytes);

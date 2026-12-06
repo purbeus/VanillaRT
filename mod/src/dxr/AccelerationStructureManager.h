@@ -16,7 +16,7 @@
 namespace vanillart::dxr {
 
 struct BlasBudgetConfig {
-    uint32_t maxBlasBuildsPerFrame   = 4u;
+    uint32_t maxBlasBuildsPerFrame   = 8u;
     uint64_t maxScratchBytesPerFrame = 16ull * 1024ull * 1024ull;
     uint32_t maxTlasInstances        = 16384u;
 };
@@ -163,6 +163,8 @@ private:
     std::vector<RankedPending>                                                mRankedPendingScratch;
     std::vector<QueuedBlasBuild>                                              mQueuedBuildsScratch;
     std::vector<SubchunkKey>                                                  mEvictKeysScratch;
+    std::unordered_map<uint64_t, std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>>> mBlasFreePool;
+    uint32_t                                                                  mBlasFreePoolCount = 0u;
 };
 
 } // namespace vanillart::dxr

@@ -30,9 +30,9 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
     RuntimeDiagnostics diag{};
     mImpl->services = services;
 
-    // Default to Balanced (1.7x) for 4K on RTX 4070 Super.
+    // Default to Ultra Performance (DLSS_MODE=0) per shaderpack defaults.
     // Defer sl.interposer.dll LoadLibrary/slInit out of ll_mod_load() to avoid Windows Loader Lock deadlock!
-    mImpl->streamline.SetQualityMode(sl::DLSSMode::eDLAA);
+    mImpl->streamline.SetQualityMode(sl::DLSSMode::eUltraPerformance);
     mImpl->streamline.SetPluginDirectory(modDirectory);
     diag.streamlineInitialized = false;
     if (services.logInfo) services.logInfo("[VanillaRT] RuntimeBridge: Streamline deferred until first Present (avoids Loader Lock)");

@@ -96,7 +96,7 @@ public:
 
 private:
     std::wstring mPluginDirectory;
-    sl::DLSSMode mMode            = sl::DLSSMode::eDLAA; // M3a P3 default: DLAA (sharp 16x16 texel edges)
+    sl::DLSSMode mMode            = sl::DLSSMode::eUltraPerformance; // Default DLSS_MODE=0 (Ultra Performance)
     const char*  mLastErrorStep   = "none";
     int          mLastSlResult    = 0;
     bool         mInitAttempted   = false;

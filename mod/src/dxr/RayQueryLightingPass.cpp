@@ -331,7 +331,7 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     }
 
     D3D12_RESOURCE_DESC top4Desc = treeDesc;
-    top4Desc.Width = 32768ull * 512ull;
+    top4Desc.Width = 32768ull * 1024ull;
     if (FAILED(mDevice->CreateCommittedResource(
             &treeHeap, D3D12_HEAP_FLAG_NONE, &top4Desc,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
@@ -531,18 +531,32 @@ void RayQueryLightingPass::Dispatch(
             static_cast<int32_t>(std::floor(camPos[1] / 16.0f)),
             static_cast<int32_t>(std::floor(camPos[2] / 16.0f))
         };
+        static uint64_t sLastGridEmissiveGen = UINT64_MAX;
+        static uint32_t sLastTreeFrame       = 0u;
+        if (mLastSortedEmissiveGen == UINT64_MAX) {
+            sLastGridEmissiveGen = UINT64_MAX;
+            sLastTreeFrame       = frameIndex;
+        }
         const uint64_t emGen = asManager.EmissiveGeneration();
         auto cellDist = [](int32_t a, int32_t b) noexcept { return (a >= b) ? (a - b) : (b - a); };
         const bool camCellMoved = (mLastSortCamCell[0] == INT32_MIN) || (cellDist(camCell[0], mLastSortCamCell[0]) >= 3) || (cellDist(camCell[1], mLastSortCamCell[1]) >= 3) || (cellDist(camCell[2], mLastSortCamCell[2]) >= 3);
-        const bool     needSort = (emGen != mLastSortedEmissiveGen) || camCellMoved;
+        if (camCellMoved) {
+            mLastSortCamCell[0] = camCell[0];
+            mLastSortCamCell[1] = camCell[1];
+            mLastSortCamCell[2] = camCell[2];
+            mTop4GridOrigin[0]  = camCell[0] * 16 - 128;
+            mTop4GridOrigin[1]  = camCell[1] * 16 - 128;
+            mTop4GridOrigin[2]  = camCell[2] * 16 - 128;
+        }
+        const bool needGrid       = (emGen != sLastGridEmissiveGen) || camCellMoved || !mTop4GridValid;
+        const bool treeCooldownOk = (mLastSortedEmissiveGen == UINT64_MAX) || (frameIndex < sLastTreeFrame) || ((frameIndex - sLastTreeFrame) >= 8u);
+        const bool needTree       = camCellMoved || (emGen != mLastSortedEmissiveGen && treeCooldownOk);
+        const uint32_t maxLights  = asManager.ActiveEmissiveLightCount();
+        const uint32_t sortedCount = abi::kEmitterSortCapacity;
 
-        if (needSort) {
+        if (needTree) {
             mLastSortedEmissiveGen = emGen;
-            mLastSortCamCell[0]    = camCell[0];
-            mLastSortCamCell[1]    = camCell[1];
-            mLastSortCamCell[2]    = camCell[2];
-
-            const uint32_t maxLights = asManager.ActiveEmissiveLightCount();
+            sLastTreeFrame         = frameIndex;
             auto floatBits = [](float f) noexcept -> uint32_t {
                 uint32_t u = 0u;
                 std::memcpy(&u, &f, sizeof(u));
@@ -555,9 +569,9 @@ void RayQueryLightingPass::Dispatch(
 
             uint32_t sortCB[8] = {
                 maxLights, 0u, 0u, 0u,
-                floatBits(static_cast<float>(camCell[0] * 16)),
-                floatBits(static_cast<float>(camCell[1] * 16)),
-                floatBits(static_cast<float>(camCell[2] * 16)),
+                floatBits(static_cast<float>(mLastSortCamCell[0] * 16)),
+                floatBits(static_cast<float>(mLastSortCamCell[1] * 16)),
+                floatBits(static_cast<float>(mLastSortCamCell[2] * 16)),
                 floatBits(256.0f)
             };
             cmdList->SetPipelineState(mEmitterMortonPSO.Get());
@@ -596,7 +610,6 @@ void RayQueryLightingPass::Dispatch(
             cmdList->SetComputeRootShaderResourceView(2, mEmitterSortKeysBuffer->GetGPUVirtualAddress());
             cmdList->SetComputeRootUnorderedAccessView(3, mLightTreeBuffer->GetGPUVirtualAddress());
 
-            const uint32_t sortedCount = abi::kEmitterSortCapacity;
             uint32_t initCB[8] = { sortedCount, 16384u, 16384u, maxLights, 0u, 0u, 0u, 0u };
             cmdList->SetPipelineState(mTreeInitPSO.Get());
             cmdList->SetComputeRoot32BitConstants(0, 8, initCB, 0);
@@ -615,37 +628,47 @@ void RayQueryLightingPass::Dispatch(
                 cmdList->ResourceBarrier(1, &uavTree);
             }
 
-            if (mTop4GridBuffer && mTop4GridPSO) {
-                D3D12_RESOURCE_BARRIER bTop4{};
-                bTop4.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                bTop4.Transition.pResource   = mTop4GridBuffer.Get();
-                bTop4.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-                bTop4.Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-                bTop4.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                cmdList->ResourceBarrier(1, &bTop4);
-                mTop4GridOrigin[0] = camCell[0] * 16 - 128;
-                mTop4GridOrigin[1] = camCell[1] * 16 - 128;
-                mTop4GridOrigin[2] = camCell[2] * 16 - 128;
-                uint32_t top4CB[8] = { sortedCount, 0u, 0u, maxLights, static_cast<uint32_t>(mTop4GridOrigin[0]), static_cast<uint32_t>(mTop4GridOrigin[1]), static_cast<uint32_t>(mTop4GridOrigin[2]), 0u };
-                cmdList->SetComputeRootUnorderedAccessView(4, mTop4GridBuffer->GetGPUVirtualAddress());
-                cmdList->SetPipelineState(mTop4GridPSO.Get());
-                cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
-                cmdList->Dispatch(32768u / 64u, 1u, 1u);
-                D3D12_RESOURCE_BARRIER uavGrid{};
-                uavGrid.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-                uavGrid.UAV.pResource = mTop4GridBuffer.Get();
-                cmdList->ResourceBarrier(1, &uavGrid);
-                top4CB[1] = 1u;
-                cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
-                cmdList->Dispatch(16384u / 64u, 1u, 1u);
-                std::swap(bTop4.Transition.StateBefore, bTop4.Transition.StateAfter);
-                cmdList->ResourceBarrier(1, &bTop4);
-                mTop4GridValid = true;
-            }
-
             std::swap(bTree[0].Transition.StateBefore, bTree[0].Transition.StateAfter);
             std::swap(bTree[1].Transition.StateBefore, bTree[1].Transition.StateAfter);
             cmdList->ResourceBarrier(2, bTree);
+        }
+
+        if (needGrid && mTop4GridBuffer && mTop4GridPSO) {
+            sLastGridEmissiveGen = emGen;
+            if (!needTree) {
+                cmdList->SetComputeRootSignature(mTreeBuildRootSig.Get());
+                cmdList->SetComputeRootShaderResourceView(1, emitters->GetGPUVirtualAddress());
+            }
+            D3D12_RESOURCE_BARRIER bTop4{};
+            bTop4.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            bTop4.Transition.pResource   = mTop4GridBuffer.Get();
+            bTop4.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            bTop4.Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            bTop4.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            cmdList->ResourceBarrier(1, &bTop4);
+
+            uint32_t top4CB[8] = { sortedCount, 0u, 0u, maxLights, static_cast<uint32_t>(mTop4GridOrigin[0]), static_cast<uint32_t>(mTop4GridOrigin[1]), static_cast<uint32_t>(mTop4GridOrigin[2]), 0u };
+            cmdList->SetComputeRootUnorderedAccessView(4, mTop4GridBuffer->GetGPUVirtualAddress());
+            cmdList->SetPipelineState(mTop4GridPSO.Get());
+            cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
+            cmdList->Dispatch(32768u / 64u, 1u, 1u);
+
+            if (maxLights > 0u) {
+                const uint32_t emGroups = (std::min<uint32_t>(maxLights, 65536u) + 63u) / 64u;
+                D3D12_RESOURCE_BARRIER uavGrid{};
+                uavGrid.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                uavGrid.UAV.pResource = mTop4GridBuffer.Get();
+                for (uint32_t pass = 1u; pass <= 8u; ++pass) {
+                    cmdList->ResourceBarrier(1, &uavGrid);
+                    top4CB[1] = pass;
+                    cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
+                    cmdList->Dispatch(emGroups, 1u, 1u);
+                }
+            }
+
+            std::swap(bTop4.Transition.StateBefore, bTop4.Transition.StateAfter);
+            cmdList->ResourceBarrier(1, &bTop4);
+            mTop4GridValid = true;
         }
     }
 

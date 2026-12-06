@@ -226,18 +226,19 @@ vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
 #endif
 
 vec3 sampleBloomRevoxDual(vec2 uv, vec2 texel) {
-    const vec2 wideOff[12] = vec2[12](
-        vec2(-4.0, -4.0), vec2( 4.0, -4.0), vec2(-4.0,  4.0), vec2( 4.0,  4.0),
-        vec2(-9.5,  0.0), vec2( 9.5,  0.0), vec2( 0.0, -9.5), vec2( 0.0,  9.5),
-        vec2(-14.5,-7.5), vec2(14.5, -7.5), vec2(-14.5, 7.5), vec2(14.5,  7.5)
+    const vec2 wideOff[16] = vec2[16](
+        vec2(-4.5, -4.5), vec2( 4.5, -4.5), vec2(-4.5,  4.5), vec2( 4.5,  4.5),
+        vec2(-11.0, 0.0), vec2(11.0,  0.0), vec2( 0.0,-11.0), vec2( 0.0, 11.0),
+        vec2(-17.5,-9.5), vec2(17.5, -9.5), vec2(-17.5, 9.5), vec2(17.5,  9.5),
+        vec2(-26.0, 0.0), vec2(26.0,  0.0), vec2( 0.0,-26.0), vec2( 0.0, 26.0)
     );
     vec3 accum = vec3(0.0); float wSum = 0.0;
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 16; ++i) {
         vec3 s = max(texture(colortex5, clamp(uv + wideOff[i] * texel, vec2(0.002), vec2(0.998))).rgb, vec3(0.0));
         float lum = luminance(s);
-        float soft = max(lum - 0.65, 0.0) / max(lum, 1e-4);
+        float soft = max(lum - 0.52, 0.0) / max(lum, 1e-4);
         vec3 br = s * soft;
-        float kw = 1.0 / (1.0 + luminance(br) * 1.25);
+        float kw = 1.0 / (1.0 + luminance(br) * 0.85);
         accum += br * kw; wSum += kw;
     }
     return accum / max(wSum, 1e-4);
@@ -448,18 +449,17 @@ void main() {
 
 #if ENABLE_BLOOM
     float bloomAmt = float(BLOOM_STRENGTH) * 0.01;
-    hdr += sampleBloomKaris(sampleUv, texel) * (0.070 * bloomAmt);
-    hdr += sampleBloomRevoxDual(sampleUv, texel) * (0.055 * bloomAmt);
+    hdr += sampleBloomKaris(sampleUv, texel) * (0.110 * bloomAmt);
+    hdr += sampleBloomRevoxDual(sampleUv, texel) * (0.135 * bloomAmt);
 #endif
     hdr *= (float(EXPOSURE_PCT) * 0.01);
     float preLum = luminance(hdr);
-    hdr += vec3(0.0042, 0.0038, 0.0035) * (1.0 - smoothstep(0.0, 0.14, preLum));
-    float satRolloff = mix(1.03, 0.88, smoothstep(0.55, 2.20, preLum));
-    hdr = mix(vec3(luminance(hdr)), hdr, satRolloff);
-    vec3 srgb = pow(max(toneMapAgX(hdr), vec3(0.0)), vec3(1.02));
+    hdr += vec3(0.0008, 0.0008, 0.0010) * (1.0 - smoothstep(0.0, 0.08, preLum));
+    vec3 srgb = pow(max(toneMapAgX(hdr), vec3(0.0)), vec3(1.06));
     float postLum = luminance(srgb);
-    srgb *= mix(vec3(0.97, 0.99, 1.03), vec3(1.02, 1.00, 0.97), smoothstep(0.08, 0.65, postLum));
-    srgb  = clamp(mix(vec3(luminance(srgb)), srgb, float(SATURATION_PCT) * 0.01), 0.0, 1.0);
+    srgb *= mix(vec3(0.96, 0.99, 1.04), vec3(1.03, 1.01, 0.96), smoothstep(0.08, 0.65, postLum));
+    float vib = float(SATURATION_PCT) * 0.0118;
+    srgb  = clamp(mix(vec3(luminance(srgb)), srgb, vib), 0.0, 1.0);
     float vig = 1.0 - smoothstep(0.48, 1.18, length(vTexCoord - vec2(0.5))) * 0.14;
     srgb *= vig;
 

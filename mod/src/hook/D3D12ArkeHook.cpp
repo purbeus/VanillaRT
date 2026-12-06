@@ -190,7 +190,7 @@ bool PollDlssModeFromShaderpackTxt(dlss::StreamlineManager* slMgr) noexcept {
     if (!in.is_open()) return false;
 
     D3D12ArkeHook::LiveTuning next{};
-    int parsedMode = 4; std::string line;
+    int parsedMode = 0; std::string line;
     auto pct = [](const std::string& l, size_t off, int lo, int hi) noexcept { return static_cast<float>(std::clamp(std::atoi(l.c_str() + off), lo, hi)) * 0.01f; };
     while (std::getline(in, line)) {
         if      (line.rfind("DLSS_MODE=", 0) == 0)             parsedMode                = std::atoi(line.c_str() + 10);
@@ -201,7 +201,7 @@ bool PollDlssModeFromShaderpackTxt(dlss::StreamlineManager* slMgr) noexcept {
         else if (line.rfind("TINTED_SHADOWS=", 0) == 0)        next.tintedShadows        = (std::atoi(line.c_str() + 15) != 0);
         else if (line.rfind("SHADOW_SOFTNESS=", 0) == 0)       next.shadowSoftness       = pct(line, 16,  0, 300);
         else if (line.rfind("BAYER_CRUSH=", 0) == 0)           next.bayerCrush           = (std::atoi(line.c_str() + 12) != 0);
-        else if (line.rfind("BAYER_LEVELS=", 0) == 0)          next.bayerLevels          = static_cast<float>(std::clamp(std::atoi(line.c_str() + 13), 4, 256) - 1);
+        else if (line.rfind("BAYER_LEVELS=", 0) == 0)          next.bayerLevels          = static_cast<float>(std::clamp(std::atoi(line.c_str() + 13), 3, 256) - 1);
         else if (line.rfind("BLOCKLIGHT_BRIGHTNESS=", 0) == 0) next.blocklightBrightness = pct(line, 22, 10, 500);
         else if (line.rfind("BLOCKLIGHT_R=", 0) == 0)          next.blocklightR          = pct(line, 13, 10, 300);
         else if (line.rfind("BLOCKLIGHT_G=", 0) == 0)          next.blocklightG          = pct(line, 13, 10, 300);

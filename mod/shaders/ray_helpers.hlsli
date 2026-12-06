@@ -33,10 +33,8 @@ float TraceShadowVisibility(
     ray.TMin      = tMin;
     ray.TMax      = tMax;
 
-    const uint flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
-                       RAY_FLAG_CULL_BACK_FACING_TRIANGLES |
-                       RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    const uint flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
     q.TraceRayInline(g_SceneTLAS, flags, instanceMask, ray);
 
     while (q.Proceed()) {

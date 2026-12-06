@@ -62,9 +62,10 @@ void main() {
     // non-glowing body texels (wood sticks, iron cages) drop to emissiveTier=0 so they receive shadows.
     if (emissiveTier == 4u || emissiveTier == 7u || emissiveTier == 9u ||
         emissiveTier == 10u || emissiveTier == 11u) {
-        float texPeak = max(texSample.r, max(texSample.g, texSample.b));
-        float texLum  = dot(texSample.rgb, vec3(0.2126, 0.7152, 0.0722));
-        if (texPeak < 0.78 && texLum < 0.58) {
+        vec4 mip0Tex = textureLod(gtexture, vTexCoord, 0.0);
+        float texPeak = max(mip0Tex.r, max(mip0Tex.g, mip0Tex.b));
+        float texLum  = dot(mip0Tex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        if (texPeak < 0.62 && texLum < 0.45) {
             emissiveTier = 0u;
         }
     } else if (emissiveTier == 3u) {

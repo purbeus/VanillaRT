@@ -192,6 +192,10 @@ bool ChunkGeometryPool::Initialize(
         for (uint32_t i = maxEmissiveLights; i > 0u; --i) {
             mFreeSlots.push_back(i - 1u);
         }
+        mSlotHighWater              = 0u;
+        mEmissiveGeneration         = 0ull;
+        mUploadedEmissiveGeneration = 0ull;
+        mHasLastCamPos              = false;
         mCellBuckets.assign(kLightGridTotalCells, {});
         mEmissivesDirty     = true;
         mHasLightGridOrigin = false;
@@ -355,14 +359,19 @@ void ChunkGeometryPool::SetSubchunkEmissiveLights(
     }
 
     auto it = mSubchunkEmissives.find(key);
+    auto existingSlotIt = mSubchunkSlots.find(key);
     if (lights.empty()) {
-        if (it == mSubchunkEmissives.end()) {
+        if (it == mSubchunkEmissives.end() && existingSlotIt == mSubchunkSlots.end()) {
             return;
         }
-        mSubchunkEmissives.erase(it);
+        if (it != mSubchunkEmissives.end()) {
+            mSubchunkEmissives.erase(it);
+        }
     } else {
         if (it != mSubchunkEmissives.end() &&
+            existingSlotIt != mSubchunkSlots.end() &&
             it->second.size() == lights.size() &&
+            existingSlotIt->second.size() == lights.size() &&
             std::memcmp(it->second.data(), lights.data(), lights.size() * sizeof(abi::EmissiveLight)) == 0) {
             return;
         }
@@ -386,11 +395,60 @@ void ChunkGeometryPool::SetSubchunkEmissiveLights(
         }
     }
 
-    // Assign persistent slots for new lights (O(new subchunk lights))
+    // Assign persistent slots for new lights; if cap is exhausted, evict the farthest subchunk from camera
     if (!lights.empty()) {
+        auto evictFarthestSubchunk = [&]() -> bool {
+            const float refX = mHasLastCamPos ? mLastCamPos[0] : static_cast<float>(key.cx * 16 + 8);
+            const float refY = mHasLastCamPos ? mLastCamPos[1] : static_cast<float>(key.cy * 16 + 8);
+            const float refZ = mHasLastCamPos ? mLastCamPos[2] : static_cast<float>(key.cz * 16 + 8);
+            const float kdx  = static_cast<float>(key.cx * 16 + 8) - refX;
+            const float kdy  = static_cast<float>(key.cy * 16 + 8) - refY;
+            const float kdz  = static_cast<float>(key.cz * 16 + 8) - refZ;
+            const float keyD2 = kdx * kdx + kdy * kdy + kdz * kdz;
+
+            SubchunkKey victim{};
+            float       bestD2 = keyD2;
+            bool        found  = false;
+            for (const auto& [sk, slots] : mSubchunkSlots) {
+                if (sk == key || slots.empty()) {
+                    continue;
+                }
+                const float dx = static_cast<float>(sk.cx * 16 + 8) - refX;
+                const float dy = static_cast<float>(sk.cy * 16 + 8) - refY;
+                const float dz = static_cast<float>(sk.cz * 16 + 8) - refZ;
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > bestD2) {
+                    bestD2 = d2;
+                    victim = sk;
+                    found  = true;
+                }
+            }
+            if (!found) {
+                return false;
+            }
+            auto vit = mSubchunkSlots.find(victim);
+            if (vit != mSubchunkSlots.end()) {
+                for (uint32_t s : vit->second) {
+                    if (s < cap) {
+                        mSlotLights[s] = abi::EmissiveLight{};
+                        mFreeSlots.push_back(s);
+                        mDirtyEmitterSlots.push_back(s);
+                    }
+                }
+                mSubchunkSlots.erase(vit);
+            }
+            mSubchunkEmissives.erase(victim);
+            return !mFreeSlots.empty();
+        };
+
         auto& assigned = mSubchunkSlots[key];
         assigned.reserve(lights.size());
         for (const abi::EmissiveLight& l : lights) {
+            if (mFreeSlots.empty() && mSlotHighWater >= cap) {
+                if (!evictFarthestSubchunk()) {
+                    break;
+                }
+            }
             uint32_t slot = UINT32_MAX;
             if (!mFreeSlots.empty()) {
                 slot = mFreeSlots.back();
@@ -462,7 +520,7 @@ void ChunkGeometryPool::RemoveSubchunkEmissiveLights(const SubchunkKey& key) {
 
 void ChunkGeometryPool::FlushEmissiveLights(
     ID3D12GraphicsCommandList* cmdList,
-    const float                /*cameraPos*/[3],
+    const float                cameraPos[3],
     uint32_t                   slotIndex,
     uint32_t                   numSlots
 ) {
@@ -479,6 +537,12 @@ void ChunkGeometryPool::FlushEmissiveLights(
 
     {
         std::lock_guard<std::mutex> lock(mEmissiveMutex);
+        if (cameraPos != nullptr) {
+            mLastCamPos[0] = cameraPos[0];
+            mLastCamPos[1] = cameraPos[1];
+            mLastCamPos[2] = cameraPos[2];
+            mHasLastCamPos = true;
+        }
         if (!mEmissivesDirty || mDirtyEmitterSlots.empty()) {
             mEmissivesDirty = false;
             return;
@@ -535,5 +599,6 @@ void ChunkGeometryPool::FlushEmissiveLights(
     toSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
     toSrv.Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     cmdList->ResourceBarrier(1, &toSrv);
+    ++mUploadedEmissiveGeneration;
 }
 } // namespace vanillart::dxr

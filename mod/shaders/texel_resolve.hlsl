@@ -24,10 +24,14 @@ void CSResolve(uint3 dtid : SV_DispatchThreadID) {
         if (inv) oldAge = 0u;
         float3 oldH = UnpackRGB9E5(e.historyRGB9E5);
         float lO = dot(oldH, float3(0.2126, 0.7152, 0.0722)), lN = dot(mean, float3(0.2126, 0.7152, 0.0722));
-        if (oldAge >= 4u && used <= 4u) { float hi = max(lO * 3.5 + 0.80, 2.0); if (lN > hi) { mean *= hi * rcp(max(lN, 1e-4)); lN = hi; } }
-        float sampleScale = (used <= 4u && oldAge >= 6u) ? clamp(float(used) * 0.25, 0.35, 1.0) : 1.0;
-        float aFloor = min(max(g_AlphaMin, 0.08), 0.10) * sampleScale;
-        if (oldAge > 0u && used >= 3u && abs(lN - lO) > max(0.65 * lO, 0.30)) { aFloor = max(aFloor, 0.38); oldAge = min(oldAge, 3u); }
+        if (oldAge >= 8u && used == 1u) { float hi = max(lO * 4.5 + 1.50, 3.0); if (lN > hi) { mean *= hi * rcp(max(lN, 1e-4)); lN = hi; } }
+        float sampleScale = (used <= 4u && oldAge >= 6u) ? clamp(float(used) * 0.30, 0.60, 1.0) : 1.0;
+        float aFloor = min(max(g_AlphaMin, 0.08), 0.11) * sampleScale;
+        bool darkToLit = (lO < 0.08 && lN > 0.30);
+        if (oldAge > 0u && (used >= 2u || darkToLit) && abs(lN - lO) > max(0.55 * lO, 0.22)) {
+            aFloor = max(aFloor, (used >= 3u) ? 0.40 : 0.28);
+            oldAge = min(oldAge, (used >= 3u) ? 3u : 4u);
+        }
         uint newAge = min(oldAge + 1u, min(max(g_AgeMax, 1u), 255u));
         float alpha = max(rcp(float(newAge)), aFloor);
         g_TexelCache[slot].historyRGB9E5     = PackRGB9E5((oldAge == 0u) ? mean : lerp(oldH, mean, alpha));

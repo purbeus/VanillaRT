@@ -10,7 +10,7 @@ Single source of truth across C++ (`mod/src/ContractABI.h`), HLSL (`mod/shaders/
 
 ## 1. Option B Frame Pipeline (`option-b-rtx-remix`)
 1. **Stage A (Arke GLSL G-Buffers):** `colortex1` (linear albedo + 8-bit `matFlags`), `colortex2` (F0 + roughness), `colortex3` (world normal + `a`: `0.0` static/water, `(0.02..0.48]` glass/ice opacity, `>0.5` dynamic entities), `colortex4` (RG16F motion vectors), `depthtex0`. `shadow*` stays disabled (`shadowMapResolution=1`).
-2. **Stage B0 (GPU Emitter Sort, Light Tree & 63+63 Direct-Scatter Grid):** `CSMortonCodes` + `CSBitonicSort` (16,384 keys) -> 14-level `LightTreeNode` hierarchy (`t12`) + 16 MB 32^3x128 `CSBuildTop4Grid` split local grid (`t13`: 63 Near `<=8m` + 63 Far `>8m` per 8x8x8 cell).
+2. **Stage B0 (GPU Emitter Sort, Light Tree & 191+63 Concentric Direct-Scatter Grid):** `CSMortonCodes` + `CSBitonicSort` (16,384 keys) -> 14-level `LightTreeNode` hierarchy (`t12`) + 32 MB 32^3x256 `CSBuildTop4Grid` concentric distance-prioritized local grid (`t13`: 191 Primary + 63 Secondary/overflow per 8x8x8 cell across up to 65,536 active emitters, 8 distance-ordered passes).
 3. **Stage B1-B3 (Secondary-Only 2-Bounce SHaRC Cache, `g_TexelCache` `u6`):**
    - **B1 `CSVisibility`:** Allocates fixed `lod=2` (4x4/block) world-space radiance cache cells in `g_TexelCache` (`2^21` entries, 64 MB).
    - **B2 `CSTrace`:** 1/4-rate rotating 2x2 screen update (once `age>=2`) with tinted sun/moon shadows, top-4 local emitters, Light Tree tail, and recursive tangent-jittered `lod=2` 2-bounce GI.
@@ -30,3 +30,6 @@ Single source of truth across C++ (`mod/src/ContractABI.h`), HLSL (`mod/shaders/
 - **`TexelCacheEntry` (32 B, `2^21` entries = 64 MB, `u6`):** `keyLo`, `keyHi`, `accumR/G/B`, `sampleCount`, `historyRGB9E5`, `age16_lastFrame16`.
 - **`TexelCacheParams` (656 B, `b1`):** Live tuning + dirty AABBs.
 - **`EmissiveLight::blockTypeId`:** Bit 31 = solid full-cube flag; bits 24..26 = emitter group (`0..5`).
+
+## Reference Companion Path
+- Local Revox shaderpack reference: `C:\Users\kaize\Documents\Projects\Revox` (emissive palette, sky/cloud color balance, overworld saturation).

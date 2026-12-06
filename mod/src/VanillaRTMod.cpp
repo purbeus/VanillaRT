@@ -364,12 +364,12 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
     const float dayT = smoothstepf(-0.04f, 0.32f, sy);
     const float twiT = smoothstepf(-0.18f, 0.02f, sy) * (1.0f - smoothstepf(0.02f, 0.26f, sy));
 
-    constexpr float kNightZen[3]{ 0.0012f, 0.0028f, 0.0120f };
-    constexpr float kNightHor[3]{ 0.0045f, 0.0095f, 0.0280f };
+    constexpr float kNightZen[3]{ 0.0005f, 0.0012f, 0.0055f };
+    constexpr float kNightHor[3]{ 0.0065f, 0.0125f, 0.0260f };
     constexpr float kTwiZen[3]{ 0.045f, 0.036f, 0.240f };
     constexpr float kTwiHor[3]{ 1.250f, 0.340f, 0.110f };
-    constexpr float kDayZen[3]{ 0.026f, 0.128f, 0.640f };
-    constexpr float kDayHor[3]{ 0.175f, 0.485f, 0.920f };
+    constexpr float kDayZen[3]{ 0.008f, 0.055f, 0.420f };
+    constexpr float kDayHor[3]{ 0.160f, 0.430f, 0.880f };
 
     for (int i = 0; i < 3; ++i) {
         const float nightToDay = lerpf(kNightZen[i], kDayZen[i], dayT);
@@ -381,17 +381,17 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
     if (sy >= -0.06f) {
         const float sunT     = smoothstepf(-0.06f, 0.28f, sy);
         const float riseFade = smoothstepf(-0.06f, 0.10f, sy);
-        sunRad[0]            = lerpf(5.6f, 5.5f, sunT) * riseFade;
-        sunRad[1]            = lerpf(2.6f, 4.7f, sunT) * riseFade;
-        sunRad[2]            = lerpf(1.0f, 3.8f, sunT) * riseFade;
+        sunRad[0]            = lerpf(5.2f, 5.1f, sunT) * riseFade;
+        sunRad[1]            = lerpf(2.4f, 4.25f, sunT) * riseFade;
+        sunRad[2]            = lerpf(0.95f, 3.25f, sunT) * riseFade;
     } else {
         sunDir[0] = -sx;
         sunDir[1] = -sy;
         sunDir[2] = -sz;
         const float moonFade = smoothstepf(-0.06f, -0.20f, sy);
-        sunRad[0]            = 0.24f * moonFade;
-        sunRad[1]            = 0.31f * moonFade;
-        sunRad[2]            = 0.46f * moonFade;
+        sunRad[0]            = 0.09f * moonFade;
+        sunRad[1]            = 0.11f * moonFade;
+        sunRad[2]            = 0.18f * moonFade;
     }
 
     const float rainAtten = lerpf(1.0f, 0.32f, rain);
@@ -959,7 +959,13 @@ bool IsCrossFoliageCutout(std::string_view name) noexcept {
            name.find("potatoes") != std::string_view::npos ||
            name.find("beetroot") != std::string_view::npos ||
            name.find("seagrass") != std::string_view::npos ||
-           name.find("kelp") != std::string_view::npos;
+           name.find("kelp") != std::string_view::npos ||
+           name.find("red_flower") != std::string_view::npos ||
+           name.find("yellow_flower") != std::string_view::npos ||
+           name.find("wildflowers") != std::string_view::npos ||
+           name.find("pink_petals") != std::string_view::npos ||
+           name.find("dry_grass") != std::string_view::npos ||
+           name.find("leaf_litter") != std::string_view::npos;
 }
 
 
@@ -1130,7 +1136,9 @@ bool TryBuildEmissiveLight(
                 lx = 0.5f * (eb.x0 + eb.x1);
                 lz = 0.5f * (eb.z0 + eb.z1);
                 if (isTorch) {
-                    ly = std::clamp(eb.y1 - 0.04f, 0.15f, 0.92f);
+                    lx = std::clamp(lx, 0.16f, 0.84f);
+                    lz = std::clamp(lz, 0.16f, 0.84f);
+                    ly = std::clamp(eb.y1 - 0.04f, 0.20f, 0.88f);
                 } else if (isCandle) {
                     ly = std::clamp(eb.y1 + 0.08f, 0.25f, 0.92f);
                 } else {
@@ -1144,7 +1152,7 @@ bool TryBuildEmissiveLight(
     outLight.position[0] = wx + lx;
     outLight.position[1] = wy + ly;
     outLight.position[2] = wz + lz;
-    outLight.radius      = 4.0f + 13.5f * std::clamp(spec.brightness / 24.0f, 0.15f, 1.25f);
+    outLight.radius      = 6.0f + 16.0f * std::clamp(spec.brightness / 24.0f, 0.20f, 1.25f);
     outLight.radiance[0] = std::pow(spec.srgb[0], 2.2f) * scale;
     outLight.radiance[1] = std::pow(spec.srgb[1], 2.2f) * scale;
     outLight.radiance[2] = std::pow(spec.srgb[2], 2.2f) * scale;
@@ -1226,6 +1234,79 @@ void QueueDirtySubchunk(int32_t cx, int32_t cy, int32_t cz, bool highPriority) {
 std::atomic<bool>            g_ChunkDiagLogged{ false };
 std::atomic<bool>            g_EmissiveDiagLogged{ false };
 
+struct CachedBlockMeta {
+    uint8_t  voxelClass    = 0u;
+    uint8_t  opaqueMatTop  = 8u;
+    uint8_t  opaqueMatSide = 8u;
+    uint8_t  stainedTintId = 0u;
+    uint8_t  hasEmission   = 0u;
+    uint8_t  needsWorldBox = 0u;
+    uint8_t  _pad0         = 0u;
+    uint8_t  _pad1         = 0u;
+    float    localOff[3]{ 0.5f, 0.5f, 0.5f };
+    float    radius        = 0.0f;
+    float    radiance[3]{};
+    uint32_t blockTypeId   = 0u;
+};
+
+const CachedBlockMeta& GetCachedBlockMeta(const Block& blk) {
+    static thread_local std::unordered_map<const Block*, CachedBlockMeta> sBlockMetaCache;
+    auto it = sBlockMetaCache.find(&blk);
+    if (it != sBlockMetaCache.end()) {
+        return it->second;
+    }
+    if (sBlockMetaCache.size() > 16384u) {
+        sBlockMetaCache.clear();
+    }
+    CachedBlockMeta meta{};
+    meta.voxelClass = ClassifyVoxelBlock(blk);
+    const std::string_view typeName = blk.getTypeName();
+    if (meta.voxelClass == 1u) {
+        meta.opaqueMatTop  = ResolveOpaqueMaterialId(typeName, 0);
+        meta.opaqueMatSide = ResolveOpaqueMaterialId(typeName, 2);
+    } else if (meta.voxelClass == 3u) {
+        meta.stainedTintId = ResolveStainedGlassTintId(typeName);
+    }
+    uint8_t em = std::max(
+        blk.getBlockType().getLightEmission(blk).mValue,
+        blk.mCachedComponentData->mEmissiveBrightness->mValue
+    );
+    if (em == 0u) {
+        em = ResolveBlockEmissionFallback(typeName);
+        if (em > 0u && typeName.find("campfire") != std::string_view::npos &&
+            GetStateInt(GetBlockStatesTag(blk), "extinguished", 0) != 0) {
+            em = 0u;
+        }
+    }
+    if (em > 0u) {
+        meta.hasEmission = 1u;
+        const bool isSolidOrLiquid = (meta.voxelClass != 0u);
+        if (!isSolidOrLiquid &&
+            ((typeName.find("torch") != std::string_view::npos) ||
+             (typeName.find("candle") != std::string_view::npos) ||
+             (typeName.find("lantern") != std::string_view::npos &&
+              typeName.find("sea_lantern") == std::string_view::npos &&
+              typeName.find("jack_o_lantern") == std::string_view::npos))) {
+            meta.needsWorldBox = 1u;
+        } else {
+            BridgeEmissiveLight tmp{};
+            if (TryBuildEmissiveLight(blk, 0.0f, 0.0f, 0.0f, isSolidOrLiquid, tmp, nullptr, 0, 0, 0)) {
+                meta.localOff[0] = tmp.position[0];
+                meta.localOff[1] = tmp.position[1];
+                meta.localOff[2] = tmp.position[2];
+                meta.radius      = tmp.radius;
+                meta.radiance[0] = tmp.radiance[0];
+                meta.radiance[1] = tmp.radiance[1];
+                meta.radiance[2] = tmp.radiance[2];
+                meta.blockTypeId = tmp.blockTypeId;
+            } else {
+                meta.hasEmission = 0u;
+            }
+        }
+    }
+    return sBlockMetaCache.emplace(&blk, meta).first->second;
+}
+
 bool BuildSubchunkMeshFromChunk(
     ChunkSource*             chunkSrc,
     const IConstBlockSource* blockSrc,
@@ -1267,25 +1348,10 @@ bool BuildSubchunkMeshFromChunk(
                     continue;
                 }
                 anyNonAir          = true;
-                const uint8_t cls  = ClassifyVoxelBlock(blk);
+                const CachedBlockMeta& meta = GetCachedBlockMeta(blk);
+                const uint8_t cls  = meta.voxelClass;
                 cell[x][y][z]      = cls;
                 blockPtrs[x][y][z] = &blk;
-
-                BridgeEmissiveLight light{};
-                if (TryBuildEmissiveLight(
-                        blk,
-                        mesh.origin[0] + static_cast<float>(x),
-                        mesh.origin[1] + static_cast<float>(y),
-                        mesh.origin[2] + static_cast<float>(z),
-                        cls != 0u,
-                        light,
-                        blockSrc,
-                        cx * 16 + x,
-                        baseY + y,
-                        cz * 16 + z
-                    )) {
-                    mesh.emissiveLights.push_back(light);
-                }
             }
         }
     }
@@ -1298,6 +1364,107 @@ bool BuildSubchunkMeshFromChunk(
     std::shared_ptr<LevelChunk> lcNegX = chunkSrc ? chunkSrc->getExistingChunk(ChunkPos{ cx - 1, cz }) : nullptr;
     std::shared_ptr<LevelChunk> lcPosZ = chunkSrc ? chunkSrc->getExistingChunk(ChunkPos{ cx, cz + 1 }) : nullptr;
     std::shared_ptr<LevelChunk> lcNegZ = chunkSrc ? chunkSrc->getExistingChunk(ChunkPos{ cx, cz - 1 }) : nullptr;
+
+    auto sampleNeighborMeta = [&](int nx, int ny, int nz, uint8_t& outCls, uint8_t& outStainedTint) noexcept {
+        if (nx >= 0 && nx < 16 && ny >= 0 && ny < 16 && nz >= 0 && nz < 16) {
+            outCls = cell[nx][ny][nz];
+            outStainedTint = (outCls == 3u && blockPtrs[nx][ny][nz] != nullptr)
+                ? GetCachedBlockMeta(*blockPtrs[nx][ny][nz]).stainedTintId
+                : 0u;
+            return;
+        }
+        const LevelChunk* targetLc = &lc;
+        int               lx       = nx;
+        int               lz       = nz;
+        if (nx < 0)        { targetLc = lcNegX.get(); lx = 15; }
+        else if (nx >= 16) { targetLc = lcPosX.get(); lx = 0;  }
+        else if (nz < 0)   { targetLc = lcNegZ.get(); lz = 15; }
+        else if (nz >= 16) { targetLc = lcPosZ.get(); lz = 0;  }
+        if (targetLc == nullptr) {
+            outCls = 0u;
+            outStainedTint = 0u;
+            return;
+        }
+        const int nbMinY = targetLc->mMin->y;
+        const int nbMaxY = targetLc->mMax->y;
+        const int wy     = baseY + ny;
+        if (wy < nbMinY || wy >= nbMaxY) {
+            outCls = 0u;
+            outStainedTint = 0u;
+            return;
+        }
+        const ChunkBlockPos cbp{
+            static_cast<uchar>(lx),
+            ChunkLocalHeight{ static_cast<short>(wy - nbMinY) },
+            static_cast<uchar>(lz)
+        };
+        const CachedBlockMeta& nbMeta = GetCachedBlockMeta(targetLc->getBlock(cbp));
+        outCls         = nbMeta.voxelClass;
+        outStainedTint = nbMeta.stainedTintId;
+    };
+
+    static constexpr int kEmDx[6] = { 0,  0, 1, -1, 0,  0 };
+    static constexpr int kEmDy[6] = { 1, -1, 0,  0, 0,  0 };
+    static constexpr int kEmDz[6] = { 0,  0, 0,  0, 1, -1 };
+
+    for (int y = 0; y < 16; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                const Block* pBlk = blockPtrs[x][y][z];
+                if (pBlk == nullptr) {
+                    continue;
+                }
+                const CachedBlockMeta& meta = GetCachedBlockMeta(*pBlk);
+                if (meta.hasEmission == 0u) {
+                    continue;
+                }
+                const uint8_t cls = cell[x][y][z];
+                // Cull 100%-enclosed interior solid/liquid emitters (e.g. buried lava lake interior blocks)
+                if (cls == 1u || (cls == 3u && meta.stainedTintId == 0u)) {
+                    bool allOccluded = true;
+                    for (int d = 0; d < 6; ++d) {
+                        uint8_t nbCls = 0u, nbTint = 0u;
+                        sampleNeighborMeta(x + kEmDx[d], y + kEmDy[d], z + kEmDz[d], nbCls, nbTint);
+                        const bool blocksFace = (nbCls == 1u) || (cls == 3u && nbCls == 3u && nbTint == 0u);
+                        if (!blocksFace) {
+                            allOccluded = false;
+                            break;
+                        }
+                    }
+                    if (allOccluded) {
+                        continue;
+                    }
+                }
+                BridgeEmissiveLight light{};
+                if (meta.needsWorldBox != 0u) {
+                    if (TryBuildEmissiveLight(
+                            *pBlk,
+                            mesh.origin[0] + static_cast<float>(x),
+                            mesh.origin[1] + static_cast<float>(y),
+                            mesh.origin[2] + static_cast<float>(z),
+                            cls != 0u,
+                            light,
+                            blockSrc,
+                            cx * 16 + x,
+                            baseY + y,
+                            cz * 16 + z
+                        )) {
+                        mesh.emissiveLights.push_back(light);
+                    }
+                } else {
+                    light.position[0] = mesh.origin[0] + static_cast<float>(x) + meta.localOff[0];
+                    light.position[1] = mesh.origin[1] + static_cast<float>(y) + meta.localOff[1];
+                    light.position[2] = mesh.origin[2] + static_cast<float>(z) + meta.localOff[2];
+                    light.radius      = meta.radius;
+                    light.radiance[0] = meta.radiance[0];
+                    light.radiance[1] = meta.radiance[1];
+                    light.radiance[2] = meta.radiance[2];
+                    light.blockTypeId = meta.blockTypeId;
+                    mesh.emissiveLights.push_back(light);
+                }
+            }
+        }
+    }
 
     auto sampleNeighborClass = [&](int nx, int ny, int nz) noexcept -> uint8_t {
         const LevelChunk* targetLc = &lc;
@@ -1321,7 +1488,7 @@ bool BuildSubchunkMeshFromChunk(
             ChunkLocalHeight{ static_cast<short>(wy - nbMinY) },
             static_cast<uchar>(lz)
         };
-        return ClassifyVoxelBlock(targetLc->getBlock(cbp));
+        return GetCachedBlockMeta(targetLc->getBlock(cbp)).voxelClass;
     };
 
     auto neighborConnects = [&](int nx, int ny, int nz) noexcept -> bool {
@@ -1354,7 +1521,7 @@ bool BuildSubchunkMeshFromChunk(
             static_cast<uchar>(lz)
         };
         const Block& nbBlk = targetLc->getBlock(cbp);
-        return CanFenceOrWallConnect(nbBlk, ClassifyVoxelBlock(nbBlk));
+        return CanFenceOrWallConnect(nbBlk, GetCachedBlockMeta(nbBlk).voxelClass);
     };
 
     static constexpr int kDx[6] = { 0,  0, 1, -1, 0,  0 };
@@ -1551,9 +1718,8 @@ bool BuildSubchunkMeshFromChunk(
                             const float h1 = isTall ? 0.9375f : 0.625f;
                             const float h2 = isTall ? 0.875f  : 0.50f;
                             const float h3 = isTall ? 0.8125f : 0.4375f;
-                            emitBladeQuad(fx + 0.1875f, fy, fz + 0.25f,   fx + 0.3125f, fy + h1, fz + 0.375f,  0.707f, -0.707f);
-                            emitBladeQuad(fx + 0.4375f, fy, fz + 0.5625f, fx + 0.5625f, fy + h2, fz + 0.4375f, 0.707f,  0.707f);
-                            emitBladeQuad(fx + 0.6875f, fy, fz + 0.3125f, fx + 0.8125f, fy + h3, fz + 0.4375f, 0.707f, -0.707f);
+                            emitBladeQuad(fx + 0.25f, fy, fz + 0.25f, fx + 0.75f, fy + h2, fz + 0.75f,  0.707f, -0.707f);
+                            emitBladeQuad(fx + 0.25f, fy, fz + 0.75f, fx + 0.75f, fy + h2, fz + 0.25f,  0.707f,  0.707f);
                         }
                         continue;
                     }
@@ -1571,12 +1737,17 @@ bool BuildSubchunkMeshFromChunk(
                         continue;
                     }
                     if (selfType == 1u) {
-                        EmitVoxelFace(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, d, (blockPtrs[x][y][z] != nullptr) ? ResolveOpaqueMaterialId(blockPtrs[x][y][z]->getTypeName(), d) : 8u);
+                        uint8_t matId = 8u;
+                        if (blockPtrs[x][y][z] != nullptr) {
+                            const CachedBlockMeta& om = GetCachedBlockMeta(*blockPtrs[x][y][z]);
+                            matId = (d == 0) ? om.opaqueMatTop : om.opaqueMatSide;
+                        }
+                        EmitVoxelFace(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, d, matId);
                     } else if (selfType == 2u) {
                         EmitVoxelFace(mesh.cutoutVerts, mesh.cutoutIdx, x, y, z, d, 1u);
                     } else if (selfType == 3u) {
                         const Block* pWatBlk = blockPtrs[x][y][z];
-                        const uint8_t tintId = (pWatBlk != nullptr) ? ResolveStainedGlassTintId(pWatBlk->getTypeName()) : 0u;
+                        const uint8_t tintId = (pWatBlk != nullptr) ? GetCachedBlockMeta(*pWatBlk).stainedTintId : 0u;
                         const size_t  vBefore = mesh.waterVerts.size();
                         EmitVoxelFace(mesh.waterVerts, mesh.waterIdx, x, y, z, d, 2u);
                         if (tintId > 0u) {
@@ -1623,7 +1794,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     static int32_t sLastCenterCz = 0x7FFFFFFF;
     const bool teleported =
         (sLastCenterCx == 0x7FFFFFFF) ||
-        (std::abs(pcx - sLastCenterCx) >= 4 || std::abs(pcy - sLastCenterCy) >= 4 || std::abs(pcz - sLastCenterCz) >= 4);
+        (std::abs(pcx - sLastCenterCx) >= 14 || std::abs(pcy - sLastCenterCy) >= 14 || std::abs(pcz - sLastCenterCz) >= 14);
     if (teleported) {
         sLastCenterCx = pcx;
         sLastCenterCy = pcy;
@@ -1708,7 +1879,8 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    uint32_t budget = (dirtyBudget < 4u) ? 1u : 3u;
+    uint32_t budget    = (dirtyBudget < 4u) ? 8u : 24u;
+    uint32_t submitCap = (dirtyBudget < 4u) ? 2u : 6u;
 
     // 2. Stream full vertical columns around player (radius 8 chunks = 128 blocks XZ)
     constexpr int32_t kRadiusXZ = 8;
@@ -1717,7 +1889,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         int32_t score;
     };
     std::vector<Candidate> best;
-    best.reserve(16u);
+    best.reserve(24u);
 
     {
         std::lock_guard<std::mutex> lk(g_StreamerMutex);
@@ -1760,8 +1932,9 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         return a.score < b.score;
     });
 
+    uint32_t submitted = 0u;
     for (const Candidate& cand : best) {
-        if (streamerElapsedMs() >= 1.5) break;
+        if (submitted >= submitCap || streamerElapsedMs() >= 1.2) break;
         std::shared_ptr<LevelChunk> lc = chunkSrc->getAvailableChunk(ChunkPos{ cand.cx, cand.cz });
         if (lc == nullptr) {
             continue;
@@ -1780,6 +1953,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
                                   !mesh.waterIdx.empty() || !mesh.emissiveLights.empty());
             if (hasGeom) {
                 inst->getRuntime()->SubmitSubchunkMesh(std::move(mesh));
+                ++submitted;
                 if (!g_StreamerDiagLogged.exchange(true)) {
                     char sBuf[192]{};
                     std::snprintf(

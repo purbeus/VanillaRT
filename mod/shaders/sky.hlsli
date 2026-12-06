@@ -32,8 +32,10 @@ bool IsCloudVoxelSolid(int2 fineCell, int ly, CloudLayerParams lp, float thresh)
     float wispD = CloudValueNoise(fp * (lp.detailScale * 1.45) + float2(-13.7, 27.4));
     float edgeBand = 1.0 - smoothstep(0.06, 0.22, abs(coreD - thresh));
     float density = coreD * 0.78 + rimD * (0.14 + 0.16 * edgeBand) + wispD * (0.08 * edgeBand) + frontBoost;
+    float yNorm = ((float(ly) + 0.5) * rcp(float(lp.numSlices)) - 0.45) * 2.0;
+    float dome = Pow8(clamp(abs(yNorm), 0.001, 0.999)) * 0.18;
     float sBias = (ly == 0) ? lp.sliceBias.x : ((ly == 1) ? lp.sliceBias.y : ((ly == 2) ? lp.sliceBias.z : lp.sliceBias.w));
-    return density > (thresh + sBias);
+    return density > (thresh + sBias + dome);
 }
 
 float ComputeCloudOpticalDepth(float2 hitGridXZ, float hitY, float3 sunDir, CloudLayerParams lp, float thresh) {
@@ -132,17 +134,21 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
     float fringeBoost = (!hasAbove && !hasBelow) ? 1.45 : 1.0;
     float g = 0.65, hgD = max(1.0 + g * g - 2.0 * g * dot(dir, sunDir), 0.08);
     float sss = trans * (0.35 + (1.0 - g * g) * rcp(hgD * sqrt(hgD)) * 0.297) * (1.0 - 0.55 * rainStrength) * sssScale * fringeBoost;
-    float faceShade = (hitNorm.y > 0.5) ? 1.0 : ((hitNorm.y < -0.5) ? (0.55 + 0.25 * trans) : (0.64 + 0.34 * saturate(dot(hitNorm, sunDir) * 0.55 + 0.45)));
-    float3 skyBounce = (hitNorm.y < -0.5) ? ((g_SkyHorizon.rgb * 0.28 + g_SkyZenith.rgb * 0.14) * (1.0 - 0.4 * rainStrength)) : float3(0, 0, 0);
-    float3 cloudCol = ((g_SkyZenith.rgb * 0.52 + g_SkyHorizon.rgb * 0.48) * (faceShade * lerp(0.78, 1.10, heightFrac) * 0.92) +
-                       skyBounce + (g_SunRadiance.rgb * 0.23) * (faceShade * trans * 0.86 + sss * 0.92)) * creviceAo;
-    outAlpha = saturate(lerp(lp.baseAlpha, lp.rainAlpha, rainStrength) * (1.0 - smoothstep(lp.fadeDist, lp.maxDist, tCur)));
+    float topGrad = smoothstep(0.0, 1.0, heightFrac);
+    float faceShade = (hitNorm.y > 0.5) ? 1.0 : ((hitNorm.y < -0.5) ? (0.42 + 0.26 * trans) : (0.58 + 0.38 * saturate(dot(hitNorm, sunDir) * 0.5 + 0.5)));
+    float nightDim = lerp(1.0, 0.42, saturate((-g_SunRadiance.w - 0.02) / 0.16));
+    float3 cloudSkyAmb = lerp(g_SkyZenith.rgb * 0.72 + g_SkyHorizon.rgb * 0.48, g_SkyHorizon.rgb * 0.85 + g_SkyZenith.rgb * 0.30, topGrad) * nightDim;
+    float3 underSky = (hitNorm.y < -0.5) ? ((g_SkyZenith.rgb * 0.46 + g_SkyHorizon.rgb * 0.44) * (1.0 - 0.45 * rainStrength) * nightDim) : float3(0, 0, 0);
+    float3 sunLit = (g_SunRadiance.rgb * 0.25) * (faceShade * lerp(0.45, 1.08, topGrad) * trans + sss * 0.95);
+    float3 cloudCol = (cloudSkyAmb * lerp(0.72, 1.05, faceShade) + underSky + sunLit) * creviceAo;
+    float distFade = saturate((lp.maxDist - tCur) * rcp(max(lp.maxDist - lp.fadeDist * 0.55, 1.0)));
+    outAlpha = saturate(lerp(lp.baseAlpha, lp.rainAlpha, rainStrength) * min(distFade, 0.88));
     outHitT  = tCur;
     return cloudCol;
 }
 
 float3 EvaluateBlockyClouds(float3 rayDir, float3 sunDir, float rainStrength, float sssScale, out float outAlpha) {
-    CloudLayerParams lower = { 192.0, 220.0, 8.0, 0.10, 0.20, 0.024, 0.55, 0.56, 0.41, 1.00, 1.00, 1950.0, 1150.0, float2(1.0, 1.0), 4, 1, float4(0.02, -0.025, 0.055, 0.125) };
+    CloudLayerParams lower = { 192.0, 222.0, 10.0, 0.11, 0.21, 0.026, 0.55, 0.60, 0.43, 0.95, 1.00, 1950.0, 1150.0, float2(1.0, 1.0), 4, 0, float4(0.03, -0.02, 0.02, 0.08) };
     CloudLayerParams upper = { 318.0, 326.0, 6.0, 0.12, 0.24, 0.030, 0.95, 0.67, 0.54, 0.55, 0.72, 2300.0, 1400.0, float2(0.65, 1.45), 2, 1, float4(0.00, 0.075, 1.0, 1.0) };
     float aL, tL, aH, tH;
     float3 cL = EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssScale, lower, aL, tL);
@@ -212,9 +218,10 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         float eStep = saturate(floor(eWarp * effS + bayer) * rcp(effS));
         upS = pow(eStep, 1.0 / 0.65);
     }
-    float hC = Pow4(1.0 - upS), midC = saturate(1.0 - abs(upS - 0.24) * 3.0);
-    float3 dayMid = lerp(g_SkyZenith.rgb, g_SkyHorizon.rgb, 0.44);
-    float3 daySky = lerp(lerp(g_SkyZenith.rgb, dayMid, smoothstep(0.58, 0.16, upS)), g_SkyHorizon.rgb, hC);
+    float hC = pow(max(1.0 - upS, 0.0), 2.6), midC = saturate(1.0 - abs(upS - 0.24) * 3.0);
+    float midW = pow(1.0 - upS, 1.35);
+    float3 dayMid = lerp(g_SkyZenith.rgb, g_SkyHorizon.rgb, 0.36);
+    float3 daySky = lerp(lerp(g_SkyZenith.rgb, dayMid, midW), g_SkyHorizon.rgb, hC);
     float twilight = saturate(1.0 - abs(sunEl - 0.03) / 0.17) * smoothstep(-0.14, -0.02, sunEl) * (1.0 - 0.65 * rain);
     float cosSun = saturate(dot(d, sunDir));
     float sunAz  = Pow4(cosSun) * saturate(1.0 - upS * 2.0);
@@ -223,7 +230,7 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     twiSky = lerp(twiSky, float3(1.180, 0.210, 0.120) * sunsetWarmth, smoothstep(0.30, 0.07, upS));
     twiSky = lerp(twiSky, float3(1.780, 0.540, 0.065) * sunsetWarmth, hC * (0.68 + 0.55 * sunAz));
     twiSky += float3(1.550, 0.440, 0.055) * (sunAz * 0.42 * sunsetWarmth);
-    float3 nightSky = lerp(float3(0.0012, 0.0026, 0.011), float3(0.0055, 0.0110, 0.030), hC);
+    float3 nightSky = lerp(float3(0.0005, 0.0012, 0.0055), float3(0.0065, 0.0125, 0.0260), pow(max(1.0 - upS, 0.0), 2.2));
     float  nightF   = saturate((-sunEl - 0.02) / 0.14);
     float3 skyCol   = lerp(lerp(daySky, nightSky, nightF), twiSky, twilight * 0.94);
     float mie = Pow8(cosSun) * (0.18 + 0.36 * hC + 0.14 * midC);

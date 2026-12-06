@@ -101,7 +101,7 @@ public:
         ID3D12Device* device,
         uint32_t      vertexPoolBytes   = 256u * 1024u * 1024u,
         uint32_t      indexPoolBytes    = 128u * 1024u * 1024u,
-        uint32_t      maxEmissiveLights = 16384u
+        uint32_t      maxEmissiveLights = 65536u
     );
     void Shutdown() noexcept;
 
@@ -143,7 +143,7 @@ public:
     [[nodiscard]] ID3D12Resource* LightGridCellsResource() const noexcept { return mLightGridCellsBuffer.Get(); }
     [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return mLightGridIndicesBuffer.Get(); }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mActiveEmissiveCount; }
-    [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mEmissiveGeneration; }
+    [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mUploadedEmissiveGeneration; }
     uint32_t                      DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_t maxPairs) noexcept;
     [[nodiscard]] uint32_t        LightGridIndexCount() const noexcept { return mLightGridIndexCount; }
     [[nodiscard]] uint32_t        LightGridCellSize() const noexcept { return kLightGridCellSize; }
@@ -219,8 +219,11 @@ private:
     std::vector<uint32_t>                    mDirtyEmitterSlots;
     struct DirtyAabb { float minPos[3]; float maxPos[3]; };
     std::vector<DirtyAabb>                   mDirtyAabbs;
-    uint32_t                                 mSlotHighWater      = 0u;
-    uint64_t                                 mEmissiveGeneration = 0ull;
+    uint32_t                                 mSlotHighWater              = 0u;
+    uint64_t                                 mEmissiveGeneration         = 0ull;
+    uint64_t                                 mUploadedEmissiveGeneration = 0ull;
+    float                                    mLastCamPos[3]{ 0.0f, 0.0f, 0.0f };
+    bool                                     mHasLastCamPos              = false;
     std::vector<std::vector<uint32_t>>       mCellBuckets;
     bool       mEmissivesDirty     = false;
     bool       mHasLightGridOrigin = false;
