@@ -324,10 +324,12 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
     float  skySteps = ((g_CacheFlags & TEXEL_CACHE_FLAG_STEPPED_SKY) != 0u) ? g_SkyCloudParams.x : 0.0;
     float  sunsetW  = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
 
+    uint pxIdx = px.y * g_RenderSize.x + px.x;
+    DIReservoir outRes; outRes.lightIndex = 0xFFFFFFFFu; outRes.targetPdf = 0.0; outRes.weightSum = 0.0; outRes.M = 0.0; outRes.hitPos = float3(0,0,0); outRes.rngState = 0u;
     if (IsSkyPixel(matFlags, depth)) {
         float3 skyCol = EvaluateSkyWithVanillaCelestialEx(normalize(ReconstructRelPosTexel(px, (g_DepthInverted != 0u) ? 0.001 : 0.999)), c1.rgb, skySteps, sunsetW, cloudSss);
         g_OutColor0[px] = float4((any(isnan(skyCol)) || any(isinf(skyCol))) ? 0.0 : clamp(skyCol, 0.0, 64.0), 0.0);
-        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0;
+        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_CurrReservoirs[pxIdx] = outRes;
         return;
     }
 
@@ -441,15 +443,15 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             }
             float3 blScale = g_BlocklightTint.rgb * g_BlocklightTint.w;
             bool inGrid = false;
+            uint topIds[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            uint risSlot = 0xFFFFFFFFu; float risWSum = 0.0, risTarget = 0.0, risM = 0.0; float3 risContrib = 0.0;
             if (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u) {
                 int3 tc = int3(floor((directWorld - float3(g_LightGridOrigin)) * 0.125));
                 if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
                     inGrid = true;
                     uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 128u;
-                    uint topIds[8] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
-                    float bestSc[8] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-                    float3 bestC[8] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
-                    uint risSlot = 0xFFFFFFFFu; float risWSum = 0.0, risTarget = 0.0; float3 risContrib = 0.0;
+                    float bestSc[4] = { 0.0, 0.0, 0.0, 0.0 };
+                    float3 bestC[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
                     [loop] for (uint b = 0u; b < 2u; ++b) {
                         uint bOff = b * 64u;
                         uint nCell = min(g_LightGridIndices[cBase + bOff], 63u);
@@ -469,10 +471,10 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
                             if (sc <= 0.002) continue;
                             uint evSlot = lSlot; float evSc = sc; float3 evC = contrib;
-                            if (sc > bestSc[7]) {
-                                evSlot = topIds[7]; evSc = bestSc[7]; evC = bestC[7];
-                                bestSc[7] = sc; topIds[7] = lSlot; bestC[7] = contrib;
-                                [unroll] for (int s = 6; s >= 0; --s) {
+                            if (sc > bestSc[3]) {
+                                evSlot = topIds[3]; evSc = bestSc[3]; evC = bestC[3];
+                                bestSc[3] = sc; topIds[3] = lSlot; bestC[3] = contrib;
+                                [unroll] for (int s = 2; s >= 0; --s) {
                                     if (bestSc[s + 1] > bestSc[s]) {
                                         float ts = bestSc[s]; bestSc[s] = bestSc[s + 1]; bestSc[s + 1] = ts;
                                         uint ti = topIds[s]; topIds[s] = topIds[s + 1]; topIds[s + 1] = ti;
@@ -486,7 +488,8 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             }
                         }
                     }
-                    [loop] for (uint m = 0u; m < 8u; ++m) {
+                    if (risSlot != 0xFFFFFFFFu) risM = 1.0;
+                    [loop] for (uint m = 0u; m < 4u; ++m) {
                         uint lSlot = topIds[m];
                         if (lSlot == 0xFFFFFFFFu) break;
                         EmissiveLight cl = g_EmissiveLights[lSlot];
@@ -497,19 +500,10 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         float3 vis = TraceEmitterVisPT(cl, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas);
                         irrad += bestC[m] * vis;
                     }
-                    if (risSlot != 0xFFFFFFFFu && risTarget > 1e-6) {
-                        EmissiveLight l = g_EmissiveLights[risSlot];
-                        float3 toL = l.position - directWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
-                        float area = (((l.blockTypeId & 0x80000000u) != 0u) ? 0.18 : 0.11) * max(g_ShadowSoftness, 0.0);
-                        float3 toS = (l.position + (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area) - directWorld;
-                        float sDist = length(toS);
-                        float3 vis = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas);
-                        irrad += min(risContrib * (vis * risWSum * rcp(risTarget)), float3(4.5, 4.5, 4.5));
-                    }
                 }
             }
             if (!inGrid) {
-                uint bestSlot = 0xFFFFFFFFu; float bestTarget = 0.0, wSum = 0.0; float3 bestContrib = 0.0, bestL = float3(0,1,0);
+                float treeWSum = 0.0;
                 [loop] for (uint c = 0u; c < 6u; ++c) {
                     uint cSlot; float cPdf;
                     if (SampleLightTreePT(directWorld, N, rng, cSlot, cPdf)) {
@@ -522,20 +516,57 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                     float r2 = (dist / max(cl.radius, 0.5)); r2 *= r2; float win = saturate(1.0 - r2 * r2);
                                     float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) / (d2 + 0.35) * nl);
                                     float pHat = dot(contrib, float3(0.2126, 0.7152, 0.0722)), w = pHat / max(cPdf, 1e-6);
-                                    wSum += w;
-                                    if (w > 0.0 && NextFloat(rng) * wSum < w) { bestSlot = cSlot; bestTarget = pHat; bestContrib = contrib; bestL = L; }
+                                    treeWSum += w;
+                                    if (w > 0.0 && NextFloat(rng) * treeWSum < w) { risSlot = cSlot; risTarget = pHat; risContrib = contrib; }
                                 }
                             }
                         }
                     }
                 }
-                if (bestSlot != 0xFFFFFFFFu && bestTarget > 1e-6) {
-                    EmissiveLight l = g_EmissiveLights[bestSlot];
-                    float area = (((l.blockTypeId & 0x80000000u) != 0u) ? 0.18 : 0.11) * max(g_ShadowSoftness, 0.0);
-                    float3 toS = (l.position + (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area) - directWorld;
-                    float sDist = length(toS);
-                    float3 vis = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : bestL, sDist, hasAtlas);
-                    irrad += min(bestContrib * (vis * (wSum * (1.0 / 6.0)) / max(bestTarget, 1e-6)), float3(3.5, 3.5, 3.5));
+                if (risSlot != 0xFFFFFFFFu && risTarget > 1e-6) { risWSum = treeWSum * (1.0 / 6.0); risM = 1.0; }
+            }
+            if (g_EmissiveLightCount > 0u) {
+                float4 prevClip = mul(float4(worldPos - g_PrevCameraPos.xyz, 1.0), g_PrevViewProj);
+                if (prevClip.w > 1e-4) {
+                    float2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+                    if (all(prevUv >= 0.0) && all(prevUv < 1.0)) {
+                        uint2 prevPx = min(uint2(prevUv * float2(g_RenderSize)), g_RenderSize - 1u);
+                        DIReservoir prevR = g_PrevReservoirs[prevPx.y * g_RenderSize.x + prevPx.x];
+                        bool inTop4 = (prevR.lightIndex == topIds[0] || prevR.lightIndex == topIds[1] || prevR.lightIndex == topIds[2] || prevR.lightIndex == topIds[3]);
+                        float3 dHit = prevR.hitPos - directWorld;
+                        if (!inTop4 && prevR.lightIndex < g_EmissiveLightCount && prevR.M > 0.0 && prevR.weightSum > 0.0 && prevR.targetPdf > 1e-6 && dot(dHit, dHit) < 0.1225) {
+                            EmissiveLight pl = g_EmissiveLights[prevR.lightIndex];
+                            if (pl.radius > 0.0) {
+                                float3 toL = pl.position - directWorld; float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
+                                if (dist < pl.radius) {
+                                    float3 L = toL / dist; float nl = saturate(dot(N, L));
+                                    if (nl > 0.001) {
+                                        float r2 = (dist / max(pl.radius, 0.5)); r2 *= r2; float win = saturate(1.0 - r2 * r2);
+                                        float3 pContrib = (pl.radiance * blScale * GetBlocklightGroupScale(pl.blockTypeId)) * ((win * win) / (d2 + 0.35) * nl);
+                                        float pHat = dot(pContrib, float3(0.2126, 0.7152, 0.0722));
+                                        if (pHat > 0.002) {
+                                            float prevM = min(prevR.M, 16.0);
+                                            float prevW = pHat * (prevR.weightSum * rcp(max(prevR.M * prevR.targetPdf, 1e-6))) * prevM;
+                                            risWSum += prevW; risM += prevM;
+                                            if (NextFloat(rng) * risWSum < prevW) { risSlot = prevR.lightIndex; risTarget = pHat; risContrib = pContrib; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (risSlot != 0xFFFFFFFFu && risTarget > 1e-6 && risM > 0.0) {
+                EmissiveLight l = g_EmissiveLights[risSlot];
+                float3 toL = l.position - directWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
+                float area = (((l.blockTypeId & 0x80000000u) != 0u) ? 0.18 : 0.11) * max(g_ShadowSoftness, 0.0);
+                float3 toS = (l.position + (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area) - directWorld;
+                float sDist = length(toS);
+                float3 vis = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas);
+                if (max(vis.r, max(vis.g, vis.b)) > 0.01) {
+                    irrad += min(risContrib * (vis * (risWSum * rcp(max(risM * risTarget, 1e-6)))), float3(4.0, 4.0, 4.0));
+                    outRes.lightIndex = risSlot; outRes.targetPdf = risTarget; outRes.weightSum = risWSum; outRes.M = min(risM, 16.0); outRes.hitPos = directWorld; outRes.rngState = rng;
                 }
             }
             float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
@@ -584,4 +615,6 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
 
     g_OutColor0[px] = float4((any(isnan(radiance)) || any(isinf(radiance))) ? 0.0 : clamp(radiance, 0.0, 64.0), 1.0);
     g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = outHitDist;
+
+    g_CurrReservoirs[pxIdx] = outRes;
 }

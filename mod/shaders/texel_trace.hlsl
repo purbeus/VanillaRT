@@ -190,18 +190,20 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
         HitInfo hit;
         if (TraceClosestHit(originRel, bDir, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas, hit)) {
             float3 hWorld = g_CameraPos.xyz + hit.worldPos;
-            uint hLod = SelectTexelLod(ComputeTexelFootprintPx(length(hit.worldPos)));
-            uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hWorld, hit.worldNormal, hLod), g_TableMask, 12u);
-            if (hSlot == TEXEL_SLOT_INVALID && hLod > 0u)
-                hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hWorld, hit.worldNormal, 0u), g_TableMask, 12u);
+            float3 hT = normalize(cross((abs(hit.worldNormal.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hit.worldNormal));
+            float3 hB = cross(hit.worldNormal, hT);
+            float2 hJ = (NextFloat2(rng) - 0.5) * 0.28;
+            uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hWorld + hT * hJ.x + hB * hJ.y, hit.worldNormal, 2u), g_TableMask, 12u);
             float3 hIrr = (hSlot != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[hSlot].age16_lastFrame16) > 0u)
                 ? UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5)
                 : (lerp(g_SkyHorizon.rgb * 0.06, g_SkyZenith.rgb * 0.12 + g_SkyHorizon.rgb * 0.07, saturate(hit.worldNormal.y * 0.5 + 0.5)) +
                    (skyExposed ? (g_SunRadiance.rgb * (saturate(dot(hit.worldNormal, normalize(g_SunDir.xyz))) * ((g_SunRadiance.w < 0.0) ? 0.08 : 0.20))) : float3(0, 0, 0)));
             hIrr = min(hIrr, float3(6.0, 6.0, 6.0));
+            uint hMat = (hit.instanceFlags >> 8u) & 0xFFu;
+            float3 hEmit = (hMat == 15u) ? float3(2.4, 3.3, 3.4) : ((hMat == 16u) ? float3(3.4, 1.9, 0.85) : float3(0.0, 0.0, 0.0));
             float bLuma = dot(hit.albedo, float3(0.2126, 0.7152, 0.0722));
             float3 bounceAlb = lerp(bLuma.xxx, hit.albedo, 0.55);
-            irrad += min((bounceAlb * hIrr) * clamp(g_MaterialParams.w, 0.0, 1.0), float3(3.5, 3.5, 3.5));
+            irrad += min((bounceAlb * hIrr + hEmit * 0.30) * clamp(g_MaterialParams.w, 0.0, 1.0), float3(3.5, 3.5, 3.5));
         } else {
             skyExposed = true;
             irrad += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0));

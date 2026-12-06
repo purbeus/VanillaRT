@@ -35,6 +35,8 @@ public:
         ID3D12Resource*                     dummyBuffer,
         ID3D12Resource*                     roughnessRes,
         ID3D12Resource*                     specHitDistRes,
+        ID3D12Resource*                     prevReservoirs,
+        ID3D12Resource*                     currReservoirs,
         D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa,
         const abi::TexelCacheParams&        params
     );

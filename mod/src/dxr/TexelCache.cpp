@@ -332,6 +332,8 @@ void TexelCache::Dispatch(
     ID3D12Resource*                     dummyBuffer,
     ID3D12Resource*                     roughnessRes,
     ID3D12Resource*                     specHitDistRes,
+    ID3D12Resource*                     prevReservoirs,
+    ID3D12Resource*                     currReservoirs,
     D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa,
     const abi::TexelCacheParams&        params
 ) {
@@ -376,7 +378,7 @@ void TexelCache::Dispatch(
     CreateRawBufSRV(mDevice.Get(), chunkIdx, cpuAt(6));
     CreateStructBufSRV(mDevice.Get(), instMeta, sizeof(abi::InstanceMetadata), cpuAt(7));
     CreateStructBufSRV(mDevice.Get(), emitters, sizeof(abi::EmissiveLight), cpuAt(8));
-    CreateStructBufSRV(mDevice.Get(), dummyBuffer, sizeof(abi::DIReservoir), cpuAt(9));
+    CreateStructBufSRV(mDevice.Get(), prevReservoirs ? prevReservoirs : dummyBuffer, sizeof(abi::DIReservoir), cpuAt(9));
     CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(10));
     CreateStructBufSRV(mDevice.Get(), treeBuf, sizeof(abi::LightTreeNode), cpuAt(11));
     CreateStructBufSRV(mDevice.Get(), top4GridBuffer ? top4GridBuffer : dummyBuffer, sizeof(uint32_t), cpuAt(12));
@@ -386,7 +388,7 @@ void TexelCache::Dispatch(
     CreateTex2DUAV(mDevice.Get(), arkeRes.colortex0, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(14));
     if (roughnessRes) CreateTex2DUAV(mDevice.Get(), roughnessRes, DXGI_FORMAT_R8_UNORM, cpuAt(15)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(15));
     if (specHitDistRes) CreateTex2DUAV(mDevice.Get(), specHitDistRes, DXGI_FORMAT_R16_FLOAT, cpuAt(16)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(16));
-    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(17));
+    if (currReservoirs) CreateStructBufUAV(mDevice.Get(), currReservoirs, sizeof(abi::DIReservoir), cpuAt(17)); else CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(17));
     CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(18));
     CreateTex2DUAV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, cpuAt(19));
     CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), cpuAt(20));

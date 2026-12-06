@@ -718,6 +718,7 @@ void RayQueryLightingPass::Dispatch(
             cmdList, arkeRes, asManager,
             mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(),
             stateTracker.RoughnessResource(), stateTracker.SpecHitDistResource(),
+            prevRes, currRes,
             mFrameConstantsUpload->GetGPUVirtualAddress() + cbOffset,
             tcParams
         );

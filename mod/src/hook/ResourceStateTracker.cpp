@@ -130,7 +130,7 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
 
     DeferReleaseResources();
 
-    const uint64_t reservoirBytes = 256ull; // Legacy ReSTIR unused by TexelCache; saves ~300-530 MB VRAM
+    const uint64_t reservoirBytes = std::max<uint64_t>(256ull, static_cast<uint64_t>(renderWidth) * static_cast<uint64_t>(renderHeight) * sizeof(abi::DIReservoir));
 
     const bool ok =
         CreateCommittedTexture2D(
