@@ -68,7 +68,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
     float3 relPos = ReconstructRelPosTexel(px, depth);
     float  distToCam = length(relPos);
     float  nDotV = abs(dot(N, relPos * rcp(max(distToCam, 1e-4))));
-    if (UnpackAge(g_TexelCache[slot].age16_lastFrame16) >= 2u && (((px.x & 1u) != (g_FrameIndex & 1u)) || ((px.y & 1u) != ((g_FrameIndex >> 1u) & 1u)))) return;
+    if (UnpackAge(g_TexelCache[slot].age16_lastFrame16) >= 6u && (((px.x ^ px.y) & 1u) != (g_FrameIndex & 1u))) return;
     float3 snappedWorld = SnapToTexelCenter(g_CameraPos.xyz + relPos, DominantFaceIndex(N), lod);
     float3 originRel = (snappedWorld - g_CameraPos.xyz) + N * 0.025;
 
@@ -136,8 +136,10 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                 topIds[m] = lSlot;
                 EmissiveLight cl = g_EmissiveLights[lSlot];
                 float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
-                float area = (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.16 : 0.10) * max(g_ShadowSoftness, 0.0);
-                float3 toS = (cl.position + (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area) - snappedWorld;
+                float area = (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.14 : 0.09) * max(g_ShadowSoftness, 0.0) * saturate(dot(N, L) * 3.0);
+                float3 jOff = (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area;
+                jOff -= N * min(dot(jOff, N), 0.0);
+                float3 toS = (cl.position + jOff) - snappedWorld;
                 float sDist = length(toS);
                 float3 vis = TraceEmitterVisibilityTexel(cl, originRel, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasRealAtlas);
                 irrad += bestC[m] * vis;

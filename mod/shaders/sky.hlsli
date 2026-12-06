@@ -11,26 +11,46 @@ float Pow4(float x) { float x2 = x * x; return x2 * x2; }
 float Pow8(float x) { float x4 = Pow4(x); return x4 * x4; }
 
 struct CloudLayerParams {
-    float bottomY, topY, cellSize, macroScale, detailScale, driftSpeed, baseThresh, rainThresh, baseAlpha, rainAlpha, maxDist, fadeDist;
+    float bottomY, topY, cellSize, macroScale, detailScale, frontScale, driftSpeed, baseThresh, rainThresh, baseAlpha, rainAlpha, maxDist, fadeDist;
     float2 cellAspect;
+    int numSlices, shearX;
+    float4 sliceBias;
 };
 
-float SampleCloudCell(int2 cell, CloudLayerParams lp) {
-    float2 p = float2(cell) + 0.5;
-    return CloudValueNoise(p * lp.macroScale) * 0.74 + CloudValueNoise(p * lp.detailScale + float2(19.3, 7.1)) * 0.26;
+bool IsCloudVoxelSolid(int2 fineCell, int ly, CloudLayerParams lp, float thresh) {
+    if (ly < 0 
+||
+ ly >= lp.numSlices) return false;
+    int2 sc = fineCell - int2(ly * lp.shearX, 0);
+    int2 coarse = int2(floor(float2(sc) * 0.5));
+    float2 cp = float2(coarse) + 0.5;
+    float2 fp = float2(sc) + 0.5;
+    float front = CloudValueNoise(cp * lp.frontScale + float2(7.3, -11.4));
+    float frontBoost = (front - 0.50) * 0.18;
+    float coreD = CloudValueNoise(cp * lp.macroScale);
+    float rimD  = CloudValueNoise(fp * lp.detailScale + float2(19.3, 7.1));
+    float wispD = CloudValueNoise(fp * (lp.detailScale * 1.45) + float2(-13.7, 27.4));
+    float edgeBand = 1.0 - smoothstep(0.06, 0.22, abs(coreD - thresh));
+    float density = coreD * 0.78 + rimD * (0.14 + 0.16 * edgeBand) + wispD * (0.08 * edgeBand) + frontBoost;
+    float sBias = (ly == 0) ? lp.sliceBias.x : ((ly == 1) ? lp.sliceBias.y : ((ly == 2) ? lp.sliceBias.z : lp.sliceBias.w));
+    return density > (thresh + sBias);
 }
 
 float ComputeCloudOpticalDepth(float2 hitGridXZ, float hitY, float3 sunDir, CloudLayerParams lp, float thresh) {
     float slabH = max(lp.topY - lp.bottomY, 1.0);
+    float sliceH = slabH * rcp(float(lp.numSlices));
     float2 gridStep = sunDir.xz * lp.cellAspect * rcp(lp.cellSize);
     float occ = 0.0;
-    [loop]
-    for (int s = 1; s <= 9; ++s) {
-        float stepDist = float(s) * lp.cellSize * 0.32;
+    [loop] for (int s = 1; s <= 7; ++s) {
+        float stepDist = float(s) * lp.cellSize * 0.55;
         float sy = hitY + sunDir.y * stepDist;
-        if (sy > lp.topY) break;
-        if (SampleCloudCell(int2(floor(hitGridXZ + gridStep * stepDist)), lp) > thresh) {
-            occ += 0.13 + 0.16 * saturate((lp.topY - sy) / slabH);
+        if (sy >= lp.topY) break;
+        int sLy = int(floor((sy - lp.bottomY) * rcp(sliceH)));
+        if (sLy < 0 
+||
+ sLy >= lp.numSlices) continue;
+        if (IsCloudVoxelSolid(int2(floor(hitGridXZ + gridStep * stepDist)), sLy, lp, thresh)) {
+            occ += 0.16 + 0.18 * saturate((lp.topY - sy) / slabH);
         }
     }
     return occ;
@@ -51,9 +71,13 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
         entryNormal = float3(0, (dir.y >= 0.0) ? -1.0 : 1.0, 0);
     }
     tEnd = min(tEnd, lp.maxDist);
-    if (tStart >= tEnd || tStart > lp.maxDist) return 0.0;
+    if (tStart >= tEnd 
+||
+ tStart > lp.maxDist) return 0.0;
 
-    float thresh = lerp(lp.baseThresh, lp.rainThresh, rainStrength), slabH = max(lp.topY - lp.bottomY, 1.0);
+    float thresh = lerp(lp.baseThresh, lp.rainThresh, rainStrength);
+    float slabH = max(lp.topY - lp.bottomY, 1.0);
+    float sliceH = slabH * rcp(float(lp.numSlices));
     float cloudTime = float(g_FrameIndex & 0xFFFFFFu) * 0.008;
     float2 drift = float2(cloudTime * lp.driftSpeed, cloudTime * lp.driftSpeed * 0.14);
     float2 gridScale = lp.cellAspect * rcp(lp.cellSize);
@@ -63,40 +87,70 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
     float2 nextB = float2(dGrid.x >= 0.0 ? (float(cell.x) + 1.0 - p0.x) : (p0.x - float(cell.x)),
                           dGrid.y >= 0.0 ? (float(cell.y) + 1.0 - p0.y) : (p0.y - float(cell.y)));
     float2 tMax = tStart + nextB * invD;
+    int ly = (camY < lp.bottomY) ? 0 : ((camY > lp.topY) ? (lp.numSlices - 1) : clamp(int(floor((camY - lp.bottomY) * rcp(sliceH))), 0, lp.numSlices - 1));
+    int stepY = (dir.y >= 0.0) ? 1 : -1;
+    float invDY = (abs(dir.y) > 1e-5) ? (sliceH * rcp(abs(dir.y))) : 1e9;
+    float py0 = ((camY + dir.y * tStart) - lp.bottomY) * rcp(sliceH);
+    float nextY = (camY < lp.bottomY 
+||
+ camY > lp.topY) ? 1.0 : ((dir.y >= 0.0) ? (1.0 - frac(py0)) : max(frac(py0), 1e-4));
+    float tMaxY = tStart + nextY * invDY;
     float tCur = tStart; float3 hitNorm = entryNormal; bool hit = false;
-    [loop]
-    for (int i = 0; i < 36; ++i) {
-        if (tCur > tEnd) break;
-        if (SampleCloudCell(cell, lp) > thresh) { hit = true; break; }
-        if (tMax.x < tMax.y) { tCur = tMax.x; tMax.x += invD.x; cell.x += stepI.x; hitNorm = float3(-float(stepI.x), 0, 0); }
-        else                 { tCur = tMax.y; tMax.y += invD.y; cell.y += stepI.y; hitNorm = float3(0, 0, -float(stepI.y)); }
+    [loop] for (int i = 0; i < 44; ++i) {
+        if (tCur > tEnd 
+||
+ ly < 0 
+||
+ ly >= lp.numSlices) break;
+        if (IsCloudVoxelSolid(cell, ly, lp, thresh)) { hit = true; break; }
+        if (tMax.x <= tMax.y && tMax.x <= tMaxY) { tCur = tMax.x; tMax.x += invD.x; cell.x += stepI.x; hitNorm = float3(-float(stepI.x), 0.0, 0.0); }
+        else if (tMax.y <= tMaxY)                 { tCur = tMax.y; tMax.y += invD.y; cell.y += stepI.y; hitNorm = float3(0.0, 0.0, -float(stepI.y)); }
+        else                                      { tCur = tMaxY;  tMaxY  += invDY;  ly     += stepY;   hitNorm = float3(0.0, -float(stepY), 0.0); }
     }
-    if (!hit || tCur > lp.maxDist) return 0.0;
+    if (!hit 
+||
+ tCur > lp.maxDist) return 0.0;
 
-    float hitY = camY + dir.y * tCur, heightFrac = saturate((hitY - lp.bottomY) / slabH);
-    float2 hitGridXZ = (g_CameraPos.xz + dir.xz * tCur + drift) * gridScale - hitNorm.xz * 0.025;
-    float trans = exp(-ComputeCloudOpticalDepth(hitGridXZ, hitY, sunDir, lp, thresh) * 1.05);
+    float hitY = camY + dir.y * tCur;
+    float heightFrac = saturate((hitY - lp.bottomY) / slabH);
+    float2 hitGridXZ = (g_CameraPos.xz + dir.xz * tCur + drift) * gridScale - hitNorm.xz * 0.04;
+    float trans = exp(-ComputeCloudOpticalDepth(hitGridXZ, hitY + hitNorm.y * 0.04, sunDir, lp, thresh) * 1.05);
+    bool hasAbove = IsCloudVoxelSolid(cell, ly + 1, lp, thresh);
+    bool hasBelow = IsCloudVoxelSolid(cell, ly - 1, lp, thresh);
+    float creviceAo = 1.0;
+    if (hitNorm.y > 0.5) {
+        int occN = (IsCloudVoxelSolid(cell + int2(1, 0), ly + 1, lp, thresh) ? 1 : 0) + (IsCloudVoxelSolid(cell + int2(-1, 0), ly + 1, lp, thresh) ? 1 : 0) +
+                   (IsCloudVoxelSolid(cell + int2(0, 1), ly + 1, lp, thresh) ? 1 : 0) + (IsCloudVoxelSolid(cell + int2(0, -1), ly + 1, lp, thresh) ? 1 : 0);
+        creviceAo = 1.0 - float(occN) * 0.045;
+    } else if (abs(hitNorm.y) < 0.5) {
+        int2 adj = cell + int2(int(round(hitNorm.x)), int(round(hitNorm.z)));
+        if (IsCloudVoxelSolid(adj, ly - 1, lp, thresh)) creviceAo *= 0.88;
+        if (IsCloudVoxelSolid(adj, ly + 1, lp, thresh)) creviceAo *= 0.90;
+    } else {
+        if (hasAbove) creviceAo = 0.93;
+    }
+    float fringeBoost = (!hasAbove && !hasBelow) ? 1.45 : 1.0;
     float g = 0.65, hgD = max(1.0 + g * g - 2.0 * g * dot(dir, sunDir), 0.08);
-    float sss = trans * (0.35 + (1.0 - g * g) * rcp(hgD * sqrt(hgD)) * 0.297) * (1.0 - 0.55 * rainStrength) * sssScale;
-    float faceShade = (hitNorm.y > 0.5) ? 1.0 : ((hitNorm.y < -0.5) ? (0.56 + 0.24 * trans) : (0.64 + 0.34 * saturate(dot(hitNorm, sunDir) * 0.55 + 0.45)));
-    float3 skyBounce = (hitNorm.y < -0.5) ? ((g_SkyHorizon.rgb * 0.28 + g_SkyZenith.rgb * 0.14) * (1.0 - 0.4 * rainStrength)) : float3(0,0,0);
-    float3 cloudCol = (g_SkyZenith.rgb * 0.52 + g_SkyHorizon.rgb * 0.48) * (faceShade * lerp(0.80, 1.08, heightFrac) * 0.92) +
-                      skyBounce + (g_SunRadiance.rgb * 0.22) * (faceShade * trans * 0.85 + sss * 0.90);
+    float sss = trans * (0.35 + (1.0 - g * g) * rcp(hgD * sqrt(hgD)) * 0.297) * (1.0 - 0.55 * rainStrength) * sssScale * fringeBoost;
+    float faceShade = (hitNorm.y > 0.5) ? 1.0 : ((hitNorm.y < -0.5) ? (0.55 + 0.25 * trans) : (0.64 + 0.34 * saturate(dot(hitNorm, sunDir) * 0.55 + 0.45)));
+    float3 skyBounce = (hitNorm.y < -0.5) ? ((g_SkyHorizon.rgb * 0.28 + g_SkyZenith.rgb * 0.14) * (1.0 - 0.4 * rainStrength)) : float3(0, 0, 0);
+    float3 cloudCol = ((g_SkyZenith.rgb * 0.52 + g_SkyHorizon.rgb * 0.48) * (faceShade * lerp(0.78, 1.10, heightFrac) * 0.92) +
+                       skyBounce + (g_SunRadiance.rgb * 0.23) * (faceShade * trans * 0.86 + sss * 0.92)) * creviceAo;
     outAlpha = saturate(lerp(lp.baseAlpha, lp.rainAlpha, rainStrength) * (1.0 - smoothstep(lp.fadeDist, lp.maxDist, tCur)));
     outHitT  = tCur;
     return cloudCol;
 }
 
 float3 EvaluateBlockyClouds(float3 rayDir, float3 sunDir, float rainStrength, float sssScale, out float outAlpha) {
-    CloudLayerParams lower = { 192.0, 216.0, 12.0, 0.07, 0.21, 0.55, 0.56, 0.42, 1.00, 1.00, 1850.0, 1100.0, float2(1.0, 1.0) };
-    CloudLayerParams upper = { 318.0, 324.0,  9.0, 0.09, 0.26, 0.95, 0.68, 0.56, 0.55, 0.72, 2200.0, 1350.0, float2(0.65, 1.45) };
+    CloudLayerParams lower = { 192.0, 220.0, 8.0, 0.10, 0.20, 0.024, 0.55, 0.56, 0.41, 1.00, 1.00, 1950.0, 1150.0, float2(1.0, 1.0), 4, 1, float4(0.02, -0.025, 0.055, 0.125) };
+    CloudLayerParams upper = { 318.0, 326.0, 6.0, 0.12, 0.24, 0.030, 0.95, 0.67, 0.54, 0.55, 0.72, 2300.0, 1400.0, float2(0.65, 1.45), 2, 1, float4(0.00, 0.075, 1.0, 1.0) };
     float aL, tL, aH, tH;
     float3 cL = EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssScale, lower, aL, tL);
     float3 cH = EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssScale, upper, aH, tH);
     float3 nC = (tL <= tH) ? cL : cH, fC = (tL <= tH) ? cH : cL;
     float  nA = (tL <= tH) ? aL : aH, fA = (tL <= tH) ? aH : aL;
     outAlpha = nA + fA * (1.0 - nA);
-    return (outAlpha > 1e-4) ? ((nC * nA + fC * fA * (1.0 - nA)) * rcp(outAlpha)) : float3(0,0,0);
+    return (outAlpha > 1e-4) ? ((nC * nA + fC * fA * (1.0 - nA)) * rcp(outAlpha)) : float3(0, 0, 0);
 }
 
 static const float kSkyBayer4x4[16] = {
