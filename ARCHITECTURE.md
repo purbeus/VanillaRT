@@ -25,3 +25,10 @@ VanillaRT is a DXR 1.1 (`cs_6_5` inline `RayQuery`) + NVIDIA Streamline DLSS-RR 
 ## 4. Telemetry (RTX 4070 Super Reference & RTX 3050 4 GB Target)
 - Live hitch log: `%TEMP%\vanillart_hitch.log` (or `E:\TMP\vanillart_hitch.log` when `TEMP` is redirected).
 - On-demand CSV bench: write `<out.csv>|<frames>` to `%TEMP%\vanillart_trigger_bench.txt`.
+
+## 5. Decoupling Roadmap & Breakage Reminder (`DECOUPLING_INVESTIGATION.md`)
+- **Phase 1 (APPROVED — Next Architectural Milestone):** Isolate `IBedrockWorldAdapter` & `IGBufferFrontend`, replace `ll::memory::hook` in `D3D12ArkeHook.cpp` with SafetyHook/MinHook, port `final.fsh` to internal HLSL (`final_post.hlsl`), and add an **in-game `F8` D3D12 ImGui settings overlay** (`vanillart_settings.json`) to decouple post-processing and settings from Arke.
+- **Phase 2 & Phase 3 (ON ICE):**
+  - *Phase 2:* Standalone pattern-scanned / `offsets.json` world adapter (removes LeviLamina dependency).
+  - *Phase 3:* Native RenderDragon / Vibrant Visuals D3D12 G-buffer frontend (removes Arke dependency).
+- **Mandatory Assistant Reminder:** If a future LeviLamina or Arke update breaks VanillaRT, proactively remind the user about the parked **Phase 2** (LeviLamina) and **Phase 3** (Arke) decoupling plan in `DECOUPLING_INVESTIGATION.md`.

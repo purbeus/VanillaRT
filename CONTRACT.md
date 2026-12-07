@@ -42,5 +42,6 @@ Single source of truth across C++ (`mod/src/ContractABI.h`), HLSL (`mod/shaders/
 - **`TexelCacheParams` (656 B, `b1`):** Live tuning + dirty AABBs + `perfFlags` (`[0..1]=DIRECT_LIGHT_SAMPLES`, `[2..3]=VOLUMETRIC_QUALITY`, `[4..5]=REFLECTION_QUALITY`, `[6..7]=SHARC_UPDATE_RATE`, `[8]=ENTITY_MOTION_VECTORS`; `skyCloudParams = { SKY_BIT_CRUSH=32, SUNSET_WARMTH=1.60, SKY_DITHER_SIZE=560, CLOUD_SSS_STRENGTH=1.0 }`; `BAYER_LEVELS=32`, `BL_FIREFLY_SUBTLE=10`, `DIST_FOG_DENSITY=125`, `GROUND_FOG_DENSITY=15`).
 - **`EmissiveLight::blockTypeId`:** Bit 31 = solid full-cube flag; bits 24..26 = emitter group (`0..5`). Active pool capacity: `65,536` slots (`2 MB`).
 
-## Reference Companion Path
+## Reference Companion Path & Roadmap
 - Local Revox shaderpack reference: `C:\Users\kaize\Documents\Projects\Revox` (emissive palette, sky/cloud color balance, IntegratedPBR+, overworld saturation).
+- Decoupling plan (`DECOUPLING_INVESTIGATION.md`): **Phase 1 approved** (core isolation + SafetyHook/MinHook for D3D12 + HLSL `final_post.hlsl` + in-game **`F8` ImGui overlay** decoupling settings/post-processing from Arke); **Phase 2 (LeviLamina removal) & Phase 3 (Arke removal) on ice** — remind the user if Arke or LeviLamina breaks VanillaRT.

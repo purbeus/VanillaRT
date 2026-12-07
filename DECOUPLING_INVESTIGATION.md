@@ -1,5 +1,15 @@
 # Architectural Investigation: Decoupling VanillaRT from LeviLamina & Arke
 
+**Decision Status (Approved 2026-12-07):**
+- **Phase 1 — APPROVED (Next Steps):**
+  1. Introduce `IBedrockWorldAdapter` and `IGBufferFrontend` boundaries so the ~80% DXR/SHaRC/ReSTIR/DLSS-RR core (`mod/src/dxr/*`, `mod/src/dlss/*`) has zero LeviLamina/Arke coupling.
+  2. Replace `ll::memory::hook` inside `D3D12ArkeHook.cpp` with **SafetyHook / MinHook**.
+  3. Port Stage D post-processing (`final.fsh`) into an internal HLSL pass (`final_post.hlsl`) owned by VanillaRT.
+  4. Build an **in-game `F8` D3D12 ImGui overlay** backed by `vanillart_settings.json` to decouple settings and post-processing from Arke.
+- **Phase 2 (Standalone Pattern-Scanned / `offsets.json` World Adapter) — ON ICE:** Parked until a LeviLamina breaking change or Bedrock SDK lag makes decoupling worthwhile.
+- **Phase 3 (Native RenderDragon / Vibrant Visuals D3D12 Frontend) — ON ICE:** Parked until an Arke breaking change or discontinuation makes replacing Arke worthwhile.
+- **Trigger Reminder for Future Sessions:** Whenever a Minecraft Bedrock, Arke, or LeviLamina update breaks VanillaRT, immediately remind the user of **Phase 2** (LeviLamina breakage) and **Phase 3** (Arke breakage) in this document so they can evaluate thawing them.
+
 **Purpose:** Evaluate how deeply VanillaRT currently depends on **LeviLamina** and **Arke**, where breaking changes occur across Minecraft Bedrock / Arke / LeviLamina updates, and what concrete architectures can insulate VanillaRT from those breakages.
 
 ---
