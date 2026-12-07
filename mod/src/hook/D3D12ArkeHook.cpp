@@ -3109,8 +3109,10 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
         preDev = hook.mDevice;
         preQ   = hook.mCommandQueue;
     }
-    if (Width > 0u && Height > 0u && !IsProcessTerminating()) {
+    if (!IsProcessTerminating()) {
         overlay::ImGuiOverlay::Instance().OnBeforeResize();
+    }
+    if (Width > 0u && Height > 0u && !IsProcessTerminating()) {
         g_FinalPostPass.DeferReleaseSizedResources();
         FlushCommandQueueIdle(preDev, preQ);
         if (hook.mStreamline != nullptr) {

@@ -36,8 +36,9 @@ public:
 private:
     ImGuiOverlay() = default;
 
-    bool InitializeLocked(ID3D12Device* device, ID3D12CommandQueue* cmdQueue, IDXGISwapChain* swapChain);
-    bool EnsureBackbuffersLocked(IDXGISwapChain* swapChain);
+    bool EnsureWndProcLocked(IDXGISwapChain* swapChain);
+    bool InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue* cmdQueue, IDXGISwapChain* swapChain);
+    bool EnsureAllocatorsLocked(IDXGISwapChain* swapChain);
     void WaitForFenceValue(uint64_t val) noexcept;
     void DrawSettingsWindow();
 
@@ -45,7 +46,6 @@ private:
 
     struct FrameCtx {
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
-        Microsoft::WRL::ComPtr<ID3D12Resource>         backbuffer;
         D3D12_CPU_DESCRIPTOR_HANDLE                    rtv{};
         uint64_t                                       fenceValue = 0ull;
     };

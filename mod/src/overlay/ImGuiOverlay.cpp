@@ -125,7 +125,25 @@ void ImGuiOverlay::WaitForFenceValue(uint64_t val) noexcept {
     }
 }
 
-bool ImGuiOverlay::EnsureBackbuffersLocked(IDXGISwapChain* swapChain) {
+bool ImGuiOverlay::EnsureWndProcLocked(IDXGISwapChain* swapChain) {
+    if (mOrigWndProc != nullptr && mHwnd != nullptr) {
+        return true;
+    }
+    if (swapChain == nullptr) {
+        return false;
+    }
+    DXGI_SWAP_CHAIN_DESC desc{};
+    if (FAILED(swapChain->GetDesc(&desc)) || desc.OutputWindow == nullptr) {
+        return false;
+    }
+    mHwnd = desc.OutputWindow;
+    mOrigWndProc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(mHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&ImGuiOverlay::HookWndProc))
+    );
+    return (mOrigWndProc != nullptr);
+}
+
+bool ImGuiOverlay::EnsureAllocatorsLocked(IDXGISwapChain* swapChain) {
     if (!mDevice || swapChain == nullptr) {
         return false;
     }
@@ -135,11 +153,9 @@ bool ImGuiOverlay::EnsureBackbuffersLocked(IDXGISwapChain* swapChain) {
     }
 
     const UINT bufCount = std::min<UINT>(desc.BufferCount, 8u);
-    if (mFrames.size() == bufCount &&
-        !mFrames.empty() &&
-        mFrames[0].backbuffer != nullptr &&
-        mLastWidth == desc.BufferDesc.Width &&
-        mLastHeight == desc.BufferDesc.Height) {
+    mLastWidth  = desc.BufferDesc.Width;
+    mLastHeight = desc.BufferDesc.Height;
+    if (mFrames.size() == bufCount) {
         return true;
     }
 
@@ -156,42 +172,37 @@ bool ImGuiOverlay::EnsureBackbuffersLocked(IDXGISwapChain* swapChain) {
             mFrames.clear();
             return false;
         }
-        if (FAILED(swapChain->GetBuffer(i, IID_PPV_ARGS(&mFrames[i].backbuffer)))) {
-            mFrames.clear();
-            return false;
-        }
-        if (i == 0u) {
-            mRtvFormat = mFrames[0].backbuffer->GetDesc().Format;
-        }
-        D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
-        rtvDesc.Format        = mRtvFormat;
-        rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-        mDevice->CreateRenderTargetView(mFrames[i].backbuffer.Get(), &rtvDesc, rtvH);
         mFrames[i].rtv = rtvH;
         rtvH.ptr += rtvStep;
     }
-
-    mLastWidth  = desc.BufferDesc.Width;
-    mLastHeight = desc.BufferDesc.Height;
     return true;
 }
 
-bool ImGuiOverlay::InitializeLocked(ID3D12Device* device, ID3D12CommandQueue* cmdQueue, IDXGISwapChain* swapChain) {
+bool ImGuiOverlay::InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue* cmdQueue, IDXGISwapChain* swapChain) {
     if (mInitialized) {
         return true;
     }
-    if (device == nullptr || cmdQueue == nullptr || swapChain == nullptr) {
+    if (device == nullptr || cmdQueue == nullptr || swapChain == nullptr || mHwnd == nullptr) {
         return false;
     }
 
     DXGI_SWAP_CHAIN_DESC scDesc{};
-    if (FAILED(swapChain->GetDesc(&scDesc)) || scDesc.OutputWindow == nullptr) {
+    if (FAILED(swapChain->GetDesc(&scDesc))) {
         return false;
     }
 
     mDevice = device;
     mQueue  = cmdQueue;
-    mHwnd   = scDesc.OutputWindow;
+
+    // Query backbuffer format transiently (never retain long-lived backbuffer ComPtrs across ResizeBuffers!)
+    {
+        Microsoft::WRL::ComPtr<ID3D12Resource> tmpBb;
+        if (SUCCEEDED(swapChain->GetBuffer(0u, IID_PPV_ARGS(&tmpBb))) && tmpBb) {
+            mRtvFormat = tmpBb->GetDesc().Format;
+        } else {
+            mRtvFormat = scDesc.BufferDesc.Format;
+        }
+    }
 
     D3D12_DESCRIPTOR_HEAP_DESC srvDesc{};
     srvDesc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -214,7 +225,7 @@ bool ImGuiOverlay::InitializeLocked(ID3D12Device* device, ID3D12CommandQueue* cm
     }
     mFenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
-    if (!EnsureBackbuffersLocked(swapChain) || mFrames.empty()) {
+    if (!EnsureAllocatorsLocked(swapChain) || mFrames.empty()) {
         return false;
     }
 
@@ -227,7 +238,7 @@ bool ImGuiOverlay::InitializeLocked(ID3D12Device* device, ID3D12CommandQueue* cm
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr; // Don't litter imgui.ini in Minecraft's directory
+    io.IniFilename = nullptr;
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
@@ -255,10 +266,6 @@ bool ImGuiOverlay::InitializeLocked(ID3D12Device* device, ID3D12CommandQueue* cm
         ImGui::DestroyContext();
         return false;
     }
-
-    mOrigWndProc = reinterpret_cast<WNDPROC>(
-        SetWindowLongPtrW(mHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&ImGuiOverlay::HookWndProc))
-    );
 
     mInitialized = true;
     return true;
@@ -468,17 +475,22 @@ void ImGuiOverlay::RenderOnPresent(
     ID3D12CommandQueue* cmdQueue,
     IDXGISwapChain*     swapChain
 ) {
-    if (!mInitialized) {
-        if (!InitializeLocked(device, cmdQueue, swapChain)) {
-            return;
-        }
+    // Only hook WndProc on startup (zero D3D12/GetBuffer allocations until F8 is actually pressed!)
+    if (!EnsureWndProcLocked(swapChain)) {
+        return;
     }
 
     if (!mVisible.load(std::memory_order_relaxed)) {
         return;
     }
 
-    if (!EnsureBackbuffersLocked(swapChain) || mFrames.empty()) {
+    if (!mInitialized) {
+        if (!InitializeDx12Locked(device, cmdQueue, swapChain)) {
+            return;
+        }
+    }
+
+    if (!EnsureAllocatorsLocked(swapChain) || mFrames.empty()) {
         return;
     }
 
@@ -494,8 +506,20 @@ void ImGuiOverlay::RenderOnPresent(
         return;
     }
 
+    // Acquire backbuffer transiently for this frame only (released immediately after ExecuteCommandLists
+    // so ResizeBuffers / ResizeBuffers1 can NEVER fail with DXGI_ERROR_INVALID_CALL!)
+    Microsoft::WRL::ComPtr<ID3D12Resource> backbuffer;
+    if (FAILED(swapChain->GetBuffer(bbIdx, IID_PPV_ARGS(&backbuffer))) || !backbuffer) {
+        return;
+    }
+
     FrameCtx& f = mFrames[bbIdx];
     WaitForFenceValue(f.fenceValue);
+
+    D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
+    rtvDesc.Format        = backbuffer->GetDesc().Format;
+    rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    mDevice->CreateRenderTargetView(backbuffer.Get(), &rtvDesc, f.rtv);
 
     const float targetScale = std::clamp(static_cast<float>(mLastHeight) / 1080.0f, 0.90f, 1.85f);
     if (std::abs(targetScale - mAppliedScale) > 0.08f) {
@@ -517,7 +541,7 @@ void ImGuiOverlay::RenderOnPresent(
 
     D3D12_RESOURCE_BARRIER toRt{};
     toRt.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    toRt.Transition.pResource   = f.backbuffer.Get();
+    toRt.Transition.pResource   = backbuffer.Get();
     toRt.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     toRt.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
     toRt.Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -548,10 +572,6 @@ void ImGuiOverlay::OnBeforeResize() noexcept {
         return;
     }
     WaitForFenceValue(mFenceCounter);
-    for (auto& f : mFrames) {
-        f.backbuffer.Reset();
-    }
-    mFrames.clear();
     mLastWidth  = 0u;
     mLastHeight = 0u;
 }
@@ -562,15 +582,16 @@ void ImGuiOverlay::Shutdown(bool processTerminating) noexcept {
         mInitialized = false;
         return;
     }
-    if (!mInitialized) {
-        return;
-    }
     mVisible.store(false, std::memory_order_relaxed);
-    WaitForFenceValue(mFenceCounter);
     if (mHwnd != nullptr && mOrigWndProc != nullptr) {
         SetWindowLongPtrW(mHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(mOrigWndProc));
         mOrigWndProc = nullptr;
     }
+    if (!mInitialized) {
+        mHwnd = nullptr;
+        return;
+    }
+    WaitForFenceValue(mFenceCounter);
     ImGui_ImplDX12_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
