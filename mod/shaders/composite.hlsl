@@ -508,12 +508,12 @@ float3 TraceEmitterVisPT(EmissiveLight l, float3 originRel, float3 L, float dist
     if (dist <= 0.19) return float3(1.0, 1.0, 1.0);
     float tMax = max(dist - 0.14, 0.02);
     if ((l.blockTypeId & 0x80000000u) != 0u) {
-        float3 bMin = (l.position - g_CameraPos.xyz) - 0.51, bMax = (l.position - g_CameraPos.xyz) + 0.51;
+        float3 bMin = (l.position - g_CameraPos.xyz) - 0.502, bMax = (l.position - g_CameraPos.xyz) + 0.502;
         float3 invD = rcp(select(abs(L) > 1e-6, L, float3(1e-6, 1e-6, 1e-6)));
         float3 tS   = min((bMin - originRel) * invD, (bMax - originRel) * invD);
         float  tEnt = max(tS.x, max(tS.y, tS.z));
-        if (tEnt <= 0.03) return float3(1.0, 1.0, 1.0);
-        tMax = min(tMax, max(tEnt - 0.015, 0.02));
+        if (tEnt <= 0.008) return float3(1.0, 1.0, 1.0);
+        tMax = min(tMax, max(tEnt - 0.008, 0.015));
     }
     uint mask = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY;
     return (allowTinted && (g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u)
@@ -725,10 +725,10 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 float3 candOrigin = (tanSnapW - g_CameraPos.xyz) + geoN * bias + camPull;
                 float3 snapVec = candOrigin - rayOrigin;
                 float  snapLen = length(snapVec);
-                // Corner-safe guard: ONLY the outermost 1-texel border ring of a block can cross an inside 90-deg seam!
-                // Skipping the inner 14x14 texels eliminates ~75% of all snap-guard shadow rays with zero visual change.
-                float3 blkFrac   = frac(worldPos);
-                float3 edgeDist3 = min(blkFrac, 1.0 - blkFrac) + abs(geoN);
+                // Corner-safe guard: check BOTH 1.0 block edges AND 0.5 half-block creases (stairs & slabs!)
+                // so inner step creases never bleed lit-side radiance onto shadowed risers while still skipping inner flat faces.
+                float3 halfFrac  = frac(worldPos * 2.0);
+                float3 edgeDist3 = min(halfFrac, 1.0 - halfFrac) * 0.5 + abs(geoN);
                 float  edgeMin   = min(edgeDist3.x, min(edgeDist3.y, edgeDist3.z));
                 bool snapBlocked = (edgeMin < 0.068 && snapLen > 0.002) &&
                     (TraceOpaqueShadowVisibility(rayOrigin, snapVec * rcp(snapLen), 0.001, snapLen + 0.004, RAY_MASK_OPAQUE) < 0.5);
@@ -1113,10 +1113,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             }
             uint reflQ = GetReflectionQuality();
             float reflMaxDist = (reflQ >= 2u) ? 72.0 : ((reflQ == 1u) ? 48.0 : 0.0);
+            float reflActive  = 0.0;
             if (reflMaxDist > 0.0 && roughness < 0.46 && distToCam <= reflMaxDist) {
                 float3 H = (roughness <= 0.04) ? N : SampleGGXVNDF(V_spec, N, roughness, NextFloat2(rng)), L = reflect(-V_spec, H);
+                float fadeR = saturate((0.46 - roughness) / 0.14);
+                reflActive = fadeR;
                 if (dot(N, L) > 0.001 && dot(geoN, L) > 0.01) {
-                    float3 F = F_Schlick(max(dot(V_spec, H), 0.0), max(F0, float3(0.06, 0.06, 0.06))); float fadeR = saturate((0.46 - roughness) / 0.14);
+                    float3 F = F_Schlick(max(dot(V_spec, H), 0.0), max(F0, float3(0.06, 0.06, 0.06)));
                     HitInfo hit;
                     if (TraceClosestHit(directOrigin, L, 0.01, reflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, hit)) {
                         float hSky; specRad += F * (hit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + hit.worldPos, hit.worldNormal, length(hit.worldPos), hSky) + DecodeHitEmissive(hit.instanceFlags)) * fadeR;
@@ -1124,6 +1127,15 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     } else { specRad += F * EvaluateSkyEx(L, true, skySteps, sunsetW, cloudSss) * fadeR; outHitDist = reflMaxDist; }
                 }
             }
+            // Physically-based metallic diffuse energy conservation:
+            // Metals (F0 >= 0.22: copper, iron, gold) suppress diffuse kD proportionally to active glossy reflection
+            // so total reflected energy stays <= 100% and copper NEVER glows like an emissive block in dim rooms!
+            float  f0Peak = max(F0.r, max(F0.g, F0.b));
+            float  metalW = smoothstep(0.18, 0.30, f0Peak);
+            float3 kD     = lerp(float3(1.0, 1.0, 1.0) - F0 * (0.45 * reflActive),
+                                 lerp(float3(1.0, 1.0, 1.0), float3(0.26, 0.26, 0.26), reflActive),
+                                 metalW);
+            irrad *= kD;
         }
         radiance = albedo * irrad + specRad + emissive;
         if (!isHand) radiance = ApplyOutdoorFog(radiance, worldPos, distToCam, skyVis);

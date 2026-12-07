@@ -206,6 +206,7 @@ struct CamEntry {
     float    farP          = 512.0f;
     float    fov           = 1.22173048f;
     float    aspect        = 16.0f / 9.0f;
+    float    partialTick   = 0.0f;
     bool     depthInverted = false;
     uint64_t seq           = 0u;
 };
@@ -714,6 +715,7 @@ enum class CachedShapeKind : uint8_t {
     ThinConnect  = 5, // iron_bars, copper_bars (all variants), glass_pane
     BrewingStand = 6, // opaque base + emissive blaze rod (matId=17)
     Chest        = 7, // inset 14/16 chest body that connects cleanly across double-chest halves
+    Stairs       = 8, // neighbor-aware exact Bedrock StairBlock::addAABBs (inner/outer corners + seam seal)
 };
 
 struct CachedBlockShape {
@@ -790,7 +792,9 @@ const CachedBlockShape& GetOrBuildBlockShape(const Block& blk) {
     } else if (name.find("door") != std::string_view::npos) {
         shape.kind = CachedShapeKind::Door;
     } else if (name.find("stairs") != std::string_view::npos) {
-        shape.kind          = CachedShapeKind::SubBoxes;
+        // World-space StairBlock::addAABBs resolves straight, inner-corner & outer-corner geometry;
+        // store straight-stair boxes as fallback only when blockSrc is unavailable.
+        shape.kind          = CachedShapeKind::Stairs;
         const bool upsideDn = GetStateInt(states, "upside_down_bit", 0) != 0;
         const int  wdir     = GetStateInt(states, "weirdo_direction", 0) & 3;
         if (upsideDn) {
@@ -1736,6 +1740,44 @@ bool BuildSubchunkMeshFromChunk(
                                 EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, boxMat);
                             }
                         }
+                    } else if (shape.kind == CachedShapeKind::Stairs) {
+                        // Exact Bedrock StairBlock::addAABBs (captures straight, inner-corner & outer-corner stairs!)
+                        // with 0.002m internal seam overlap on 0.5 planes so grazing rays never leak between sub-boxes.
+                        auto emitSealedStairBox = [&](SubBox sb) {
+                            constexpr float kSeamPad = 0.002f;
+                            if (sb.x0 > 0.45f && sb.x0 < 0.55f) sb.x0 -= kSeamPad;
+                            if (sb.x1 > 0.45f && sb.x1 < 0.55f) sb.x1 += kSeamPad;
+                            if (sb.y0 > 0.45f && sb.y0 < 0.55f) sb.y0 -= kSeamPad;
+                            if (sb.y1 > 0.45f && sb.y1 < 0.55f) sb.y1 += kSeamPad;
+                            if (sb.z0 > 0.45f && sb.z0 < 0.55f) sb.z0 -= kSeamPad;
+                            if (sb.z1 > 0.45f && sb.z1 < 0.55f) sb.z1 += kSeamPad;
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, sb.x0, sb.y0, sb.z0, sb.x1, sb.y1, sb.z1, boxMat);
+                        };
+                        bool emittedExact = false;
+                        if (blockSrc != nullptr) {
+                            const int wx = cx * 16 + x;
+                            const int wy = baseY + y;
+                            const int wz = cz * 16 + z;
+                            const AABB queryBox{
+                                Vec3{ static_cast<float>(wx) - 0.1f, static_cast<float>(wy) - 0.1f, static_cast<float>(wz) - 0.1f },
+                                Vec3{ static_cast<float>(wx) + 1.1f, static_cast<float>(wy) + 1.1f, static_cast<float>(wz) + 1.1f }
+                            };
+                            std::vector<AABB> stairBoxes;
+                            stairBoxes.reserve(4u);
+                            pBlk->getBlockType().addAABBs(*pBlk, *blockSrc, BlockPos{ wx, wy, wz }, &queryBox, stairBoxes);
+                            for (const AABB& ab : stairBoxes) {
+                                SubBox sb{};
+                                if (ExtractLocalAABB(ab, wx, wy, wz, sb)) {
+                                    emitSealedStairBox(sb);
+                                    emittedExact = true;
+                                }
+                            }
+                        }
+                        if (!emittedExact) {
+                            for (const SubBox& b : shape.boxes) {
+                                emitSealedStairBox(b);
+                            }
+                        }
                     } else if (shape.kind == CachedShapeKind::SubBoxes) {
                         for (const SubBox& b : shape.boxes) {
                             EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, boxMat);
@@ -2124,17 +2166,26 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     inst->getRuntime()->RecordStreamerMs(streamerElapsedMs());
 }
 
-void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[3], float partialTick) {
+void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[3], float partialTick, uint64_t frameSeq) {
     if (inst == nullptr || inst->getRuntime() == nullptr || dim == nullptr) {
         return;
     }
 
-    struct PrevEntPos {
+    struct PrevEntState {
         float x, y, z;
+        float yaw;
+        bool  hasYaw;
     };
-    static std::unordered_set<uint64_t>             sActiveEntities;
-    static std::unordered_map<uint64_t, PrevEntPos> sPrevEntityPos;
-    static std::atomic<bool>                        sEntityDiagLogged{ false };
+    static std::unordered_set<uint64_t>               sActiveEntities;
+    static std::unordered_map<uint64_t, PrevEntState> sPrevEntityPos;
+    static uint64_t                                   sLastSyncSeq = 0u;
+    static std::atomic<bool>                          sEntityDiagLogged{ false };
+    static std::atomic<bool>                          sEntityMvDiagLogged{ false };
+
+    if (frameSeq != 0u && frameSeq == sLastSyncSeq) {
+        return;
+    }
+    sLastSyncSeq = frameSeq;
 
     std::unordered_set<uint64_t> seenThisFrame;
     std::unordered_set<uint64_t> seenMotionIds;
@@ -2189,7 +2240,7 @@ void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[
             continue;
         }
 
-        // Exact sub-frame interpolated render position for crisp per-entity motion vectors out to 160 blocks!
+        // Exact sub-frame interpolated render position + head/body look yaw for crisp per-entity motion vectors!
         const Vec3 interpPos = actor->getInterpolatedPosition(partialTick);
         float curX = aabbCx;
         float curY = aabbCy;
@@ -2199,6 +2250,14 @@ void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[
             curY = interpPos.y + dy * 0.5f;
             curZ = interpPos.z;
         }
+        const Vec3 lookVec = actor->getHeadLookVector(partialTick);
+        bool  hasCurYaw = false;
+        float curYaw    = 0.0f;
+        if (std::isfinite(lookVec.x) && std::isfinite(lookVec.z) &&
+            (lookVec.x * lookVec.x + lookVec.z * lookVec.z) > 1e-4f) {
+            curYaw    = std::atan2(lookVec.x, lookVec.z);
+            hasCurYaw = true;
+        }
         seenMotionIds.insert(eid);
         auto prevIt = sPrevEntityPos.find(eid);
         if (prevIt != sPrevEntityPos.end()) {
@@ -2206,21 +2265,31 @@ void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[
             const float mvy = curY - prevIt->second.y;
             const float mvz = curZ - prevIt->second.z;
             const float mvLenSq = mvx * mvx + mvy * mvy + mvz * mvz;
-            if (mvLenSq > 1e-8f && mvLenSq < 64.0f) { // ignore teleports > 8m/frame
+            float yawDelta = 0.0f;
+            if (hasCurYaw && prevIt->second.hasYaw) {
+                yawDelta = curYaw - prevIt->second.yaw;
+                constexpr float kPi = 3.14159265f;
+                if (yawDelta >  kPi) yawDelta -= 2.0f * kPi;
+                if (yawDelta < -kPi) yawDelta += 2.0f * kPi;
+                if (std::abs(yawDelta) > 0.75f) yawDelta = 0.0f; // reject sudden snap/teleport turn
+            }
+            if ((mvLenSq > 1e-8f || std::abs(yawDelta) > 0.0015f) && mvLenSq < 64.0f) { // ignore teleports > 8m/frame
                 BridgeEntityMotionBox mb{};
                 mb.center[0]    = curX;
                 mb.center[1]    = curY;
                 mb.center[2]    = curZ;
-                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.35f;
+                // Generous padding (+0.75m XZ, +0.50m Y) covers overhanging horse heads, necks, tails & limbs
+                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.75f;
                 mb.delta[0]     = mvx;
                 mb.delta[1]     = mvy;
                 mb.delta[2]     = mvz;
-                mb.halfExtentY  = dy * 0.5f + 0.30f;
+                mb.halfExtentY  = dy * 0.5f + 0.50f;
+                mb.yawDelta     = yawDelta;
                 motionCands.push_back(MotionCand{ d2, mb });
             }
-            prevIt->second = PrevEntPos{ curX, curY, curZ };
+            prevIt->second = PrevEntState{ curX, curY, curZ, curYaw, hasCurYaw };
         } else {
-            sPrevEntityPos.emplace(eid, PrevEntPos{ curX, curY, curZ });
+            sPrevEntityPos.emplace(eid, PrevEntState{ curX, curY, curZ, curYaw, hasCurYaw });
         }
 
         // Keep TLAS shadow boxes within 64 blocks
@@ -2266,6 +2335,18 @@ void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[
         uploadBoxes.empty() ? nullptr : uploadBoxes.data(),
         static_cast<uint32_t>(uploadBoxes.size())
     );
+    if (!uploadBoxes.empty() && !sEntityMvDiagLogged.exchange(true)) {
+        char mBuf[192]{};
+        std::snprintf(
+            mBuf, sizeof(mBuf),
+            "[ENTITY_MV] moving=%zu total=%zu firstPos=(%.2f,%.2f,%.2f) delta=(%.4f,%.4f,%.4f) yawD=%.4f",
+            uploadBoxes.size(), actorMap.size(),
+            uploadBoxes[0].center[0], uploadBoxes[0].center[1], uploadBoxes[0].center[2],
+            uploadBoxes[0].delta[0], uploadBoxes[0].delta[1], uploadBoxes[0].delta[2],
+            uploadBoxes[0].yawDelta
+        );
+        inst->getRuntime()->LogCalibrationLine(mBuf);
+    }
 
     if (cands.size() > 64u) {
         std::partial_sort(
@@ -2325,22 +2406,23 @@ LL_TYPE_INSTANCE_HOOK(
     const Vec3 targetPos = *this->mCameraTargetPos;
     CamEntry   entry;
     if (BuildCamEntry(camera, &fallback, entry)) {
-        entry.target[0] = targetPos.x;
-        entry.target[1] = targetPos.y;
-        entry.target[2] = targetPos.z;
+        entry.target[0]   = targetPos.x;
+        entry.target[1]   = targetPos.y;
+        entry.target[2]   = targetPos.z;
+        entry.partialTick = a;
         {
             std::lock_guard<std::mutex> lock(g_CamRingMutex);
             entry.seq                           = ++g_CamSeqCounter;
             g_CamRing[entry.seq % kCamRingSize] = entry;
         }
+        g_SetupCameraActive.store(true, std::memory_order_relaxed);
+        g_ClientDimension.store(this->mDimension, std::memory_order_relaxed);
         if (!g_RenderHookInstalled.load(std::memory_order_relaxed) &&
             !g_RenderHookSeen.load(std::memory_order_relaxed)) {
             ApplyCamEntry(inst, entry);
+            SyncDynamicEntities(inst, this->mDimension, entry.pos, a, entry.seq);
         }
-        g_SetupCameraActive.store(true, std::memory_order_relaxed);
-        g_ClientDimension.store(this->mDimension, std::memory_order_relaxed);
         PushEnvironmentToRuntime(inst, this->mDimension, a);
-        SyncDynamicEntities(inst, this->mDimension, entry.pos, a);
         TickFullColumnWorldStreamer(inst, this->mDimension, entry.pos);
 
         if (!g_SetupCameraLogged.exchange(true)) {
@@ -2426,6 +2508,11 @@ LL_TYPE_INSTANCE_HOOK(
                 if (chosen.seq != g_LastAppliedSeq) {
                     ApplyCamEntry(inst, chosen);
                     g_LastAppliedSeq = chosen.seq;
+                    // Run entity sync strictly 1:1 with main rendered frames (never twice per frame via setupCamera!)
+                    SyncDynamicEntities(
+                        inst, g_ClientDimension.load(std::memory_order_relaxed),
+                        chosen.pos, chosen.partialTick, chosen.seq
+                    );
                 }
                 g_RenderHookSeen.store(true, std::memory_order_relaxed);
             }

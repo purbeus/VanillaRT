@@ -3,6 +3,8 @@ struct EntityMotionBox {
     float  halfExtentXZ;
     float3 delta;
     float  halfExtentY;
+    float  yawDelta;
+    float3 _pad0;
 };
 
 cbuffer DownsampleConstants : register(b0) {
@@ -43,8 +45,8 @@ bool IsDynamicEntityAlpha(float a) {
     return (a > 0.60 && a < 0.88);
 }
 
-float2 PatchEntityMotionVector(uint2 dstPx, float depth, float2 fallbackMv) {
-    float2 uv   = (float2(dstPx) + 0.5) / float2(g_DstSize);
+float2 PatchEntityMotionVector(uint2 srcPx, float depth, float2 fallbackMv) {
+    float2 uv   = (float2(srcPx) + 0.5) / float2(g_SrcSize);
     float2 ndc  = float2(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0);
     float4 relH = mul(float4(ndc, depth, 1.0), g_InvViewProj);
     float3 relP = relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
@@ -52,8 +54,7 @@ float2 PatchEntityMotionVector(uint2 dstPx, float depth, float2 fallbackMv) {
 
     uint   cnt      = min(g_EntityCount, 128u);
     float  bestD2   = 1e20;
-    float3 bestDelt = float3(0.0, 0.0, 0.0);
-    bool   matched  = false;
+    uint   bestIdx  = 0xFFFFFFFFu;
 
     [loop]
     for (uint i = 0u; i < cnt; ++i) {
@@ -62,18 +63,30 @@ float2 PatchEntityMotionVector(uint2 dstPx, float depth, float2 fallbackMv) {
         if (diff.x <= b.halfExtentXZ && diff.z <= b.halfExtentXZ && diff.y <= b.halfExtentY) {
             float d2 = dot(diff, diff);
             if (d2 < bestD2) {
-                bestD2   = d2;
-                bestDelt = b.delta;
-                matched  = true;
+                bestD2  = d2;
+                bestIdx = i;
             }
         }
     }
 
-    if (!matched) {
+    if (bestIdx == 0xFFFFFFFFu) {
         return fallbackMv;
     }
 
-    float3 prevWorld = worldPos - bestDelt;
+    EntityMotionBox mb = g_EntityMotionBoxes[bestIdx];
+    float3 localPos = worldPos - mb.center;
+    if (abs(mb.yawDelta) > 1e-4) {
+        // Smoothly weight head/upper-body rotation so turning heads & rotating mobs get crisp motion vectors
+        float rotW = 0.35 + 0.65 * saturate((worldPos.y - (mb.center.y - mb.halfExtentY * 0.25)) / max(mb.halfExtentY * 0.85, 0.25));
+        float ang  = mb.yawDelta * rotW;
+        float sA, cA;
+        sincos(ang, sA, cA);
+        float px = localPos.x * cA - localPos.z * sA;
+        float pz = localPos.z * cA + localPos.x * sA;
+        localPos.x = px;
+        localPos.z = pz;
+    }
+    float3 prevWorld = (mb.center - mb.delta) + localPos;
     float4 currClip  = mul(float4(relP, 1.0), g_ViewProj);
     float4 prevClip  = mul(float4(prevWorld - g_PrevCameraPos.xyz, 1.0), g_PrevViewProj);
     if (abs(currClip.w) <= 1e-5 || abs(prevClip.w) <= 1e-5) {
@@ -129,7 +142,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     bool   isDynEnt = (g_EnableEntityMv != 0u && g_EntityCount > 0u && IsDynamicEntityAlpha(c3.a));
     if (WaveActiveAnyTrue(isDynEnt)) {
         if (isDynEnt) {
-            mv = PatchEntityMotionVector(dstPx, depth, mv);
+            mv = PatchEntityMotionVector(srcPx, depth, mv);
         }
     }
 

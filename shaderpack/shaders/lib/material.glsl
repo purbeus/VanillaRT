@@ -203,24 +203,32 @@ SurfaceMaterial evaluateSurfaceMaterial(
         return mat;
     }
 
-    // 10030: Metals (iron, gold, netherite, copper, anvil, chains, iron bars, rails, lightning rods)
-    if (blockId == BLOCK_ID_METALLIC) {
-        // Powered/active crimson redstone accents on rails ONLY (strict blue/green ceiling so fresh orange copper NEVER glows!)
-        if (s.r > 0.55 && s.g < 0.22 && s.b < 0.16 && s.r > s.g * 3.0) {
-            mat.specularF0        = vec3(0.08);
-            mat.linearRoughness   = 0.28;
+    // 10029: Redstone-accented rails ONLY (manually isolated from copper/iron/gold metals!)
+    if (blockId == BLOCK_ID_REDSTONE_RAIL) {
+        if (s.r > 0.58 && s.g < 0.20 && s.b < 0.16 && s.r > s.g * 3.0) {
+            mat.specularF0        = vec3(0.06);
+            mat.linearRoughness   = 0.34;
             mat.extraEmissiveTier = 7u;
             return mat;
         }
+        mat.specularF0      = allowRefl ? clamp(linearAlbedo * 0.92, vec3(0.22), vec3(0.90)) : vec3(0.05);
+        mat.linearRoughness = allowRefl ? clamp(0.28 - albLum * 0.12, 0.14, 0.38) : 0.64;
+        return mat;
+    }
+
+    // 10030: Pure non-emissive metals (iron, gold, netherite, copper, anvil, chains, iron bars, lightning rods)
+    // Zero color-heuristic emissive detection here so fresh orange copper can NEVER accidentally glow!
+    if (blockId == BLOCK_ID_METALLIC) {
         // Continuous physical copper oxidation patina factor (0 = bare metallic copper, 1 = full matte verdigris carbonate)
         float patina = smoothstep(0.02, 0.14, s.g - s.r) * smoothstep(0.01, 0.08, s.g - s.b * 0.90);
         // Dark carved rivets/grooves on cut copper & iron blocks stay slightly rougher than smooth metal plates
         float seamRough = (1.0 - smoothstep(0.04, 0.20, albLum)) * 0.14;
         if (allowRefl) {
-            vec3  metalF0    = clamp(mix(vec3(0.24), linearAlbedo * 1.18, 0.88), vec3(0.24), vec3(0.96));
+            // Physically bounded metallic F0 (<= 0.92, no >1.0 multiplier) paired with energy-conserving kD in composite.hlsl
+            vec3  metalF0    = clamp(mix(vec3(0.22), linearAlbedo * 0.95, 0.88), vec3(0.22), vec3(0.92));
             vec3  patinaF0   = vec3(0.05);
             mat.specularF0   = mix(metalF0, patinaF0, patina);
-            float metalRough = clamp(0.26 - albLum * 0.14 + seamRough, 0.11, 0.36);
+            float metalRough = clamp(0.28 - albLum * 0.12 + seamRough, 0.14, 0.38);
             float patRough   = clamp(0.62 - albLum * 0.10, 0.48, 0.68);
             mat.linearRoughness = mix(metalRough, patRough, patina);
         } else {
@@ -384,10 +392,17 @@ SurfaceMaterial evaluateSurfaceMaterial(
         return mat;
     }
 
-    // Standard emissive blocks (sea lantern, glowstone, froglights, lanterns, torches, etc.)
-    if (emissiveTierFromBlockId(blockId) > 0u) {
-        mat.specularF0      = vec3(0.055);
-        mat.linearRoughness = allowRefl ? clamp(0.38 - albLum * 0.12, 0.22, 0.46) : 0.60;
+    // Standard emissive blocks: keep wood/wax/stone composite emitters (candles, redstone torches, soul/standard torches, campfires)
+    // strictly matte dielectric so torch wooden sticks NEVER reflect like metal; crystalline/glass lamps stay subtly glossy.
+    uint baseEmTier = emissiveTierFromBlockId(blockId);
+    if (baseEmTier > 0u) {
+        if (baseEmTier == 4u || baseEmTier == 7u || baseEmTier == 9u || baseEmTier == 10u) {
+            mat.specularF0      = vec3(0.04);
+            mat.linearRoughness = 0.74;
+        } else {
+            mat.specularF0      = vec3(0.055);
+            mat.linearRoughness = allowRefl ? clamp(0.38 - albLum * 0.12, 0.22, 0.46) : 0.60;
+        }
         return mat;
     }
 

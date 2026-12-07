@@ -94,17 +94,36 @@ All optimizations preserve VanillaRT's art style (crisp 16×16 world-texel snap,
 - `c2_trans_ms`: Native-res Stage C2 `CSTranslucent` water/glass/gel pass
 - `final_ms`: Stage D `final.fsh` post-processing
 
-### Projected Post-Optimization Budget vs. Baseline
-| Function | v5.1 Baseline (4070S 4K UltraPerf, 720p int) | Expected v5.2 (4070S 4K UltraPerf, 720p int) | Target v5.2 (RTX 3050 4 GB, 1080p Perf, 540p int) |
+### Measured Post-Optimization Results (v5.2 `polish` Live Session — 13,518 Active DXR Rows)
+Captured directly from `E:\TMP\vanillart_hitch.log` (RTX 4070 Super @ `3840×2160` Ultra Performance / `1280×720` internal, comparing hitched frames `> 16.67 ms` apples-to-apples against v5.1):
+
+| GPU Function | v5.1 Mean / p50 / p95 (ms) | v5.2 Mean / p50 / p95 (ms) | p95 Delta |
 | --- | ---: | ---: | ---: |
-| `tlas_ms` | 0.34 ms | ~0.30 ms | ~0.6–0.9 ms |
-| `rayquery_ms` (`ds + b0..b4`) | 9.89 ms (p50 8.49) | **~4.8–5.8 ms** | **~6.5–8.5 ms** (540p = 56% of 720p pixels) |
-| `dlss_ms` (pure DLSS-RR) | 6.84 ms (combined w/ C2) | **~2.5–3.2 ms** | **~2.2–3.0 ms** (1080p output = 25% of 4K pixels; Preset D/E even faster) |
-| `c2_trans_ms` (native translucent) | *(was inside `dlss_ms`, p95 +12 ms)* | **~0.8–1.8 ms** | **~0.8–1.5 ms** (at 1080p) |
-| `final_ms` (`final.fsh`) | 2.28 ms | **~1.1–1.4 ms** | **~0.8–1.1 ms** (at 1080p) |
+| `tlas_ms` | 0.34 / 0.34 / 0.71 | **0.31 / 0.18 / 0.87** | -47% p50 |
+| `ds_ms` (`GBufferDownsample` + Entity MV) | *(inside `rayquery_ms`)* | **0.28 / 0.22 / 0.88** | — |
+| `b0_ms` (Sort / Tree / Light Grid) | *(inside `rayquery_ms`)* | **0.04 / 0.00 / 0.25** | — |
+| `b1_vis_ms` (SHaRC `CSVisibility`) | *(inside `rayquery_ms`)* | **0.04 / 0.03 / 0.04** | — |
+| `b2_trace_ms` (SHaRC `CSTrace`) | *(inside `rayquery_ms`)* | **2.65 / 2.70 / 3.83** | — |
+| `b3_res_ms` (SHaRC `CSResolve`) | *(inside `rayquery_ms`)* | **0.07 / 0.07 / 0.08** | — |
+| `b4_comp_ms` (`CSComposite` Path Tracer) | *(inside `rayquery_ms`)* | **5.27 / 5.58 / 6.31** | — |
+| `rayquery_ms` (Total DS + B0–B4) | 9.89 / 8.49 / 14.47 | **8.34 / 8.58 / 10.07** | **-30.4%** |
+| `dlss_ms` (Pure DLSS-RR) | 6.84 / 4.18 / 16.92 *(w/ C2)* | **3.68 / 3.59 / 4.51** | **-67.5% combined** |
+| `c2_trans_ms` (`CSTranslucent` 4K native) | *(was inside `dlss_ms`, ~12 ms p95)* | **0.36 / 0.26 / 0.99** | **~12× faster** |
+| `final_ms` (`final.fsh` 4K native) | 2.28 / 2.30 / 2.95 | **1.15 / 1.12 / 1.39** | **-52.9%** |
+| **`present_ms` (Total Frame Time)** | **22.93 / 18.09 / 35.40** | **19.14 / 17.75 / 20.18** | **-43.0%** |
+| **`vram_mb` (p50 Working Set, >5 GB tier)** | **4,604 MB** | **4,348 MB** *(<=5 GB tier trims ~200+ MB further)* | **-256 MB** |
+
+### Projected Budget on RTX 3050 Laptop 4 GB (1080p Performance)
+| Function | v5.1 Baseline (4070S 4K UltraPerf, 720p int) | Measured v5.2 (4070S 4K UltraPerf, 720p int) | Target v5.2 (RTX 3050 4 GB, 1080p Perf, 540p int) |
+| --- | ---: | ---: | ---: |
+| `tlas_ms` | 0.34 ms | **0.18 ms p50** | ~0.5–0.8 ms |
+| `rayquery_ms` (`ds + b0..b4`) | 9.89 ms mean / 14.47 p95 | **8.34 ms mean / 10.07 p95** | **~6.5–8.5 ms** (540p = 56% of 720p pixels) |
+| `dlss_ms` (pure DLSS-RR) | 6.84 ms mean / 16.92 p95 *(w/ C2)* | **3.59 ms p50 / 4.51 p95** | **~2.2–3.0 ms** (1080p output = 25% of 4K pixels) |
+| `c2_trans_ms` (native translucent) | *(was inside `dlss_ms`, ~12 ms p95)* | **0.26 ms p50 / 0.99 p95** | **~0.2–0.5 ms** (at 1080p) |
+| `final_ms` (`final.fsh`) | 2.28 ms mean / 2.95 p95 | **1.12 ms p50 / 1.39 p95** | **~0.5–0.8 ms** (at 1080p) |
 | Raster / Arke overhead | ~2.5–3.5 ms | ~2.5–3.0 ms | ~2.0–2.5 ms (1080p) |
-| **Total Frame Time** | **18.09 ms p50 / 22.93 ms mean** | **~12–14 ms (~75–85 FPS)** | **~13.5–16.5 ms (60+ FPS)** |
-| **VRAM Working Set** | **4,604 MB p50** | **~4,000–4,150 MB (4K)** | **~2.7–3.2 GB (1080p, 4 GB tier)** |
+| **Total Frame Time** | **18.09 ms p50 / 35.40 p95** | **17.75 ms p50 / 20.18 p95** *(hitched rows only)* | **~13.5–16.5 ms (60+ FPS)** |
+| **VRAM Working Set** | **4,604 MB p50** | **4,348 MB p50 (4K, >5 GB tier)** | **~2.7–3.2 GB (1080p, 4 GB tier)** |
 
 ### How to Capture Exact Measured "After" Numbers
 Launch Minecraft with the deployed `polish` build and either play normally (hitches > `16.67 ms` log to `%TEMP%\vanillart_hitch.log`) or trigger a deterministic 300-frame benchmark CSV with zero hitches required:

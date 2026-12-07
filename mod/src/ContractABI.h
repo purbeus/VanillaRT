@@ -180,13 +180,15 @@ struct LightGridCell {              // 8 bytes (CONTRACT.md §4.2 v2.1)
 };
 static_assert(sizeof(LightGridCell) == 8, "LightGridCell ABI mismatch with CONTRACT.md §4.2");
 
-struct alignas(16) EntityMotionBox { // 32 bytes: per-frame dynamic entity motion vector patching
+struct alignas(16) EntityMotionBox { // 48 bytes: per-frame dynamic entity translation + yaw motion vector patching
     float center[3];       // Interpolated current world-space center
-    float halfExtentXZ;    // Expanded XZ half-extent (includes limb/head padding)
+    float halfExtentXZ;    // Expanded XZ half-extent (includes horse head/neck/limb padding)
     float delta[3];        // World displacement (currCenter - prevCenter) this frame
     float halfExtentY;     // Expanded Y half-extent
+    float yawDelta;        // Radians rotated around +Y this frame (head/body turn motion)
+    float _pad0[3];
 };
-static_assert(sizeof(EntityMotionBox) == 32u, "EntityMotionBox must be 32 bytes");
+static_assert(sizeof(EntityMotionBox) == 48u, "EntityMotionBox must be 48 bytes");
 inline constexpr uint32_t kMaxEntityMotionBoxes = 128u;
 
 struct DIReservoir {                // 32 bytes per pixel

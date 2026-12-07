@@ -27,8 +27,10 @@ struct alignas(16) BridgeEntityMotionBox {
     float halfExtentXZ = 0.5f;
     float delta[3]{};
     float halfExtentY  = 1.0f;
+    float yawDelta     = 0.0f;
+    float _pad0[3]{};
 };
-static_assert(sizeof(BridgeEntityMotionBox) == 32u, "BridgeEntityMotionBox must match abi::EntityMotionBox");
+static_assert(sizeof(BridgeEntityMotionBox) == 48u, "BridgeEntityMotionBox must match abi::EntityMotionBox");
 
 struct BridgeSubchunkMesh {
     int32_t                          cx = 0;

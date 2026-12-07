@@ -108,6 +108,7 @@ const int BLOCK_ID_NETHER_PORTAL        = 10004;
 const int BLOCK_ID_GEL_TRANSLUCENT      = 10005;
 const int BLOCK_ID_EMISSIVE_MIN         = 10011;
 const int BLOCK_ID_EMISSIVE_MAX         = 10025;
+const int BLOCK_ID_REDSTONE_RAIL        = 10029;
 const int BLOCK_ID_METALLIC             = 10030;
 const int BLOCK_ID_GEM_CRYSTAL          = 10031;
 const int BLOCK_ID_POLISHED_GLAZED      = 10032;

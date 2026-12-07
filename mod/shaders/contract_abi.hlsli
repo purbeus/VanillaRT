@@ -97,6 +97,8 @@ struct EntityMotionBox {
     float  halfExtentXZ;
     float3 delta;
     float  halfExtentY;
+    float  yawDelta;
+    float3 _pad0;
 };
 
 struct DIReservoir {

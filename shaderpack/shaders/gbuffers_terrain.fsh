@@ -65,15 +65,46 @@ void main() {
         linearAlbedo = clampLinearAlbedo(linearAlbedo * mat.albedoBoost);
     }
 
-    // Procedural self-shadowing for composite emitters (torches, lanterns, candles, campfires):
-    // non-glowing body texels (wood sticks, iron cages) drop to emissiveTier=0 so they receive shadows.
-    if (emissiveTier == 4u || emissiveTier == 7u || emissiveTier == 9u ||
-        emissiveTier == 10u || emissiveTier == 11u) {
-        vec4 mip0Tex = textureLod(gtexture, vTexCoord, 0.0);
-        float texPeak = max(mip0Tex.r, max(mip0Tex.g, mip0Tex.b));
-        float texLum  = dot(mip0Tex.rgb, vec3(0.2126, 0.7152, 0.0722));
-        if (texPeak < 0.62 && texLum < 0.45) {
+    // Procedural self-shadowing for composite emitters (torches, redstone torches, lanterns, copper bulbs, candles):
+    // non-glowing body texels (tan wood sticks, iron cages, unlit copper bulb frames) drop to emissiveTier=0 & matte roughness.
+    if (emissiveTier == 7u) {
+        // Redstone torch / powered repeater / comparator: ONLY crimson redstone glow or hot bright core emits;
+        // tan wooden stick pixels (r ~ 0.65, g ~ 0.50, r/g ~ 1.3) and gray stone bases stay 100% unlit matte!
+        vec4  mip0Tex    = textureLod(gtexture, vTexCoord, 0.0);
+        float texLum     = dot(mip0Tex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        bool  isCrimson  = (mip0Tex.r > 0.48 && mip0Tex.r > mip0Tex.g * 1.65 && mip0Tex.r > mip0Tex.b * 1.65);
+        bool  isHotCore  = (mip0Tex.r > 0.86 && texLum > 0.72);
+        if (!isCrimson && !isHotCore) {
+            emissiveTier        = 0u;
+            mat.specularF0      = vec3(0.04);
+            mat.linearRoughness = 0.74;
+        }
+    } else if (emissiveTier == 9u || emissiveTier == 10u) {
+        // Standard & soul torches / campfires / jack o'lanterns: require true flame brightness (or cyan soul glow),
+        // rejecting bright tan oak stick texels (texPeak ~ 0.68, texLum ~ 0.52) so sticks stay unlit matte wood.
+        vec4  mip0Tex    = textureLod(gtexture, vTexCoord, 0.0);
+        float texPeak    = max(mip0Tex.r, max(mip0Tex.g, mip0Tex.b));
+        float texLum     = dot(mip0Tex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        bool  isFlame    = (texPeak > 0.80 && texLum > 0.62);
+        bool  isSoulGlow = (emissiveTier == 9u) && (mip0Tex.b > 0.55 && mip0Tex.g > 0.50 && mip0Tex.b > mip0Tex.r * 1.25);
+        if (!isFlame && !isSoulGlow) {
+            emissiveTier        = 0u;
+            mat.specularF0      = vec3(0.04);
+            mat.linearRoughness = 0.74;
+        }
+    } else if (emissiveTier == 4u || emissiveTier == 11u) {
+        // Candles, lanterns, ochre froglights & copper bulbs: reject dark iron frames AND orange copper bulb borders
+        // (unlit copper_bulb shares block ID with lit copper_bulb; lit bulb center is bright yellow-white with high lum!)
+        vec4  mip0Tex    = textureLod(gtexture, vTexCoord, 0.0);
+        float texPeak    = max(mip0Tex.r, max(mip0Tex.g, mip0Tex.b));
+        float texLum     = dot(mip0Tex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        bool  isWarmLamp = (texPeak > 0.78 && texLum > 0.58 && mip0Tex.g > 0.52);
+        if (!isWarmLamp) {
             emissiveTier = 0u;
+            if (emissiveTierFromBlockId(vBlockId) == 4u) {
+                mat.specularF0      = vec3(0.04);
+                mat.linearRoughness = 0.74;
+            }
         }
     } else if (emissiveTier == 3u) {
         // Keep only bright firefly dots / glowing lichen specks; drop dark green bush leaves to unlit
