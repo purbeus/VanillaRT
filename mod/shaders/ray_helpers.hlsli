@@ -43,6 +43,40 @@ float TraceOpaqueShadowVisibility(
     return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
 }
 
+// Procedural 16x16 texel-locked alpha cutout for upright foliage cards (uv.x >= 1.5 -> local [0..1] + 2.0)
+// and porous 3D tree leaf blocks (uv.x <= -2.5), producing crisp blade & dappled canopy shadows without atlas UVs.
+float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas) {
+    if (uv.x >= 1.5) {
+        float2 luv = saturate(float2(uv.x - 2.0, uv.y));
+        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
+        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
+        int3   blk = int3(floor(hitWorldPos));
+        uint   sh  = uint(blk.x * 374761393 + blk.y * 668265263 + blk.z * 2147483647);
+        sh         = (sh ^ (sh >> 13u)) * 1274126177u;
+        uint s0    = 3u + (sh & 3u);
+        uint s1    = 7u + ((sh >> 3u) & 3u);
+        uint s2    = 11u + ((sh >> 6u) & 3u);
+        uint h0    = 7u + ((sh >> 9u) & 7u);
+        uint h1    = 9u + ((sh >> 12u) & 7u);
+        uint h2    = 6u + ((sh >> 15u) & 7u);
+        uint sway  = (iy >= 6u) ? 1u : 0u;
+        bool b0    = (iy <= h0) && (abs(int(ix) - int(s0 - sway)) <= ((iy < 4u) ? 1 : 0));
+        bool b1    = (iy <= h1) && (abs(int(ix) - int(s1))        <= ((iy < 5u) ? 1 : 0));
+        bool b2    = (iy <= h2) && (abs(int(ix) - int(s2 + sway)) <= ((iy < 4u) ? 1 : 0));
+        return (b0 || b1 || b2) ? 1.0 : 0.0;
+    }
+    if (uv.x <= -2.5) {
+        int3 t3 = int3(floor(hitWorldPos * 16.0));
+        uint h  = uint(t3.x * 374761393 + t3.y * 668265263 + t3.z * 1442695041);
+        h       = (h ^ (h >> 13u)) * 1274126177u;
+        return (((h ^ (h >> 16u)) & 0xFFu) >= 56u) ? 1.0 : 0.0;
+    }
+    if (hasRealAtlas && uv.x >= 0.0 && uv.y >= 0.0) {
+        return g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).a;
+    }
+    return 1.0;
+}
+
 float TraceShadowVisibility(
     float3 origin,
     float3 dir,
@@ -65,21 +99,17 @@ float TraceShadowVisibility(
 
     while (q.Proceed()) {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            float alpha = 1.0;
-            if (hasRealAtlas) {
-                float2 uv;
-                float3 n;
-                FetchHitTriangle(
-                    q.CandidateInstanceID(),
-                    q.CandidatePrimitiveIndex(),
-                    q.CandidateTriangleBarycentrics(),
-                    uv,
-                    n
-                );
-                if (uv.x >= 0.0 && uv.y >= 0.0) {
-                    alpha = g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).a;
-                }
-            }
+            float2 uv;
+            float3 n;
+            FetchHitTriangle(
+                q.CandidateInstanceID(),
+                q.CandidatePrimitiveIndex(),
+                q.CandidateTriangleBarycentrics(),
+                uv,
+                n
+            );
+            float3 candW = g_CameraPos.xyz + origin + dir * q.CandidateTriangleRayT();
+            float  alpha = EvalProceduralCutoutAlpha(uv, candW, hasRealAtlas);
             if (alpha >= 0.5) {
                 q.CommitNonOpaqueTriangleHit();
                 break;
@@ -185,21 +215,17 @@ bool TraceClosestHit(
 
     while (q.Proceed()) {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            float alpha = 1.0;
-            if (hasRealAtlas) {
-                float2 uv;
-                float3 n;
-                FetchHitTriangle(
-                    q.CandidateInstanceID(),
-                    q.CandidatePrimitiveIndex(),
-                    q.CandidateTriangleBarycentrics(),
-                    uv,
-                    n
-                );
-                if (uv.x >= 0.0 && uv.y >= 0.0) {
-                    alpha = g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).a;
-                }
-            }
+            float2 uv;
+            float3 n;
+            FetchHitTriangle(
+                q.CandidateInstanceID(),
+                q.CandidatePrimitiveIndex(),
+                q.CandidateTriangleBarycentrics(),
+                uv,
+                n
+            );
+            float3 candW = g_CameraPos.xyz + origin + dir * q.CandidateTriangleRayT();
+            float  alpha = EvalProceduralCutoutAlpha(uv, candW, hasRealAtlas);
             if (alpha >= 0.5) {
                 q.CommitNonOpaqueTriangleHit();
             }
@@ -294,7 +320,7 @@ bool TraceClosestHit(
     outHit.t             = q.CommittedRayT();
     outHit.worldPos      = origin + dir * outHit.t;
     outHit.worldNormal   = worldNormal;
-    outHit.albedo        = hasRealAtlas
+    outHit.albedo        = (hasRealAtlas && uv.x >= 0.0 && uv.x < 1.5 && uv.y >= 0.0)
         ? clamp(SrgbToLinear(g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).rgb), 0.02, 0.99)
         : fallbackAlbedo;
     outHit.instanceFlags = (instFlags & 0xFFu) | ((matId & 0xFFu) << 8u);

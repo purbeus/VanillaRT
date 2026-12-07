@@ -1011,10 +1011,7 @@ bool IsCrossFoliageCutout(std::string_view name) noexcept {
            name.find("kelp") != std::string_view::npos ||
            name.find("red_flower") != std::string_view::npos ||
            name.find("yellow_flower") != std::string_view::npos ||
-           name.find("wildflowers") != std::string_view::npos ||
-           name.find("pink_petals") != std::string_view::npos ||
-           name.find("dry_grass") != std::string_view::npos ||
-           name.find("leaf_litter") != std::string_view::npos;
+           name.find("dry_grass") != std::string_view::npos;
 }
 
 
@@ -1854,6 +1851,28 @@ bool BuildSubchunkMeshFromChunk(
                 if (selfType == 2u) {
                     const Block* pCutBlk = blockPtrs[x][y][z];
                     if (pCutBlk != nullptr && IsCrossFoliageCutout(pCutBlk->getTypeName())) {
+                        // Procedurally inspect Bedrock's own visual/outline AABB for this cutout block:
+                        // flat ground decals (dy <= 0.19: leaf_litter, pink_petals, wildflowers, etc.) emit NO upright X-blades
+                        // (handled pixel-accurately by screen-space contact shadows); upright plants size strictly to their real AABB
+                        // and encode local [0..1] card UVs (+2.0 tag) for 16x16 procedural blade alpha-cutout in ray_helpers.hlsli!
+                        AABB   cutBuf{};
+                        SubBox eb{};
+                        bool   gotCutBox = false;
+                        if (blockSrc != nullptr) {
+                            const int wx = cx * 16 + x;
+                            const int wy = baseY + y;
+                            const int wz = cz * 16 + z;
+                            gotCutBox = ExtractLocalAABB(
+                                pCutBlk->getBlockType().getOutline(*pCutBlk, *blockSrc, BlockPos{ wx, wy, wz }, cutBuf),
+                                wx, wy, wz, eb
+                            );
+                        }
+                        if (!gotCutBox) {
+                            gotCutBox = ExtractLocalAABB(pCutBlk->getBlockType().getVisualShape(*pCutBlk, cutBuf), 0, 0, 0, eb);
+                        }
+                        if (gotCutBox && (eb.y1 - eb.y0) <= 0.19f) {
+                            continue;
+                        }
                         const std::string_view pName = pCutBlk->getTypeName();
                         auto emitBladeQuad = [&](float ax, float by0, float az, float bx, float by1, float bz, float nx, float nz) {
                             const uint32_t packedN =
@@ -1861,10 +1880,11 @@ bool BuildSubchunkMeshFromChunk(
                                 (static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(nz * 127.0f))) << 16u) |
                                 (1u << 24u);
                             const uint32_t base = static_cast<uint32_t>(mesh.cutoutVerts.size());
-                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { ax, by0, az }, { -1.0f, -1.0f }, packedN });
-                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { bx, by0, bz }, { -1.0f, -1.0f }, packedN });
-                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { bx, by1, bz }, { -1.0f, -1.0f }, packedN });
-                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { ax, by1, az }, { -1.0f, -1.0f }, packedN });
+                            // uv.x = 2.0 + localU [2.0..3.0], uv.y = localV [0.0..1.0] -> procedural 16x16 foliage blade mask
+                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { ax, by0, az }, { 2.0f, 0.0f }, packedN });
+                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { bx, by0, bz }, { 3.0f, 0.0f }, packedN });
+                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { bx, by1, bz }, { 3.0f, 1.0f }, packedN });
+                            mesh.cutoutVerts.push_back(BridgeChunkVertex{ { ax, by1, az }, { 2.0f, 1.0f }, packedN });
                             mesh.cutoutIdx.insert(mesh.cutoutIdx.end(), {
                                 base + 0u, base + 1u, base + 2u, base + 0u, base + 2u, base + 3u,
                                 base + 0u, base + 2u, base + 1u, base + 0u, base + 3u, base + 2u
@@ -1873,6 +1893,10 @@ bool BuildSubchunkMeshFromChunk(
                         const float fx = static_cast<float>(x);
                         const float fy = static_cast<float>(y);
                         const float fz = static_cast<float>(z);
+                        const bool isTall = (pName.find("double_plant") != std::string_view::npos ||
+                                             pName.find("reeds") != std::string_view::npos ||
+                                             pName.find("sugar_cane") != std::string_view::npos ||
+                                             pName.find("bamboo") != std::string_view::npos);
                         const bool isFlower =
                             pName.find("flower") != std::string_view::npos ||
                             pName.find("dandelion") != std::string_view::npos ||
@@ -1884,24 +1908,21 @@ bool BuildSubchunkMeshFromChunk(
                             pName.find("bluet") != std::string_view::npos ||
                             pName.find("cornflower") != std::string_view::npos ||
                             pName.find("lily") != std::string_view::npos;
-                        if (isFlower) {
-                            // 16x16-aligned slender stem (2 texels wide) + small petal head (4 texels wide)
-                            emitBladeQuad(fx + 0.4375f, fy,          fz + 0.4375f, fx + 0.5625f, fy + 0.4375f, fz + 0.5625f, 0.707f, -0.707f);
-                            emitBladeQuad(fx + 0.4375f, fy,          fz + 0.5625f, fx + 0.5625f, fy + 0.4375f, fz + 0.4375f, 0.707f,  0.707f);
-                            emitBladeQuad(fx + 0.375f,  fy + 0.375f, fz + 0.375f,  fx + 0.625f,  fy + 0.5625f, fz + 0.625f,  0.707f, -0.707f);
-                            emitBladeQuad(fx + 0.375f,  fy + 0.375f, fz + 0.625f,  fx + 0.625f,  fy + 0.5625f, fz + 0.375f,  0.707f,  0.707f);
-                        } else {
-                            // 3 staggered 2-texel grass/plant blades on the 16x16 grid (no solid full-block curtain)
-                            const bool isTall = (pName.find("double_plant") != std::string_view::npos ||
-                                                 pName.find("reeds") != std::string_view::npos ||
-                                                 pName.find("sugar_cane") != std::string_view::npos ||
-                                                 pName.find("bamboo") != std::string_view::npos);
-                            const float h1 = isTall ? 0.9375f : 0.625f;
-                            const float h2 = isTall ? 0.875f  : 0.50f;
-                            const float h3 = isTall ? 0.8125f : 0.4375f;
-                            emitBladeQuad(fx + 0.25f, fy, fz + 0.25f, fx + 0.75f, fy + h2, fz + 0.75f,  0.707f, -0.707f);
-                            emitBladeQuad(fx + 0.25f, fy, fz + 0.75f, fx + 0.75f, fy + h2, fz + 0.25f,  0.707f,  0.707f);
+                        float cx0 = 0.1875f, cx1 = 0.8125f, cz0 = 0.1875f, cz1 = 0.8125f;
+                        float cy0 = 0.0f;
+                        float cy1 = isTall ? 0.9375f : (isFlower ? 0.5625f : 0.6875f);
+                        if (gotCutBox) {
+                            cx0 = std::clamp(eb.x0, 0.0625f, 0.4375f);
+                            cx1 = std::clamp(eb.x1, 0.5625f, 0.9375f);
+                            cz0 = std::clamp(eb.z0, 0.0625f, 0.4375f);
+                            cz1 = std::clamp(eb.z1, 0.5625f, 0.9375f);
+                            cy0 = std::clamp(eb.y0, 0.0f, 0.25f);
+                            cy1 = std::clamp(eb.y1, 0.3125f, 1.0f);
+                        } else if (isFlower) {
+                            cx0 = 0.3125f; cx1 = 0.6875f; cz0 = 0.3125f; cz1 = 0.6875f;
                         }
+                        emitBladeQuad(fx + cx0, fy + cy0, fz + cz0, fx + cx1, fy + cy1, fz + cz1,  0.707f, -0.707f);
+                        emitBladeQuad(fx + cx0, fy + cy0, fz + cz1, fx + cx1, fy + cy1, fz + cz0,  0.707f,  0.707f);
                         continue;
                     }
                 }
@@ -1925,7 +1946,13 @@ bool BuildSubchunkMeshFromChunk(
                         }
                         EmitVoxelFace(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, d, matId);
                     } else if (selfType == 2u) {
+                        const size_t vBefore = mesh.cutoutVerts.size();
                         EmitVoxelFace(mesh.cutoutVerts, mesh.cutoutIdx, x, y, z, d, 1u);
+                        // Tag 3D leaf canopy faces with uv=(-3,-3) for 16x16 dappled sunlight pores in ray_helpers.hlsli
+                        for (size_t vi = vBefore; vi < mesh.cutoutVerts.size(); ++vi) {
+                            mesh.cutoutVerts[vi].uv[0] = -3.0f;
+                            mesh.cutoutVerts[vi].uv[1] = -3.0f;
+                        }
                     } else if (selfType == 3u) {
                         const uint8_t tintId = (metaPtrs[x][y][z] != nullptr) ? metaPtrs[x][y][z]->stainedTintId : 0u;
                         const size_t  vBefore = mesh.waterVerts.size();
@@ -2292,15 +2319,15 @@ void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[
             sPrevEntityPos.emplace(eid, PrevEntState{ curX, curY, curZ, curYaw, hasCurYaw });
         }
 
-        // Keep TLAS shadow boxes within 64 blocks
+        // Keep TLAS shadow boxes within 64 blocks; center & inset cleanly inside rotated entity torsos
         if (d2 > 64.0f * 64.0f) {
             continue;
         }
-        const float sx = dx * 0.80f;
-        const float sy = dy * 0.94f;
-        const float sz = dz * 0.80f;
+        const float sx = dx * 0.68f;
+        const float sy = dy * 0.84f;
+        const float sz = dz * 0.68f;
         const float tx = curX - sx * 0.5f;
-        const float ty = curY - dy * 0.5f;
+        const float ty = curY - sy * 0.5f;
         const float tz = curZ - sz * 0.5f;
         EntCand c{};
         c.id        = eid;

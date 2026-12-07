@@ -471,6 +471,34 @@ float TraceScreenSpaceSunVis(float3 relPos, float3 sunDir, float distToCam, inou
     return 1.0 - occ;
 }
 
+// Short-range depth-buffer screen-space contact shadow (0.03..0.34m) for alpha-tested ground decals
+// (leaf_litter, pink_petals, wildflowers, rails, grass roots, custom texture cutouts) using Arke's exact depthtex0.
+float TraceSunContactShadow(float3 relPos, float3 sunDir, float distToCam, inout uint rng) {
+    float fade = 1.0 - smoothstep(14.0, 22.0, distToCam);
+    if (fade <= 0.01) return 1.0;
+    float xi  = NextFloat(rng);
+    float occ = 0.0;
+    [unroll] for (uint s = 0u; s < 4u; ++s) {
+        float  t    = 0.032 + 0.078 * (float(s) + xi);
+        float3 pRel = relPos + sunDir * t;
+        float4 clip = mul(float4(pRel, 1.0), g_ViewProj);
+        if (clip.w <= 1e-4) continue;
+        float3 ndc = clip.xyz / clip.w;
+        float2 uv  = ndc.xy * 0.5 + 0.5;
+        if (any(uv < 0.002) || any(uv > 0.998)) continue;
+        int2  spx    = clamp(int2(uv * float2(g_RenderSize)), int2(0, 0), int2(g_RenderSize) - 1);
+        float sceneZ = g_DepthTex0.Load(int3(spx, 0));
+        bool  isSkyS = (g_DepthInverted != 0u) ? (sceneZ <= 1e-5) : (sceneZ >= 0.99999);
+        if (isSkyS) continue;
+        float3 sceneRel = ReconstructRelPosTexel(uint2(spx), sceneZ);
+        float  dz       = length(pRel) - length(sceneRel);
+        if (dz > 0.014 && dz < 0.13) {
+            occ = max(occ, 1.0 - smoothstep(0.08, 0.13, dz));
+        }
+    }
+    return 1.0 - occ * 0.45 * fade;
+}
+
 float EvalTreeNodeWeightPT(LightTreeNode node, float3 worldPos, float3 N) {
     if (node.totalFlux <= 0.0) return 0.0;
     float3 d = clamp(worldPos, node.bboxMin, node.bboxMax) - worldPos;
@@ -504,7 +532,7 @@ float3 SampleSoftSunDirPT(inout uint rng) {
     float3 T = normalize(cross((abs(sunDir.y) < 0.99) ? float3(0,1,0) : float3(1,0,0), sunDir));
     return normalize(sunDir + (T * cos(phi) + cross(sunDir, T) * sin(phi)) * r);
 }
-float3 TraceEmitterVisPT(EmissiveLight l, float3 originRel, float3 L, float dist, bool hasAtlas, bool allowTinted) {
+float3 TraceEmitterVisPT(EmissiveLight l, float3 originRel, float3 L, float dist, bool hasAtlas, bool allowTinted, uint entMask) {
     if (dist <= 0.19) return float3(1.0, 1.0, 1.0);
     float tMax = max(dist - 0.14, 0.02);
     if ((l.blockTypeId & 0x80000000u) != 0u) {
@@ -515,7 +543,7 @@ float3 TraceEmitterVisPT(EmissiveLight l, float3 originRel, float3 L, float dist
         if (tEnt <= 0.008) return float3(1.0, 1.0, 1.0);
         tMax = min(tMax, max(tEnt - 0.008, 0.015));
     }
-    uint mask = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY;
+    uint mask = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask;
     return (allowTinted && (g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u)
         ? TraceTintedShadowVisibility(originRel, L, 0.01, tMax, mask, hasAtlas)
         : TraceShadowVisibility(originRel, L, 0.01, tMax, mask, hasAtlas).xxx;
@@ -740,8 +768,11 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             uint rng = InitRng(px, g_FrameIndex);
             bool skyExposed = false;
             float farLodW = smoothstep(112.0, 148.0, distToCam);
-            // Include RAY_MASK_CUTOUT for foliage too so tree canopies & distant trees cast realistic internal/neighbor shadows!
-            uint sunMask = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY;
+            // Dynamic entities (c3.a in 0.60..0.88) exclude RAY_MASK_ENTITY so rotated mobs/ghasts NEVER self-intersect
+            // their own coarse axis-aligned shadow box (entities still receive full terrain/tree shadows & cast shadows onto terrain!).
+            bool isDynEntity = (c3.a > 0.60 && c3.a < 0.88);
+            uint entMask     = isDynEntity ? 0u : RAY_MASK_ENTITY;
+            uint sunMask     = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask;
             if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
                 float3 sunDir = SampleSoftSunDirPT(rng);
                 float  ndotl  = dot(N, sunDir);
@@ -758,6 +789,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     if (farLodW > 0.01) {
                         float ssVis = TraceScreenSpaceSunVis(relPos, sunDir, distToCam, rng);
                         vis = lerp(vis, ssVis.xxx, farLodW);
+                    }
+                    if (!isDynEntity && !isFoliage && ndotl > 0.14 && distToCam < 22.0 && max(vis.r, max(vis.g, vis.b)) > 0.05) {
+                        vis *= TraceSunContactShadow(relPos, sunDir, distToCam, rng);
                     }
                     if (max(vis.r, max(vis.g, vis.b)) > 0.05) skyExposed = true;
                     if (ndotl > 0.001) irrad += g_SunRadiance.rgb * vis * (ndotl * cScale);
@@ -871,7 +905,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         jOff -= geoN * min(dot(jOff, geoN), 0.0);
                         float3 toS = (cl.position + jOff) - directWorld;
                         float sDist = length(toS);
-                        float3 vis = TraceEmitterVisPT(cl, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, (m == 0u && distToCam <= 36.0));
+                        float3 vis = TraceEmitterVisPT(cl, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, (m == 0u && distToCam <= 36.0), entMask);
                         irrad += lC * vis;
                         // Direct blocklight GGX specular highlight (reuses traced vis, zero extra rays).
                         // Glossy blocks get full physical GGX; satin-matte stone/wood (0.46..0.78) gets a crisp sheen, while rough wool/sand/concrete (>0.80) stays matte.
@@ -936,7 +970,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 jOff -= geoN * min(dot(jOff, geoN), 0.0);
                 float3 toS = (lInit.position + jOff) - directWorld;
                 float sDist = length(toS);
-                initVis = TraceEmitterVisPT(lInit, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, false);
+                initVis = TraceEmitterVisPT(lInit, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, false, entMask);
                 if (max(initVis.r, max(initVis.g, initVis.b)) <= 0.01) {
                     risWSum = 0.0; risSlot = 0xFFFFFFFFu; risTarget = 0.0; risContrib = 0.0;
                 }
@@ -996,7 +1030,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     jOff -= geoN * min(dot(jOff, geoN), 0.0);
                     float3 toS = (l.position + jOff) - directWorld;
                     float sDist = length(toS);
-                    vis = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, false);
+                    vis = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, false, entMask);
                 }
                 if (max(vis.r, max(vis.g, vis.b)) > 0.01) {
                     float tailMult = min(risWSum * rcp(max(risM * risTarget, 1e-6)), 10.0);
@@ -1024,7 +1058,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 jOffB -= geoN * min(dot(jOffB, geoN), 0.0);
                 float3 toSB = (lB.position + jOffB) - directWorld;
                 float sDistB = length(toSB);
-                float3 visB = TraceEmitterVisPT(lB, directOrigin, (sDistB > 1e-4) ? (toSB / sDistB) : LB, sDistB, hasAtlas, false);
+                float3 visB = TraceEmitterVisPT(lB, directOrigin, (sDistB > 1e-4) ? (toSB / sDistB) : LB, sDistB, hasAtlas, false, entMask);
                 if (max(visB.r, max(visB.g, visB.b)) > 0.01) {
                     float tailMultB = min(risWSumB * rcp(max(risMB * risTargetB, 1e-6)), 10.0);
                     float3 tailB = min(risContribB * (visB * tailMultB * tailFade), float3(5.0, 5.0, 5.0));
@@ -1043,7 +1077,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 if (dot(bDir, geoN) < 0.04) bDir = SampleCosineHemisphere(NextFloat2(rng), geoN);
                 HitInfo giHit;
                 float giMaxT = (distToCam <= 64.0) ? 64.0 : 40.0;
-                if (TraceClosestHit(rayOrigin, bDir, 0.002, giMaxT, RAY_MASK_OPAQUE | RAY_MASK_ENTITY, hasAtlas, giHit)) {
+                if (TraceClosestHit(rayOrigin, bDir, 0.002, giMaxT, RAY_MASK_OPAQUE | entMask, hasAtlas, giHit)) {
                     float3 hWorld = g_CameraPos.xyz + giHit.worldPos;
                     float3 jWorld = hWorld + TangentJitter(giHit.worldNormal, rng, 0.035);
                     uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jWorld, giHit.worldNormal, 2u), g_TableMask, 12u);
@@ -1121,7 +1155,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 if (dot(N, L) > 0.001 && dot(geoN, L) > 0.01) {
                     float3 F = F_Schlick(max(dot(V_spec, H), 0.0), max(F0, float3(0.06, 0.06, 0.06)));
                     HitInfo hit;
-                    if (TraceClosestHit(directOrigin, L, 0.01, reflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, hit)) {
+                    if (TraceClosestHit(directOrigin, L, 0.01, reflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, hit)) {
                         float hSky; specRad += F * (hit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + hit.worldPos, hit.worldNormal, length(hit.worldPos), hSky) + DecodeHitEmissive(hit.instanceFlags)) * fadeR;
                         outHitDist = hit.t;
                     } else { specRad += F * EvaluateSkyEx(L, true, skySteps, sunsetW, cloudSss) * fadeR; outHitDist = reflMaxDist; }
