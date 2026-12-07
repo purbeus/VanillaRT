@@ -40,7 +40,7 @@ inline constexpr uint32_t kFeatureFlagTexelCache      = 1u << 6;
 // ============================================================================
 // M3a World-Space Texel Irradiance Cache Constants (CONTRACT.md §10)
 // ============================================================================
-inline constexpr uint32_t kTexelCacheCapacity         = 1u << 21; // 2,097,152 entries (64 MB)
+inline constexpr uint32_t kTexelCacheCapacity         = 1u << 20; // 1,048,576 entries (32 MB, 2x faster CSResolve)
 inline constexpr uint32_t kTexelCacheMask             = kTexelCacheCapacity - 1u;
 inline constexpr uint32_t kTexelCacheMaxProbes        = 32u;
 inline constexpr uint32_t kTexelMaxSamplesPerFrame    = 4096u;
@@ -156,10 +156,12 @@ struct alignas(16) TexelCacheParams {
                                kTexelCacheFlagTintedShadows | kTexelCacheFlagSteppedSky;
     uint32_t srMode          = static_cast<uint32_t>(SrMode::Dlaa);
     uint32_t dirtyAabbCount  = 0u;
-    uint32_t _pad0           = 0u;
+    // Perf flags: [0..1]=directLightQual(0=Fast,1=Bal,2=Ultra), [2..3]=volQual(0=Off,1=Perf,2=High),
+    // [4..5]=reflQual(0=SpecOnly,1=Perf48m,2=High72m), [6..7]=sharcRate(0=1/8,1=1/4,2=1/2), [8]=entityMv
+    uint32_t perfFlags       = (1u << 0u) | (1u << 2u) | (1u << 4u) | (1u << 6u) | (1u << 8u);
     float    blocklightTint[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
     float    blocklightGroupScale[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.10f, 1.0f, 0.35f };
-    float    skyCloudParams[4]{ 32.0f, 1.60f, 240.0f, 1.0f };
+    float    skyCloudParams[4]{ 32.0f, 1.60f, 560.0f, 1.0f };
     float    fogParams[4]{ 96.0f, 1.25f, 32.0f, 0.15f };
     float    materialParams[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
     float    dirtyAabbs[32][4]{};
@@ -177,6 +179,15 @@ struct LightGridCell {              // 8 bytes (CONTRACT.md §4.2 v2.1)
     uint32_t count;                 // Overlapping emitter count in this cell (<= 32)
 };
 static_assert(sizeof(LightGridCell) == 8, "LightGridCell ABI mismatch with CONTRACT.md §4.2");
+
+struct alignas(16) EntityMotionBox { // 32 bytes: per-frame dynamic entity motion vector patching
+    float center[3];       // Interpolated current world-space center
+    float halfExtentXZ;    // Expanded XZ half-extent (includes limb/head padding)
+    float delta[3];        // World displacement (currCenter - prevCenter) this frame
+    float halfExtentY;     // Expanded Y half-extent
+};
+static_assert(sizeof(EntityMotionBox) == 32u, "EntityMotionBox must be 32 bytes");
+inline constexpr uint32_t kMaxEntityMotionBoxes = 128u;
 
 struct DIReservoir {                // 32 bytes per pixel
     uint32_t lightIndex;            // Index into g_EmissiveLights (0xFFFFFFFF = invalid)

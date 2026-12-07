@@ -116,12 +116,41 @@ bool AccelerationStructureManager::Initialize(ID3D12Device* device, const BlasBu
         return false;
     }
 
-    if (!mGeometryPool.Initialize(mDevice5.Get())) {
+    // VRAM-budget-aware pool sizing (keeps RTX 3050 Laptop 4GB comfortably inside local GDDR6 budget!)
+    uint32_t vramBudgetMb = 0u;
+    {
+        Microsoft::WRL::ComPtr<IDXGIFactory4> fac;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&fac))) && fac) {
+            const LUID luid = device->GetAdapterLuid();
+            Microsoft::WRL::ComPtr<IDXGIAdapter3> adp;
+            if (SUCCEEDED(fac->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adp))) && adp) {
+                DXGI_QUERY_VIDEO_MEMORY_INFO vmi{};
+                if (SUCCEEDED(adp->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vmi))) {
+                    vramBudgetMb = static_cast<uint32_t>(vmi.Budget / (1024ull * 1024ull));
+                }
+            }
+        }
+    }
+    const bool isLowVram = (vramBudgetMb > 0u && vramBudgetMb <= 5120u);
+    const uint32_t vertPoolBytes  = isLowVram ? (96u * 1024u * 1024u)  : (160u * 1024u * 1024u);
+    const uint32_t idxPoolBytes   = isLowVram ? (48u * 1024u * 1024u)  : (80u * 1024u * 1024u);
+    const uint32_t stagePoolBytes = isLowVram ? (12u * 1024u * 1024u)  : (16u * 1024u * 1024u);
+    mBlasFreePoolMaxCount         = isLowVram ? 128u : 256u;
+    mBlasFreePoolMaxBytes         = isLowVram ? (24ull * 1024ull * 1024ull) : (48ull * 1024ull * 1024ull);
+    if (isLowVram) {
+        mConfig.maxTlasInstances        = std::min(mConfig.maxTlasInstances, 4096u);
+        mConfig.maxScratchBytesPerFrame = std::min<uint64_t>(mConfig.maxScratchBytesPerFrame, 8ull * 1024ull * 1024ull);
+    } else {
+        mConfig.maxTlasInstances        = std::min(mConfig.maxTlasInstances, 8192u);
+        mConfig.maxScratchBytesPerFrame = std::min<uint64_t>(mConfig.maxScratchBytesPerFrame, 12ull * 1024ull * 1024ull);
+    }
+
+    if (!mGeometryPool.Initialize(mDevice5.Get(), vertPoolBytes, idxPoolBytes, 65536u, stagePoolBytes)) {
         Shutdown();
         return false;
     }
 
-    mBlasScratchSize   = std::max<uint64_t>(mConfig.maxScratchBytesPerFrame, 16ull * 1024ull * 1024ull);
+    mBlasScratchSize   = std::max<uint64_t>(mConfig.maxScratchBytesPerFrame, 8ull * 1024ull * 1024ull);
     mInstDescSlotBytes = AlignUp64(static_cast<uint64_t>(mConfig.maxTlasInstances) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), 256ull);
     mMetaSlotBytes     = AlignUp64(static_cast<uint64_t>(mConfig.maxTlasInstances) * sizeof(abi::InstanceMetadata), 256ull);
 
@@ -173,6 +202,7 @@ void AccelerationStructureManager::Shutdown() noexcept {
         mPendingSubchunks.clear();
         mBlasFreePool.clear();
         mBlasFreePoolCount = 0u;
+        mBlasFreePoolBytes = 0ull;
         mUrgentKeys.clear();
         mEntities.clear();
         mPendingEntities.clear();
@@ -292,9 +322,12 @@ void AccelerationStructureManager::ReclaimDirectRetired() {
             if (front.vertAlloc.Valid()) {
                 const uint64_t w = front.resource->GetDesc().Width;
                 auto& bucket = mBlasFreePool[w];
-                if (mBlasFreePoolCount < 1024u && w >= 65536ull && w <= (16ull * 1024ull * 1024ull) && bucket.size() < 128u) {
+                if (mBlasFreePoolCount < mBlasFreePoolMaxCount &&
+                    (mBlasFreePoolBytes + w) <= mBlasFreePoolMaxBytes &&
+                    w >= 65536ull && w <= (8ull * 1024ull * 1024ull) && bucket.size() < 48u) {
                     bucket.push_back(std::move(front.resource));
                     ++mBlasFreePoolCount;
+                    mBlasFreePoolBytes += w;
                 } else {
                     sBlasDestroyQueue.push_back(std::move(front.resource));
                 }
@@ -441,10 +474,11 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                 return false;
             }
 
-            uint64_t bucketBytes = 65536ull;
-            while (bucketBytes < prebuild.ResultDataMaxSizeInBytes && bucketBytes < (1ull << 30u)) {
-                bucketBytes <<= 1u;
-            }
+            // Tight linear 64 KB buckets up to 512 KB, 128 KB above (avoids ~35-50% power-of-2 BLAS VRAM waste)
+            const uint64_t reqBytes = std::max<uint64_t>(prebuild.ResultDataMaxSizeInBytes, 65536ull);
+            const uint64_t bucketBytes = (reqBytes <= 524288ull)
+                ? AlignUp64(reqBytes, 65536ull)
+                : AlignUp64(reqBytes, 131072ull);
             Microsoft::WRL::ComPtr<ID3D12Resource> blasRes;
             auto poolIt = mBlasFreePool.find(bucketBytes);
             if (poolIt != mBlasFreePool.end() && !poolIt->second.empty()) {
@@ -453,6 +487,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                 if (mBlasFreePoolCount > 0u) {
                     --mBlasFreePoolCount;
                 }
+                mBlasFreePoolBytes = (mBlasFreePoolBytes >= bucketBytes) ? (mBlasFreePoolBytes - bucketBytes) : 0ull;
             }
             if (!blasRes) {
                 if (!CreateBuffer(

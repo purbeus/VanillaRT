@@ -168,7 +168,10 @@ private:
     std::vector<QueuedBlasBuild>                                              mQueuedBuildsScratch;
     std::vector<SubchunkKey>                                                  mEvictKeysScratch;
     std::unordered_map<uint64_t, std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>>> mBlasFreePool;
-    uint32_t                                                                  mBlasFreePoolCount = 0u;
+    uint32_t                                                                  mBlasFreePoolCount    = 0u;
+    uint64_t                                                                  mBlasFreePoolBytes    = 0ull;
+    uint32_t                                                                  mBlasFreePoolMaxCount = 256u;
+    uint64_t                                                                  mBlasFreePoolMaxBytes = 48ull * 1024ull * 1024ull;
 };
 
 } // namespace vanillart::dxr

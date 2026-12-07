@@ -32,7 +32,9 @@ using RayQueryCallback = std::function<void(
     const ResourceStateTracker&         stateTracker,
     const camera::CameraHistoryTracker& camera,
     const camera::JitterSample&         jitter,
-    uint32_t                            frameIndex
+    uint32_t                            frameIndex,
+    ID3D12QueryHeap*                    tsHeap,
+    uint32_t                            tsBase
 )>;
 
 /// Passively hooks Bedrock/Arke's real D3D12 device, command list, and DXGI swapchain
@@ -89,6 +91,8 @@ public:
         mActiveEmissiveCount = emissiveCount;
     }
 
+    void SetEntityMotionBoxes(const abi::EntityMotionBox* boxes, uint32_t count) noexcept;
+
     static void LogCalibrationLine(const char* line) noexcept;
 
     [[nodiscard]] bool IsInstalled() const noexcept { return mInstalled; }
@@ -99,10 +103,12 @@ public:
 
     struct LiveTuning {
         bool  enableDlssRr = true, bayerCrush = true, tintedShadows = true, distanceFog = true, groundFog = true;
+        bool  entityMotionVectors = true;
+        int   directLightSamples = 1, volumetricQuality = 1, reflectionQuality = 1, sharcUpdateRate = 1, dlssRrPreset = 2;
         float bayerLevels = 31.0f, shadowSoftness = 1.0f, sunBrightness = 1.0f, moonBrightness = 0.35f, giBounceStrength = 1.0f;
         float blocklightBrightness = 1.0f, blocklightR = 1.0f, blocklightG = 1.0f, blocklightB = 1.0f;
         float groupScale[6]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.10f };
-        float skySteps = 32.0f, skyDitherSize = 240.0f, sunsetWarmth = 1.60f, cloudSss = 1.0f;
+        float skySteps = 32.0f, skyDitherSize = 560.0f, sunsetWarmth = 1.60f, cloudSss = 1.0f;
         float distFogStart = 96.0f, distFogDensity = 1.25f, groundFogStart = 32.0f, groundFogDensity = 0.15f;
         float waterClarity = 1.0f, waterReflectivity = 1.0f, glassOpacity = 1.0f;
     };
@@ -130,8 +136,15 @@ private:
         uint32_t frameIdx     = 0u;
         double   presentMs    = 0.0;
         double   tlasMs       = 0.0;
+        double   dsMs         = 0.0;
+        double   b0Ms         = 0.0;
+        double   b1VisMs      = 0.0;
+        double   b2TraceMs    = 0.0;
+        double   b3ResMs      = 0.0;
+        double   b4CompMs     = 0.0;
         double   rayqueryMs   = 0.0;
         double   dlssRrMs     = 0.0;
+        double   c2TransMs    = 0.0;
         double   finalMs      = 0.0;
         double   cpuPreDxrMs  = 0.0;
         double   cpuDxrMs     = 0.0;
@@ -380,8 +393,10 @@ private:
     bool            mDlssEvaluatedThisFrame = false;
 
     // Ring-buffered GPU timestamp profiler (CONTRACT.md §3.2.6)
+    // Per-slot indices: 0=PreTLAS, 1=PostTLAS, 2=PostDS, 3=PostB0, 4=PostB1, 5=PostB2,
+    //                   6=PostB3, 7=PostB4, 8=PostDLSS, 9=PostC2, 10=PostFinal
     static constexpr uint32_t kTimestampRingSlots = 4u;
-    static constexpr uint32_t kQueriesPerSlot     = 8u;
+    static constexpr uint32_t kQueriesPerSlot     = 12u;
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> mTimestampHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource>  mTimestampReadback;
     UINT64                                  mGpuTimestampFreq    = 0ull;

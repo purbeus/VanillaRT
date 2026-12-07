@@ -130,7 +130,8 @@ bool ChunkGeometryPool::Initialize(
     ID3D12Device* device,
     uint32_t      vertexPoolBytes,
     uint32_t      indexPoolBytes,
-    uint32_t      maxEmissiveLights
+    uint32_t      maxEmissiveLights,
+    uint32_t      stagingBytes
 ) {
     if (device == nullptr || vertexPoolBytes == 0u || indexPoolBytes == 0u || maxEmissiveLights == 0u) {
         return false;
@@ -138,24 +139,16 @@ bool ChunkGeometryPool::Initialize(
 
     Shutdown();
 
-    constexpr uint32_t kStagingBytes       = 24u * 1024u * 1024u;
-    const uint32_t     emissiveBytes       = AlignUp(maxEmissiveLights * sizeof(abi::EmissiveLight), 256u);
-    const uint64_t     emissiveUploadBytes = static_cast<uint64_t>(kEmissiveUploadSlots) * emissiveBytes;
-    const uint32_t     cellsBytes          = AlignUp(kLightGridTotalCells * sizeof(abi::LightGridCell), 256u);
-    const uint64_t     cellsUploadBytes    = static_cast<uint64_t>(kEmissiveUploadSlots) * cellsBytes;
-    const uint32_t     indicesBytes        = AlignUp(kMaxLightGridIndices * sizeof(uint32_t), 256u);
-    const uint64_t     indicesUploadBytes  = static_cast<uint64_t>(kEmissiveUploadSlots) * indicesBytes;
+    const uint32_t kStagingBytes       = std::max<uint32_t>(stagingBytes, 6u * 1024u * 1024u);
+    const uint32_t emissiveBytes       = AlignUp(maxEmissiveLights * sizeof(abi::EmissiveLight), 256u);
+    const uint64_t emissiveUploadBytes = static_cast<uint64_t>(kEmissiveUploadSlots) * emissiveBytes;
 
     const bool ok =
         CreatePoolBuffer(device, vertexPoolBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mVertexPool) &&
         CreatePoolBuffer(device, indexPoolBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mIndexPool) &&
         CreatePoolBuffer(device, kStagingBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, mUploadStaging) &&
         CreatePoolBuffer(device, emissiveBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mEmissiveBuffer) &&
-        CreatePoolBuffer(device, emissiveUploadBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, mEmissiveUpload) &&
-        CreatePoolBuffer(device, cellsBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mLightGridCellsBuffer) &&
-        CreatePoolBuffer(device, cellsUploadBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, mLightGridCellsUpload) &&
-        CreatePoolBuffer(device, indicesBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mLightGridIndicesBuffer) &&
-        CreatePoolBuffer(device, indicesUploadBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, mLightGridIndicesUpload);
+        CreatePoolBuffer(device, emissiveUploadBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, mEmissiveUpload);
 
     if (!ok) {
         Shutdown();
@@ -164,9 +157,7 @@ bool ChunkGeometryPool::Initialize(
 
     const D3D12_RANGE emptyRead{ 0, 0 };
     if (FAILED(mUploadStaging->Map(0, &emptyRead, reinterpret_cast<void**>(&mMappedStaging))) ||
-        FAILED(mEmissiveUpload->Map(0, &emptyRead, reinterpret_cast<void**>(&mMappedEmissive))) ||
-        FAILED(mLightGridCellsUpload->Map(0, &emptyRead, reinterpret_cast<void**>(&mMappedLightGridCells))) ||
-        FAILED(mLightGridIndicesUpload->Map(0, &emptyRead, reinterpret_cast<void**>(&mMappedLightGridIndices)))) {
+        FAILED(mEmissiveUpload->Map(0, &emptyRead, reinterpret_cast<void**>(&mMappedEmissive)))) {
         Shutdown();
         return false;
     }
@@ -175,8 +166,6 @@ bool ChunkGeometryPool::Initialize(
     mUploadCursor          = 0u;
     mUploadSlotLimit       = kStagingBytes;
     mEmissiveSlotBytes     = emissiveBytes;
-    mLightGridCellsBytes   = cellsBytes;
-    mLightGridIndicesBytes = indicesBytes;
     mMaxEmissiveLights     = maxEmissiveLights;
     mActiveEmissiveCount   = 0u;
     mLightGridIndexCount   = 0u;
@@ -196,10 +185,9 @@ bool ChunkGeometryPool::Initialize(
         mEmissiveGeneration         = 0ull;
         mUploadedEmissiveGeneration = 0ull;
         mHasLastCamPos              = false;
-        mCellBuckets.assign(kLightGridTotalCells, {});
-        mEmissivesDirty     = true;
-        mHasLightGridOrigin = false;
-        mOverflowLogged     = false;
+        mEmissivesDirty             = true;
+        mHasLightGridOrigin         = false;
+        mOverflowLogged             = false;
     }
 
     mVertexAllocator.Reset(vertexPoolBytes);
@@ -216,24 +204,12 @@ void ChunkGeometryPool::Shutdown() noexcept {
         mEmissiveUpload->Unmap(0, nullptr);
         mMappedEmissive = nullptr;
     }
-    if (mLightGridCellsUpload && mMappedLightGridCells != nullptr) {
-        mLightGridCellsUpload->Unmap(0, nullptr);
-        mMappedLightGridCells = nullptr;
-    }
-    if (mLightGridIndicesUpload && mMappedLightGridIndices != nullptr) {
-        mLightGridIndicesUpload->Unmap(0, nullptr);
-        mMappedLightGridIndices = nullptr;
-    }
 
     mVertexPool.Reset();
     mIndexPool.Reset();
     mUploadStaging.Reset();
     mEmissiveBuffer.Reset();
     mEmissiveUpload.Reset();
-    mLightGridCellsBuffer.Reset();
-    mLightGridCellsUpload.Reset();
-    mLightGridIndicesBuffer.Reset();
-    mLightGridIndicesUpload.Reset();
     mRetired.clear();
 
     {
@@ -245,7 +221,6 @@ void ChunkGeometryPool::Shutdown() noexcept {
         mSlotTieHash.clear();
         mSlotLights.clear();
         mFreeSlots.clear();
-        mCellBuckets.clear();
         mEmissivesDirty     = false;
         mHasLightGridOrigin = false;
         mOverflowLogged     = false;
@@ -255,8 +230,6 @@ void ChunkGeometryPool::Shutdown() noexcept {
     mUploadCursor          = 0u;
     mUploadSlotLimit       = 0u;
     mEmissiveSlotBytes     = 0u;
-    mLightGridCellsBytes   = 0u;
-    mLightGridIndicesBytes = 0u;
     mMaxEmissiveLights     = 0u;
     mActiveEmissiveCount   = 0u;
     mLightGridIndexCount   = 0u;

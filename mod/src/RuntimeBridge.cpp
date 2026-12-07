@@ -83,10 +83,12 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
         const hook::ResourceStateTracker&   stateTracker,
         const camera::CameraHistoryTracker& camera,
         const camera::JitterSample&         jitter,
-        uint32_t                            frameIndex
+        uint32_t                            frameIndex,
+        ID3D12QueryHeap*                    tsHeap,
+        uint32_t                            tsBase
     ) {
         mImpl->lightingPass.Dispatch(
-            cmdList, arkeRes, stateTracker, mImpl->asManager, camera, jitter, frameIndex
+            cmdList, arkeRes, stateTracker, mImpl->asManager, camera, jitter, frameIndex, tsHeap, tsBase
         );
     });
 
@@ -281,6 +283,13 @@ void RuntimeBridge::RemoveDynamicEntity(uint64_t entityId) {
         return;
     }
     mImpl->asManager.RemoveDynamicEntity(entityId);
+}
+
+void RuntimeBridge::UpdateEntityMotionBoxes(const BridgeEntityMotionBox* boxes, uint32_t count) {
+    static_assert(sizeof(BridgeEntityMotionBox) == sizeof(abi::EntityMotionBox));
+    hook::D3D12ArkeHook::Instance().SetEntityMotionBoxes(
+        reinterpret_cast<const abi::EntityMotionBox*>(boxes), count
+    );
 }
 
 void RuntimeBridge::LogCalibrationLine(const char* line) noexcept {

@@ -19,6 +19,30 @@ bool HasRealBlockAtlas() {
     return (atlasW > 1u && atlasH > 1u);
 }
 
+// Hardware-only opaque shadow ray (RAY_FLAG_FORCE_OPAQUE, zero alpha-test Proceed loop)
+float TraceOpaqueShadowVisibility(
+    float3 origin,
+    float3 dir,
+    float  tMin,
+    float  tMax,
+    uint   instanceMask
+) {
+    RayDesc ray;
+    ray.Origin    = origin;
+    ray.Direction = dir;
+    ray.TMin      = tMin;
+    ray.TMax      = tMax;
+
+    const uint flags = RAY_FLAG_FORCE_OPAQUE |
+                       RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+                       RAY_FLAG_CULL_BACK_FACING_TRIANGLES |
+                       RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(g_SceneTLAS, flags, instanceMask, ray);
+    q.Proceed();
+    return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
+}
+
 float TraceShadowVisibility(
     float3 origin,
     float3 dir,

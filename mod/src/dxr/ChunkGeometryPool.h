@@ -99,9 +99,10 @@ public:
 
     bool Initialize(
         ID3D12Device* device,
-        uint32_t      vertexPoolBytes   = 256u * 1024u * 1024u,
-        uint32_t      indexPoolBytes    = 128u * 1024u * 1024u,
-        uint32_t      maxEmissiveLights = 65536u
+        uint32_t      vertexPoolBytes   = 160u * 1024u * 1024u,
+        uint32_t      indexPoolBytes    = 80u * 1024u * 1024u,
+        uint32_t      maxEmissiveLights = 65536u,
+        uint32_t      stagingBytes      = 16u * 1024u * 1024u
     );
     void Shutdown() noexcept;
 
@@ -140,8 +141,8 @@ public:
     [[nodiscard]] ID3D12Resource* VertexPoolResource() const noexcept { return mVertexPool.Get(); }
     [[nodiscard]] ID3D12Resource* IndexPoolResource() const noexcept { return mIndexPool.Get(); }
     [[nodiscard]] ID3D12Resource* EmissiveLightsResource() const noexcept { return mEmissiveBuffer.Get(); }
-    [[nodiscard]] ID3D12Resource* LightGridCellsResource() const noexcept { return mLightGridCellsBuffer.Get(); }
-    [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return mLightGridIndicesBuffer.Get(); }
+    [[nodiscard]] ID3D12Resource* LightGridCellsResource() const noexcept { return nullptr; }
+    [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return nullptr; }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mActiveEmissiveCount; }
     [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mUploadedEmissiveGeneration; }
     uint32_t                      DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_t maxPairs) noexcept;
@@ -173,24 +174,16 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> mUploadStaging;
     Microsoft::WRL::ComPtr<ID3D12Resource> mEmissiveBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource> mEmissiveUpload;
-    Microsoft::WRL::ComPtr<ID3D12Resource> mLightGridCellsBuffer;
-    Microsoft::WRL::ComPtr<ID3D12Resource> mLightGridCellsUpload;
-    Microsoft::WRL::ComPtr<ID3D12Resource> mLightGridIndicesBuffer;
-    Microsoft::WRL::ComPtr<ID3D12Resource> mLightGridIndicesUpload;
 
     uint8_t*    mMappedStaging          = nullptr;
     const char* mLastStageFailReason    = "none";
     uint32_t    mMoveResortCooldown     = 0u;
     uint8_t*    mMappedEmissive         = nullptr;
-    uint8_t*    mMappedLightGridCells   = nullptr;
-    uint8_t*    mMappedLightGridIndices = nullptr;
 
     uint32_t mUploadCapacity        = 0u;
     uint32_t mUploadCursor          = 0u;
     uint32_t mUploadSlotLimit       = 0u;
     uint32_t mEmissiveSlotBytes     = 0u;
-    uint32_t mLightGridCellsBytes   = 0u;
-    uint32_t mLightGridIndicesBytes = 0u;
     uint32_t mMaxEmissiveLights     = 0u;
     uint32_t mActiveEmissiveCount   = 0u;
     uint32_t mLightGridIndexCount   = 0u;
@@ -224,7 +217,6 @@ private:
     uint64_t                                 mUploadedEmissiveGeneration = 0ull;
     float                                    mLastCamPos[3]{ 0.0f, 0.0f, 0.0f };
     bool                                     mHasLastCamPos              = false;
-    std::vector<std::vector<uint32_t>>       mCellBuckets;
     bool       mEmissivesDirty     = false;
     bool       mHasLightGridOrigin = false;
     bool       mOverflowLogged     = false;

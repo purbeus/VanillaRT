@@ -1,9 +1,16 @@
 #ifndef VANILLART_COMMON_GLSL
 #define VANILLART_COMMON_GLSL
 
-// --- Upscaling & Denoising ---
+// --- Performance & Upscaling (Upfront Menu) ---
 #define ENABLE_DLSS_RR 1 // [0 1]
 #define DLSS_MODE 0 // [0 1 2 3 4]
+#define DLSS_RR_PRESET 2 // [0 1 2]
+#define DIRECT_LIGHT_SAMPLES 1 // [0 1 2]
+#define VOLUMETRIC_QUALITY 1 // [0 1 2]
+#define REFLECTION_QUALITY 1 // [0 1 2]
+#define SHARC_UPDATE_RATE 1 // [0 1 2]
+#define BLOOM_QUALITY 1 // [0 1 2]
+#define ENTITY_MOTION_VECTORS 1 // [0 1]
 #define DEBUG_VIEW 0 // [0 1 2 3 4 5]
 
 // --- Direct & Indirect Lighting ---
@@ -29,7 +36,7 @@
 
 // --- Sky, Sunset & Clouds ---
 #define SKY_BIT_CRUSH 32 // [0 4 8 12 16 24 32 48 64]
-#define SKY_DITHER_SIZE 240 // [96 128 160 200 240 320 420 560]
+#define SKY_DITHER_SIZE 560 // [96 128 160 200 240 320 420 560]
 #define SUNSET_WARMTH 160 // [50 75 100 115 135 160]
 #define CLOUD_SSS_STRENGTH 100 // [0 50 75 100 125 150 200]
 
@@ -59,7 +66,7 @@
 #define USE_LABPBR_TEXTURES 0 // [0 1]
 #define GENERATED_NORMALS 1 // [0 1]
 #define GENERATED_NORMAL_MULT 100 // [25 50 75 100 125 150 200 250]
-#define ENTITY_GENERATED_NORMALS 0 // [0 1]
+#define ENTITY_GENERATED_NORMALS 1 // [0 1]
 #define IPBR_MATERIAL_REFLECTIONS 1 // [0 1]
 
 // Glowing Ores (0=Off, 1=Custom Per-Ore, 2=All On)

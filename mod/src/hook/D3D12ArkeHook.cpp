@@ -276,6 +276,12 @@ bool PollDlssModeFromShaderpackTxt(dlss::StreamlineManager* slMgr) noexcept {
         else if (line.rfind("WATER_CLARITY=", 0) == 0)         next.waterClarity         = pct(line, 14, 15, 300);
         else if (line.rfind("WATER_REFLECTIVITY=", 0) == 0)    next.waterReflectivity    = pct(line, 19,  0, 200);
         else if (line.rfind("GLASS_OPACITY=", 0) == 0)         next.glassOpacity         = pct(line, 14, 10, 200);
+        else if (line.rfind("DIRECT_LIGHT_SAMPLES=", 0) == 0)  next.directLightSamples   = std::clamp(std::atoi(line.c_str() + 21), 0, 2);
+        else if (line.rfind("VOLUMETRIC_QUALITY=", 0) == 0)    next.volumetricQuality    = std::clamp(std::atoi(line.c_str() + 19), 0, 2);
+        else if (line.rfind("REFLECTION_QUALITY=", 0) == 0)    next.reflectionQuality    = std::clamp(std::atoi(line.c_str() + 19), 0, 2);
+        else if (line.rfind("SHARC_UPDATE_RATE=", 0) == 0)     next.sharcUpdateRate      = std::clamp(std::atoi(line.c_str() + 18), 0, 2);
+        else if (line.rfind("DLSS_RR_PRESET=", 0) == 0)        next.dlssRrPreset         = std::clamp(std::atoi(line.c_str() + 15), 0, 2);
+        else if (line.rfind("ENTITY_MOTION_VECTORS=", 0) == 0) next.entityMotionVectors  = (std::atoi(line.c_str() + 22) != 0);
     }
     bool prevEnableRr = true;
     {
@@ -293,11 +299,25 @@ bool PollDlssModeFromShaderpackTxt(dlss::StreamlineManager* slMgr) noexcept {
         default: m = sl::DLSSMode::eDLAA;            break;
     }
     const bool modeChanged     = (m != slMgr->QualityMode());
+    const bool presetChanged   = (next.dlssRrPreset != slMgr->DlssRrPreset());
     const bool rrToggleChanged = (next.enableDlssRr != prevEnableRr);
-    if (modeChanged) slMgr->SetQualityMode(m);
-    return modeChanged || rrToggleChanged;
+    if (modeChanged)   slMgr->SetQualityMode(m);
+    if (presetChanged) slMgr->SetDlssRrPreset(next.dlssRrPreset);
+    return modeChanged || presetChanged || rrToggleChanged;
 }
+
+std::mutex                       g_EntityMotionMutex;
+std::vector<abi::EntityMotionBox> g_EntityMotionBoxes;
 } // namespace
+
+void D3D12ArkeHook::SetEntityMotionBoxes(const abi::EntityMotionBox* boxes, uint32_t count) noexcept {
+    std::lock_guard<std::mutex> lk(g_EntityMotionMutex);
+    const uint32_t clamped = (boxes != nullptr) ? std::min(count, abi::kMaxEntityMotionBoxes) : 0u;
+    g_EntityMotionBoxes.resize(clamped);
+    if (clamped > 0u) {
+        std::memcpy(g_EntityMotionBoxes.data(), boxes, static_cast<size_t>(clamped) * sizeof(abi::EntityMotionBox));
+    }
+}
 
 std::atomic<double> g_LastCpuStreamerMs{ 0.0 };
 
@@ -999,17 +1019,36 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
     mStateTracker->TransitionPreDXR(cmdList, res, trackedStates, tlas, useScaled);
 
     if (useScaled) {
+        const auto liveTuning = GetLiveTuning();
+        std::vector<abi::EntityMotionBox> entSnap;
+        if (liveTuning.entityMotionVectors) {
+            std::lock_guard<std::mutex> elk(g_EntityMotionMutex);
+            entSnap = g_EntityMotionBoxes;
+        }
         g_DownsamplePass.Dispatch(
-            cmdList, opaqueRes, *mStateTracker,
+            cmdList, opaqueRes, *mStateTracker, camSnap,
+            entSnap.empty() ? nullptr : entSnap.data(),
+            static_cast<uint32_t>(entSnap.size()),
+            liveTuning.entityMotionVectors,
             res.renderWidth, res.renderHeight,
             execRes.renderWidth, execRes.renderHeight
         );
         mStateTracker->TransitionPostDownsample(cmdList);
     }
+    if (doTs) {
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 2u);
+    }
 
     // Stage B: RayQuery cs_6_5 compute pass (at internal DLSS render resolution)
     if (mRayQueryCb) {
-        mRayQueryCb(cmdList, execRes, *mStateTracker, camSnap, jitter, frameIdx);
+        mRayQueryCb(
+            cmdList, execRes, *mStateTracker, camSnap, jitter, frameIdx,
+            doTs ? mTimestampHeap.Get() : nullptr, tsBase
+        );
+    } else if (doTs) {
+        for (uint32_t qi = 3u; qi <= 7u; ++qi) {
+            cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + qi);
+        }
     }
 
     // Barrier Set 2: UAVs -> NON_PIXEL_SHADER_RESOURCE, colortex5 -> UNORDERED_ACCESS
@@ -1022,11 +1061,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         );
     }
 
-    if (doTs) {
-        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 2u);
-    }
-
-    // Stage C: P3 DLSS SR (or bypass CopyResource when SR_MODE=off)
+    // Stage C: P3 DLSS-RR (or bypass CopyResource when SR_MODE=off)
     const bool dlssOk = srOff ? false : mStreamline->Evaluate(
         cmdList,
         execRes,
@@ -1060,6 +1095,10 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         cmdList->ResourceBarrier(2u, fromCopy);
     }
 
+    if (doTs) {
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 8u);
+    }
+
     // Stage C2: Native-res Revox translucent glass & water composite onto colortex5
     if (mTranslucentCb && res.colortex6 != nullptr && res.colortex7 != nullptr) {
         D3D12_RESOURCE_BARRIER uavC5{};
@@ -1073,12 +1112,12 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
     mStateTracker->TransitionPreFinal(cmdList, res);
 
     if (doTs) {
-        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 3u);
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 9u);
         cmdList->ResolveQueryData(
             mTimestampHeap.Get(),
             D3D12_QUERY_TYPE_TIMESTAMP,
             tsBase,
-            4u,
+            10u,
             mTimestampReadback.Get(),
             static_cast<UINT64>(tsBase) * sizeof(uint64_t)
         );
@@ -2388,7 +2427,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
                  self == hook.mActiveTsCmdList && !hook.mTsSlotHasFinal[hook.mActiveTsSlot] &&
                  hook.mTimestampHeap && hook.mTimestampReadback) {
             const uint32_t tsSlot = hook.mActiveTsSlot;
-            const uint32_t qIdx   = tsSlot * kQueriesPerSlot + 4u;
+            const uint32_t qIdx   = tsSlot * kQueriesPerSlot + 10u;
             self->EndQuery(hook.mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, qIdx);
             self->ResolveQueryData(
                 hook.mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, qIdx, 1u,
@@ -2677,31 +2716,48 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
 
     // Flush completed GPU timestamp ring slot from 3 frames ago (zero stalls) and record benchmark CSV
     double tlasMs     = 0.0;
+    double dsMs       = 0.0;
+    double b0Ms       = 0.0;
+    double b1VisMs    = 0.0;
+    double b2TraceMs  = 0.0;
+    double b3ResMs    = 0.0;
+    double b4CompMs   = 0.0;
     double rayqueryMs = 0.0;
     double dlssRrMs   = 0.0;
+    double c2TransMs  = 0.0;
     double finalMs    = 0.0;
     if (tsReadyToRead && tsRbRes != nullptr && tsFreq > 0ull) {
         const uint32_t    qBase = tsReadSlot * kQueriesPerSlot;
         const D3D12_RANGE rbRange{
             static_cast<SIZE_T>(qBase) * sizeof(uint64_t),
-            static_cast<SIZE_T>(qBase + 5u) * sizeof(uint64_t)
+            static_cast<SIZE_T>(qBase + 11u) * sizeof(uint64_t)
         };
         const D3D12_RANGE emptyWrite{ 0u, 0u };
         uint64_t*         tsPtr = nullptr;
         if (SUCCEEDED(tsRbRes->Map(0u, &rbRange, reinterpret_cast<void**>(&tsPtr))) && tsPtr != nullptr) {
-            const uint64_t* q      = tsPtr + qBase;
-            const double    toMs   = 1000.0 / static_cast<double>(tsFreq);
-            if (q[1] >= q[0]) tlasMs     = static_cast<double>(q[1] - q[0]) * toMs;
-            if (q[2] >= q[1]) rayqueryMs = static_cast<double>(q[2] - q[1]) * toMs;
-            if (q[3] >= q[2]) dlssRrMs   = static_cast<double>(q[3] - q[2]) * toMs;
-            if (tsHasFinal && q[4] >= q[3]) {
-                finalMs = static_cast<double>(q[4] - q[3]) * toMs;
+            const uint64_t* q    = tsPtr + qBase;
+            const double    toMs = 1000.0 / static_cast<double>(tsFreq);
+            auto dt = [&](uint32_t a, uint32_t b) noexcept {
+                return (q[b] >= q[a]) ? static_cast<double>(q[b] - q[a]) * toMs : 0.0;
+            };
+            tlasMs     = dt(0u, 1u);
+            dsMs       = dt(1u, 2u);
+            b0Ms       = dt(2u, 3u);
+            b1VisMs    = dt(3u, 4u);
+            b2TraceMs  = dt(4u, 5u);
+            b3ResMs    = dt(5u, 6u);
+            b4CompMs   = dt(6u, 7u);
+            rayqueryMs = dt(1u, 7u);
+            dlssRrMs   = dt(7u, 8u);
+            c2TransMs  = dt(8u, 9u);
+            if (tsHasFinal) {
+                finalMs = dt(9u, 10u);
             }
             tsRbRes->Unmap(0u, &emptyWrite);
         }
     }
 
-    // Embedded Hitch Profiler: automatically log any frame > 16.67 ms with per-stage culprit attribution
+    // Embedded Hitch Profiler: automatically log any frame > 16.67 ms with per-GPU-function breakdown
     if (presentMs > 16.67) {
         double cPre = 0.0, cDxr = 0.0, cPres = 0.0;
         uint32_t hTlas = 0u, hEmit = 0u;
@@ -2723,6 +2779,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         if (rayqueryMs > maxStage) { maxStage = rayqueryMs; culprit = "GPU_RAYQUERY"; }
         if (tlasMs     > maxStage) { maxStage = tlasMs;     culprit = "GPU_TLAS"; }
         if (dlssRrMs   > maxStage) { maxStage = dlssRrMs;   culprit = "GPU_DLSS"; }
+        if (c2TransMs  > maxStage) { maxStage = c2TransMs;  culprit = "GPU_TRANSLUCENT"; }
         if (finalMs    > maxStage) { maxStage = finalMs;    culprit = "GPU_FINAL"; }
         if (cPre       > maxStage) { maxStage = cPre;       culprit = "CPU_PREDXR"; }
         if (cDxr       > maxStage) { maxStage = cDxr;       culprit = "CPU_DXR"; }
@@ -2735,15 +2792,16 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             GetTempPathA(MAX_PATH, tmpDir);
             sHitchLog.open(std::string(tmpDir) + "vanillart_hitch.log", std::ios::trunc);
             if (sHitchLog.is_open()) {
-                sHitchLog << "frame,present_ms,culprit,tlas_ms,rayquery_ms,dlss_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms,cpu_streamer_ms,tlas,emit,vram_mb,budget_mb\n";
+                sHitchLog << "frame,present_ms,culprit,tlas_ms,ds_ms,b0_ms,b1_vis_ms,b2_trace_ms,b3_res_ms,b4_comp_ms,rayquery_ms,dlss_ms,c2_trans_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms,cpu_streamer_ms,tlas,emit,vram_mb,budget_mb\n";
             }
         }
         if (sHitchLog.is_open()) {
-            char hBuf[320]{};
+            char hBuf[512]{};
             std::snprintf(
                 hBuf, sizeof(hBuf),
-                "%u,%.2f,%s,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u\n",
-                curFrameIdx, presentMs, culprit, tlasMs, rayqueryMs, dlssRrMs, finalMs,
+                "%u,%.2f,%s,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u\n",
+                curFrameIdx, presentMs, culprit, tlasMs, dsMs, b0Ms, b1VisMs, b2TraceMs, b3ResMs, b4CompMs,
+                rayqueryMs, dlssRrMs, c2TransMs, finalMs,
                 cPre, cDxr, cPres, cStream, hTlas, hEmit, hVramUsedMb, hVramBudgetMb
             );
             sHitchLog << hBuf;
@@ -2766,8 +2824,15 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                     curFrameIdx,
                     presentMs,
                     tlasMs,
+                    dsMs,
+                    b0Ms,
+                    b1VisMs,
+                    b2TraceMs,
+                    b3ResMs,
+                    b4CompMs,
                     rayqueryMs,
                     dlssRrMs,
+                    c2TransMs,
                     finalMs,
                     hook.mLastCpuPreDxrMs,
                     hook.mLastCpuDxrMs,
@@ -2787,12 +2852,14 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         if (!flushRows.empty() && !flushPath.empty()) {
             std::ofstream csvOut(flushPath, std::ios::trunc);
             if (csvOut.is_open()) {
-                csvOut << "frame_idx,present_ms,tlas_ms,rayquery_ms,dlss_rr_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms\n";
-                char rowBuf[256]{};
+                csvOut << "frame_idx,present_ms,tlas_ms,ds_ms,b0_ms,b1_vis_ms,b2_trace_ms,b3_res_ms,b4_comp_ms,rayquery_ms,dlss_rr_ms,c2_trans_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms\n";
+                char rowBuf[384]{};
                 for (const PerfSampleRow& r : flushRows) {
                     std::snprintf(
-                        rowBuf, sizeof(rowBuf), "%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
-                        r.frameIdx, r.presentMs, r.tlasMs, r.rayqueryMs, r.dlssRrMs, r.finalMs,
+                        rowBuf, sizeof(rowBuf),
+                        "%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                        r.frameIdx, r.presentMs, r.tlasMs, r.dsMs, r.b0Ms, r.b1VisMs, r.b2TraceMs, r.b3ResMs, r.b4CompMs,
+                        r.rayqueryMs, r.dlssRrMs, r.c2TransMs, r.finalMs,
                         r.cpuPreDxrMs, r.cpuDxrMs, r.cpuPresentMs
                     );
                     csvOut << rowBuf;

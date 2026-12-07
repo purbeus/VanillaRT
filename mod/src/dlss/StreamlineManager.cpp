@@ -260,17 +260,21 @@ void StreamlineManager::QueryOptimalSettings(
 #ifdef VANILLART_HAS_STREAMLINE
 #if VANILLART_LEGACY_RR
     if (mDlssRrSupported && mFnDLSSDGetOptimalSettings != nullptr && mMode != sl::DLSSMode::eOff) {
+        const sl::DLSSDPreset activePreset =
+            (mPresetIdx == 0) ? sl::DLSSDPreset::ePresetD :
+            (mPresetIdx == 1) ? sl::DLSSDPreset::ePresetE :
+                                sl::DLSSDPreset::ePresetF;
         sl::DLSSDOptions opts{};
         opts.mode                   = mMode;
         opts.outputWidth            = outputWidth;
         opts.outputHeight           = outputHeight;
         opts.colorBuffersHDR        = sl::Boolean::eTrue;
         opts.normalRoughnessMode    = sl::DLSSDNormalRoughnessMode::eUnpacked;
-        opts.ultraPerformancePreset = sl::DLSSDPreset::ePresetF;
-        opts.balancedPreset         = sl::DLSSDPreset::ePresetF;
-        opts.performancePreset      = sl::DLSSDPreset::ePresetF;
-        opts.qualityPreset          = sl::DLSSDPreset::ePresetF;
-        opts.dlaaPreset             = sl::DLSSDPreset::ePresetF;
+        opts.ultraPerformancePreset = activePreset;
+        opts.balancedPreset         = activePreset;
+        opts.performancePreset      = activePreset;
+        opts.qualityPreset          = activePreset;
+        opts.dlaaPreset             = activePreset;
 
         sl::DLSSDOptimalSettings settings{};
         if (mFnDLSSDGetOptimalSettings(opts, settings) == sl::Result::eOk &&
@@ -376,6 +380,10 @@ bool StreamlineManager::Evaluate(
     const bool isNativeRes = (arkeRes.renderWidth == arkeRes.outputWidth &&
                               arkeRes.renderHeight == arkeRes.outputHeight);
 #if VANILLART_LEGACY_RR
+    const sl::DLSSDPreset activePreset =
+        (mPresetIdx == 0) ? sl::DLSSDPreset::ePresetD :
+        (mPresetIdx == 1) ? sl::DLSSDPreset::ePresetE :
+                            sl::DLSSDPreset::ePresetF;
     sl::DLSSDOptions dlssdOpts{};
     dlssdOpts.mode                   = isNativeRes ? sl::DLSSMode::eDLAA : mMode;
     dlssdOpts.outputWidth            = arkeRes.outputWidth;
@@ -387,11 +395,11 @@ bool StreamlineManager::Evaluate(
     dlssdOpts.worldToCameraView      = ToSlFloat4x4(cam.View());
     dlssdOpts.cameraViewToWorld      = ToSlFloat4x4(cam.InvView());
     dlssdOpts.alphaUpscalingEnabled  = sl::Boolean::eFalse;
-    dlssdOpts.dlaaPreset             = sl::DLSSDPreset::ePresetF;
-    dlssdOpts.qualityPreset          = sl::DLSSDPreset::ePresetF;
-    dlssdOpts.balancedPreset         = sl::DLSSDPreset::ePresetF;
-    dlssdOpts.performancePreset      = sl::DLSSDPreset::ePresetF;
-    dlssdOpts.ultraPerformancePreset = sl::DLSSDPreset::ePresetF;
+    dlssdOpts.dlaaPreset             = activePreset;
+    dlssdOpts.qualityPreset          = activePreset;
+    dlssdOpts.balancedPreset         = activePreset;
+    dlssdOpts.performancePreset      = activePreset;
+    dlssdOpts.ultraPerformancePreset = activePreset;
 
     if (SL_FAILED(res, mFnDLSSDSetOptions(viewport, dlssdOpts))) {
         mLastErrorStep = "DLSSDSetOptions";

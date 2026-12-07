@@ -22,6 +22,14 @@ struct alignas(16) BridgeEmissiveLight {
 };
 static_assert(sizeof(BridgeEmissiveLight) == 32, "BridgeEmissiveLight must match abi::EmissiveLight (32 bytes)");
 
+struct alignas(16) BridgeEntityMotionBox {
+    float center[3]{};
+    float halfExtentXZ = 0.5f;
+    float delta[3]{};
+    float halfExtentY  = 1.0f;
+};
+static_assert(sizeof(BridgeEntityMotionBox) == 32u, "BridgeEntityMotionBox must match abi::EntityMotionBox");
+
 struct BridgeSubchunkMesh {
     int32_t                          cx = 0;
     int32_t                          cy = 0;
@@ -89,6 +97,7 @@ public:
     void RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz);
     void UpdateDynamicEntity(uint64_t entityId, const float transform3x4[12], bool meshDirty);
     void RemoveDynamicEntity(uint64_t entityId);
+    void UpdateEntityMotionBoxes(const BridgeEntityMotionBox* boxes, uint32_t count);
     void LogCalibrationLine(const char* line) noexcept;
     void RecordStreamerMs(double ms) noexcept;
 

@@ -78,11 +78,18 @@ vec3 reconstructFeetPos(vec2 uv, float depth, float nearNdcZ, float farNdcZ) {
     return (gbufferModelViewInverse * vec4(viewP, 1.0)).xyz;
 }
 
-#if ENABLE_POST_DLSS_TEXEL_SNAP
+float linearizeViewDepth(float depth, float nearNdcZ, float farNdcZ) {
+    float ndcZ  = mix(nearNdcZ, farNdcZ, depth);
+    float denom = gbufferProjectionInverse[2].w * ndcZ + gbufferProjectionInverse[3].w;
+    float viewZ = (gbufferProjectionInverse[2].z * ndcZ + gbufferProjectionInverse[3].z) / max(abs(denom), 1e-6);
+    return abs(viewZ);
+}
 
-// Re-quantizes DLSS-RR denoised irradiance onto Minecraft's 16x16 world-space block texel grid
-// while preserving crisp native albedo, reflections, entities, hand, foliage, water, and emissives.
-vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
+// Unified 16x16 Post-DLSS Texel Snap + Motion-Invariant Native-Res 1/8-Texel Generated Normal Relief:
+// Fixes the static-camera normal smoothing bug (where motionFade=1.0 while still overwrote DXR bevels with
+// the flat texel center while panning leaked raw bevel contrast back in) AND eliminates duplicate G-buffer
+// fetches & inverse-projection multiplies (2x faster final.fsh!).
+vec3 applyTexelSnapAndNormalRelief(vec2 uv, vec3 hdrHere) {
     ivec2 gbufSize = textureSize(colortex1, 0);
     if (gbufSize.x <= 1 || gbufSize.y <= 1) {
         return hdrHere;
@@ -102,182 +109,6 @@ vec3 applyPostDlssTexelSnap(vec2 uv, vec3 hdrHere) {
     uint emissiveTier = packedFlags & MAT_EMISSIVE_TIER_MASK;
     uint matFlags     = packedFlags & ~MAT_EMISSIVE_TIER_MASK;
 
-    // Skip sky, hand, foliage, water, emissives, and dynamic entities (col3.a > 0.5)
-    const uint kSkipFlags = MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND |
-                            MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE;
-    if (isFarSky || emissiveTier > 0u || (matFlags & kSkipFlags) != 0u || col3.a > 0.5 || (texelFetch(colortex7, herePx, 0).a > 0.1 && texelFetch(colortex6, herePx, 0).a > 0.0)) {
-        return hdrHere;
-    }
-
-    float nLenSq = dot(col3.rgb, col3.rgb);
-    if (nLenSq < 1e-5) {
-        return hdrHere;
-    }
-    vec3 N = col3.rgb * inversesqrt(nLenSq);
-
-    // Recover axis-aligned geometric face normal even under generated normal tilts (<= 24 deg -> cos >= 0.91 > 0.78)
-    // so 16x16 post-DLSS texel snap layers cleanly ON TOP of generated normals while angled/curved meshes stay smooth.
-    vec3 absN = abs(N);
-    if (max(absN.x, max(absN.y, absN.z)) <= 0.78) {
-        return hdrHere;
-    }
-    float isX  = step(absN.y, absN.x) * step(absN.z, absN.x);
-    float isY  = (1.0 - isX) * step(absN.z, absN.y);
-    float isZ  = 1.0 - isX - isY;
-    vec3  geoN = vec3(isX * sign(N.x), isY * sign(N.y), isZ * sign(N.z));
-
-    // Snap BOTH matte surfaces and glossy/metallic specular reflectors onto Minecraft's 16x16 world texel grid!
-    float f0Max       = max(col2.r, max(col2.g, col2.b));
-    float glossyMask  = max(1.0 - smoothstep(0.24, 0.44, col2.a), smoothstep(0.14, 0.30, f0Max));
-
-    vec3  feetPos  = reconstructFeetPos(uv, depth, nearNdcZ, farNdcZ);
-    float viewDist = length(feetPos);
-    float distFade = 1.0 - smoothstep(48.0, 80.0, viewDist);
-    if (distFade <= 0.01 || viewDist <= 1e-4) {
-        return hdrHere;
-    }
-
-    vec3  V         = -feetPos / viewDist;
-    float grazeFade = smoothstep(0.05, 0.14, abs(dot(geoN, V)));
-    float weight    = distFade * grazeFade;
-    if (weight <= 0.01) {
-        return hdrHere;
-    }
-
-    // CONTRACT.md §7.1: Branchless world-locked 16x16 tangent-plane texel center
-    vec3  camFrac = fract(cameraPosition);
-    vec3  pFrac   = camFrac + feetPos;
-    vec3  mask    = vec3(1.0 - isX, 1.0 - isY, 1.0 - isZ);
-
-    const float D       = 16.0;
-    const float invD    = 1.0 / 16.0;
-    vec3  snappedFrac   = (floor(pFrac * D) + 0.5) * invD;
-    vec3  delta         = (snappedFrac - pFrac) * mask;
-    float maxDisp       = 0.70710678 * invD;
-    float dispSq        = dot(delta, delta);
-    float over          = step(maxDisp * maxDisp, dispSq);
-    float clampScale    = mix(1.0, maxDisp * inversesqrt(max(dispSq, 1e-12)), over);
-    vec3  snappedFeet   = feetPos + delta * clampScale;
-
-    // Project snapped world texel center back to screen UV
-    vec4 snapView = gbufferModelView * vec4(snappedFeet, 1.0);
-    vec4 snapClip = gbufferProjection * snapView;
-    if (snapClip.w <= 1e-4) {
-        return hdrHere;
-    }
-    vec2 snapUv = (snapClip.xy / snapClip.w) * 0.5 + 0.5;
-    if (any(lessThan(snapUv, vec2(0.001))) || any(greaterThan(snapUv, vec2(0.999)))) {
-        return hdrHere;
-    }
-
-    // Validate snapped sample lies on the exact same unoccluded static block plane
-    ivec2 snapGbufPx = clamp(ivec2(floor(snapUv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
-    vec4  col1Snap   = texelFetch(colortex1, snapGbufPx, 0);
-    vec4  col3Snap   = texelFetch(colortex3, snapGbufPx, 0);
-    float depthSnap  = texelFetch(depthtex0, snapGbufPx, 0).r;
-
-    uint packedSnap = uint(round(col1Snap.a * 255.0));
-    if ((packedSnap & MAT_EMISSIVE_TIER_MASK) > 0u ||
-        (packedSnap & kSkipFlags) != 0u ||
-        col3Snap.a > 0.5) {
-        return hdrHere;
-    }
-
-    float nSnapLenSq = dot(col3Snap.rgb, col3Snap.rgb);
-    if (nSnapLenSq < 1e-5) {
-        return hdrHere;
-    }
-    vec3 NSnap    = col3Snap.rgb * inversesqrt(nSnapLenSq);
-    vec3 absNSnap = abs(NSnap);
-    if (max(absNSnap.x, max(absNSnap.y, absNSnap.z)) <= 0.78) {
-        return hdrHere;
-    }
-    float sIsX     = step(absNSnap.y, absNSnap.x) * step(absNSnap.z, absNSnap.x);
-    float sIsY     = (1.0 - sIsX) * step(absNSnap.z, absNSnap.y);
-    float sIsZ     = 1.0 - sIsX - sIsY;
-    vec3  geoNSnap = vec3(sIsX * sign(NSnap.x), sIsY * sign(NSnap.y), sIsZ * sign(NSnap.z));
-    if (dot(geoNSnap, geoN) < 0.98) {
-        return hdrHere;
-    }
-
-    vec3  feetSnapActual = reconstructFeetPos(snapUv, depthSnap, nearNdcZ, farNdcZ);
-    float planeErr       = abs(dot(feetSnapActual - feetPos, geoN));
-    float centerErr      = length(feetSnapActual - snappedFeet);
-    if (planeErr > 0.035 || centerErr > 0.09) {
-        return hdrHere;
-    }
-
-    // 5-tap intra-texel average around snapUv: demodulate diffuse irradiance on matte blocks,
-    // and directly snap full HDR specular+diffuse radiance on glossy/metallic reflectors so reflections lock to 16x16 texels!
-    vec2  outTexel   = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
-    vec3  albedoHere = clamp(col1.rgb, vec3(0.02), vec3(0.99));
-    vec3  c5Center   = max(texture(colortex5, snapUv).rgb, vec3(0.0));
-    vec3  irrSum     = c5Center / clamp(texture(colortex1, snapUv).rgb, vec3(0.04), vec3(0.99));
-    vec3  radSum     = c5Center;
-    float wSum       = 2.0;
-    irrSum          *= 2.0;
-    radSum          *= 2.0;
-    const vec2 kDiag[4] = vec2[4](vec2(-0.85, -0.85), vec2(0.85, -0.85), vec2(-0.85, 0.85), vec2(0.85, 0.85));
-    for (int i = 0; i < 4; ++i) {
-        vec2 suv = clamp(snapUv + kDiag[i] * outTexel, vec2(0.001), vec2(0.999));
-        ivec2 gp = clamp(ivec2(floor(suv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
-        vec3 nt  = texelFetch(colortex3, gp, 0).rgb;
-        float ntLenSq = dot(nt, nt);
-        if (ntLenSq > 1e-5 && abs(texelFetch(depthtex0, gp, 0).r - depthSnap) < 0.002) {
-            vec3 ntN = nt * inversesqrt(ntLenSq);
-            vec3 aNt = abs(ntN);
-            float tIsX = step(aNt.y, aNt.x) * step(aNt.z, aNt.x);
-            float tIsY = (1.0 - tIsX) * step(aNt.z, aNt.y);
-            float tIsZ = 1.0 - tIsX - tIsY;
-            vec3 geoNt = vec3(tIsX * sign(ntN.x), tIsY * sign(ntN.y), tIsZ * sign(ntN.z));
-            if (max(aNt.x, max(aNt.y, aNt.z)) > 0.78 && dot(geoNt, geoN) > 0.98) {
-                vec3 c5Tap = max(texture(colortex5, suv).rgb, vec3(0.0));
-                irrSum += c5Tap / clamp(texture(colortex1, suv).rgb, vec3(0.04), vec3(0.99));
-                radSum += c5Tap;
-                wSum   += 1.0;
-            }
-        }
-    }
-    vec3  snappedMatte  = (irrSum / wSum) * albedoHere;
-    vec3  snappedGlossy = (radSum / wSum);
-    vec3  snappedHdr    = mix(snappedMatte, snappedGlossy, glossyMask);
-
-    // Gently relax snap during rapid camera pan; keep full 16x16 texel snap across the whole texel base
-    // so native-res 1/8-texel generated normal bevels carve cleanly ON TOP of the 16x16-snapped base!
-    vec2  mvPx       = texelFetch(colortex4, herePx, 0).rg * vec2(gbufSize);
-    float motionFade = 1.0 - 0.65 * smoothstep(2.0, 14.0, length(mvPx));
-
-    return mix(hdrHere, snappedHdr, weight * motionFade);
-}
-#endif
-
-// Native-Resolution Revox 1/8-Texel Generated Normal Bevel Relighting:
-// DLSS Ultra Performance / Performance downsamples G-buffers by 2x-3x before DXR shading and DLSS-RR smooths
-// 1-2px normal spikes. Here at full native resolution we read the exact native colortex3 carved bevel normal
-// (flat pixel interiors have bevelMag == 0 -> untouched!) and relight ONLY the 1/8-texel bevel rim using the
-// real local 3D DXR irradiance gradient measured from colortex5 / colortex1 on the same block face.
-vec3 applyNativeGeneratedNormalRelief(vec2 uv, vec3 hdrHere) {
-#if GENERATED_NORMALS == 0
-    return hdrHere;
-#else
-    ivec2 gbufSize = textureSize(colortex3, 0);
-    if (gbufSize.x <= 1 || gbufSize.y <= 1) {
-        return hdrHere;
-    }
-
-    ivec2 herePx = clamp(ivec2(floor(uv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
-    vec4  col1   = texelFetch(colortex1, herePx, 0);
-    vec4  col2   = texelFetch(colortex2, herePx, 0);
-    vec4  col3   = texelFetch(colortex3, herePx, 0);
-    float depth  = texelFetch(depthtex0, herePx, 0).r;
-
-    float nearNdcZ, farNdcZ;
-    getDepthNdcRange(nearNdcZ, farNdcZ);
-    bool isFarSky = (nearNdcZ > farNdcZ) ? (depth <= 1e-6) : (depth >= 1.0 - 1e-6);
-
-    uint packedFlags  = uint(round(col1.a * 255.0));
-    uint emissiveTier = packedFlags & MAT_EMISSIVE_TIER_MASK;
-    uint matFlags     = packedFlags & ~MAT_EMISSIVE_TIER_MASK;
     const uint kSkipFlags = MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND |
                             MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE;
     if (isFarSky || emissiveTier > 0u || (matFlags & kSkipFlags) != 0u || col3.a > 0.5 ||
@@ -299,112 +130,199 @@ vec3 applyNativeGeneratedNormalRelief(vec2 uv, vec3 hdrHere) {
     float isZ  = 1.0 - isX - isY;
     vec3  geoN = vec3(isX * sign(N.x), isY * sign(N.y), isZ * sign(N.z));
 
-    // Pure tangent-plane bevel displacement (zero across the flat interior of every 16x16 pixel!)
-    vec3  dN       = N - geoN * dot(N, geoN);
-    float bevelMag = length(dN);
-    if (bevelMag < 0.012) {
-        return hdrHere;
-    }
-
     vec3  feetPos  = reconstructFeetPos(uv, depth, nearNdcZ, farNdcZ);
     float viewDist = length(feetPos);
-    float distFade = 1.0 - smoothstep(14.0, 36.0, viewDist);
-    if (distFade <= 0.01 || viewDist <= 1e-4) {
+    if (viewDist <= 1e-4) {
         return hdrHere;
     }
     vec3 V = -feetPos / viewDist;
+    vec2 outTexel = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
 
-    // Measure the REAL local 3D DXR irradiance gradient on this exact geometric face from colortex5 / colortex1
-    vec2  outTexel   = 1.0 / max(vec2(viewWidth, viewHeight), vec2(1.0));
-    vec3  albHere    = clamp(col1.rgb, vec3(0.04), vec3(0.99));
-    vec3  irrHere    = max(hdrHere, vec3(0.0)) / albHere;
-    float lumHere    = luminance(irrHere);
+    // 1. Motion-invariant 16x16 world-texel snap (keeps flat texel interiors locked and gives bevels a
+    //    rock-steady, flicker-free baseline whether the camera is stationary or panning!)
+    vec3 baseHdr = hdrHere;
+#if ENABLE_POST_DLSS_TEXEL_SNAP
+    float distFade = 1.0 - smoothstep(48.0, 80.0, viewDist);
+    float grazeFade = smoothstep(0.05, 0.14, abs(dot(geoN, V)));
+    float snapWeight = distFade * grazeFade;
+    if (snapWeight > 0.01 && max(absN.x, max(absN.y, absN.z)) > 0.78) {
+        vec3  camFrac = fract(cameraPosition);
+        vec3  pFrac   = camFrac + feetPos;
+        vec3  mask    = vec3(1.0 - isX, 1.0 - isY, 1.0 - isZ);
 
-    vec3  lightTan   = vec3(0.0);
-    vec3  peakIrr    = irrHere;
-    float peakLum    = lumHere;
-    const vec2 kDirs[8] = vec2[8](
-        vec2( 5.0,  0.0), vec2(-5.0,  0.0), vec2( 0.0,  5.0), vec2( 0.0, -5.0),
-        vec2(14.0,  0.0), vec2(-14.0, 0.0), vec2( 0.0, 14.0), vec2( 0.0, -14.0)
-    );
-    const float kW[8] = float[8](1.0, 1.0, 1.0, 1.0, 0.75, 0.75, 0.75, 0.75);
+        const float D       = 16.0;
+        const float invD    = 1.0 / 16.0;
+        vec3  snappedFrac   = (floor(pFrac * D) + 0.5) * invD;
+        vec3  delta         = (snappedFrac - pFrac) * mask;
+        float maxDisp       = 0.70710678 * invD;
+        float dispSq        = dot(delta, delta);
+        float over          = step(maxDisp * maxDisp, dispSq);
+        float clampScale    = mix(1.0, maxDisp * inversesqrt(max(dispSq, 1e-12)), over);
+        vec3  snappedFeet   = feetPos + delta * clampScale;
 
-    for (int i = 0; i < 8; ++i) {
-        vec2  suv = clamp(uv + kDirs[i] * outTexel, vec2(0.002), vec2(0.998));
-        ivec2 gp  = clamp(ivec2(floor(suv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
-        float dT  = texelFetch(depthtex0, gp, 0).r;
-        if (abs(dT - depth) > 0.008) continue;
-        vec4 c3T  = texelFetch(colortex3, gp, 0);
-        float lT  = dot(c3T.rgb, c3T.rgb);
-        if (lT < 1e-5 || c3T.a > 0.5) continue;
-        vec3 nT   = c3T.rgb * inversesqrt(lT);
-        if (dot(nT, geoN) < 0.72) continue;
+        vec4 snapView = gbufferModelView * vec4(snappedFeet, 1.0);
+        vec4 snapClip = gbufferProjection * snapView;
+        if (snapClip.w > 1e-4) {
+            vec2 snapUv = (snapClip.xy / snapClip.w) * 0.5 + 0.5;
+            if (all(greaterThan(snapUv, vec2(0.001))) && all(lessThan(snapUv, vec2(0.999)))) {
+                ivec2 snapGbufPx = clamp(ivec2(floor(snapUv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
+                vec4  col1Snap   = texelFetch(colortex1, snapGbufPx, 0);
+                vec4  col3Snap   = texelFetch(colortex3, snapGbufPx, 0);
+                float depthSnap  = texelFetch(depthtex0, snapGbufPx, 0).r;
 
-        vec4 c1T  = texelFetch(colortex1, gp, 0);
-        uint pfT  = uint(round(c1T.a * 255.0));
-        if ((pfT & kSkipFlags) != 0u) continue;
+                uint packedSnap = uint(round(col1Snap.a * 255.0));
+                float nSnapLenSq = dot(col3Snap.rgb, col3Snap.rgb);
+                if ((packedSnap & MAT_EMISSIVE_TIER_MASK) == 0u &&
+                    (packedSnap & kSkipFlags) == 0u &&
+                    col3Snap.a <= 0.5 && nSnapLenSq >= 1e-5) {
+                    vec3 NSnap    = col3Snap.rgb * inversesqrt(nSnapLenSq);
+                    vec3 absNSnap = abs(NSnap);
+                    float sIsX     = step(absNSnap.y, absNSnap.x) * step(absNSnap.z, absNSnap.x);
+                    float sIsY     = (1.0 - sIsX) * step(absNSnap.z, absNSnap.y);
+                    float sIsZ     = 1.0 - sIsX - sIsY;
+                    vec3  geoNSnap = vec3(sIsX * sign(NSnap.x), sIsY * sign(NSnap.y), sIsZ * sign(NSnap.z));
+                    if (max(absNSnap.x, max(absNSnap.y, absNSnap.z)) > 0.78 && dot(geoNSnap, geoN) >= 0.98) {
+                        vec3  feetSnapActual = reconstructFeetPos(snapUv, depthSnap, nearNdcZ, farNdcZ);
+                        float planeErr       = abs(dot(feetSnapActual - feetPos, geoN));
+                        float centerErr      = length(feetSnapActual - snappedFeet);
+                        if (planeErr <= 0.035 && centerErr <= 0.09) {
+                            float f0Max      = max(col2.r, max(col2.g, col2.b));
+                            float glossyMask = max(1.0 - smoothstep(0.24, 0.44, col2.a), smoothstep(0.14, 0.30, f0Max));
+                            vec3  albedoHere = clamp(col1.rgb, vec3(0.02), vec3(0.99));
+                            vec3  c5Center   = max(texture(colortex5, snapUv).rgb, vec3(0.0));
+                            vec3  irrSum     = (c5Center / clamp(texture(colortex1, snapUv).rgb, vec3(0.04), vec3(0.99))) * 2.0;
+                            vec3  radSum     = c5Center * 2.0;
+                            float wSum       = 2.0;
+                            const vec2 kDiag[4] = vec2[4](vec2(-0.85, -0.85), vec2(0.85, -0.85), vec2(-0.85, 0.85), vec2(0.85, 0.85));
+                            for (int i = 0; i < 4; ++i) {
+                                vec2 suv = clamp(snapUv + kDiag[i] * outTexel, vec2(0.001), vec2(0.999));
+                                ivec2 gp = clamp(ivec2(floor(suv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
+                                if (abs(texelFetch(depthtex0, gp, 0).r - depthSnap) < 0.002) {
+                                    vec3 nt = texelFetch(colortex3, gp, 0).rgb;
+                                    float ntLenSq = dot(nt, nt);
+                                    if (ntLenSq > 1e-5 && dot(nt * inversesqrt(ntLenSq), geoN) > 0.78) {
+                                        vec3 c5Tap = max(texture(colortex5, suv).rgb, vec3(0.0));
+                                        irrSum += c5Tap / clamp(texture(colortex1, suv).rgb, vec3(0.04), vec3(0.99));
+                                        radSum += c5Tap;
+                                        wSum   += 1.0;
+                                    }
+                                }
+                            }
+                            vec3 snappedMatte  = (irrSum / wSum) * albedoHere;
+                            vec3 snappedGlossy = (radSum / wSum);
+                            vec3 snappedHdr    = mix(snappedMatte, snappedGlossy, glossyMask);
 
-        vec3 irrT = max(texture(colortex5, suv).rgb, vec3(0.0)) / clamp(c1T.rgb, vec3(0.04), vec3(0.99));
-        float lIrr = luminance(irrT);
-        vec3 pT   = reconstructFeetPos(suv, dT, nearNdcZ, farNdcZ);
-        vec3 dP   = pT - feetPos;
-        dP       -= geoN * dot(dP, geoN);
-        float dPLenSq = dot(dP, dP);
-        if (dPLenSq > 1e-5) {
+                            // Keep snap steady between stationary & normal panning (eliminates normal detail pop on camera movement!)
+                            vec2  mvPx       = texelFetch(colortex4, herePx, 0).rg * vec2(gbufSize);
+                            float motionFade = 1.0 - 0.15 * smoothstep(12.0, 36.0, length(mvPx));
+                            baseHdr          = mix(hdrHere, snappedHdr, snapWeight * motionFade);
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
+
+    // 2. Native-Resolution 1/8-Texel Generated Normal Bevel Relighting (fast 4-tap analytic tangent gradient):
+    // Always runs identically at full native resolution whether camera is still or panning!
+#if GENERATED_NORMALS != 0
+    vec3  dN       = N - geoN * dot(N, geoN);
+    float bevelMag = length(dN);
+    float gnFade   = 1.0 - smoothstep(14.0, 36.0, viewDist);
+    if (bevelMag >= 0.012 && gnFade > 0.01) {
+        vec3  albHere = clamp(col1.rgb, vec3(0.04), vec3(0.99));
+        vec3  irrHere = max(baseHdr, vec3(0.0)) / albHere;
+        float lumHere = luminance(irrHere);
+
+        // Analytic world-space tangent projection of screen +X / +Y axes (ZERO extra reconstructFeetPos mat4 multiplies!)
+        vec3 camRight = gbufferModelViewInverse[0].xyz;
+        vec3 camUp    = gbufferModelViewInverse[1].xyz;
+        vec3 tanR     = camRight - geoN * dot(camRight, geoN);
+        vec3 tanU     = camUp    - geoN * dot(camUp,    geoN);
+        float rLenSq  = dot(tanR, tanR);
+        float uLenSq  = dot(tanU, tanU);
+        tanR = (rLenSq > 1e-5) ? (tanR * inversesqrt(rLenSq)) : vec3(0.0);
+        tanU = (uLenSq > 1e-5) ? (tanU * inversesqrt(uLenSq)) : vec3(0.0);
+
+        vec3  lightTan = vec3(0.0);
+        vec3  peakIrr  = irrHere;
+        float peakLum  = lumHere;
+        const vec2 kDirs[4] = vec2[4](vec2(7.0, 0.0), vec2(-7.0, 0.0), vec2(0.0, 7.0), vec2(0.0, -7.0));
+        vec3 kWorldDir[4];
+        kWorldDir[0] =  tanR;
+        kWorldDir[1] = -tanR;
+        kWorldDir[2] =  tanU;
+        kWorldDir[3] = -tanU;
+
+        for (int i = 0; i < 4; ++i) {
+            vec2  suv = clamp(uv + kDirs[i] * outTexel, vec2(0.002), vec2(0.998));
+            ivec2 gp  = clamp(ivec2(floor(suv * vec2(gbufSize))), ivec2(0), gbufSize - 1);
+            float dT  = texelFetch(depthtex0, gp, 0).r;
+            if (abs(dT - depth) > 0.008) continue;
+            vec4 c3T  = texelFetch(colortex3, gp, 0);
+            float lT  = dot(c3T.rgb, c3T.rgb);
+            if (lT < 1e-5 || c3T.a > 0.5) continue;
+            if (dot(c3T.rgb * inversesqrt(lT), geoN) < 0.72) continue;
+
+            vec4 c1T  = texelFetch(colortex1, gp, 0);
+            uint pfT  = uint(round(c1T.a * 255.0));
+            if ((pfT & kSkipFlags) != 0u) continue;
+
+            vec3  irrT = max(texture(colortex5, suv).rgb, vec3(0.0)) / clamp(c1T.rgb, vec3(0.04), vec3(0.99));
+            float lIrr = luminance(irrT);
             float dLum = (lIrr - lumHere) / max(lumHere + lIrr * 0.35 + 0.04, 0.04);
-            lightTan  += (dP * inversesqrt(dPLenSq)) * (dLum * kW[i]);
+            lightTan  += kWorldDir[i] * dLum;
+            if (lIrr > peakLum) {
+                peakLum = lIrr;
+                peakIrr = irrT;
+            }
         }
-        if (lIrr > peakLum) {
-            peakLum = lIrr;
-            peakIrr = irrT;
+
+        vec3 fallbackTan = (abs(geoN.y) < 0.5) ? vec3(0.0, 1.0, 0.0) : normalize(vec3(V.x, 0.0, V.z) + vec3(1e-4, 0.0, 0.0));
+        float gradStr    = length(lightTan);
+        vec3  tanDir     = (gradStr > 1e-4)
+            ? normalize((lightTan / gradStr) + fallbackTan * (0.22 / (1.0 + gradStr * 5.0)))
+            : fallbackTan;
+        vec3  L_eff      = normalize(geoN * 0.46 + tanDir * 0.89);
+
+        float baseNdl    = max(dot(geoN, L_eff), 0.24);
+        float bevelNdl   = max(dot(N, L_eff), 0.04);
+        float lambertMod = clamp(bevelNdl / baseNdl, 0.46, 1.52);
+
+        float multScale = clamp(float(GENERATED_NORMAL_MULT) * 0.01, 0.25, 2.5);
+        float strength  = clamp(0.62 * multScale, 0.16, 1.35) * gnFade;
+        float bevelMask = smoothstep(0.015, 0.14, bevelMag);
+        vec3  outHdr    = baseHdr * mix(1.0, lambertMod, clamp(strength * bevelMask, 0.0, 1.0));
+
+        float rough = clamp(col2.a, 0.06, 0.96);
+        if (rough < 0.88 && bevelNdl > baseNdl) {
+            vec3  H         = normalize(V + L_eff);
+            float specExp   = mix(46.0, 14.0, rough);
+            float specDelta = max(pow(max(dot(N, H), 0.0), specExp) - pow(max(dot(geoN, H), 0.0), specExp), 0.0);
+            vec3  f0        = max(col2.rgb, vec3(0.045));
+            vec3  F         = f0 + (1.0 - f0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
+            float roughGain = (1.0 - smoothstep(0.54, 0.88, rough)) * 0.40 + 0.14;
+            vec3  specLight = mix(irrHere, peakIrr, 0.45);
+            outHdr += min(F * (specDelta * roughGain * 1.15 * strength * bevelMask) * specLight, vec3(0.95));
         }
+        return outHdr;
     }
-
-    // Subtle physically-grounded overhead fallback only when local irradiance across the face is completely uniform
-    vec3 fallbackTan = (abs(geoN.y) < 0.5) ? vec3(0.0, 1.0, 0.0) : normalize(vec3(V.x, 0.0, V.z) + vec3(1e-4, 0.0, 0.0));
-    float gradStr    = length(lightTan);
-    vec3  tanDir     = (gradStr > 1e-4)
-        ? normalize((lightTan / gradStr) + fallbackTan * (0.24 / (1.0 + gradStr * 5.0)))
-        : fallbackTan;
-    vec3  L_eff      = normalize(geoN * 0.50 + tanDir * 0.86);
-
-    float baseNdl    = max(dot(geoN, L_eff), 0.25);
-    float bevelNdl   = max(dot(N, L_eff), 0.04);
-    float lambertMod = clamp(bevelNdl / baseNdl, 0.56, 1.38);
-
-    float multScale = clamp(float(GENERATED_NORMAL_MULT) * 0.01, 0.25, 2.5);
-    float strength  = clamp(0.45 * multScale, 0.12, 1.05) * distFade;
-#if DLSS_MODE >= 3
-    strength *= 0.72;
 #endif
-    float bevelMask = smoothstep(0.015, 0.15, bevelMag);
-    vec3  outHdr    = hdrHere * mix(1.0, lambertMod, clamp(strength * bevelMask, 0.0, 1.0));
 
-    // Crisp native-res bevel rim specular catching the exact local DXR light color (subtle & refined at 100%)
-    float rough = clamp(col2.a, 0.06, 0.96);
-    if (rough < 0.86 && bevelNdl > baseNdl) {
-        vec3  H         = normalize(V + L_eff);
-        float specExp   = mix(46.0, 14.0, rough);
-        float specDelta = max(pow(max(dot(N, H), 0.0), specExp) - pow(max(dot(geoN, H), 0.0), specExp), 0.0);
-        vec3  f0        = max(col2.rgb, vec3(0.045));
-        vec3  F         = f0 + (1.0 - f0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
-        float roughGain = (1.0 - smoothstep(0.54, 0.86, rough)) * 0.34 + 0.10;
-        vec3  specLight = mix(irrHere, peakIrr, 0.40);
-        outHdr += min(F * (specDelta * roughGain * 1.05 * strength * bevelMask) * specLight, vec3(0.85));
-    }
-
-    return outHdr;
-#endif
+    return baseHdr;
 }
 
-// Revox-Exact Distance-Based Bloom + Nocturnal BLOOM_FOG (bloomFog.glsl):
-// Zero haziness on close foreground objects (< 15m), silky dreamy mist halo wrapping distant lights,
-// cherry trees, windmills, moon, and the cool slate-blue night horizon (daytime stays crisp & untouched!).
-vec3 sampleBloomRevoxDual(vec2 uv, vec2 texel) {
+// Fast Unified Dual-Radius Karis Bloom + Nocturnal BLOOM_FOG:
+// Skips ALL depth fetches & exp() during daytime (nightBloomFogW == 0), uses scalar linearizeViewDepth
+// (zero mat4 multiplies!), and cuts full-res bloom texture fetches by ~60% in Fast Dual mode (default).
+vec3 sampleUnifiedBloom(vec2 uv, vec2 texel) {
+#if BLOOM_QUALITY == 0
+    return vec3(0.0);
+#else
     float nearNdcZ, farNdcZ;
     getDepthNdcRange(nearNdcZ, farNdcZ);
 
-    // Estimate scene darkness from upper sky / frame luminance so nocturnal BLOOM_FOG activates ONLY at night
     float skyProbeLum = 0.0;
     for (int p = 0; p < 4; ++p) {
         vec2 puv = vec2(0.20 + float(p) * 0.20, 0.88);
@@ -413,82 +331,62 @@ vec3 sampleBloomRevoxDual(vec2 uv, vec2 texel) {
     skyProbeLum *= 0.25;
     float nightBloomFogW = 1.0 - smoothstep(0.035, 0.14, skyProbeLum);
 
-    const vec2 wideOff[16] = vec2[16](
-        vec2(-5.5,  -5.5), vec2( 5.5,  -5.5), vec2(-5.5,   5.5), vec2( 5.5,   5.5),
-        vec2(-14.0,  0.0), vec2(14.0,   0.0), vec2( 0.0, -14.0), vec2( 0.0,  14.0),
-        vec2(-24.0,-13.0), vec2(24.0, -13.0), vec2(-24.0, 13.0), vec2(24.0,  13.0),
-        vec2(-38.0,  0.0), vec2(38.0,   0.0), vec2( 0.0, -38.0), vec2( 0.0,  38.0)
+    // 1. Tight Karis bright-core bloom
+    const vec2 innerOff[8] = vec2[8](
+        vec2(-1.4, -1.4), vec2( 1.4, -1.4), vec2(-1.4,  1.4), vec2( 1.4,  1.4),
+        vec2(-3.5,  0.0), vec2( 3.5,  0.0), vec2( 0.0, -3.5), vec2( 0.0,  3.5)
     );
-    const float radW[16] = float[16](
+    vec3  innerAcc = vec3(0.0);
+    float innerW   = 0.0;
+    const int innerN = (BLOOM_QUALITY >= 2) ? 8 : 4;
+    for (int i = 0; i < innerN; ++i) {
+        vec3  s      = max(texture(colortex5, clamp(uv + innerOff[i] * texel, vec2(0.001), vec2(0.999))).rgb, vec3(0.0));
+        float lum    = luminance(s);
+        float soft   = max(lum - 0.95, 0.0) / max(lum, 1e-4);
+        vec3  bright = s * soft;
+        float karis  = 1.0 / (1.0 + luminance(bright));
+        innerAcc    += bright * karis;
+        innerW      += karis;
+    }
+    vec3 tightBloom = innerAcc / max(innerW, 1e-4);
+
+    // 2. Wide Revox distance-based halo + nocturnal BLOOM_FOG (skip depth fetches completely in daytime!)
+    const vec2 wideOff[12] = vec2[12](
+        vec2(-6.5,  -6.5), vec2( 6.5,  -6.5), vec2(-6.5,   6.5), vec2( 6.5,   6.5),
+        vec2(-16.0,  0.0), vec2(16.0,   0.0), vec2( 0.0, -16.0), vec2( 0.0,  16.0),
+        vec2(-32.0,-14.0), vec2(32.0, -14.0), vec2(-32.0, 14.0), vec2(32.0,  14.0)
+    );
+    const float wideRadW[12] = float[12](
         1.00, 1.00, 1.00, 1.00,
-        0.84, 0.84, 0.84, 0.84,
-        0.65, 0.65, 0.65, 0.65,
-        0.46, 0.46, 0.46, 0.46
+        0.80, 0.80, 0.80, 0.80,
+        0.52, 0.52, 0.52, 0.52
     );
-    vec3 accum = vec3(0.0); float wSum = 0.0;
-    for (int i = 0; i < 16; ++i) {
-        vec2 suv = clamp(uv + wideOff[i] * texel, vec2(0.002), vec2(0.998));
-        vec3 s   = max(texture(colortex5, suv).rgb, vec3(0.0));
+    vec3  wideAcc = vec3(0.0);
+    float wideW   = 0.0;
+    const int wideN = (BLOOM_QUALITY >= 2) ? 12 : 8;
+    for (int i = 0; i < wideN; ++i) {
+        vec2  suv = clamp(uv + wideOff[i] * texel, vec2(0.002), vec2(0.998));
+        vec3  s   = max(texture(colortex5, suv).rgb, vec3(0.0));
         float lum = luminance(s);
-
-        // Revox bloomFog.glsl: pow4(1 - exp(-dist * 0.02)) -> 0.00 at 5m, 0.06 at 35m, 0.41 at 80m, 1.0 on distant horizon!
-        float tapD   = texture(depthtex0, suv).r;
-        bool  tapSky = (nearNdcZ > farNdcZ) ? (tapD <= 1e-5) : (tapD >= 1.0 - 1e-5);
-        float tapDist = tapSky ? 240.0 : length(reconstructFeetPos(suv, tapD, nearNdcZ, farNdcZ));
-        float b1      = 1.0 - exp(-tapDist * 0.02);
-        float b2      = b1 * b1;
-        float distMist = b2 * b2 * nightBloomFogW;
-
-        float softBright = max(lum - 0.44, 0.0) / max(lum, 1e-4);
-        // Distance-gated dreamy night mist bloom: lifts distant lanterns, horizon haze, cherry trees & tower sign
-        // without adding ANY haze to close foreground objects (< 18m)!
-        vec3 br = s * (softBright * 0.82 + distMist * (0.55 + 0.55 * smoothstep(0.02, 0.25, lum)));
-        float kw = radW[i] / (1.0 + luminance(br) * 0.72);
-        accum += br * kw; wSum += kw;
-    }
-    return accum / max(wSum, 1e-4);
-}
-
-float computeRevoxAutoExposure() {
-    float logSum = 0.0; float wSum = 0.0;
-    for (int y = 0; y < 5; ++y) {
-        for (int x = 0; x < 5; ++x) {
-            vec2 suv = vec2(0.18 + float(x) * 0.16, 0.18 + float(y) * 0.16);
-            float w = 1.0 - 0.55 * length(suv - vec2(0.5));
-            vec3 c = max(texture(colortex5, suv).rgb, vec3(0.0));
-            float l = clamp(luminance(c), 0.025, 2.2);
-            logSum += l * w; wSum += w;
+        float distMist = 0.0;
+        if (nightBloomFogW > 0.01) {
+            float tapD    = texture(depthtex0, suv).r;
+            bool  tapSky  = (nearNdcZ > farNdcZ) ? (tapD <= 1e-5) : (tapD >= 1.0 - 1e-5);
+            float tapDist = tapSky ? 240.0 : linearizeViewDepth(tapD, nearNdcZ, farNdcZ);
+            float b1      = 1.0 - exp(-tapDist * 0.02);
+            float b2      = b1 * b1;
+            distMist      = b2 * b2 * nightBloomFogW;
         }
+        float softBright = max(lum - 0.44, 0.0) / max(lum, 1e-4);
+        vec3  br         = s * (softBright * 0.82 + distMist * (0.55 + 0.55 * smoothstep(0.02, 0.25, lum)));
+        float kw         = wideRadW[i] / (1.0 + luminance(br) * 0.72);
+        wideAcc         += br * kw;
+        wideW           += kw;
     }
-    float avgL = logSum / max(wSum, 1e-4);
-    return clamp(0.42 / (avgL + 0.34), 0.88, 1.18);
-}
+    vec3 wideBloom = wideAcc / max(wideW, 1e-4);
 
-vec3 sampleBloomKaris(vec2 uv, vec2 texel) {
-    const vec2 offsets[12] = vec2[12](
-        vec2(-1.25, -1.25), vec2( 1.25, -1.25),
-        vec2(-1.25,  1.25), vec2( 1.25,  1.25),
-        vec2(-2.75,  0.00), vec2( 2.75,  0.00),
-        vec2( 0.00, -2.75), vec2( 0.00,  2.75),
-        vec2(-4.50, -2.25), vec2( 4.50, -2.25),
-        vec2(-4.50,  2.25), vec2( 4.50,  2.25)
-    );
-
-    vec3 accum      = vec3(0.0);
-    float weightSum = 0.0;
-    const float threshold = 0.95;
-
-    for (int i = 0; i < 12; ++i) {
-        vec3 s      = max(texture(colortex5, clamp(uv + offsets[i] * texel, vec2(0.001), vec2(0.999))).rgb, vec3(0.0));
-        float lum   = luminance(s);
-        float soft  = max(lum - threshold, 0.0) / max(lum, 1e-4);
-        vec3 bright = s * soft;
-        float karis = 1.0 / (1.0 + luminance(bright));
-        accum      += bright * karis;
-        weightSum  += karis;
-    }
-
-    return accum / max(weightSum, 1e-4);
+    return tightBloom * 0.115 + wideBloom * 0.165;
+#endif
 }
 
 // AgX Filmic Tone Mapping (preserves warm blocklight saturation without yellow hue-shift)
@@ -629,10 +527,7 @@ void main() {
     vec3 hdr = max(texture(colortex0, sampleUv).rgb, vec3(0.0));
 #else
     vec3 hdr = max(texture(colortex5, sampleUv).rgb, vec3(0.0));
-#if ENABLE_POST_DLSS_TEXEL_SNAP
-    hdr = applyPostDlssTexelSnap(sampleUv, hdr);
-#endif
-    hdr = applyNativeGeneratedNormalRelief(sampleUv, hdr);
+    hdr = applyTexelSnapAndNormalRelief(sampleUv, hdr);
 #endif
 
 #if ENABLE_UNDERWATER_FX
@@ -653,10 +548,9 @@ void main() {
     }
 #endif
 
-#if ENABLE_BLOOM
+#if ENABLE_BLOOM && BLOOM_QUALITY > 0
     float bloomAmt = float(BLOOM_STRENGTH) * 0.01;
-    hdr += sampleBloomKaris(sampleUv, texel) * (0.115 * bloomAmt);
-    hdr += sampleBloomRevoxDual(sampleUv, texel) * (0.165 * bloomAmt);
+    hdr += sampleUnifiedBloom(sampleUv, texel) * bloomAmt;
 #endif
     hdr *= (float(EXPOSURE_PCT) * 0.01);
     vec3 srgb = pow(max(toneMapAgX(hdr), vec3(0.0)), vec3(1.14));

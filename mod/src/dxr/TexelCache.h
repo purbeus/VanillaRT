@@ -39,7 +39,9 @@ public:
         ID3D12Resource*                     prevReservoirs,
         ID3D12Resource*                     currReservoirs,
         D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa,
-        const abi::TexelCacheParams&        params
+        const abi::TexelCacheParams&        params,
+        ID3D12QueryHeap*                    tsHeap = nullptr,
+        uint32_t                            tsBase = 0u
     );
 
     void DispatchTranslucent(

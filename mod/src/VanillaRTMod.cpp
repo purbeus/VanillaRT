@@ -437,30 +437,6 @@ uint32_t PackNormal24(float nx, float ny, float nz, uint8_t flags) noexcept {
            (static_cast<uint32_t>(flags) << 24u);
 }
 
-enum class LayerSliceKind : uint8_t { Opaque = 0, Cutout = 1, Water = 2 };
-
-LayerSliceKind ClassifyLayerIndex(size_t layerIdx) noexcept {
-    switch (static_cast<BlockRenderLayer>(layerIdx)) {
-    case BlockRenderLayer::RenderlayerDoubleSided:
-    case BlockRenderLayer::RenderlayerAlphatestToOpaque:
-    case BlockRenderLayer::RenderlayerAlphatest:
-    case BlockRenderLayer::RenderlayerSeasonsAlphatestToOpaque:
-    case BlockRenderLayer::RenderlayerAlphatestSingleSide:
-    case BlockRenderLayer::RenderlayerAlphatestSingleSideToOpaque:
-    case BlockRenderLayer::RenderlayerShiftAlphatestToOpaqueInternalOnly:
-    case BlockRenderLayer::RenderlayerShiftAlphatestInternalOnly:
-    case BlockRenderLayer::RenderlayerShiftAlphatestSingleSideInternalOnly:
-    case BlockRenderLayer::RenderlayerShiftAlphatestSingleSideToOpaqueInternalOnly:
-        return LayerSliceKind::Cutout;
-    case BlockRenderLayer::RenderlayerRayTracedWater:
-    case BlockRenderLayer::RenderlayerDeferredWater:
-    case BlockRenderLayer::RenderlayerBlend:
-        return LayerSliceKind::Water;
-    default:
-        return LayerSliceKind::Opaque;
-    }
-}
-
 void EmitVoxelFace(
     std::vector<BridgeChunkVertex>& verts,
     std::vector<uint32_t>&          indices,
@@ -2148,23 +2124,36 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     inst->getRuntime()->RecordStreamerMs(streamerElapsedMs());
 }
 
-void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[3]) {
+void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[3], float partialTick) {
     if (inst == nullptr || inst->getRuntime() == nullptr || dim == nullptr) {
         return;
     }
 
-    static std::unordered_set<uint64_t> sActiveEntities;
-    static std::atomic<bool>            sEntityDiagLogged{ false };
+    struct PrevEntPos {
+        float x, y, z;
+    };
+    static std::unordered_set<uint64_t>             sActiveEntities;
+    static std::unordered_map<uint64_t, PrevEntPos> sPrevEntityPos;
+    static std::atomic<bool>                        sEntityDiagLogged{ false };
 
     std::unordered_set<uint64_t> seenThisFrame;
+    std::unordered_set<uint64_t> seenMotionIds;
     seenThisFrame.reserve(64u);
+    seenMotionIds.reserve(128u);
+
     struct EntCand {
         uint64_t id;
         float    distSq;
         float    xform[12];
     };
-    std::vector<EntCand> cands;
+    struct MotionCand {
+        float                 distSq;
+        BridgeEntityMotionBox box;
+    };
+    std::vector<EntCand>    cands;
+    std::vector<MotionCand> motionCands;
     cands.reserve(64u);
+    motionCands.reserve(128u);
 
     const auto& actorMap = *dim->mActorIDEntityIDMap;
     for (const auto& [actorUid, weakRef] : actorMap) {
@@ -2184,14 +2173,14 @@ void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[
         if (dx < 0.18f || dy < 0.18f || dz < 0.18f || dx > 8.0f || dy > 8.0f || dz > 8.0f) {
             continue;
         }
-        const float cx = 0.5f * (box.min.x + box.max.x);
-        const float cy = 0.5f * (box.min.y + box.max.y);
-        const float cz = 0.5f * (box.min.z + box.max.z);
-        const float rx = cx - camPos[0];
-        const float ry = cy - camPos[1];
-        const float rz = cz - camPos[2];
+        const float aabbCx = 0.5f * (box.min.x + box.max.x);
+        const float aabbCy = 0.5f * (box.min.y + box.max.y);
+        const float aabbCz = 0.5f * (box.min.z + box.max.z);
+        const float rx = aabbCx - camPos[0];
+        const float ry = aabbCy - camPos[1];
+        const float rz = aabbCz - camPos[2];
         const float d2 = rx * rx + ry * ry + rz * rz;
-        if (d2 > 64.0f * 64.0f) {
+        if (d2 > 160.0f * 160.0f) {
             continue;
         }
         uint64_t eid = 0u;
@@ -2199,12 +2188,51 @@ void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[
         if (eid == 0u) {
             continue;
         }
+
+        // Exact sub-frame interpolated render position for crisp per-entity motion vectors out to 160 blocks!
+        const Vec3 interpPos = actor->getInterpolatedPosition(partialTick);
+        float curX = aabbCx;
+        float curY = aabbCy;
+        float curZ = aabbCz;
+        if (std::isfinite(interpPos.x) && std::isfinite(interpPos.y) && std::isfinite(interpPos.z)) {
+            curX = interpPos.x;
+            curY = interpPos.y + dy * 0.5f;
+            curZ = interpPos.z;
+        }
+        seenMotionIds.insert(eid);
+        auto prevIt = sPrevEntityPos.find(eid);
+        if (prevIt != sPrevEntityPos.end()) {
+            const float mvx = curX - prevIt->second.x;
+            const float mvy = curY - prevIt->second.y;
+            const float mvz = curZ - prevIt->second.z;
+            const float mvLenSq = mvx * mvx + mvy * mvy + mvz * mvz;
+            if (mvLenSq > 1e-8f && mvLenSq < 64.0f) { // ignore teleports > 8m/frame
+                BridgeEntityMotionBox mb{};
+                mb.center[0]    = curX;
+                mb.center[1]    = curY;
+                mb.center[2]    = curZ;
+                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.35f;
+                mb.delta[0]     = mvx;
+                mb.delta[1]     = mvy;
+                mb.delta[2]     = mvz;
+                mb.halfExtentY  = dy * 0.5f + 0.30f;
+                motionCands.push_back(MotionCand{ d2, mb });
+            }
+            prevIt->second = PrevEntPos{ curX, curY, curZ };
+        } else {
+            sPrevEntityPos.emplace(eid, PrevEntPos{ curX, curY, curZ });
+        }
+
+        // Keep TLAS shadow boxes within 64 blocks
+        if (d2 > 64.0f * 64.0f) {
+            continue;
+        }
         const float sx = dx * 0.80f;
         const float sy = dy * 0.94f;
         const float sz = dz * 0.80f;
-        const float tx = box.min.x + dx * 0.10f;
-        const float ty = box.min.y;
-        const float tz = box.min.z + dz * 0.10f;
+        const float tx = curX - sx * 0.5f;
+        const float ty = curY - dy * 0.5f;
+        const float tz = curZ - sz * 0.5f;
         EntCand c{};
         c.id        = eid;
         c.distSq    = d2;
@@ -2213,6 +2241,31 @@ void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[
         c.xform[8]  = 0.0f; c.xform[9]  = 0.0f; c.xform[10] = sz;   c.xform[11] = tz;
         cands.push_back(c);
     }
+
+    for (auto it = sPrevEntityPos.begin(); it != sPrevEntityPos.end();) {
+        if (seenMotionIds.find(it->first) == seenMotionIds.end()) {
+            it = sPrevEntityPos.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (motionCands.size() > 128u) {
+        std::partial_sort(
+            motionCands.begin(), motionCands.begin() + 128u, motionCands.end(),
+            [](const MotionCand& lhs, const MotionCand& rhs) noexcept { return lhs.distSq < rhs.distSq; }
+        );
+        motionCands.resize(128u);
+    }
+    std::vector<BridgeEntityMotionBox> uploadBoxes;
+    uploadBoxes.reserve(motionCands.size());
+    for (const MotionCand& mc : motionCands) {
+        uploadBoxes.push_back(mc.box);
+    }
+    inst->getRuntime()->UpdateEntityMotionBoxes(
+        uploadBoxes.empty() ? nullptr : uploadBoxes.data(),
+        static_cast<uint32_t>(uploadBoxes.size())
+    );
 
     if (cands.size() > 64u) {
         std::partial_sort(
@@ -2287,7 +2340,7 @@ LL_TYPE_INSTANCE_HOOK(
         g_SetupCameraActive.store(true, std::memory_order_relaxed);
         g_ClientDimension.store(this->mDimension, std::memory_order_relaxed);
         PushEnvironmentToRuntime(inst, this->mDimension, a);
-        SyncDynamicEntities(inst, this->mDimension, entry.pos);
+        SyncDynamicEntities(inst, this->mDimension, entry.pos, a);
         TickFullColumnWorldStreamer(inst, this->mDimension, entry.pos);
 
         if (!g_SetupCameraLogged.exchange(true)) {
@@ -2420,137 +2473,8 @@ LL_TYPE_INSTANCE_HOOK(
     const int32_t cy   = bp.y >> 4;
     const int32_t cz   = bp.z >> 4;
 
-    BridgeSubchunkMesh mesh{};
-    mesh.cx        = cx;
-    mesh.cy        = cy;
-    mesh.cz        = cz;
-    mesh.origin[0] = static_cast<float>(bp.x);
-    mesh.origin[1] = static_cast<float>(bp.y);
-    mesh.origin[2] = static_cast<float>(bp.z);
-
-    // Path A: Check CPU MeshData on builder or its Tessellator
-    const mce::MeshData* mData     = this->mMeshData.get();
-    size_t               meshVerts = (mData != nullptr) ? mData->mPositions->size() : 0u;
-    const mce::MeshData* tData     = &(*this->mTessellator.mMeshData);
-    size_t               tessVerts = (tData != nullptr) ? tData->mPositions->size() : 0u;
-
-    const mce::MeshData* srcMesh = nullptr;
-    if (mData != nullptr && !mData->mPositions->empty()) {
-        srcMesh = mData;
-    } else if (tData != nullptr && !tData->mPositions->empty()) {
-        srcMesh = tData;
-    }
-
-    if (srcMesh != nullptr) {
-        const auto& positions = *srcMesh->mPositions;
-        const auto& normals   = *srcMesh->mNormals;
-        const auto& uvs       = *srcMesh->mTextureUVs[0];
-        const auto& indices   = *srcMesh->mIndices;
-        const bool  isQuad    = (srcMesh->mMode == mce::PrimitiveMode::QuadList);
-
-        bool needRebase = false;
-        if (!positions.empty()) {
-            const glm::vec3& p0 = positions[0];
-            if (std::abs(p0.x) > 32.0f || std::abs(p0.y) > 32.0f || std::abs(p0.z) > 32.0f ||
-                std::abs(p0.x - mesh.origin[0]) < 24.0f) {
-                if (std::abs(mesh.origin[0]) >= 16.0f || std::abs(mesh.origin[1]) >= 16.0f ||
-                    std::abs(mesh.origin[2]) >= 16.0f) {
-                    needRebase = (p0.x < -1.0f || p0.x > 17.0f || p0.y < -1.0f || p0.y > 17.0f ||
-                                  p0.z < -1.0f || p0.z > 17.0f);
-                }
-            }
-        }
-
-        const size_t vertCount = positions.size();
-        std::array<std::vector<int32_t>, 3> remaps;
-        for (auto& r : remaps) {
-            r.assign(vertCount, -1);
-        }
-
-        auto appendTriRange = [&](LayerSliceKind kind, size_t startIdx, size_t countIdx, bool useSequential) {
-            const size_t kIdx = static_cast<size_t>(kind);
-            auto& outV = (kind == LayerSliceKind::Cutout) ? mesh.cutoutVerts
-                         : (kind == LayerSliceKind::Water) ? mesh.waterVerts
-                                                           : mesh.opaqueVerts;
-            auto& outI = (kind == LayerSliceKind::Cutout) ? mesh.cutoutIdx
-                         : (kind == LayerSliceKind::Water) ? mesh.waterIdx
-                                                           : mesh.opaqueIdx;
-            auto& remap = remaps[kIdx];
-            const uint8_t vFlags = static_cast<uint8_t>(kind);
-
-            auto pushVert = [&](uint32_t srcVi) -> uint32_t {
-                if (srcVi >= vertCount) {
-                    return 0u;
-                }
-                int32_t& slot = remap[srcVi];
-                if (slot >= 0) {
-                    return static_cast<uint32_t>(slot);
-                }
-                BridgeChunkVertex bv{};
-                const glm::vec3&  p = positions[srcVi];
-                bv.position[0] = needRebase ? (p.x - mesh.origin[0]) : p.x;
-                bv.position[1] = needRebase ? (p.y - mesh.origin[1]) : p.y;
-                bv.position[2] = needRebase ? (p.z - mesh.origin[2]) : p.z;
-                if (srcVi < uvs.size()) {
-                    bv.uv[0] = uvs[srcVi].x;
-                    bv.uv[1] = uvs[srcVi].y;
-                }
-                if (srcVi < normals.size()) {
-                    const glm::vec4& n = normals[srcVi];
-                    bv.packedNormalFlags = PackNormal24(n.x, n.y, n.z, vFlags);
-                } else {
-                    bv.packedNormalFlags = PackNormal24(0.0f, 1.0f, 0.0f, vFlags);
-                }
-                slot = static_cast<int32_t>(outV.size());
-                outV.push_back(bv);
-                return static_cast<uint32_t>(slot);
-            };
-
-            auto getIndex = [&](size_t pos) -> uint32_t {
-                return useSequential ? static_cast<uint32_t>(pos) : indices[pos];
-            };
-
-            if (isQuad) {
-                for (size_t i = 0; i + 3 < countIdx; i += 4) {
-                    const uint32_t a = pushVert(getIndex(startIdx + i + 0));
-                    const uint32_t b = pushVert(getIndex(startIdx + i + 1));
-                    const uint32_t c = pushVert(getIndex(startIdx + i + 2));
-                    const uint32_t d = pushVert(getIndex(startIdx + i + 3));
-                    outI.push_back(a); outI.push_back(b); outI.push_back(c);
-                    outI.push_back(a); outI.push_back(c); outI.push_back(d);
-                }
-            } else {
-                for (size_t i = 0; i + 2 < countIdx; i += 3) {
-                    outI.push_back(pushVert(getIndex(startIdx + i + 0)));
-                    outI.push_back(pushVert(getIndex(startIdx + i + 1)));
-                    outI.push_back(pushVert(getIndex(startIdx + i + 2)));
-                }
-            }
-        };
-
-        const auto& ranges = *this->mRenderLayerRanges;
-        bool anyRangeUsed  = false;
-        if (!indices.empty()) {
-            for (size_t li = 0; li < ranges.size(); ++li) {
-                const int st = ranges[li].mStart;
-                const int ct = ranges[li].mCount;
-                if (st >= 0 && ct >= 3 && static_cast<size_t>(st + ct) <= indices.size()) {
-                    appendTriRange(ClassifyLayerIndex(li), static_cast<size_t>(st), static_cast<size_t>(ct), false);
-                    anyRangeUsed = true;
-                }
-            }
-            if (!anyRangeUsed) {
-                appendTriRange(LayerSliceKind::Opaque, 0u, indices.size(), false);
-            }
-        } else if (vertCount >= 3u) {
-            appendTriRange(LayerSliceKind::Opaque, 0u, vertCount, true);
-        }
-    }
-
-    // Always route rebuilt subchunks through the unified game-thread voxel/emitter builder
-    // so raw tessellator geometry & incomplete mPointLightCandidates never overwrite BLAS or wipe torches.
-    (void)meshVerts;
-    (void)tessVerts;
+    // Route rebuilt subchunks directly through the unified game-thread voxel/emitter builder
+    // (skipping dead tessellator vertex/index copying on chunk builder worker threads).
     QueueDirtySubchunk(cx, cy, cz, true);
 }
 

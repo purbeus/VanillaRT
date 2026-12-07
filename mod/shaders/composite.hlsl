@@ -65,11 +65,13 @@ float3 EstimateColdHitIrradiance(float3 hWorld, float3 hN, float3 blScale, bool 
                     if (lSlot >= g_EmissiveLightCount) continue;
                     EmissiveLight cl = g_EmissiveLights[lSlot];
                     if (cl.radius <= 0.0) continue;
-                    float3 toL = cl.position - hWorld; float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
-                    if (dist >= cl.radius) continue;
-                    float nl = saturate(dot(hN, toL / dist));
-                    if (nl <= 0.001) continue;
-                    float r2 = dist / max(cl.radius, 0.5); r2 *= r2; float win = saturate(1.0 - r2 * r2);
+                    float3 toL = cl.position - hWorld; float d2 = dot(toL, toL);
+                    if (d2 >= cl.radius * cl.radius) continue;
+                    float ndlRaw = dot(hN, toL);
+                    if (ndlRaw <= 0.0) continue;
+                    float invDist = rsqrt(max(d2, 1e-6));
+                    float nl = saturate(ndlRaw * invDist);
+                    float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25)); float win = saturate(1.0 - r2 * r2);
                     localSum += (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.45) * nl);
                 }
             }
@@ -81,7 +83,10 @@ float3 EstimateColdHitIrradiance(float3 hWorld, float3 hN, float3 blScale, bool 
 
 // Hardware-raytraced volumetric sun & moon light scattering / night mist (Henyey-Greenstein Mie forward scattering).
 // Automatically zero inside sealed rooms because TLAS shadow rays return vis == 0 indoors.
-float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, bool hasAtlas, bool isSkyRay, inout uint rng) {
+float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, bool hasAtlas, bool isSkyRay, inout uint rng) {
+    uint volQ = GetVolumetricQuality();
+    if (volQ == 0u) return float3(0.0, 0.0, 0.0);
+    if (!isSkyRay && maxDist < 6.0 && skyVis < 0.02) return float3(0.0, 0.0, 0.0);
     float sunLuma = dot(g_SunRadiance.rgb, float3(0.2126, 0.7152, 0.0722));
     if (sunLuma <= 1e-4) return float3(0.0, 0.0, 0.0);
     float3 sunDir = normalize(g_SunDir.xyz);
@@ -93,7 +98,8 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, bool hasAtlas,
     float  marchMax   = isSkyRay ? (isNight ? 96.0 : 88.0) : min(maxDist, isNight ? 96.0 : 88.0);
     if (marchMax < 2.2) return float3(0.0, 0.0, 0.0);
 
-    uint   steps      = (!isNight && cosT > 0.40) ? 6u : 4u;
+    uint   steps      = (volQ >= 2u) ? ((!isNight && cosT > 0.40) ? 6u : 4u)
+                                     : ((!isNight && cosT > 0.45) ? 3u : 2u);
     float  invSteps   = rcp(float(steps));
     float  xi         = NextFloat(rng);
     float  visAcc     = 0.0;
@@ -106,7 +112,7 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, bool hasAtlas,
         float dt = max(tEnd - tPrev, 0.25);
         tPrev    = tEnd;
         float3 pRel = viewDir * t;
-        float  vis  = TraceShadowVisibility(pRel, sunDir, 0.05, 180.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, false);
+        float  vis  = TraceOpaqueShadowVisibility(pRel, sunDir, 0.05, 160.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
         // Denser scattering in lower humid atmosphere around terrain/trees (Revox ATM_FOG_ALTITUDE = 63)
         float  hDen = isNight
             ? (0.42 + 0.88 * exp(-max(g_CameraPos.y + pRel.y - 63.0, 0.0) * 0.032))
@@ -148,25 +154,30 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, bool hasAtlas,
 // Clean linear physical scattering (zero sub-linear smog amplification that washes the night sky orange).
 // Keeps localized soft golden halos hugging lanterns, torches, and distant glowing signs while preserving a crisp cool night sky.
 float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, bool hasAtlas, bool isSkyRay, inout uint rng) {
+    uint volQ = GetVolumetricQuality();
+    if (volQ == 0u || maxDist < 6.0) return float3(0.0, 0.0, 0.0);
     float nightW = saturate((-g_SunRadiance.w - 0.01) / 0.14);
+    if (isSkyRay && nightW < 0.05) return float3(0.0, 0.0, 0.0);
     float envSky = (maxDist > 22.0) ? max(skyVis, 0.88) : skyVis;
     // Daytime stays untouched; at night use tight localized scattering so sky stays clean slate-blue
     float sceneMult  = lerp(lerp(0.55, 0.22, envSky), isSkyRay ? 0.52 : 0.82, nightW);
     float marchCap   = isSkyRay ? lerp(32.0, 96.0, nightW) : lerp(40.0, 96.0, nightW);
     float marchDist  = min(maxDist, marchCap);
-    if (marchDist <= 0.6 || g_LightGridCellSize != 8u || g_LightGridIndexCount != 32768u || g_EmissiveLightCount == 0u) return float3(0, 0, 0);
+    if (marchDist <= 4.5 || g_LightGridCellSize != 8u || g_LightGridIndexCount != 32768u || g_EmissiveLightCount == 0u) return float3(0, 0, 0);
 
     float3 blScale  = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
-    uint   numSteps = isSkyRay ? 4u : 6u;
+    uint   numSteps = (volQ >= 2u) ? (isSkyRay ? 4u : 6u) : (isSkyRay ? 2u : 3u);
+    uint   lightCap = (volQ >= 2u) ? 24u : 16u;
     float  invSteps = rcp(float(numSteps));
     float  xi       = NextFloat(rng);
     float3 volRaw   = 0.0;
-    float  tPrev    = 1.2;
+    float  tStart   = 4.0;
+    float  tPrev    = tStart;
     [loop] for (uint step = 0u; step < numSteps; ++step) {
         float u0   = (float(step) + xi) * invSteps;
         float u1   = float(step + 1u) * invSteps;
-        float t    = 1.2 + (marchDist - 1.2) * (0.62 * u0 * u0 + 0.38 * u0);
-        float tEnd = 1.2 + (marchDist - 1.2) * (0.62 * u1 * u1 + 0.38 * u1);
+        float t    = tStart + (marchDist - tStart) * (0.62 * u0 * u0 + 0.38 * u0);
+        float tEnd = tStart + (marchDist - tStart) * (0.62 * u1 * u1 + 0.38 * u1);
         float dt   = max(tEnd - tPrev, 0.35);
         tPrev      = tEnd;
         float3 pRel   = viewDir * t;
@@ -174,7 +185,7 @@ float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, boo
         int3 tc = int3(floor((pWorld - float3(g_LightGridOrigin)) * 0.125));
         if (any(tc < 0) || any(tc >= int3(32, 32, 32))) continue;
         uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
-        uint nNear = min(g_LightGridIndices[cBase], 32u);
+        uint nNear = min(g_LightGridIndices[cBase], lightCap);
         uint vSlot = 0xFFFFFFFFu; float vWSum = 0.0, vW = 0.0; float3 vRad = 0.0;
         [loop] for (uint k = 0u; k < nNear; ++k) {
             uint lSlot = g_LightGridIndices[cBase + 1u + k];
@@ -182,14 +193,15 @@ float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, boo
             EmissiveLight cl = g_EmissiveLights[lSlot];
             if (cl.radius <= 0.0) continue;
             float maxR = min(cl.radius * 0.68, 10.5);
-            float3 toL = cl.position - pWorld; float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
-            if (dist >= maxR) continue;
-            float3 L = toL / dist;
+            float3 toL = cl.position - pWorld; float d2 = dot(toL, toL);
+            if (d2 >= maxR * maxR) continue;
+            float invDist = rsqrt(max(d2, 1e-6));
+            float3 L = toL * invDist;
             float cosT = dot(L, viewDir);
             float dHg = max(1.25 - 1.0 * cosT, 0.06); // g = 0.50 forward-hugging local halo
             float phase = 0.75 * rcp(12.5663706 * dHg * sqrt(dHg));
-            float rn = dist * rcp(max(maxR, 0.5));
-            float win = saturate(1.0 - rn * rn);
+            float rn2 = d2 * rcp(max(maxR * maxR, 0.25));
+            float win = saturate(1.0 - rn2);
             float3 scRad = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win * win) * rcp(d2 + 1.25) * (0.38 + 0.62 * phase));
             float w = dot(scRad, float3(0.2126, 0.7152, 0.0722));
             if (w <= 0.0015) continue;
@@ -200,7 +212,7 @@ float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, boo
             EmissiveLight l = g_EmissiveLights[vSlot];
             float3 toL = l.position - pWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
             float clr = ((l.blockTypeId & 0x80000000u) != 0u) ? 0.60 : 0.20;
-            float vis = (dist <= clr + 0.05 || t > 80.0) ? 1.0 : TraceShadowVisibility(pRel, L, 0.02, max(dist - clr, 0.02), RAY_MASK_OPAQUE | RAY_MASK_ENTITY, false);
+            float vis = (dist <= clr + 0.05 || t > 52.0) ? 1.0 : TraceOpaqueShadowVisibility(pRel, L, 0.02, max(dist - clr, 0.02), RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
             if (vis > 0.0) {
                 float vMult = min(vWSum * rcp(max(vW, 1e-6)), 8.0);
                 // Revox coloredLightFog.glsl distance-squared ramp: ZERO close-range haze (<15m), silky dreamy
@@ -221,14 +233,32 @@ float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, boo
 }
 
 float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, out float outSkyVis) {
+    // SHaRC-first reflection hit lookup: when SHaRC is warm (age >= 2), skip tracing 3 extra rays + 254-light scan!
+    float3 T = normalize(cross((abs(hitNormal.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hitNormal));
+    float3 B = cross(hitNormal, T);
+    float3 giSum = 0.0; float giW = 0.0; float skyAcc = 0.0;
+    static const float2 kJit[2] = { float2(-0.12, -0.12), float2(0.12, 0.12) };
+    [unroll] for (uint j = 0u; j < 2u; ++j) {
+        float3 jw = hitWorld + T * kJit[j].x + B * kJit[j].y;
+        uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jw, hitNormal, 2u), g_TableMask, 6u);
+        if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) >= 2u) {
+            giSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), float3(6.0, 6.0, 6.0));
+            skyAcc += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
+            giW += 1.0;
+        }
+    }
+    if (giW > 0.0) {
+        outSkyVis = skyAcc * rcp(giW);
+        return giSum * rcp(giW) + float3(0.008, 0.008, 0.008);
+    }
+
     float3 hitRel = hitWorld - g_CameraPos.xyz + hitNormal * 0.03;
     float3 sunDir = normalize(g_SunDir.xyz);
     float  ndotl  = saturate(dot(hitNormal, sunDir));
     float3 irrad  = 0.0;
-    bool   hasAtlas = HasRealBlockAtlas();
     float  sunVis = 0.0;
     if (ndotl > 0.001 && (g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-        sunVis = TraceShadowVisibility(hitRel, sunDir, 0.01, 256.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas);
+        sunVis = TraceOpaqueShadowVisibility(hitRel, sunDir, 0.01, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
         float cScale = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
         irrad += g_SunRadiance.rgb * (ndotl * sunVis * cScale);
     }
@@ -237,67 +267,39 @@ float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, o
         if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
             uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
             float3 blScale = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
-            uint bestId[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };
-            float bestSc[2] = { 0.0, 0.0 };
-            float3 bestC[2] = { float3(0,0,0), float3(0,0,0) };
-            [loop] for (uint b = 0u; b < 2u; ++b) {
-                uint bOff = (b == 0u) ? 0u : 192u;
-                uint bCap = (b == 0u) ? 191u : 63u;
-                uint nCell = min(g_LightGridIndices[cBase + bOff], bCap);
-                [loop] for (uint k = 0u; k < nCell; ++k) {
-                uint lSlot = g_LightGridIndices[cBase + bOff + 1u + k];
+            uint bestId = 0xFFFFFFFFu; float bestSc = 0.004; float3 bestC = float3(0,0,0);
+            uint nCell = min(g_LightGridIndices[cBase], 64u);
+            [loop] for (uint k = 0u; k < nCell; ++k) {
+                uint lSlot = g_LightGridIndices[cBase + 1u + k];
                 if (lSlot >= g_EmissiveLightCount) continue;
                 EmissiveLight cl = g_EmissiveLights[lSlot];
                 if (cl.radius <= 0.0) continue;
                 float3 toL = cl.position - hitWorld;
-                float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
-                if (dist >= cl.radius) continue;
-                float3 L = toL / dist; float nl = saturate(dot(hitNormal, L));
-                if (nl <= 0.001) continue;
-                float r2 = (dist / max(cl.radius, 0.5)); r2 *= r2;
+                float d2 = dot(toL, toL);
+                if (d2 >= cl.radius * cl.radius) continue;
+                float ndlRaw = dot(hitNormal, toL);
+                if (ndlRaw <= 0.0) continue;
+                float invDist = rsqrt(max(d2, 1e-6));
+                float nl = saturate(ndlRaw * invDist);
+                float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25));
                 float win = saturate(1.0 - r2 * r2);
-                float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) / (d2 + 0.35) * nl);
+                float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.35) * nl);
                 float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                if (sc > bestSc[1]) {
-                    bestSc[1] = sc; bestId[1] = lSlot; bestC[1] = contrib;
-                    if (bestSc[1] > bestSc[0]) {
-                        float ts = bestSc[0]; bestSc[0] = bestSc[1]; bestSc[1] = ts;
-                        uint ti = bestId[0]; bestId[0] = bestId[1]; bestId[1] = ti;
-                        float3 tc3 = bestC[0]; bestC[0] = bestC[1]; bestC[1] = tc3;
-                    }
-                }
+                if (sc > bestSc) { bestSc = sc; bestId = lSlot; bestC = contrib; }
             }
-            }
-            [loop] for (uint m = 0u; m < 2u; ++m) {
-                uint lSlot = bestId[m];
-                if (lSlot == 0xFFFFFFFFu) break;
-                EmissiveLight cl = g_EmissiveLights[lSlot];
+            if (bestId != 0xFFFFFFFFu) {
+                EmissiveLight cl = g_EmissiveLights[bestId];
                 float3 toL = cl.position - hitWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
-                float tMax = max(dist - 0.18, 0.02);
-                if ((cl.blockTypeId & 0x80000000u) != 0u) { tMax = max(dist - 0.55, 0.02); }
-                float vis = (dist <= 0.25) ? 1.0 : TraceShadowVisibility(hitRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas);
-                irrad += bestC[m] * vis;
+                float tMax = max(dist - (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.55 : 0.18), 0.02);
+                float vis = (dist <= 0.25) ? 1.0 : TraceOpaqueShadowVisibility(hitRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                irrad += bestC * vis;
             }
         }
     }
     float hSky = saturate(hitNormal.y * 0.5 + 0.5);
-    float3 T = normalize(cross((abs(hitNormal.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hitNormal));
-    float3 B = cross(hitNormal, T);
-    float3 giSum = 0.0; float giW = 0.0; float skyAcc = 0.0;
-    static const float2 kJit[4] = { float2(-0.14,-0.14), float2(0.14,-0.14), float2(-0.14,0.14), float2(0.14,0.14) };
-    [unroll] for (uint j = 0u; j < 4u; ++j) {
-        float3 jw = hitWorld + T * kJit[j].x + B * kJit[j].y;
-        uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jw, hitNormal, 2u), g_TableMask, 8u);
-        if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) > 0u) {
-            giSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), float3(3.5, 3.5, 3.5));
-            skyAcc += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
-            giW += 1.0;
-        }
-    }
-    outSkyVis = (giW > 0.0) ? max(sunVis, skyAcc * rcp(giW)) : sunVis;
+    outSkyVis = sunVis;
     float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18 + g_SkyHorizon.rgb * 0.10, hSky) * outSkyVis;
-    float3 sharcGi = (giW > 0.0) ? (giSum * rcp(giW) * 0.42) : float3(0.0, 0.0, 0.0);
-    return irrad + max(skyAmb, sharcGi) + float3(0.004, 0.004, 0.004);
+    return irrad + skyAmb + float3(0.004, 0.004, 0.004);
 }
 
 float3 SampleWorldCacheProbe(float3 probeWorld, float3 N, out float outSkyVis) {
@@ -576,7 +578,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float3 skyVolBl = EvalVolumetricBlocklight(skyDir, 112.0, 1.0, skyAtlas, true, skyVolRng);
         float  skyVolL  = dot(skyVolBl, float3(0.2126, 0.7152, 0.0722));
         skyCol = skyCol * rcp(1.0 + skyVolL * 0.75) + skyVolBl;
-        skyCol += EvalVolumetricSunScattering(skyDir, 96.0, skyAtlas, true, skyVolRng);
+        skyCol += EvalVolumetricSunScattering(skyDir, 96.0, 1.0, skyAtlas, true, skyVolRng);
         g_OutColor0[px] = float4((any(isnan(skyCol)) || any(isinf(skyCol))) ? 0.0 : clamp(skyCol, 0.0, 64.0), 0.0);
         g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_CurrReservoirs[pxIdx] = outRes;
         return;
@@ -589,7 +591,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float3 skyVolBl = EvalVolumetricBlocklight(skyDir, 112.0, 1.0, skyAtlas, true, skyVolRng);
         float  skyVolL  = dot(skyVolBl, float3(0.2126, 0.7152, 0.0722));
         skyCol = skyCol * rcp(1.0 + skyVolL * 0.75) + skyVolBl;
-        skyCol += EvalVolumetricSunScattering(skyDir, 96.0, skyAtlas, true, skyVolRng);
+        skyCol += EvalVolumetricSunScattering(skyDir, 96.0, 1.0, skyAtlas, true, skyVolRng);
         g_OutColor0[px] = float4((any(isnan(skyCol)) || any(isinf(skyCol))) ? 0.0 : clamp(skyCol, 0.0, 64.0), 0.0);
         g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_CurrReservoirs[pxIdx] = outRes;
         return;
@@ -723,9 +725,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 float3 candOrigin = (tanSnapW - g_CameraPos.xyz) + geoN * bias + camPull;
                 float3 snapVec = candOrigin - rayOrigin;
                 float  snapLen = length(snapVec);
-                // Corner-safe guard: prevent 16x16 texel snap from crossing an inside 90-deg wall seam (edge light bleed)
-                bool snapBlocked = (snapLen > 0.002) &&
-                    (TraceShadowVisibility(rayOrigin, snapVec * rcp(snapLen), 0.001, snapLen + 0.004, RAY_MASK_OPAQUE, false) < 0.5);
+                // Corner-safe guard: ONLY the outermost 1-texel border ring of a block can cross an inside 90-deg seam!
+                // Skipping the inner 14x14 texels eliminates ~75% of all snap-guard shadow rays with zero visual change.
+                float3 blkFrac   = frac(worldPos);
+                float3 edgeDist3 = min(blkFrac, 1.0 - blkFrac) + abs(geoN);
+                float  edgeMin   = min(edgeDist3.x, min(edgeDist3.y, edgeDist3.z));
+                bool snapBlocked = (edgeMin < 0.068 && snapLen > 0.002) &&
+                    (TraceOpaqueShadowVisibility(rayOrigin, snapVec * rcp(snapLen), 0.001, snapLen + 0.004, RAY_MASK_OPAQUE) < 0.5);
                 if (!snapBlocked) {
                     directWorld  = tanSnapW + geoN * 0.014;
                     directOrigin = candOrigin;
@@ -764,6 +770,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 }
             }
             float3 blScale = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
+            uint dlQual = GetDirectLightQuality(); // 0=Fast(2+2), 1=Balanced(4+2), 2=Ultra(8+4)
+            uint kTopCount  = (dlQual >= 2u) ? 8u : ((dlQual == 1u) ? 4u : 2u);
+            uint kNearCount = (dlQual >= 2u) ? 4u : 2u;
             bool inGrid = false;
             bool cellOverflow = false;
             uint topIds[8]  = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
@@ -777,8 +786,10 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
                     float  bestSc[8]  = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
                     float3 bestC[8]   = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
-                    float  nearD2[4]  = { 196.0, 196.0, 196.0, 196.0 }; // Closest 4 front-facing lights within 14m (never evicted by occluded sea lanterns behind walls!)
+                    float  nearD2[4]  = { 196.0, 196.0, 196.0, 196.0 };
                     float3 nearC[4]   = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+                    uint   lastTop    = kTopCount - 1u;
+                    uint   lastNear   = kNearCount - 1u;
                     [loop] for (uint b = 0u; b < 2u; ++b) {
                         uint bOff = (b == 0u) ? 0u : 192u;
                         uint bCap = (b == 0u) ? 191u : 63u;
@@ -791,34 +802,35 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             EmissiveLight cl = g_EmissiveLights[lSlot];
                             if (cl.radius <= 0.0) continue;
                             float3 toL = cl.position - directWorld;
-                            float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
-                            if (dist >= cl.radius) continue;
-                            float3 L = toL / dist; float nl = saturate(dot(N, L));
-                            if (nl <= 0.001) continue;
-                            float r2 = dist * rcp(max(cl.radius, 0.5)); r2 *= r2; float win = saturate(1.0 - r2 * r2); float fall = (win * win) * rcp(d2 + 0.35);
+                            float d2 = dot(toL, toL);
+                            if (d2 >= cl.radius * cl.radius) continue;
+                            float ndlRaw = dot(N, toL);
+                            if (ndlRaw <= 0.0) continue;
+                            float invDist = rsqrt(max(d2, 1e-6));
+                            float nl = saturate(ndlRaw * invDist);
+                            float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25)); float win = saturate(1.0 - r2 * r2); float fall = (win * win) * rcp(d2 + 0.35);
                             float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * (fall * nl);
                             float sc = dot(max(contrib, float3(0.0, 0.0, 0.0)), float3(0.2126, 0.7152, 0.0722)); if (sc <= 1e-5) continue;
-                            // Track 4 nearest front-facing lights so local end rods / candles / torches NEVER get evicted at 2-3m by distant occluded sea lanterns
-                            if (d2 < nearD2[3]) {
-                                nearD2[3] = d2; nearIds[3] = lSlot; nearC[3] = contrib;
-                                [unroll] for (int ns = 2; ns >= 0; --ns) {
+                            if (d2 < nearD2[lastNear]) {
+                                nearD2[lastNear] = d2; nearIds[lastNear] = lSlot; nearC[lastNear] = contrib;
+                                [loop] for (int ns = int(lastNear) - 1; ns >= 0; --ns) {
                                     if (nearD2[ns + 1] < nearD2[ns]) {
                                         float td = nearD2[ns]; nearD2[ns] = nearD2[ns + 1]; nearD2[ns + 1] = td;
                                         uint  ti = nearIds[ns]; nearIds[ns] = nearIds[ns + 1]; nearIds[ns + 1] = ti;
                                         float3 tc3 = nearC[ns]; nearC[ns] = nearC[ns + 1]; nearC[ns + 1] = tc3;
-                                    }
+                                    } else { break; }
                                 }
                             }
                             uint evSlot = lSlot; float evSc = sc; float3 evC = contrib;
-                            if (sc > bestSc[7]) {
-                                evSlot = topIds[7]; evSc = bestSc[7]; evC = bestC[7];
-                                bestSc[7] = sc; topIds[7] = lSlot; bestC[7] = contrib;
-                                [unroll] for (int s = 6; s >= 0; --s) {
+                            if (sc > bestSc[lastTop]) {
+                                evSlot = topIds[lastTop]; evSc = bestSc[lastTop]; evC = bestC[lastTop];
+                                bestSc[lastTop] = sc; topIds[lastTop] = lSlot; bestC[lastTop] = contrib;
+                                [loop] for (int s = int(lastTop) - 1; s >= 0; --s) {
                                     if (bestSc[s + 1] > bestSc[s]) {
                                         float ts = bestSc[s]; bestSc[s] = bestSc[s + 1]; bestSc[s + 1] = ts;
                                         uint ti = topIds[s]; topIds[s] = topIds[s + 1]; topIds[s + 1] = ti;
                                         float3 tc3 = bestC[s]; bestC[s] = bestC[s + 1]; bestC[s + 1] = tc3;
-                                    }
+                                    } else { break; }
                                 }
                             }
                             if (evSlot != 0xFFFFFFFFu && evSc > 0.0) {
@@ -838,16 +850,19 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         risSlotB = 0xFFFFFFFFu;
                     }
                     if (risSlot  != 0xFFFFFFFFu) risM  = 1.0;
-                    if (risSlotB != 0xFFFFFFFFu) risMB = 1.0;
-                    [loop] for (uint m = 0u; m < 12u; ++m) {
-                        uint   lSlot = (m < 8u) ? topIds[m] : nearIds[m - 8u];
-                        float3 lC    = (m < 8u) ? bestC[m]  : nearC[m - 8u];
+                    if (risSlotB != 0xFFFFFFFFu && risWSumB > 0.015) risMB = 1.0;
+                    uint totalDet = kTopCount + kNearCount;
+                    [loop] for (uint m = 0u; m < totalDet; ++m) {
+                        uint   lSlot = (m < kTopCount) ? topIds[m] : nearIds[m - kTopCount];
+                        float3 lC    = (m < kTopCount) ? bestC[m]  : nearC[m - kTopCount];
                         if (lSlot == 0xFFFFFFFFu) {
-                            if (m < 8u) { m = 7u; continue; }
+                            if (m < kTopCount) { m = kTopCount - 1u; continue; }
                             break;
                         }
-                        if (m >= 8u && (lSlot == topIds[0] || lSlot == topIds[1] || lSlot == topIds[2] || lSlot == topIds[3] || lSlot == topIds[4] || lSlot == topIds[5] || lSlot == topIds[6] || lSlot == topIds[7])) {
-                            continue;
+                        if (m >= kTopCount) {
+                            bool dupTop = false;
+                            [loop] for (uint ti = 0u; ti < kTopCount; ++ti) { if (lSlot == topIds[ti]) { dupTop = true; break; } }
+                            if (dupTop) continue;
                         }
                         EmissiveLight cl = g_EmissiveLights[lSlot];
                         float3 toL = cl.position - directWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
@@ -856,7 +871,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         jOff -= geoN * min(dot(jOff, geoN), 0.0);
                         float3 toS = (cl.position + jOff) - directWorld;
                         float sDist = length(toS);
-                        float3 vis = TraceEmitterVisPT(cl, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, (m < 2u && distToCam <= 48.0));
+                        float3 vis = TraceEmitterVisPT(cl, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, (m == 0u && distToCam <= 36.0));
                         irrad += lC * vis;
                         // Direct blocklight GGX specular highlight (reuses traced vis, zero extra rays).
                         // Glossy blocks get full physical GGX; satin-matte stone/wood (0.46..0.78) gets a crisp sheen, while rough wool/sand/concrete (>0.80) stays matte.
@@ -1096,15 +1111,17 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     specRad += min(F * (D * matteGain * ndlS), float3(2.6, 2.6, 2.6)) * g_SunRadiance.rgb * cScale;
                 }
             }
-            if (roughness < 0.46 && distToCam <= 72.0) {
+            uint reflQ = GetReflectionQuality();
+            float reflMaxDist = (reflQ >= 2u) ? 72.0 : ((reflQ == 1u) ? 48.0 : 0.0);
+            if (reflMaxDist > 0.0 && roughness < 0.46 && distToCam <= reflMaxDist) {
                 float3 H = (roughness <= 0.04) ? N : SampleGGXVNDF(V_spec, N, roughness, NextFloat2(rng)), L = reflect(-V_spec, H);
                 if (dot(N, L) > 0.001 && dot(geoN, L) > 0.01) {
                     float3 F = F_Schlick(max(dot(V_spec, H), 0.0), max(F0, float3(0.06, 0.06, 0.06))); float fadeR = saturate((0.46 - roughness) / 0.14);
                     HitInfo hit;
-                    if (TraceClosestHit(directOrigin, L, 0.01, 72.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, hit)) {
+                    if (TraceClosestHit(directOrigin, L, 0.01, reflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, hit)) {
                         float hSky; specRad += F * (hit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + hit.worldPos, hit.worldNormal, length(hit.worldPos), hSky) + DecodeHitEmissive(hit.instanceFlags)) * fadeR;
                         outHitDist = hit.t;
-                    } else { specRad += F * EvaluateSkyEx(L, true, skySteps, sunsetW, cloudSss) * fadeR; outHitDist = 72.0; }
+                    } else { specRad += F * EvaluateSkyEx(L, true, skySteps, sunsetW, cloudSss) * fadeR; outHitDist = reflMaxDist; }
                 }
             }
         }
@@ -1118,7 +1135,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float  volBlL = dot(volBl, float3(0.2126, 0.7152, 0.0722));
         // Subtle Revox coloredLightFog contrast softening so volumetric mist reads as airy haze, not neon
         radiance = radiance * rcp(1.0 + volBlL * 0.75) + volBl;
-        radiance += EvalVolumetricSunScattering(-V, distToCam, hasAtlas, false, volRng);
+        radiance += EvalVolumetricSunScattering(-V, distToCam, skyVis, hasAtlas, false, volRng);
     }
     g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), 1.0);
     g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = outHitDist;

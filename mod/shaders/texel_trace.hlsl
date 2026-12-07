@@ -70,10 +70,12 @@ float3 EstimateColdHitIrradianceTexel(float3 hWorld, float3 hN, float3 blScale, 
                     uint lSlot = g_LightGridIndices[cBase + bOff + 1u + k];
                     if (lSlot >= g_EmissiveLightCount) continue;
                     EmissiveLight cl = g_EmissiveLights[lSlot]; if (cl.radius <= 0.0) continue;
-                    float3 toL = cl.position - hWorld; float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
-                    if (dist >= cl.radius) continue;
-                    float nl = saturate(dot(hN, toL / dist)); if (nl <= 0.001) continue;
-                    float r2 = dist / max(cl.radius, 0.5); r2 *= r2; float win = saturate(1.0 - r2 * r2);
+                    float3 toL = cl.position - hWorld; float d2 = dot(toL, toL);
+                    if (d2 >= cl.radius * cl.radius) continue;
+                    float ndlRaw = dot(hN, toL); if (ndlRaw <= 0.0) continue;
+                    float invDist = rsqrt(max(d2, 1e-6));
+                    float nl = saturate(ndlRaw * invDist);
+                    float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25)); float win = saturate(1.0 - r2 * r2);
                     localSum += (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.45) * nl);
                 }
             }
@@ -101,8 +103,18 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
     if (WaveActiveAllTrue(slot == TEXEL_SLOT_INVALID)) return;
     if (slot == TEXEL_SLOT_INVALID) return;
     uint curAge = UnpackAge(g_TexelCache[slot].age16_lastFrame16);
-    // True 1/4-rate rotating 2x2 update once warmed up (age >= 4) to slash secondary SHaRC ray load
-    if (curAge >= 4u && (((px.x & 1u) != (g_FrameIndex & 1u)) || ((px.y & 1u) != ((g_FrameIndex >> 1u) & 1u)))) return;
+    // Configurable SHaRC temporal update rate once warmed (age >= 4): 0=1/8, 1=1/4 (default), 2=1/2
+    if (curAge >= 4u) {
+        uint shRate = GetSharcUpdateRate();
+        if (shRate == 0u) {
+            uint phase = ((px.y & 1u) << 2u) | (px.x & 3u);
+            if (phase != (g_FrameIndex & 7u)) return;
+        } else if (shRate == 1u) {
+            if (((px.x & 1u) != (g_FrameIndex & 1u)) || ((px.y & 1u) != ((g_FrameIndex >> 1u) & 1u))) return;
+        } else {
+            if (((px.x ^ px.y) & 1u) != (g_FrameIndex & 1u)) return;
+        }
+    }
     float4 c3 = g_Colortex3.Load(int3(px, 0));
     float  depth = g_DepthTex0.Load(int3(px, 0));
     float3 N = (dot(c3.rgb, c3.rgb) > 1e-6) ? normalize(c3.rgb) : float3(0, 1, 0);
@@ -146,104 +158,126 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
         }
     }
 
-    // 2. Local Emissives: Top-4 opaque-shadowed local grid + Light Tree tail (feeds secondary diffuse GI only)
+    // 2. Local Emissives: Top-2 opaque-shadowed local grid + 1 RIS cell tail (feeds 2nd-bounce diffuse GI only)
     float3 blScale = g_BlocklightTint.rgb * g_BlocklightTint.w;
-    uint topIds[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    uint topIds[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };
     bool hasTopGrid = (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u);
+    bool cellOverflow = false;
+    bool inGrid = false;
     if (hasTopGrid) {
         int3 tc = int3(floor((snappedWorld - float3(g_LightGridOrigin)) * 0.125));
         if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
+            inGrid = true;
             uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
-            uint bestId[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
-            float bestSc[4] = { 0.0, 0.0, 0.0, 0.0 };
-            float3 bestC[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+            uint bestId[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };
+            float bestSc[2] = { 0.0, 0.0 };
+            float3 bestC[2] = { float3(0,0,0), float3(0,0,0) };
+            uint tailSlot = 0xFFFFFFFFu; float tailWSum = 0.0, tailTarget = 0.0; float3 tailC = 0.0;
             [loop] for (uint b = 0u; b < 2u; ++b) {
                 uint bOff = (b == 0u) ? 0u : 192u;
                 uint bCap = (b == 0u) ? 191u : 63u;
-                uint nCell = min(g_LightGridIndices[cBase + bOff], bCap);
+                uint rawCell = g_LightGridIndices[cBase + bOff];
+                if (rawCell > bCap) cellOverflow = true;
+                uint nCell = min(rawCell, bCap);
                 [loop] for (uint k = 0u; k < nCell; ++k) {
-                uint lSlot = g_LightGridIndices[cBase + bOff + 1u + k];
-                if (lSlot >= g_EmissiveLightCount) continue;
-                EmissiveLight cl = g_EmissiveLights[lSlot];
-                if (cl.radius <= 0.0) continue;
-                float3 toL = cl.position - snappedWorld;
-                float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
-                if (dist >= cl.radius) continue;
-                float3 L = toL / dist; float nl = saturate(dot(N, L));
-                if (nl <= 0.001) continue;
-                float r2 = (dist / max(cl.radius, 0.5)); r2 *= r2;
-                float win = saturate(1.0 - r2 * r2);
-                float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) / (d2 + 0.35) * nl);
-                float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                if (sc > bestSc[3]) {
-                    bestSc[3] = sc; bestId[3] = lSlot; bestC[3] = contrib;
-                    [unroll] for (int s = 2; s >= 0; --s) {
-                        if (bestSc[s + 1] > bestSc[s]) {
-                            float ts = bestSc[s]; bestSc[s] = bestSc[s + 1]; bestSc[s + 1] = ts;
-                            uint ti = bestId[s]; bestId[s] = bestId[s + 1]; bestId[s + 1] = ti;
-                            float3 tc3 = bestC[s]; bestC[s] = bestC[s + 1]; bestC[s + 1] = tc3;
+                    uint lSlot = g_LightGridIndices[cBase + bOff + 1u + k];
+                    if (lSlot >= g_EmissiveLightCount) continue;
+                    EmissiveLight cl = g_EmissiveLights[lSlot];
+                    if (cl.radius <= 0.0) continue;
+                    float3 toL = cl.position - snappedWorld;
+                    float d2 = dot(toL, toL);
+                    if (d2 >= cl.radius * cl.radius) continue;
+                    float ndlRaw = dot(N, toL);
+                    if (ndlRaw <= 0.0) continue;
+                    float invDist = rsqrt(max(d2, 1e-6));
+                    float nl = saturate(ndlRaw * invDist);
+                    float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25));
+                    float win = saturate(1.0 - r2 * r2);
+                    float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.35) * nl);
+                    float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                    uint evSlot = lSlot; float evSc = sc; float3 evC = contrib;
+                    if (sc > bestSc[1]) {
+                        evSlot = bestId[1]; evSc = bestSc[1]; evC = bestC[1];
+                        bestSc[1] = sc; bestId[1] = lSlot; bestC[1] = contrib;
+                        if (bestSc[1] > bestSc[0]) {
+                            float ts = bestSc[0]; bestSc[0] = bestSc[1]; bestSc[1] = ts;
+                            uint ti = bestId[0]; bestId[0] = bestId[1]; bestId[1] = ti;
+                            float3 tc3 = bestC[0]; bestC[0] = bestC[1]; bestC[1] = tc3;
                         }
+                    }
+                    if (evSlot != 0xFFFFFFFFu && evSc > 0.002) {
+                        tailWSum += evSc;
+                        if (NextFloat(rng) * tailWSum < evSc) { tailSlot = evSlot; tailTarget = evSc; tailC = evC; }
                     }
                 }
             }
-            }
-            [loop] for (uint m = 0u; m < 4u; ++m) {
+            [loop] for (uint m = 0u; m < 2u; ++m) {
                 uint lSlot = bestId[m];
-                if (lSlot == 0xFFFFFFFFu || distToCam > 96.0) break;
+                if (lSlot == 0xFFFFFFFFu || distToCam > 88.0) break;
                 topIds[m] = lSlot;
                 EmissiveLight cl = g_EmissiveLights[lSlot];
                 float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                 float tMax = max(dist - (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.54 : 0.16), 0.02);
-                float vis = (dist <= 0.22) ? 1.0 : TraceShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas);
+                float vis = (dist <= 0.22) ? 1.0 : TraceOpaqueShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
                 irrad += bestC[m] * vis;
+            }
+            if (tailSlot != 0xFFFFFFFFu && tailTarget > 1e-5 && distToCam <= 72.0) {
+                EmissiveLight cl = g_EmissiveLights[tailSlot];
+                float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
+                float tMax = max(dist - (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.54 : 0.16), 0.02);
+                float vis = (dist <= 0.22) ? 1.0 : TraceOpaqueShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                irrad += min(tailC * (vis * min(tailWSum * rcp(tailTarget), 8.0)), float3(3.0, 3.0, 3.0));
             }
         }
     }
-    uint risCands = 4u, bestSlot = 0xFFFFFFFFu;
-    float bestTarget = 0.0, wSum = 0.0;
-    float3 bestContrib = 0.0, bestL = float3(0,1,0);
-    [loop]
-    for (uint c = 0u; c < risCands; ++c) {
-        uint cSlot; float cPdf;
-        if (SampleLightTree(snappedWorld, N, rng, cSlot, cPdf)) {
-            bool inTop = (cSlot == topIds[0] || cSlot == topIds[1] || cSlot == topIds[2] || cSlot == topIds[3]);
-            if (!inTop) {
-                EmissiveLight cl = g_EmissiveLights[cSlot];
-                if (cl.radius > 0.0) {
-                    float3 toL = cl.position - snappedWorld;
-                    float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
-                    if (dist < cl.radius) {
-                        float3 L = toL / dist; float nl = saturate(dot(N, L));
-                        if (nl > 0.001) {
-                            float r2 = (dist / max(cl.radius, 0.5)); r2 *= r2;
-                            float win = saturate(1.0 - r2 * r2);
-                            float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) / (d2 + 0.35) * nl);
-                            float pHat = dot(contrib, float3(0.2126, 0.7152, 0.0722)), w = pHat / max(cPdf, 1e-6);
-                            wSum += w;
-                            if (w > 0.0 && NextFloat(rng) * wSum < w) { bestSlot = cSlot; bestTarget = pHat; bestContrib = contrib; bestL = L; }
+    // Only walk the 14-level Light Tree if outside the lossless grid or the cell overflowed!
+    if (!inGrid || cellOverflow) {
+        uint risCands = 3u, bestSlot = 0xFFFFFFFFu;
+        float bestTarget = 0.0, wSum = 0.0;
+        float3 bestContrib = 0.0, bestL = float3(0,1,0);
+        [loop]
+        for (uint c = 0u; c < risCands; ++c) {
+            uint cSlot; float cPdf;
+            if (SampleLightTree(snappedWorld, N, rng, cSlot, cPdf)) {
+                bool inTop = (cSlot == topIds[0] || cSlot == topIds[1]);
+                if (!inTop) {
+                    EmissiveLight cl = g_EmissiveLights[cSlot];
+                    if (cl.radius > 0.0) {
+                        float3 toL = cl.position - snappedWorld;
+                        float d2 = dot(toL, toL);
+                        if (d2 < cl.radius * cl.radius) {
+                            float ndlRaw = dot(N, toL);
+                            if (ndlRaw > 0.0) {
+                                float invDist = rsqrt(max(d2, 1e-6));
+                                float3 L = toL * invDist; float nl = saturate(ndlRaw * invDist);
+                                float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25));
+                                float win = saturate(1.0 - r2 * r2);
+                                float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.35) * nl);
+                                float pHat = dot(contrib, float3(0.2126, 0.7152, 0.0722)), w = pHat * rcp(max(cPdf, 1e-6));
+                                wSum += w;
+                                if (w > 0.0 && NextFloat(rng) * wSum < w) { bestSlot = cSlot; bestTarget = pHat; bestContrib = contrib; bestL = L; }
+                            }
                         }
                     }
                 }
             }
         }
-    }
-    if (bestSlot != 0xFFFFFFFFu && bestTarget > 1e-6) {
-        EmissiveLight l = g_EmissiveLights[bestSlot];
-        if (distToCam <= 80.0) {
+        if (bestSlot != 0xFFFFFFFFu && bestTarget > 1e-6 && distToCam <= 80.0) {
+            EmissiveLight l = g_EmissiveLights[bestSlot];
             float3 toL = l.position - snappedWorld; float dist = length(toL);
             float tMax = max(dist - (((l.blockTypeId & 0x80000000u) != 0u) ? 0.54 : 0.16), 0.02);
-            float vis = (dist <= 0.22) ? 1.0 : TraceShadowVisibility(originRel, bestL, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas);
-            float3 tailIrr = bestContrib * (vis * min((wSum * rcp(float(risCands))) / max(bestTarget, 1e-6), 2.5));
+            float vis = (dist <= 0.22) ? 1.0 : TraceOpaqueShadowVisibility(originRel, bestL, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+            float3 tailIrr = bestContrib * (vis * min((wSum * rcp(float(risCands))) * rcp(max(bestTarget, 1e-6)), 2.5));
             irrad += min(tailIrr, float3(2.0, 2.0, 2.0));
         }
     }
 
     // 3. Recursive Multi-Bounce GI + Far Fallback
-    if (distToCam <= 96.0) {
+    if (distToCam <= 64.0) {
         float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
         if (dot(bDir, geoN) < 0.04) bDir = SampleCosineHemisphere(NextFloat2(rng), geoN);
         HitInfo hit;
-        if (TraceClosestHit(originRel, bDir, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY, hasRealAtlas, hit)) {
+        if (TraceClosestHit(originRel, bDir, 0.01, 48.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY, hasRealAtlas, hit)) {
             float3 hWorld = g_CameraPos.xyz + hit.worldPos;
             float3 hT = normalize(cross((abs(hit.worldNormal.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hit.worldNormal));
             float3 hB = cross(hit.worldNormal, hT);

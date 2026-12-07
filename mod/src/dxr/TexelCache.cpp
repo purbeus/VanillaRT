@@ -341,7 +341,9 @@ void TexelCache::Dispatch(
     ID3D12Resource*                     prevReservoirs,
     ID3D12Resource*                     currReservoirs,
     D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa,
-    const abi::TexelCacheParams&        params
+    const abi::TexelCacheParams&        params,
+    ID3D12QueryHeap*                    tsHeap,
+    uint32_t                            tsBase
 ) {
     if (!mInitialized || cmdList == nullptr || !arkeRes.HasGBuffersReady() || arkeRes.colortex0 == nullptr) {
         return;
@@ -430,6 +432,7 @@ void TexelCache::Dispatch(
     // Stage B1: CSVisibility -> writes mod_texel_slot (u5) & inserts keys into g_TexelCache (u6)
     cmdList->SetPipelineState(mVisibilityPSO.Get());
     cmdList->Dispatch(groupsX, groupsY, 1u);
+    if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 4u);
 
     D3D12_RESOURCE_BARRIER b12[2]{};
     b12[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -441,9 +444,10 @@ void TexelCache::Dispatch(
     b12[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     cmdList->ResourceBarrier(2u, b12);
 
-    // Stage B2: CSTrace -> 1 sun + 1 Light Tree + 1 bounce ray -> fixed-point atomic accum
+    // Stage B2: CSTrace -> 1 sun + local emitters + 1 bounce ray -> fixed-point atomic accum
     cmdList->SetPipelineState(mTracePSO.Get());
     cmdList->Dispatch(groupsX, groupsY, 1u);
+    if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 5u);
 
     D3D12_RESOURCE_BARRIER uavCache{};
     uavCache.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -453,11 +457,13 @@ void TexelCache::Dispatch(
     // Stage B3: CSResolve -> temporal history blend + accumulator reset
     cmdList->SetPipelineState(mResolvePSO.Get());
     cmdList->Dispatch(abi::kTexelCacheCapacity / 256u, 1u, 1u);
+    if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 6u);
     cmdList->ResourceBarrier(1u, &uavCache);
 
     // Stage B4: CSComposite -> clean linear HDR colortex0
     cmdList->SetPipelineState(mCompositePSO.Get());
     cmdList->Dispatch(groupsX, groupsY, 1u);
+    if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 7u);
 
     // Restore mod_texel_slot to UAV for next frame's CSVisibility
     D3D12_RESOURCE_BARRIER slotToUav{};

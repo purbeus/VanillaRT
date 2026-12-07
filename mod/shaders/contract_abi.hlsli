@@ -28,7 +28,7 @@ static const uint FEATURE_FLAG_RESET_RESERVOIRS = 1u << 5;
 static const uint FEATURE_FLAG_TEXEL_CACHE      = 1u << 6;
 
 // M3a World-Space Texel Irradiance Cache Constants (CONTRACT.md §10)
-static const uint  TEXEL_CACHE_CAPACITY         = 1u << 21;
+static const uint  TEXEL_CACHE_CAPACITY         = 1u << 20;
 static const uint  TEXEL_CACHE_MASK             = TEXEL_CACHE_CAPACITY - 1u;
 static const uint  TEXEL_CACHE_MAX_PROBES       = 32u;
 static const uint  TEXEL_MAX_SAMPLES_PER_FRAME  = 4096u;
@@ -90,6 +90,13 @@ struct EmitterSortKey {
 struct LightGridCell {
     uint offset;
     uint count;
+};
+
+struct EntityMotionBox {
+    float3 center;
+    float  halfExtentXZ;
+    float3 delta;
+    float  halfExtentY;
 };
 
 struct DIReservoir {

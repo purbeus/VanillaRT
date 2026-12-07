@@ -36,7 +36,9 @@ public:
         const AccelerationStructureManager& asManager,
         const camera::CameraHistoryTracker& camera,
         const camera::JitterSample&         jitter,
-        uint32_t                            frameIndex
+        uint32_t                            frameIndex,
+        ID3D12QueryHeap*                    tsHeap = nullptr,
+        uint32_t                            tsBase = 0u
     );
 
     void DispatchTranslucent(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& arkeRes, ID3D12Resource* opaqueDepth);
@@ -51,15 +53,11 @@ private:
     static constexpr uint32_t kCbSlotBytes         = 512u; // >= sizeof(abi::FrameConstants) (368B), 256B aligned
 
     Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;
-    Microsoft::WRL::ComPtr<ID3D12RootSignature>  mRootSignature;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mPipelineState;
-    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mDescriptorHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mFrameConstantsUpload;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mDummyBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mFallbackAtlas;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mLightTreeBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mTop4GridBuffer;
-    Microsoft::WRL::ComPtr<ID3D12Resource>       mIrradianceCacheBuffer;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>  mTreeBuildRootSig;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mEmitterSortKeysBuffer;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mEmitterMortonPSO;

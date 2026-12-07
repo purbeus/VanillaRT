@@ -86,6 +86,8 @@ public:
 
     void SetQualityMode(sl::DLSSMode mode) noexcept { mMode = mode; }
     [[nodiscard]] sl::DLSSMode QualityMode() const noexcept { return mMode; }
+    void SetDlssRrPreset(int presetIdx) noexcept { mPresetIdx = (presetIdx < 0) ? 0 : ((presetIdx > 2) ? 2 : presetIdx); }
+    [[nodiscard]] int DlssRrPreset() const noexcept { return mPresetIdx; }
     [[nodiscard]] const std::wstring& PluginDirectory() const noexcept { return mPluginDirectory; }
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
@@ -97,6 +99,7 @@ public:
 private:
     std::wstring mPluginDirectory;
     sl::DLSSMode mMode            = sl::DLSSMode::eUltraPerformance; // Default DLSS_MODE=0 (Ultra Performance)
+    int          mPresetIdx       = 2; // 0=PresetD, 1=PresetE, 2=PresetF (default)
     const char*  mLastErrorStep   = "none";
     int          mLastSlResult    = 0;
     bool         mInitAttempted   = false;

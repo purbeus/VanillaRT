@@ -66,7 +66,8 @@ void main() {
 
     outColortex1 = vec4(linearAlbedo, packMaterialFlags(mat.extraEmissiveTier, 0u));
     outColortex2 = vec4(mat.specularF0, mat.linearRoughness);
-    // alpha=1.0 signals RayQuery CS to suppress world-grid texel snap on dynamic moving entities
-    outColortex3 = vec4(worldNormal, 1.0);
+    // alpha=0.75 signals dynamic moving entity (0.60..0.88 -> per-entity motion vector patching + no block-grid snap;
+    // distinct from static block entities at alpha=1.0 in gbuffers_block.fsh)
+    outColortex3 = vec4(worldNormal, 0.75);
     outColortex4 = computeMotionVectorFromClips(currClip, prevClip);
 }

@@ -14,7 +14,7 @@ cbuffer TexelCacheParamsCB : register(b1, space0) {
     uint   g_CacheFlags;
     uint   g_SrMode;
     uint   g_DirtyAabbCount;
-    uint   g_CachePad0;
+    uint   g_PerfFlags;
     float4 g_BlocklightTint;
     float4 g_BlocklightGroupScale0; // x=Torch/Lantern, y=Sea/Glow, z=Soul, w=Lava/Magma
     float4 g_BlocklightGroupScale1; // x=Redstone, y=Firefly/Subtle, z=SunMult, w=MoonMult
@@ -27,6 +27,11 @@ cbuffer TexelCacheParamsCB : register(b1, space0) {
 Texture2D<uint>                     g_InTexelSlot  : register(t14, space0);
 RWTexture2D<uint>                   g_OutTexelSlot : register(u5, space0);
 RWStructuredBuffer<TexelCacheEntry> g_TexelCache   : register(u6, space0);
+
+uint GetDirectLightQuality() { return (g_PerfFlags >> 0u) & 3u; } // 0=Fast(2+2), 1=Bal(4+2), 2=Ultra(8+4)
+uint GetVolumetricQuality()  { return (g_PerfFlags >> 2u) & 3u; } // 0=Off, 1=Perf(2-step), 2=High(4-step)
+uint GetReflectionQuality()  { return (g_PerfFlags >> 4u) & 3u; } // 0=SpecOnly, 1=Perf(48m), 2=High(72m)
+uint GetSharcUpdateRate()    { return (g_PerfFlags >> 6u) & 3u; } // 0=1/8, 1=1/4, 2=1/2
 
 float GetBlocklightGroupScale(uint blockTypeId) {
     uint g = (blockTypeId >> 24u) & 7u;
