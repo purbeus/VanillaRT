@@ -27,7 +27,7 @@ VanillaRT is a DXR 1.1 (`cs_6_5` inline `RayQuery`) + NVIDIA Streamline DLSS-RR 
 - On-demand CSV bench: write `<out.csv>|<frames>` to `%TEMP%\vanillart_trigger_bench.txt`.
 
 ## 5. Decoupling Roadmap & Breakage Reminder (`DECOUPLING_INVESTIGATION.md`)
-- **Phase 1 (APPROVED — Next Architectural Milestone):** Isolate `IBedrockWorldAdapter` & `IGBufferFrontend`, replace `ll::memory::hook` in `D3D12ArkeHook.cpp` with SafetyHook/MinHook, port `final.fsh` to internal HLSL (`final_post.hlsl`), and add an **in-game `F8` D3D12 ImGui settings overlay** (`vanillart_settings.json`) to decouple post-processing and settings from Arke.
+- **Phase 1 (IMPLEMENTED):** `core/IBedrockWorldAdapter.h`, `core/IGBufferFrontend.h`, `core/SettingsStore.*` (`vanillart_settings.json`), vendored **MinHook** (`third_party/minhook/`) replacing `ll::memory::hook` in `D3D12ArkeHook`, native HLSL **`final_post.hlsl`** (`dxr/FinalPostPass.*`) replacing `final.fsh` (now a 1-tap passthrough), and the in-game **`F8` D3D12 ImGui settings & telemetry overlay** (`overlay/ImGuiOverlay.*`, `third_party/imgui/`).
 - **Phase 2 & Phase 3 (ON ICE):**
   - *Phase 2:* Standalone pattern-scanned / `offsets.json` world adapter (removes LeviLamina dependency).
   - *Phase 3:* Native RenderDragon / Vibrant Visuals D3D12 G-buffer frontend (removes Arke dependency).

@@ -1,5 +1,7 @@
 #include "EmissivePalette.h"
 #include "VanillaRTMod.h"
+#include "core/IBedrockWorldAdapter.h"
+#include "core/SettingsStore.h"
 
 #define LL_MEMORY_OPERATORS
 #include <ll/api/memory/Hook.h>
@@ -2450,6 +2452,20 @@ LL_TYPE_INSTANCE_HOOK(
             SyncDynamicEntities(inst, this->mDimension, entry.pos, a, entry.seq);
         }
         PushEnvironmentToRuntime(inst, this->mDimension, a);
+        // Feed exact eye medium (0=air, 1=water, 2=lava) for native HLSL Stage D underwater FX (decoupled from Arke!)
+        if (this->mDimension != nullptr) {
+            const BlockSource& bs = this->mDimension->getBlockSourceFromMainChunkSource();
+            const BlockPos eyeBp{
+                static_cast<int>(std::floor(entry.pos[0])),
+                static_cast<int>(std::floor(entry.pos[1])),
+                static_cast<int>(std::floor(entry.pos[2]))
+            };
+            const std::string_view eyeName = bs.getBlock(eyeBp).getTypeName();
+            int eyeMed = 0;
+            if (eyeName.find("water") != std::string_view::npos)      eyeMed = 1;
+            else if (eyeName.find("lava") != std::string_view::npos)  eyeMed = 2;
+            core::SettingsStore::Instance().SetEyeMedium(eyeMed);
+        }
         TickFullColumnWorldStreamer(inst, this->mDimension, entry.pos);
 
         if (!g_SetupCameraLogged.exchange(true)) {

@@ -1,11 +1,11 @@
 # Architectural Investigation: Decoupling VanillaRT from LeviLamina & Arke
 
-**Decision Status (Approved 2026-12-07):**
-- **Phase 1 — APPROVED (Next Steps):**
-  1. Introduce `IBedrockWorldAdapter` and `IGBufferFrontend` boundaries so the ~80% DXR/SHaRC/ReSTIR/DLSS-RR core (`mod/src/dxr/*`, `mod/src/dlss/*`) has zero LeviLamina/Arke coupling.
-  2. Replace `ll::memory::hook` inside `D3D12ArkeHook.cpp` with **SafetyHook / MinHook**.
-  3. Port Stage D post-processing (`final.fsh`) into an internal HLSL pass (`final_post.hlsl`) owned by VanillaRT.
-  4. Build an **in-game `F8` D3D12 ImGui overlay** backed by `vanillart_settings.json` to decouple settings and post-processing from Arke.
+**Decision Status (Updated 2026-12-07):**
+- **Phase 1 — IMPLEMENTED (Complete on `polish`):**
+  1. Added `core/IBedrockWorldAdapter.h` and `core/IGBufferFrontend.h` boundaries isolating the ~80% DXR/SHaRC/ReSTIR/DLSS-RR/Post/Overlay core from LeviLamina & Arke.
+  2. Replaced `ll::memory::hook` inside `D3D12ArkeHook.cpp` with vendored **MinHook** (`third_party/minhook/`).
+  3. Ported Stage D post-processing (`final.fsh`) into internal HLSL **`mod/shaders/final_post.hlsl`** (`dxr/FinalPostPass.*`); Arke's `final.fsh` is now a 1-tap passthrough.
+  4. Added the **in-game `F8` D3D12 Dear ImGui overlay** (`overlay/ImGuiOverlay.*`, `third_party/imgui/`) backed by **`vanillart_settings.json`** (`core/SettingsStore.*`), decoupling all live settings & post-processing from Arke with zero shader reloads.
 - **Phase 2 (Standalone Pattern-Scanned / `offsets.json` World Adapter) — ON ICE:** Parked until a LeviLamina breaking change or Bedrock SDK lag makes decoupling worthwhile.
 - **Phase 3 (Native RenderDragon / Vibrant Visuals D3D12 Frontend) — ON ICE:** Parked until an Arke breaking change or discontinuation makes replacing Arke worthwhile.
 - **Trigger Reminder for Future Sessions:** Whenever a Minecraft Bedrock, Arke, or LeviLamina update breaks VanillaRT, immediately remind the user of **Phase 2** (LeviLamina breakage) and **Phase 3** (Arke breakage) in this document so they can evaluate thawing them.

@@ -3,6 +3,7 @@
 #include "ContractABI.h"
 #include "RuntimeBridge.h"
 #include "camera/HaltonJitter.h"
+#include "core/IGBufferFrontend.h"
 #include "dlss/StreamlineManager.h"
 #include "hook/ResourceStateTracker.h"
 
@@ -38,12 +39,13 @@ using RayQueryCallback = std::function<void(
 )>;
 
 /// Passively hooks Bedrock/Arke's real D3D12 device, command list, and DXGI swapchain
-/// via LeviLamina's ll::memory::hook (with zero dummy windows or dummy devices) to:
-///  1. Discover colortex0..5 and depthtex0 by format & resolution.
+/// via vendored MinHook (zero LeviLamina hook dependency, zero dummy windows/devices) to:
+///  1. Discover colortex0..7 and depthtex0 by format & resolution.
 ///  2. Safely request D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS on RGBA16F RTs with fallback.
-///  3. Intercept the G-buffer -> final.fsh transition boundary to run Stage B (RayQuery)
-///     and Stage C (Streamline DLSS-RR) and restore Arke's descriptor heaps/root signature.
-class D3D12ArkeHook {
+///  3. Intercept the G-buffer -> final.fsh transition boundary to run Stage B (RayQuery),
+///     Stage C (Streamline DLSS-RR), Stage C2 (Translucent), Stage D (HLSL CSFinalPost),
+///     and the in-game F8 ImGui overlay on Present.
+class D3D12ArkeHook : public core::IGBufferFrontend {
 public:
     static D3D12ArkeHook& Instance() noexcept;
 
@@ -95,10 +97,11 @@ public:
 
     static void LogCalibrationLine(const char* line) noexcept;
 
-    [[nodiscard]] bool IsInstalled() const noexcept { return mInstalled; }
-    [[nodiscard]] ID3D12Device* Device() const noexcept { return mDevice; }
-    [[nodiscard]] const abi::ArkeFrameResources& FrameResources() const noexcept { return mFrameRes; }
-    [[nodiscard]] uint32_t FrameIndex() const noexcept { return mFrameIndex; }
+    [[nodiscard]] const char* FrontendName() const noexcept override { return "Arke-D3D12-MinHook"; }
+    [[nodiscard]] bool IsInstalled() const noexcept override { return mInstalled; }
+    [[nodiscard]] ID3D12Device* Device() const noexcept override { return mDevice; }
+    [[nodiscard]] const abi::ArkeFrameResources& FrameResources() const noexcept override { return mFrameRes; }
+    [[nodiscard]] uint32_t FrameIndex() const noexcept override { return mFrameIndex; }
     [[nodiscard]] const camera::JitterSample& CurrentJitter() const noexcept { return mCurrJitter; }
 
     struct LiveTuning {
@@ -145,6 +148,7 @@ private:
         double   rayqueryMs   = 0.0;
         double   dlssRrMs     = 0.0;
         double   c2TransMs    = 0.0;
+        double   postMs       = 0.0;
         double   finalMs      = 0.0;
         double   cpuPreDxrMs  = 0.0;
         double   cpuDxrMs     = 0.0;

@@ -13,8 +13,10 @@ out/
 *.cso
 *.spv
 
-# Vendored third-party SDKs
-third_party/
+# Vendored third-party SDKs (keep small MIT source libs tracked for clean builds)
+third_party/*
+!third_party/imgui/
+!third_party/minhook/
 
 # Verification captures & raw benchmark CSVs
 .agents/captures/

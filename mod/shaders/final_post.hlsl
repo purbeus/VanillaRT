@@ -1,0 +1,546 @@
+// VanillaRT Stage D: Native HLSL Post-Processing Compute Shader (Phase 1 Decoupling)
+// Replaces Arke's final.fsh with a live-tunable cs_6_5 compute pass reading colortex5 HDR + native G-buffers
+// and writing the final AgX-graded, bloomed, 8-bit dithered sRGB output back into colortex5.
+
+static const uint MAT_EMISSIVE_TIER_MASK      = 0x0Fu;
+static const uint MAT_FLAG_FOLIAGE_CUTOUT     = 0x10u;
+static const uint MAT_FLAG_WATER_TRANSMISSIVE = 0x20u;
+static const uint MAT_FLAG_FIRST_PERSON_HAND  = 0x40u;
+static const uint MAT_FLAG_SKY_UNLIT          = 0x80u;
+
+static const uint POST_FLAG_TEXEL_SNAP        = 1u << 0;
+static const uint POST_FLAG_GEN_NORMALS       = 1u << 1;
+static const uint POST_FLAG_BLOOM             = 1u << 2;
+static const uint POST_FLAG_UNDERWATER_FX     = 1u << 3;
+static const uint POST_FLAG_VERSION_BADGE     = 1u << 4;
+
+cbuffer FinalPostCB : register(b0) {
+    row_major float4x4 g_ViewProj;
+    row_major float4x4 g_InvViewProj;
+    float4             g_CamPos;          // xyz = world cameraPos, w = nearPlane
+    float4             g_CamRight;        // xyz = cameraRight,     w = farPlane
+    float4             g_CamUp;           // xyz = cameraUp,        w = frameTimeSec
+    uint2              g_OutSize;
+    uint2              g_GbufSize;
+    uint               g_DepthInverted;
+    uint               g_Flags;
+    uint               g_BloomQuality;
+    uint               g_DebugView;
+    uint               g_EyeMedium;       // 0=Air, 1=Water, 2=Lava
+    uint               g_DlssMode;        // 0=U, 1=P, 2=B, 3=Q, 4=D
+    float              g_GenNormalMult;
+    float              g_BloomStrength;
+    float              g_Exposure;
+    float              g_Saturation;
+    float              g_UnderwaterFogDens;
+    float              g_UnderwaterDistort;
+};
+
+Texture2D<float4> g_SrcColor5 : register(t0);
+Texture2D<float4> g_Color0    : register(t1);
+Texture2D<float4> g_Color1    : register(t2);
+Texture2D<float4> g_Color2    : register(t3);
+Texture2D<float4> g_Color3    : register(t4);
+Texture2D<float2> g_Color4    : register(t5);
+Texture2D<float4> g_Color6    : register(t6);
+Texture2D<float4> g_Color7    : register(t7);
+Texture2D<float>  g_Depth0    : register(t8);
+
+RWTexture2D<float4> g_OutColor5 : register(u0);
+
+SamplerState g_LinearClamp : register(s0);
+SamplerState g_PointClamp  : register(s1);
+
+float Luminance(float3 c) {
+    return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+float3 LinearToSrgb(float3 c) {
+    c = max(c, float3(0.0, 0.0, 0.0));
+    return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+
+bool IsFarSkyDepth(float d) {
+    return (g_DepthInverted != 0u) ? (d <= 1e-6) : (d >= 1.0 - 1e-6);
+}
+
+float3 ReconstructRelPos(float2 uv, float depth) {
+    float2 ndc  = uv * 2.0 - 1.0;
+    float4 relH = mul(float4(ndc, depth, 1.0), g_InvViewProj);
+    return relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
+}
+
+float LinearizeDist(float depth) {
+    float n = max(g_CamPos.w, 0.01);
+    float f = max(g_CamRight.w, n + 1.0);
+    if (g_DepthInverted != 0u) {
+        return clamp((n * f) / max(n + depth * (f - n), 1e-4), 0.0, 240.0);
+    }
+    return clamp((n * f) / max(f - depth * (f - n), 1e-4), 0.0, 240.0);
+}
+
+float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
+    if (g_GbufSize.x <= 1u || g_GbufSize.y <= 1u) {
+        return hdrHere;
+    }
+
+    int2   gSize  = int2(g_GbufSize);
+    int2   herePx = clamp(int2(floor(uv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+    float4 col1   = g_Color1.Load(int3(herePx, 0));
+    float4 col2   = g_Color2.Load(int3(herePx, 0));
+    float4 col3   = g_Color3.Load(int3(herePx, 0));
+    float  depth  = g_Depth0.Load(int3(herePx, 0));
+
+    uint packedFlags  = uint(round(col1.a * 255.0));
+    uint emissiveTier = packedFlags & MAT_EMISSIVE_TIER_MASK;
+    uint matFlags     = packedFlags & ~MAT_EMISSIVE_TIER_MASK;
+
+    const uint kSkipFlags = MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND |
+                            MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE;
+    if (IsFarSkyDepth(depth) || emissiveTier > 0u || (matFlags & kSkipFlags) != 0u || col3.a > 0.5 ||
+        (g_Color7.Load(int3(herePx, 0)).a > 0.1 && g_Color6.Load(int3(herePx, 0)).a > 0.0)) {
+        return hdrHere;
+    }
+
+    float nLenSq = dot(col3.rgb, col3.rgb);
+    if (nLenSq < 1e-5) {
+        return hdrHere;
+    }
+    float3 N    = col3.rgb * rsqrt(nLenSq);
+    float3 absN = abs(N);
+    if (max(absN.x, max(absN.y, absN.z)) <= 0.76) {
+        return hdrHere;
+    }
+    float  isX  = step(absN.y, absN.x) * step(absN.z, absN.x);
+    float  isY  = (1.0 - isX) * step(absN.z, absN.y);
+    float  isZ  = 1.0 - isX - isY;
+    float3 geoN = float3(isX * sign(N.x), isY * sign(N.y), isZ * sign(N.z));
+
+    float3 feetPos  = ReconstructRelPos(uv, depth);
+    float  viewDist = length(feetPos);
+    if (viewDist <= 1e-4) {
+        return hdrHere;
+    }
+    float3 V        = -feetPos / viewDist;
+    float2 outTexel = rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
+
+    // 1. Motion-invariant 16x16 world-texel snap
+    float3 baseHdr = hdrHere;
+    if ((g_Flags & POST_FLAG_TEXEL_SNAP) != 0u) {
+        float distFade   = 1.0 - smoothstep(48.0, 80.0, viewDist);
+        float grazeFade  = smoothstep(0.05, 0.14, abs(dot(geoN, V)));
+        float snapWeight = distFade * grazeFade;
+        if (snapWeight > 0.01 && max(absN.x, max(absN.y, absN.z)) > 0.78) {
+            float3 camFrac     = frac(g_CamPos.xyz);
+            float3 pFrac       = camFrac + feetPos;
+            float3 mask        = float3(1.0 - isX, 1.0 - isY, 1.0 - isZ);
+
+            const float D      = 16.0;
+            const float invD   = 1.0 / 16.0;
+            float3 snappedFrac = (floor(pFrac * D) + 0.5) * invD;
+            float3 delta       = (snappedFrac - pFrac) * mask;
+            float  maxDisp     = 0.70710678 * invD;
+            float  dispSq      = dot(delta, delta);
+            float  over        = step(maxDisp * maxDisp, dispSq);
+            float  clampScale  = lerp(1.0, maxDisp * rsqrt(max(dispSq, 1e-12)), over);
+            float3 snappedFeet = feetPos + delta * clampScale;
+
+            float4 snapClip = mul(float4(snappedFeet, 1.0), g_ViewProj);
+            if (snapClip.w > 1e-4) {
+                float2 snapUv = (snapClip.xy / snapClip.w) * 0.5 + 0.5;
+                if (all(snapUv > 0.001) && all(snapUv < 0.999)) {
+                    int2   snapGbufPx = clamp(int2(floor(snapUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+                    float4 col1Snap   = g_Color1.Load(int3(snapGbufPx, 0));
+                    float4 col3Snap   = g_Color3.Load(int3(snapGbufPx, 0));
+                    float  depthSnap  = g_Depth0.Load(int3(snapGbufPx, 0));
+
+                    uint  packedSnap = uint(round(col1Snap.a * 255.0));
+                    float nSnapLenSq = dot(col3Snap.rgb, col3Snap.rgb);
+                    if ((packedSnap & MAT_EMISSIVE_TIER_MASK) == 0u &&
+                        (packedSnap & kSkipFlags) == 0u &&
+                        col3Snap.a <= 0.5 && nSnapLenSq >= 1e-5) {
+                        float3 NSnap    = col3Snap.rgb * rsqrt(nSnapLenSq);
+                        float3 absNSnap = abs(NSnap);
+                        float  sIsX     = step(absNSnap.y, absNSnap.x) * step(absNSnap.z, absNSnap.x);
+                        float  sIsY     = (1.0 - sIsX) * step(absNSnap.z, absNSnap.y);
+                        float  sIsZ     = 1.0 - sIsX - sIsY;
+                        float3 geoNSnap = float3(sIsX * sign(NSnap.x), sIsY * sign(NSnap.y), sIsZ * sign(NSnap.z));
+                        if (max(absNSnap.x, max(absNSnap.y, absNSnap.z)) > 0.78 && dot(geoNSnap, geoN) >= 0.98) {
+                            float3 feetSnapActual = ReconstructRelPos(snapUv, depthSnap);
+                            float  planeErr       = abs(dot(feetSnapActual - feetPos, geoN));
+                            float  centerErr      = length(feetSnapActual - snappedFeet);
+                            if (planeErr <= 0.035 && centerErr <= 0.09) {
+                                float  f0Max      = max(col2.r, max(col2.g, col2.b));
+                                float  glossyMask = max(1.0 - smoothstep(0.24, 0.44, col2.a), smoothstep(0.14, 0.30, f0Max));
+                                float3 albedoHere = clamp(col1.rgb, 0.02, 0.99);
+                                float3 c5Center   = max(g_SrcColor5.SampleLevel(g_LinearClamp, snapUv, 0).rgb, 0.0);
+                                float3 irrSum     = (c5Center / clamp(g_Color1.SampleLevel(g_LinearClamp, snapUv, 0).rgb, 0.04, 0.99)) * 2.0;
+                                float3 radSum     = c5Center * 2.0;
+                                float  wSum       = 2.0;
+                                static const float2 kDiag[4] = {
+                                    float2(-0.85, -0.85), float2(0.85, -0.85), float2(-0.85, 0.85), float2(0.85, 0.85)
+                                };
+                                [unroll]
+                                for (uint i = 0u; i < 4u; ++i) {
+                                    float2 suv = clamp(snapUv + kDiag[i] * outTexel, 0.001, 0.999);
+                                    int2   gp  = clamp(int2(floor(suv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+                                    if (abs(g_Depth0.Load(int3(gp, 0)) - depthSnap) < 0.002) {
+                                        float3 nt      = g_Color3.Load(int3(gp, 0)).rgb;
+                                        float  ntLenSq = dot(nt, nt);
+                                        if (ntLenSq > 1e-5 && dot(nt * rsqrt(ntLenSq), geoN) > 0.78) {
+                                            float3 c5Tap = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+                                            irrSum += c5Tap / clamp(g_Color1.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.04, 0.99);
+                                            radSum += c5Tap;
+                                            wSum   += 1.0;
+                                        }
+                                    }
+                                }
+                                float3 snappedMatte  = (irrSum / wSum) * albedoHere;
+                                float3 snappedGlossy = (radSum / wSum);
+                                float3 snappedHdr    = lerp(snappedMatte, snappedGlossy, glossyMask);
+
+                                float2 mvPx       = g_Color4.Load(int3(herePx, 0)) * float2(g_GbufSize);
+                                float  motionFade = 1.0 - 0.15 * smoothstep(12.0, 36.0, length(mvPx));
+                                baseHdr           = lerp(hdrHere, snappedHdr, snapWeight * motionFade);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Native-Resolution 1/8-Texel Generated Normal Bevel Relighting (motion-invariant!)
+    if ((g_Flags & POST_FLAG_GEN_NORMALS) != 0u) {
+        float3 dN       = N - geoN * dot(N, geoN);
+        float  bevelMag = length(dN);
+        float  gnFade   = 1.0 - smoothstep(14.0, 36.0, viewDist);
+        if (bevelMag >= 0.012 && gnFade > 0.01) {
+            float3 albHere = clamp(col1.rgb, 0.04, 0.99);
+            float3 irrHere = max(baseHdr, 0.0) / albHere;
+            float  lumHere = Luminance(irrHere);
+
+            float3 tanR   = g_CamRight.xyz - geoN * dot(g_CamRight.xyz, geoN);
+            float3 tanU   = g_CamUp.xyz    - geoN * dot(g_CamUp.xyz,    geoN);
+            float  rLenSq = dot(tanR, tanR);
+            float  uLenSq = dot(tanU, tanU);
+            tanR = (rLenSq > 1e-5) ? (tanR * rsqrt(rLenSq)) : float3(0.0, 0.0, 0.0);
+            tanU = (uLenSq > 1e-5) ? (tanU * rsqrt(uLenSq)) : float3(0.0, 0.0, 0.0);
+
+            float3 lightTan = float3(0.0, 0.0, 0.0);
+            float3 peakIrr  = irrHere;
+            float  peakLum  = lumHere;
+            static const float2 kDirs[4] = {
+                float2(7.0, 0.0), float2(-7.0, 0.0), float2(0.0, 7.0), float2(0.0, -7.0)
+            };
+            float3 kWorldDir[4] = { tanR, -tanR, tanU, -tanU };
+
+            [unroll]
+            for (uint i = 0u; i < 4u; ++i) {
+                float2 suv = clamp(uv + kDirs[i] * outTexel, 0.002, 0.998);
+                int2   gp  = clamp(int2(floor(suv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+                float  dT  = g_Depth0.Load(int3(gp, 0));
+                if (abs(dT - depth) > 0.008) continue;
+                float4 c3T = g_Color3.Load(int3(gp, 0));
+                float  lT  = dot(c3T.rgb, c3T.rgb);
+                if (lT < 1e-5 || c3T.a > 0.5) continue;
+                if (dot(c3T.rgb * rsqrt(lT), geoN) < 0.72) continue;
+
+                float4 c1T = g_Color1.Load(int3(gp, 0));
+                uint   pfT = uint(round(c1T.a * 255.0));
+                if ((pfT & kSkipFlags) != 0u) continue;
+
+                float3 irrT = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0) / clamp(c1T.rgb, 0.04, 0.99);
+                float  lIrr = Luminance(irrT);
+                float  dLum = (lIrr - lumHere) / max(lumHere + lIrr * 0.35 + 0.04, 0.04);
+                lightTan   += kWorldDir[i] * dLum;
+                if (lIrr > peakLum) {
+                    peakLum = lIrr;
+                    peakIrr = irrT;
+                }
+            }
+
+            float3 fallbackTan = (abs(geoN.y) < 0.5)
+                ? float3(0.0, 1.0, 0.0)
+                : normalize(float3(V.x, 0.0, V.z) + float3(1e-4, 0.0, 0.0));
+            float  gradStr     = length(lightTan);
+            float3 tanDir      = (gradStr > 1e-4)
+                ? normalize((lightTan / gradStr) + fallbackTan * (0.22 / (1.0 + gradStr * 5.0)))
+                : fallbackTan;
+            float3 L_eff       = normalize(geoN * 0.46 + tanDir * 0.89);
+
+            float  baseNdl    = max(dot(geoN, L_eff), 0.24);
+            float  bevelNdl   = max(dot(N, L_eff), 0.04);
+            float  lambertMod = clamp(bevelNdl / baseNdl, 0.46, 1.52);
+
+            float  multScale  = clamp(g_GenNormalMult, 0.25, 2.5);
+            float  strength   = clamp(0.62 * multScale, 0.16, 1.35) * gnFade;
+            float  bevelMask  = smoothstep(0.015, 0.14, bevelMag);
+            float3 outHdr     = baseHdr * lerp(1.0, lambertMod, saturate(strength * bevelMask));
+
+            float rough = clamp(col2.a, 0.06, 0.96);
+            if (rough < 0.88 && bevelNdl > baseNdl) {
+                float3 H         = normalize(V + L_eff);
+                float  specExp   = lerp(46.0, 14.0, rough);
+                float  specDelta = max(pow(max(dot(N, H), 0.0), specExp) - pow(max(dot(geoN, H), 0.0), specExp), 0.0);
+                float3 f0        = max(col2.rgb, 0.045);
+                float3 F         = f0 + (1.0 - f0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
+                float  roughGain = (1.0 - smoothstep(0.54, 0.88, rough)) * 0.40 + 0.14;
+                float3 specLight = lerp(irrHere, peakIrr, 0.45);
+                outHdr += min(F * (specDelta * roughGain * 1.15 * strength * bevelMask) * specLight, 0.95);
+            }
+            return outHdr;
+        }
+    }
+
+    return baseHdr;
+}
+
+float3 SampleUnifiedBloom(float2 uv, float2 texel) {
+    if (g_BloomQuality == 0u) {
+        return float3(0.0, 0.0, 0.0);
+    }
+
+    float skyProbeLum = 0.0;
+    [unroll]
+    for (uint p = 0u; p < 4u; ++p) {
+        float2 puv = float2(0.20 + float(p) * 0.20, 0.88);
+        skyProbeLum += Luminance(max(g_SrcColor5.SampleLevel(g_LinearClamp, puv, 0).rgb, 0.0));
+    }
+    skyProbeLum *= 0.25;
+    float nightBloomFogW = 1.0 - smoothstep(0.035, 0.14, skyProbeLum);
+
+    static const float2 innerOff[8] = {
+        float2(-1.4, -1.4), float2( 1.4, -1.4), float2(-1.4,  1.4), float2( 1.4,  1.4),
+        float2(-3.5,  0.0), float2( 3.5,  0.0), float2( 0.0, -3.5), float2( 0.0,  3.5)
+    };
+    float3 innerAcc = float3(0.0, 0.0, 0.0);
+    float  innerW   = 0.0;
+    uint   innerN   = (g_BloomQuality >= 2u) ? 8u : 4u;
+    [loop]
+    for (uint i = 0u; i < innerN; ++i) {
+        float3 s      = max(g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + innerOff[i] * texel, 0.001, 0.999), 0).rgb, 0.0);
+        float  lum    = Luminance(s);
+        float  soft   = max(lum - 0.95, 0.0) / max(lum, 1e-4);
+        float3 bright = s * soft;
+        float  karis  = rcp(1.0 + Luminance(bright));
+        innerAcc     += bright * karis;
+        innerW       += karis;
+    }
+    float3 tightBloom = innerAcc / max(innerW, 1e-4);
+
+    static const float2 wideOff[12] = {
+        float2(-6.5,  -6.5), float2( 6.5,  -6.5), float2(-6.5,   6.5), float2( 6.5,   6.5),
+        float2(-16.0,  0.0), float2(16.0,   0.0), float2( 0.0, -16.0), float2( 0.0,  16.0),
+        float2(-32.0,-14.0), float2(32.0, -14.0), float2(-32.0, 14.0), float2(32.0,  14.0)
+    };
+    static const float wideRadW[12] = {
+        1.00, 1.00, 1.00, 1.00,
+        0.80, 0.80, 0.80, 0.80,
+        0.52, 0.52, 0.52, 0.52
+    };
+    float3 wideAcc = float3(0.0, 0.0, 0.0);
+    float  wideW   = 0.0;
+    uint   wideN   = (g_BloomQuality >= 2u) ? 12u : 8u;
+    [loop]
+    for (uint j = 0u; j < wideN; ++j) {
+        float2 suv      = clamp(uv + wideOff[j] * texel, 0.002, 0.998);
+        float3 s        = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+        float  lum      = Luminance(s);
+        float  distMist = 0.0;
+        if (nightBloomFogW > 0.01) {
+            float tapD    = g_Depth0.SampleLevel(g_PointClamp, suv, 0);
+            float tapDist = IsFarSkyDepth(tapD) ? 240.0 : LinearizeDist(tapD);
+            float b1      = 1.0 - exp(-tapDist * 0.02);
+            float b2      = b1 * b1;
+            distMist      = b2 * b2 * nightBloomFogW;
+        }
+        float  softBright = max(lum - 0.44, 0.0) / max(lum, 1e-4);
+        float3 br         = s * (softBright * 0.82 + distMist * (0.55 + 0.55 * smoothstep(0.02, 0.25, lum)));
+        float  kw         = wideRadW[j] * rcp(1.0 + Luminance(br) * 0.72);
+        wideAcc          += br * kw;
+        wideW            += kw;
+    }
+    float3 wideBloom = wideAcc / max(wideW, 1e-4);
+    return tightBloom * 0.115 + wideBloom * 0.165;
+}
+
+float3 AgxContrastApprox(float3 x) {
+    float3 x2 = x * x;
+    float3 x4 = x2 * x2;
+    return + 15.5     * x4 * x2
+           - 40.14    * x4 * x
+           + 31.96    * x4
+           - 6.868    * x2 * x
+           + 0.4298   * x2
+           + 0.1191   * x
+           - 0.00232;
+}
+
+float3 ToneMapAgX(float3 color) {
+    // Matches GLSL column-major agxInset/agxOutset exactly (rows transposed for HLSL mul(M, v))
+    static const float3x3 agxInset = float3x3(
+        0.842479062253094, 0.0784335999999992, 0.0792237451477643,
+        0.0423282422610123, 0.878468636469772, 0.0791661274605434,
+        0.0423756549057051, 0.0784336,          0.879142973793104
+    );
+    static const float3x3 agxOutset = float3x3(
+         1.19687900512017,  -0.0980208811401368, -0.0990297440797205,
+        -0.0528968517574562, 1.15190312990417,   -0.0989611768448433,
+        -0.0529716355144438,-0.0980434501171241,  1.15107367264116
+    );
+    const float minEv = -12.47393;
+    const float maxEv =   4.026069;
+
+    float3 val = mul(agxInset, max(color, 1e-6));
+    val        = clamp(log2(val), minEv, maxEv);
+    val        = (val - minEv) / (maxEv - minEv);
+    val        = AgxContrastApprox(val);
+    val        = mul(agxOutset, val);
+    return saturate(val);
+}
+
+float InterleavedGradientNoise(float2 px) {
+    return frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
+}
+
+// Crisp 3x5 bitmap badge in top-right corner ("VRT 5.2 U/P/B/Q/D [F8]")
+float3 ApplyVersionBadge(float3 col, float2 fragCoord) {
+    int modeGlyph = 27502; // D
+    if (g_DlssMode == 0u)      modeGlyph = 23407; // U
+    else if (g_DlssMode == 1u) modeGlyph = 31716; // P
+    else if (g_DlssMode == 2u) modeGlyph = 27566; // B
+    else if (g_DlssMode == 3u) modeGlyph = 31609; // Q
+
+    int glyphs[13] = {
+        23402, // V
+        27565, // R
+        29842, // T
+        0,     // space
+        31183, // 5
+        2,     // .
+        29671, // 2
+        0,     // space
+        modeGlyph,
+        0,     // space
+        31188, // F
+        31727, // 8
+        0
+    };
+
+    const float scale = (g_OutSize.y >= 1800u) ? 3.0 : 2.0;
+    const float padX  = 14.0;
+    const float padY  = 14.0;
+    const float textW = 47.0 * scale;
+    const float textH = 5.0 * scale;
+
+    float2 topRight = float2(float(g_OutSize.x) - padX - textW, float(g_OutSize.y) - padY - textH);
+    float2 local    = fragCoord - topRight;
+
+    if (local.x >= -6.0 && local.x <= textW + 6.0 && local.y >= -5.0 && local.y <= textH + 5.0) {
+        col = lerp(col, float3(0.03, 0.04, 0.06), 0.62);
+    }
+    if (local.x >= 0.0 && local.x < textW && local.y >= 0.0 && local.y < textH) {
+        int gx   = int(floor(local.x / scale));
+        int gy   = 4 - int(floor(local.y / scale));
+        int ch   = gx / 4;
+        int colX = gx - ch * 4;
+        if (ch >= 0 && ch < 12 && colX < 3) {
+            int bit = (4 - gy) * 3 + (2 - colX);
+            if (((glyphs[ch] >> bit) & 1) != 0) {
+                col = float3(0.95, 0.98, 1.0);
+            }
+        }
+    }
+    return col;
+}
+
+[numthreads(8, 8, 1)]
+void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
+    uint2 px = tid.xy;
+    if (px.x >= g_OutSize.x || px.y >= g_OutSize.y) {
+        return;
+    }
+
+    float2 fragCoord = float2(px) + 0.5;
+    float2 uv        = fragCoord / float2(g_OutSize);
+    float2 texel     = rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
+
+    if (g_DebugView == 3u) {
+        float2 mv  = g_Color4.SampleLevel(g_LinearClamp, uv, 0);
+        float3 dbg = float3(saturate(abs(mv) * 50.0), 0.0);
+        if ((g_Flags & POST_FLAG_VERSION_BADGE) != 0u) dbg = ApplyVersionBadge(dbg, fragCoord);
+        g_OutColor5[px] = float4(dbg, 1.0);
+        return;
+    }
+    if (g_DebugView == 4u) {
+        float3 nrm = saturate(g_Color3.SampleLevel(g_LinearClamp, uv, 0).rgb * 0.5 + 0.5);
+        if ((g_Flags & POST_FLAG_VERSION_BADGE) != 0u) nrm = ApplyVersionBadge(nrm, fragCoord);
+        g_OutColor5[px] = float4(nrm, 1.0);
+        return;
+    }
+    if (g_DebugView == 5u) {
+        float3 alb = LinearToSrgb(saturate(g_Color1.SampleLevel(g_LinearClamp, uv, 0).rgb));
+        if ((g_Flags & POST_FLAG_VERSION_BADGE) != 0u) alb = ApplyVersionBadge(alb, fragCoord);
+        g_OutColor5[px] = float4(alb, 1.0);
+        return;
+    }
+
+    float2 sampleUv = uv;
+    if ((g_Flags & POST_FLAG_UNDERWATER_FX) != 0u && g_EyeMedium == 1u) {
+        float distAmt = g_UnderwaterDistort * 0.0022;
+        sampleUv.x   += sin(uv.y * 18.0 + g_CamUp.w * 2.4) * distAmt;
+        sampleUv.y   += cos(uv.x * 15.0 - g_CamUp.w * 2.0) * distAmt;
+        sampleUv      = clamp(sampleUv, 0.002, 0.998);
+    }
+
+    float3 hdr;
+    if (g_DebugView == 1u) {
+        hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+    } else {
+        hdr = max(g_SrcColor5.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+        if (g_DebugView != 2u) {
+            hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
+        }
+    }
+
+    if ((g_Flags & POST_FLAG_UNDERWATER_FX) != 0u) {
+        if (g_EyeMedium == 1u) {
+            float  rawD   = g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
+            float  linD   = clamp(LinearizeDist(rawD), 0.0, 96.0);
+            float  dens   = max(g_UnderwaterFogDens, 0.05);
+            float3 absorb = exp(-linD * dens * float3(0.055, 0.018, 0.009));
+            float  fogT   = 1.0 - exp(-linD * dens * 0.028);
+            float  caus   = 0.5 + 0.5 * sin(sampleUv.x * 42.0 + g_CamUp.w * 1.9 + cos(sampleUv.y * 36.0 - g_CamUp.w * 1.5));
+            float  vigW   = 1.0 - smoothstep(0.38, 1.08, length(uv - 0.5)) * 0.32;
+            hdr           = hdr * absorb + float3(0.02, 0.08, 0.10) * (caus * 0.08 * exp(-linD * 0.06));
+            hdr           = lerp(hdr, float3(0.014, 0.085, 0.130), clamp(fogT, 0.0, 0.92)) * vigW;
+        } else if (g_EyeMedium == 2u) {
+            float rawD = g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
+            float linD = clamp(LinearizeDist(rawD), 0.0, 12.0);
+            hdr        = lerp(hdr, float3(0.85, 0.22, 0.03), clamp(1.0 - exp(-linD * 0.55), 0.0, 0.96));
+        }
+    }
+
+    if ((g_Flags & POST_FLAG_BLOOM) != 0u && g_BloomQuality > 0u) {
+        hdr += SampleUnifiedBloom(sampleUv, texel) * g_BloomStrength;
+    }
+
+    hdr *= g_Exposure;
+    float3 srgb    = pow(max(ToneMapAgX(hdr), 0.0), 1.14);
+    float  postLum = Luminance(srgb);
+    srgb          *= lerp(float3(1.0, 1.0, 1.0), float3(1.02, 1.005, 0.98), smoothstep(0.18, 0.72, postLum));
+    float  vib     = g_Saturation * 1.02;
+    srgb           = saturate(lerp(Luminance(srgb).xxx, srgb, vib));
+    float  vig     = 1.0 - smoothstep(0.48, 1.18, length(uv - 0.5)) * 0.14;
+    srgb          *= vig;
+
+    float  dither   = (InterleavedGradientNoise(fragCoord) - 0.5) / 255.0;
+    float3 finalCol = saturate(srgb + dither);
+
+    if ((g_Flags & POST_FLAG_VERSION_BADGE) != 0u) {
+        finalCol = ApplyVersionBadge(finalCol, fragCoord);
+    }
+
+    g_OutColor5[px] = float4(finalCol, 1.0);
+}

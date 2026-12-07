@@ -41,7 +41,7 @@ target("vanillart-mod")
             {tools = {"clang_cl"}}
         )
         set_toolchains("clang-cl")
-        add_syslinks("d3d12", "dxgi", "dxguid")
+        add_syslinks("d3d12", "dxgi", "dxguid", "d3dcompiler", "user32")
     end
 
     add_packages("levilamina")
@@ -51,6 +51,28 @@ target("vanillart-mod")
         add_includedirs(path.join(sl_dir, "include"))
         add_defines("VANILLART_HAS_STREAMLINE=1")
     end
+
+    -- Vendored MinHook (standalone D3D12/DXGI hooking independent of LeviLamina)
+    add_includedirs("../third_party/minhook/include")
+    add_files(
+        "../third_party/minhook/src/buffer.c",
+        "../third_party/minhook/src/hook.c",
+        "../third_party/minhook/src/trampoline.c",
+        "../third_party/minhook/src/hde/hde64.c",
+        {cflags = {"-w", "-U_HAS_CXX23"}}
+    )
+
+    -- Vendored Dear ImGui v1.91.8 (in-game F8 D3D12 overlay)
+    add_includedirs("../third_party/imgui", "../third_party/imgui/backends")
+    add_files(
+        "../third_party/imgui/imgui.cpp",
+        "../third_party/imgui/imgui_draw.cpp",
+        "../third_party/imgui/imgui_tables.cpp",
+        "../third_party/imgui/imgui_widgets.cpp",
+        "../third_party/imgui/backends/imgui_impl_win32.cpp",
+        "../third_party/imgui/backends/imgui_impl_dx12.cpp",
+        {cxflags = {"-w"}}
+    )
 
     set_kind("shared")
     set_languages("c++20")
