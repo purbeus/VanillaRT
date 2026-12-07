@@ -10,7 +10,7 @@
 static const float4 kRevoxEmissiveTintIntensity[16] = {
     float4(0.000, 0.000, 0.000,  0.00), // 0:  Non-emissive
     float4(0.620, 0.250, 0.080,  0.90), // 1:  Enchanting table / Sculk / Unlit redstone ore (B=8)
-    float4(0.531, 0.173, 1.000,  1.80), // 2:  Amethyst / Dragon egg / Chorus (B=12)
+    float4(0.531, 0.173, 1.000,  2.85), // 2:  Amethyst / Dragon egg / Chorus (B=12)
     float4(0.612, 1.000, 0.699,  2.00), // 3:  Glow lichen / End portal frame / Ender chest (B=12)
     float4(1.000, 0.388, 0.173,  1.80), // 4:  Candles / Lit candle cake (B=10)
     float4(0.268, 0.015, 1.000,  3.40), // 5:  Crying obsidian / Nether portal / Respawn anchor (B=16)

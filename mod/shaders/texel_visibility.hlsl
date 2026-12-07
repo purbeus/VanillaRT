@@ -18,6 +18,7 @@ void CSVisibility(uint3 dtid : SV_DispatchThreadID) {
  ((matFlags & (MAT_FLAG_FIRST_PERSON_HAND 
 |
  MAT_FLAG_WATER_TRANSMISSIVE)) != 0u);
+    if (WaveActiveAllTrue(skipCache)) { g_OutTexelSlot[px] = TEXEL_SLOT_INVALID; return; }
     if (skipCache) { g_OutTexelSlot[px] = TEXEL_SLOT_INVALID; return; }
     float3 N = (dot(c3.rgb, c3.rgb) > 1e-6) ? normalize(c3.rgb) : float3(0.0, 1.0, 0.0);
     float3 worldPos = g_CameraPos.xyz + ReconstructRelPosTexel(px, depth);

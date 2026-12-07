@@ -159,7 +159,7 @@ struct alignas(16) TexelCacheParams {
     uint32_t _pad0           = 0u;
     float    blocklightTint[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
     float    blocklightGroupScale[8]{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.10f, 1.0f, 0.35f };
-    float    skyCloudParams[4]{ 32.0f, 1.60f, 192.0f, 1.0f };
+    float    skyCloudParams[4]{ 32.0f, 1.60f, 240.0f, 1.0f };
     float    fogParams[4]{ 96.0f, 1.25f, 32.0f, 0.15f };
     float    materialParams[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
     float    dirtyAabbs[32][4]{};

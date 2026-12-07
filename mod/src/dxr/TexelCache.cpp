@@ -273,6 +273,7 @@ void TexelCache::Shutdown() noexcept {
     }
     mParamsUpload.Reset();
     mTexelSlotTex.Reset();
+    mDeferredSlotTex.clear();
     mCacheTable.Reset();
     mDescriptorHeap.Reset();
     mCompositePSO.Reset();
@@ -297,7 +298,9 @@ bool TexelCache::EnsureSlotTexture(uint32_t width, uint32_t height) {
         return true;
     }
 
-    mTexelSlotTex.Reset();
+    if (mTexelSlotTex) {
+        mDeferredSlotTex.push_back(DeferredTex{ std::move(mTexelSlotTex), 4u });
+    }
     D3D12_HEAP_PROPERTIES defaultHeap{};
     defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
 
@@ -346,6 +349,14 @@ void TexelCache::Dispatch(
     ID3D12Resource* tlas = asManager.TLASResource();
     if (tlas == nullptr || dummyBuffer == nullptr) {
         return;
+    }
+    for (auto it = mDeferredSlotTex.begin(); it != mDeferredSlotTex.end();) {
+        if (it->framesLeft > 1u) {
+            --it->framesLeft;
+            ++it;
+        } else {
+            it = mDeferredSlotTex.erase(it);
+        }
     }
     if (!EnsureSlotTexture(arkeRes.renderWidth, arkeRes.renderHeight)) {
         return;

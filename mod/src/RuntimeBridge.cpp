@@ -6,9 +6,21 @@
 #include "hook/D3D12ArkeHook.h"
 #include "hook/ResourceStateTracker.h"
 
+#include <Windows.h>
 #include <cstring>
 
 namespace vanillart {
+
+namespace {
+bool IsProcessTerminatingBridge() noexcept {
+    using RtlDllShutdownInProgressFn = BOOLEAN(NTAPI*)();
+    static RtlDllShutdownInProgressFn sFn = []() noexcept -> RtlDllShutdownInProgressFn {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        return ntdll ? reinterpret_cast<RtlDllShutdownInProgressFn>(GetProcAddress(ntdll, "RtlDllShutdownInProgress")) : nullptr;
+    }();
+    return (sFn != nullptr) && (sFn() != 0);
+}
+} // namespace
 
 struct RuntimeBridge::Impl {
     PlatformServices                  services{};
@@ -23,6 +35,13 @@ RuntimeBridge::RuntimeBridge()
     : mImpl(std::make_unique<Impl>()) {}
 
 RuntimeBridge::~RuntimeBridge() {
+    if (IsProcessTerminatingBridge()) {
+        // Alt-F4 / ExitProcess: avoid releasing thousands of D3D12/DXR COM objects under the Windows Loader Lock.
+        mImpl->hooksInstalled = false;
+        mImpl->streamline.Shutdown();
+        (void)mImpl.release();
+        return;
+    }
     Disable();
 }
 
@@ -85,6 +104,12 @@ bool RuntimeBridge::Enable() {
 
 void RuntimeBridge::Disable() {
     if (!mImpl) {
+        return;
+    }
+    if (IsProcessTerminatingBridge()) {
+        // Alt-F4 / ExitProcess: avoid releasing thousands of D3D12/DXR COM objects & unhooking under Loader Lock.
+        mImpl->hooksInstalled = false;
+        mImpl->streamline.Shutdown();
         return;
     }
     auto& hook = hook::D3D12ArkeHook::Instance();

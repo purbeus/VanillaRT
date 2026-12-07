@@ -42,20 +42,54 @@ vec3 perturbWaterNormal(vec3 worldPos, vec3 baseNormal, float time, float dist) 
 
 void main() {
     vec4 texSample = texture(gtexture, vTexCoord);
-    int effectiveId = (vBlockId == BLOCK_ID_GLASS_ICE) ? BLOCK_ID_GLASS_ICE : BLOCK_ID_WATER;
-    if (effectiveId != BLOCK_ID_GLASS_ICE && texSample.a < 0.02) {
+
+    // 1. Emissive translucent portals (Nether Portal: c7.a = 1.00)
+    bool isPortalColor = (vBlockId != BLOCK_ID_GLASS_ICE && vBlockId != BLOCK_ID_WATER && vBlockId != BLOCK_ID_GEL_TRANSLUCENT) &&
+                         (texSample.a > 0.20) &&
+                         (texSample.b > 0.42 && texSample.r > 0.22) &&
+                         (texSample.b > texSample.g * 1.55) &&
+                         (texSample.r > texSample.g * 1.35);
+    if (vBlockId == BLOCK_ID_NETHER_PORTAL || isPortalColor) {
+        if (texSample.a < 0.05) {
+            discard;
+        }
+        vec3 portalLin = clampLinearAlbedo(srgbToLinear(texSample.rgb));
+        outColortex6 = vec4(portalLin, clamp(texSample.a, 0.35, 1.0));
+        outColortex7 = vec4(normalize(vWorldNormal) * 0.5 + 0.5, 1.0); // 1.00 = Emissive translucent portal
+        return;
+    }
+
+    // 2. True Water ONLY (BLOCK_ID_WATER = 10002 -> c7.a = 0.25)
+    // Never default unknown translucent blocks (slime, honey, etc.) to water!
+    if (vBlockId == BLOCK_ID_WATER) {
+        if (texSample.a < 0.02) {
+            discard;
+        }
+        vec3 waterAlbedo = clampLinearAlbedo(srgbToLinear(texSample.rgb * vColor.rgb));
+        waterAlbedo = mix(waterAlbedo, vec3(0.02, 0.13, 0.21), 0.78);
+        vec3 worldNormal = normalize(vWorldNormal);
+        if (abs(worldNormal.y) > 0.5) {
+            worldNormal = perturbWaterNormal(vFeetPos + cameraPosition, worldNormal, frameTimeCounter, length(vFeetPos));
+        }
+        outColortex6 = vec4(waterAlbedo, clamp(texSample.a, 0.15, 1.0));
+        outColortex7 = vec4(worldNormal * 0.5 + 0.5, 0.25); // 0.25 = True water
+        return;
+    }
+
+    // 3. Glass & Ice (BLOCK_ID_GLASS_ICE = 10003 -> c7.a = 0.75)
+    if (vBlockId == BLOCK_ID_GLASS_ICE) {
+        vec3 glassAlbedo = clampLinearAlbedo(srgbToLinear(texSample.rgb * vColor.rgb));
+        outColortex6 = vec4(glassAlbedo, max(texSample.a, 0.06));
+        outColortex7 = vec4(normalize(vWorldNormal) * 0.5 + 0.5, 0.75); // 0.75 = Reflective glass / ice
+        return;
+    }
+
+    // 4. Translucent Gel & All Other Non-Water Translucent Blocks (slime, honey_block, custom translucents -> c7.a = 0.50)
+    // Preserves the block's OWN exact texture, vertex color, normal, and opacity with zero water distortion!
+    if (texSample.a < 0.04) {
         discard;
     }
-    vec3 linearAlbedo = clampLinearAlbedo(srgbToLinear(texSample.rgb * vColor.rgb));
-    if (effectiveId == BLOCK_ID_WATER) {
-        linearAlbedo = mix(linearAlbedo, vec3(0.02, 0.13, 0.21), 0.78);
-    }
-    vec3 worldNormal = normalize(vWorldNormal);
-    if (effectiveId == BLOCK_ID_WATER && abs(worldNormal.y) > 0.5) {
-        worldNormal = perturbWaterNormal(vFeetPos + cameraPosition, worldNormal, frameTimeCounter, length(vFeetPos));
-    }
-    float outAlpha = (effectiveId == BLOCK_ID_GLASS_ICE) ? max(texSample.a, 0.06) : clamp(texSample.a, 0.15, 1.0);
-    float typeTag  = (effectiveId == BLOCK_ID_GLASS_ICE) ? 0.75 : 0.25;
-    outColortex6 = vec4(linearAlbedo, outAlpha);
-    outColortex7 = vec4(worldNormal * 0.5 + 0.5, typeTag);
+    vec3 blockAlbedo = clampLinearAlbedo(srgbToLinear(texSample.rgb * vColor.rgb));
+    outColortex6 = vec4(blockAlbedo, clamp(texSample.a, 0.08, 1.0));
+    outColortex7 = vec4(normalize(vWorldNormal) * 0.5 + 0.5, 0.50); // 0.50 = Lit translucent gel / block
 }

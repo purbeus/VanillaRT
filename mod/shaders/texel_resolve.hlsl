@@ -4,8 +4,9 @@
 void CSResolve(uint3 dtid : SV_DispatchThreadID) {
     uint slot = dtid.x;
     if (slot >= TEXEL_CACHE_CAPACITY) return;
+    // Fast 4-byte keyLo early-out avoids loading the full 32B entry on ~98% empty slots
+    if (g_TexelCache[slot].keyLo == 0u) return;
     TexelCacheEntry e = g_TexelCache[slot];
-    if (e.keyLo == 0u) return;
 
     uint oldAge = UnpackAge(e.age16_lastFrame16), lastF = UnpackLastFrame(e.age16_lastFrame16);
     float oldSky = UnpackSkyVis(e.age16_lastFrame16);

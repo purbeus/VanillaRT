@@ -31,7 +31,17 @@ option.BL_SOUL=Soul Lights (%)
 option.BL_LAVA_MAGMA=Lava / Magma (%)
 option.BL_REDSTONE=Redstone Emitters (%)
 option.BL_FIREFLY_SUBTLE=Firefly Bush / Subtle Lights (%)
-option.SKY_GRADIENT_STEPS=Sky Gradient Steps (0=Smooth)
+option.SKY_BIT_CRUSH=Sky & Cloud Bit Crush (0=Smooth)
+value.SKY_BIT_CRUSH.0=Off (Smooth)
+option.SKY_DITHER_SIZE=Sky Sphere Pixel Density
+value.SKY_DITHER_SIZE.96=Chunky (96)
+value.SKY_DITHER_SIZE.128=Large (128)
+value.SKY_DITHER_SIZE.160=Medium (160)
+value.SKY_DITHER_SIZE.200=Medium-Fine (200)
+value.SKY_DITHER_SIZE.240=Fine (240)
+value.SKY_DITHER_SIZE.320=Extra Fine (320)
+value.SKY_DITHER_SIZE.420=Ultra Fine (420)
+value.SKY_DITHER_SIZE.560=Micro (560)
 option.SUNSET_WARMTH=Sunrise / Sunset Warmth (%)
 option.CLOUD_SSS_STRENGTH=Cloud Subsurface Scattering (%)
 option.ENABLE_DISTANCE_FOG=Distance Fog
@@ -50,3 +60,44 @@ option.ENABLE_BLOOM=Bloom
 option.BLOOM_STRENGTH=Bloom Strength (%)
 option.EXPOSURE_PCT=Exposure (%)
 option.SATURATION_PCT=Saturation (%)
+
+screen.IPBR_SETTINGS=IntegratedPBR+ Materials
+screen.GLOWING_ORE_SETTINGS=Glowing Ores
+screen.GLOWING_STUFF_SETTINGS=Glowing Crystals & Blocks
+
+option.GENERATED_NORMALS=Generated Normals (Texel-Locked)
+value.GENERATED_NORMALS.0=Off
+value.GENERATED_NORMALS.1=On
+option.GENERATED_NORMAL_MULT=Generated Normal Strength (%)
+option.ENTITY_GENERATED_NORMALS=Entity Generated Normals
+value.ENTITY_GENERATED_NORMALS.0=Off
+value.ENTITY_GENERATED_NORMALS.1=On
+option.IPBR_MATERIAL_REFLECTIONS=Metallic / Gem / Polished Reflections
+value.IPBR_MATERIAL_REFLECTIONS.0=Off (Matte Only)
+value.IPBR_MATERIAL_REFLECTIONS.1=On (Metals, Gems & Polished)
+
+option.GLOWING_ORE_MASTER=Enable Glowing Ores
+value.GLOWING_ORE_MASTER.0=Off
+value.GLOWING_ORE_MASTER.1=Custom
+value.GLOWING_ORE_MASTER.2=All On
+option.GLOWING_ORE_MULT=Glowing Ore Brightness (%)
+option.GLOWING_ORE_IRON=Glowing Iron Ore
+option.GLOWING_ORE_GOLD=Glowing Gold Ore
+option.GLOWING_ORE_COPPER=Glowing Copper Ore
+option.GLOWING_ORE_REDSTONE=Glowing Redstone Ore
+option.GLOWING_ORE_LAPIS=Glowing Lapis Ore
+option.GLOWING_ORE_EMERALD=Glowing Emerald Ore
+option.GLOWING_ORE_DIAMOND=Glowing Diamond Ore
+option.GLOWING_ORE_NETHERQUARTZ=Glowing Nether Quartz Ore
+option.GLOWING_ORE_NETHERGOLD=Glowing Nether Gold Ore
+option.GLOWING_ORE_GILDEDBLACKSTONE=Glowing Gilded Blackstone
+option.GLOWING_ORE_ANCIENTDEBRIS=Glowing Ancient Debris
+
+option.GLOWING_AMETHYST=Glowing Amethyst
+value.GLOWING_AMETHYST.0=Off
+value.GLOWING_AMETHYST.1=Crystal Clusters
+value.GLOWING_AMETHYST.2=All Amethyst Blocks
+option.GLOWING_LICHEN=Glowing Lichen
+option.EMISSIVE_REDSTONE_BLOCK=Emissive Redstone Block
+option.EMISSIVE_LAPIS_BLOCK=Emissive Lapis Block
+option.EMISSIVE_EMERALD_BLOCK=Emissive Emerald Block

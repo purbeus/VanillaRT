@@ -85,3 +85,54 @@ void CSBitonicSort(uint3 dtid : SV_DispatchThreadID) {
         g_SortKeys[idxB] = a;
     }
 }
+
+groupshared EmitterSortKey s_LocalKeys[512];
+
+[numthreads(256, 1, 1)]
+void CSBitonicSortLocal(uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex) {
+    uint baseIdx = gid.x * 512u;
+    s_LocalKeys[gtid]        = g_SortKeys[baseIdx + gtid];
+    s_LocalKeys[gtid + 256u] = g_SortKeys[baseIdx + gtid + 256u];
+    GroupMemoryBarrierWithGroupSync();
+
+    if (g_StageK == 0u) {
+        // Initial local sort for all k = 2..512 (collapses 45 global dispatches into 1)
+        [loop] for (uint k = 2u; k <= 512u; k <<= 1u) {
+            [loop] for (uint j = k >> 1u; j >= 1u; j >>= 1u) {
+                uint lowMask = j - 1u;
+                uint idxA    = ((gtid & ~lowMask) << 1u) | (gtid & lowMask);
+                uint idxB    = idxA | j;
+                EmitterSortKey a = s_LocalKeys[idxA];
+                EmitterSortKey b = s_LocalKeys[idxB];
+                bool ascending = (((baseIdx + idxA) & k) == 0u);
+                bool aGreater  = (a.mortonKey > b.mortonKey) ||
+                                 (a.mortonKey == b.mortonKey && a.emitterSlot > b.emitterSlot);
+                if (ascending == aGreater) {
+                    s_LocalKeys[idxA] = b;
+                    s_LocalKeys[idxB] = a;
+                }
+                GroupMemoryBarrierWithGroupSync();
+            }
+        }
+    } else {
+        // Tail local merge for j = 256..1 under global outer stage k >= 1024
+        bool ascending = ((baseIdx & g_StageK) == 0u);
+        [loop] for (uint j = 256u; j >= 1u; j >>= 1u) {
+            uint lowMask = j - 1u;
+            uint idxA    = ((gtid & ~lowMask) << 1u) | (gtid & lowMask);
+            uint idxB    = idxA | j;
+            EmitterSortKey a = s_LocalKeys[idxA];
+            EmitterSortKey b = s_LocalKeys[idxB];
+            bool aGreater  = (a.mortonKey > b.mortonKey) ||
+                             (a.mortonKey == b.mortonKey && a.emitterSlot > b.emitterSlot);
+            if (ascending == aGreater) {
+                s_LocalKeys[idxA] = b;
+                s_LocalKeys[idxB] = a;
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
+
+    g_SortKeys[baseIdx + gtid]        = s_LocalKeys[gtid];
+    g_SortKeys[baseIdx + gtid + 256u] = s_LocalKeys[gtid + 256u];
+}

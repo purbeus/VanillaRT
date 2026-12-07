@@ -33,8 +33,10 @@ float TraceShadowVisibility(
     ray.TMin      = tMin;
     ray.TMax      = tMax;
 
-    const uint flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    const uint flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+                       RAY_FLAG_CULL_BACK_FACING_TRIANGLES |
+                       RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
     q.TraceRayInline(g_SceneTLAS, flags, instanceMask, ray);
 
     while (q.Proceed()) {
@@ -66,8 +68,8 @@ float TraceShadowVisibility(
 
 // Milestone 4: Two-query sequential first-hit tinted shadow traversal (CONTRACT.md �4.7: single live RayQuery)
 float3 DecodeTransmissiveTint(uint tintId) {
-    static const float3 kTintPalette[18] = {
-        float3(0.28, 0.68, 0.92), // 0: Water (clear aqua)
+    static const float3 kTintPalette[20] = {
+        float3(0.46, 0.82, 0.96), // 0: Water (crystal aqua light transmission)
         float3(0.92, 0.93, 0.95), // 1: White stained glass
         float3(0.98, 0.34, 0.04), // 2: Orange
         float3(0.92, 0.06, 0.84), // 3: Magenta
@@ -84,9 +86,11 @@ float3 DecodeTransmissiveTint(uint tintId) {
         float3(0.08, 0.68, 0.08), // 14: Green
         float3(0.96, 0.06, 0.05), // 15: Red
         float3(0.14, 0.14, 0.18), // 16: Black
-        float3(0.92, 0.96, 0.98)  // 17: Clear glass / ice
+        float3(0.92, 0.96, 0.98), // 17: Clear glass / ice
+        float3(0.42, 0.88, 0.34), // 18: Slime block (translucent emerald-lime gel)
+        float3(0.96, 0.72, 0.16)  // 19: Honey block (translucent golden amber gel)
     };
-    return kTintPalette[min(tintId, 17u)];
+    return kTintPalette[min(tintId, 19u)];
 }
 
 float3 TraceTintedShadowVisibility(
@@ -231,17 +235,35 @@ bool TraceClosestHit(
         float barkLine = ((tPx.x & 1u) == 0u) ? 0.85 : 1.0;
         fallbackAlbedo = float3(0.20, 0.13, 0.07) * barkLine * (0.85 + 0.28 * tNoise); // Logs / bark
     } else if (matId == 11u) {
-        fallbackAlbedo = float3(0.54, 0.24, 0.14) * (0.86 + 0.26 * tNoise); // Copper
+        fallbackAlbedo = float3(0.64, 0.20, 0.07) * (0.88 + 0.24 * tNoise); // Unoxidized copper (rich warm orange bounce)
     } else if (matId == 12u) {
         fallbackAlbedo = float3(0.68, 0.62, 0.40) * (0.90 + 0.20 * tNoise); // Sand
     } else if (matId == 13u) {
-        fallbackAlbedo = float3(0.42, 0.22, 0.16) * (0.88 + 0.22 * tNoise); // Terracotta / granite
+        fallbackAlbedo = float3(0.46, 0.20, 0.12) * (0.88 + 0.22 * tNoise); // Terracotta / granite / brick
     } else if (matId == 14u) {
-        fallbackAlbedo = float3(0.36, 0.14, 0.48) * (0.84 + 0.32 * tNoise); // Purple / amethyst
+        fallbackAlbedo = float3(0.38, 0.14, 0.50) * (0.84 + 0.32 * tNoise); // Purple / amethyst
     } else if (matId == 15u) {
-        fallbackAlbedo = float3(0.55, 0.78, 0.74) * (0.90 + 0.18 * tNoise); // Sea lantern / prismarine
+        fallbackAlbedo = float3(0.55, 0.78, 0.74) * (0.90 + 0.18 * tNoise); // Sea lantern / prismarine / end rod
     } else if (matId == 16u) {
-        fallbackAlbedo = float3(0.75, 0.52, 0.22) * (0.88 + 0.24 * tNoise); // Glowstone / lamp
+        fallbackAlbedo = float3(0.75, 0.52, 0.22) * (0.88 + 0.24 * tNoise); // Glowstone / lamp / torch
+    } else if (matId == 17u) {
+        fallbackAlbedo = float3(0.95, 0.42, 0.08); // Brewing stand blaze / lava / magma
+    } else if (matId == 18u) {
+        fallbackAlbedo = float3(0.14, 0.76, 0.78); // Soul lantern / soul fire
+    } else if (matId == 19u) {
+        fallbackAlbedo = float3(0.58, 0.12, 0.85); // Nether portal / crying obsidian
+    } else if (matId == 20u) {
+        fallbackAlbedo = float3(0.85, 0.08, 0.06); // Redstone block / redstone torch
+    } else if (matId == 21u) {
+        fallbackAlbedo = float3(0.14, 0.44, 0.34) * (0.88 + 0.22 * tNoise); // Weathered / oxidized copper patina
+    } else if (matId == 22u) {
+        fallbackAlbedo = float3(0.62, 0.11, 0.08) * (0.90 + 0.18 * tNoise); // Red / orange wool, concrete, glazed
+    } else if (matId == 23u) {
+        fallbackAlbedo = float3(0.10, 0.26, 0.56) * (0.90 + 0.18 * tNoise); // Blue / cyan / lapis blocks
+    } else if (matId == 24u) {
+        fallbackAlbedo = float3(0.86, 0.62, 0.10) * (0.90 + 0.18 * tNoise); // Gold / yellow blocks
+    } else if (matId == 25u) {
+        fallbackAlbedo = float3(0.54, 0.54, 0.55) * (0.94 + 0.10 * tNoise); // Light gray concrete / iron
     }
 
     outHit.valid         = true;

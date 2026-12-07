@@ -30,7 +30,21 @@ void main() {
         discard;
     }
 
-    vec3 linearAlbedo = clampLinearAlbedo(srgbToLinear(texSample.rgb * vColor.rgb));
+    vec3 s = texSample.rgb * vColor.rgb;
+    vec3 linearAlbedo = clampLinearAlbedo(srgbToLinear(s));
+
+    // Preserve glowing particles (purple portal/ender sparks, warm flame/lava, cyan soul fire, redstone dust)
+    uint partEmit = 0u;
+    if (s.b > 0.45 && s.r > 0.30 && s.b > s.g * 1.45 && s.r > s.g * 1.25) {
+        partEmit = 5u; // Purple portal / ender chest particle
+    } else if (s.r > 0.72 && s.g > 0.32 && s.b < 0.35 && s.r > s.b * 2.0) {
+        partEmit = 10u; // Flame / torch / lava ember
+    } else if (s.g > 0.65 && s.b > 0.65 && s.r < 0.40) {
+        partEmit = 9u; // Soul flame / glow squid particle
+    } else if (s.r > 0.65 && s.g < 0.22 && s.b < 0.22) {
+        partEmit = 7u; // Redstone spark
+    }
+
     vec2 mvec = computeStaticWorldMotion(
         vFeetPos,
         gbufferProjection,
@@ -41,7 +55,7 @@ void main() {
         previousCameraPosition
     );
 
-    outColortex1 = vec4(linearAlbedo, packMaterialFlags(0u, 0u));
+    outColortex1 = vec4(linearAlbedo, packMaterialFlags(partEmit, 0u));
     outColortex2 = vec4(0.04, 0.04, 0.04, 0.85);
     outColortex3 = vec4(normalize(vWorldNormal), 0.0);
     outColortex4 = mvec;

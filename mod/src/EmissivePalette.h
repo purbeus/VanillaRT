@@ -24,11 +24,11 @@ inline RevoxEmitterSpec LookupRevoxEmitter(
         return typeName.find(needle) != std::string_view::npos;
     };
 
-    // Soul emitters BEFORE generic torch/lantern/fire/campfire
-    if (has("soul_lantern"))  return { { 0.15f, 0.85f, 0.85f }, 22.0f, true  };
-    if (has("soul_torch"))    return { { 0.15f, 0.85f, 0.85f }, 20.0f, true  };
-    if (has("soul_fire"))     return { { 0.15f, 0.85f, 0.85f }, 23.0f, true  };
-    if (has("soul_campfire")) return { { 0.15f, 0.85f, 0.85f }, 20.0f, true  };
+    // Soul emitters BEFORE generic torch/lantern/fire/campfire (Revox soul fire is moodier than full sea lanterns/torches)
+    if (has("soul_lantern"))  return { { 0.15f, 0.85f, 0.85f }, 16.5f, true  };
+    if (has("soul_torch"))    return { { 0.15f, 0.85f, 0.85f }, 15.5f, true  };
+    if (has("soul_fire"))     return { { 0.15f, 0.85f, 0.85f }, 18.0f, true  };
+    if (has("soul_campfire")) return { { 0.15f, 0.85f, 0.85f }, 16.0f, true  };
 
     // Froglights
     if (has("ochre_froglight"))       return { { 1.00f, 0.60f, 0.10f }, 23.0f, false };

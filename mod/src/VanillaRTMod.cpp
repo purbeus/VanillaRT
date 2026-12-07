@@ -364,12 +364,12 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
     const float dayT = smoothstepf(-0.04f, 0.32f, sy);
     const float twiT = smoothstepf(-0.18f, 0.02f, sy) * (1.0f - smoothstepf(0.02f, 0.26f, sy));
 
-    constexpr float kNightZen[3]{ 0.0005f, 0.0012f, 0.0055f };
-    constexpr float kNightHor[3]{ 0.0065f, 0.0125f, 0.0260f };
-    constexpr float kTwiZen[3]{ 0.045f, 0.036f, 0.240f };
-    constexpr float kTwiHor[3]{ 1.250f, 0.340f, 0.110f };
-    constexpr float kDayZen[3]{ 0.008f, 0.055f, 0.420f };
-    constexpr float kDayHor[3]{ 0.160f, 0.430f, 0.880f };
+    constexpr float kNightZen[3]{ 0.0010f, 0.0028f, 0.0155f };
+    constexpr float kNightHor[3]{ 0.0085f, 0.0185f, 0.0480f };
+    constexpr float kTwiZen[3]{ 0.036f, 0.032f, 0.300f };
+    constexpr float kTwiHor[3]{ 1.420f, 0.440f, 0.140f };
+    constexpr float kDayZen[3]{ 0.012f, 0.068f, 0.540f };
+    constexpr float kDayHor[3]{ 0.220f, 0.500f, 0.960f };
 
     for (int i = 0; i < 3; ++i) {
         const float nightToDay = lerpf(kNightZen[i], kDayZen[i], dayT);
@@ -730,11 +730,14 @@ bool ExtractLocalAABB(const AABB& raw, int wx, int wy, int wz, SubBox& out) noex
 }
 
 enum class CachedShapeKind : uint8_t {
-    Empty    = 0,
-    Fence    = 1,
-    Wall     = 2,
-    SubBoxes = 3,
-    Door     = 4,
+    Empty        = 0,
+    Fence        = 1,
+    Wall         = 2,
+    SubBoxes     = 3,
+    Door         = 4,
+    ThinConnect  = 5, // iron_bars, copper_bars (all variants), glass_pane
+    BrewingStand = 6, // opaque base + emissive blaze rod (matId=17)
+    Chest        = 7, // inset 14/16 chest body that connects cleanly across double-chest halves
 };
 
 struct CachedBlockShape {
@@ -846,23 +849,89 @@ const CachedBlockShape& GetOrBuildBlockShape(const Block& blk) {
                name.find("banner") == std::string_view::npos &&
                name.find("fan") == std::string_view::npos) {
         shape.kind = CachedShapeKind::Wall;
+    } else if (name.find("_bars") != std::string_view::npos ||
+               name.find("glass_pane") != std::string_view::npos) {
+        shape.kind = CachedShapeKind::ThinConnect;
+    } else if (name.find("brewing_stand") != std::string_view::npos) {
+        shape.kind = CachedShapeKind::BrewingStand;
+    } else if (name.find("chest") != std::string_view::npos) {
+        // Explicit slightly-inset chest shape so rendered 14/16 chests NEVER bury inside Bedrock's oversized 0.025..0.975 AABB
+        shape.kind = CachedShapeKind::Chest;
+    } else if (name.find("copper_grate") != std::string_view::npos) {
+        // Hollow 4-bar skylight/floor grate perimeter so grates cast crisp patterned shadows
+        shape.kind = CachedShapeKind::SubBoxes;
+        constexpr float t = 0.125f;
+        shape.boxes.push_back(SubBox{ 0.0f, 0.0f, 0.0f, 1.0f, t, t });
+        shape.boxes.push_back(SubBox{ 0.0f, 0.0f, 1.0f - t, 1.0f, t, 1.0f });
+        shape.boxes.push_back(SubBox{ 0.0f, 1.0f - t, 0.0f, 1.0f, 1.0f, t });
+        shape.boxes.push_back(SubBox{ 0.0f, 1.0f - t, 1.0f - t, 1.0f, 1.0f, 1.0f });
+        shape.boxes.push_back(SubBox{ 0.0f, 0.0f, 0.0f, t, 1.0f, t });
+        shape.boxes.push_back(SubBox{ 1.0f - t, 0.0f, 0.0f, 1.0f, 1.0f, t });
+        shape.boxes.push_back(SubBox{ 0.0f, 0.0f, 1.0f - t, t, 1.0f, 1.0f });
+        shape.boxes.push_back(SubBox{ 1.0f - t, 0.0f, 1.0f - t, 1.0f, 1.0f, 1.0f });
+    } else if (name.find("lightning_rod") != std::string_view::npos) {
+        shape.kind = CachedShapeKind::SubBoxes;
+        const int fd = GetStateInt(states, "facing_direction", 1);
+        if (fd == 0 || fd == 1) {
+            shape.boxes.push_back(SubBox{ 0.4375f, 0.0f, 0.4375f, 0.5625f, 1.0f, 0.5625f });
+            shape.boxes.push_back(fd == 1
+                ? SubBox{ 0.375f, 0.75f, 0.375f, 0.625f, 1.0f, 0.625f }
+                : SubBox{ 0.375f, 0.0f,  0.375f, 0.625f, 0.25f, 0.625f });
+        } else if (fd == 2 || fd == 3) {
+            shape.boxes.push_back(SubBox{ 0.4375f, 0.4375f, 0.0f, 0.5625f, 0.5625f, 1.0f });
+            shape.boxes.push_back(fd == 3
+                ? SubBox{ 0.375f, 0.375f, 0.75f, 0.625f, 0.625f, 1.0f }
+                : SubBox{ 0.375f, 0.375f, 0.0f,  0.625f, 0.625f, 0.25f });
+        } else {
+            shape.boxes.push_back(SubBox{ 0.0f, 0.4375f, 0.4375f, 1.0f, 0.5625f, 0.5625f });
+            shape.boxes.push_back(fd == 5
+                ? SubBox{ 0.75f, 0.375f, 0.375f, 1.0f,  0.625f, 0.625f }
+                : SubBox{ 0.0f,  0.375f, 0.375f, 0.25f, 0.625f, 0.625f });
+        }
+    } else if (name.find("chain") != std::string_view::npos) {
+        shape.kind = CachedShapeKind::SubBoxes;
+        const std::string_view ax = GetStateStr(states, "pillar_axis");
+        if (ax == "x") {
+            shape.boxes.push_back(SubBox{ 0.0f, 0.40625f, 0.40625f, 1.0f, 0.59375f, 0.59375f });
+        } else if (ax == "z") {
+            shape.boxes.push_back(SubBox{ 0.40625f, 0.40625f, 0.0f, 0.59375f, 0.59375f, 1.0f });
+        } else {
+            shape.boxes.push_back(SubBox{ 0.40625f, 0.0f, 0.40625f, 0.59375f, 1.0f, 0.59375f });
+        }
+    } else if (name.find("ladder") != std::string_view::npos) {
+        shape.kind = CachedShapeKind::SubBoxes;
+        const int fd = GetStateInt(states, "facing_direction", 2);
+        constexpr float t = 0.125f;
+        if (fd == 2)      shape.boxes.push_back(SubBox{ 0.0625f, 0.0f, 1.0f - t, 0.9375f, 1.0f, 1.0f });
+        else if (fd == 3) shape.boxes.push_back(SubBox{ 0.0625f, 0.0f, 0.0f,     0.9375f, 1.0f, t });
+        else if (fd == 4) shape.boxes.push_back(SubBox{ 1.0f - t, 0.0f, 0.0625f, 1.0f,    1.0f, 0.9375f });
+        else              shape.boxes.push_back(SubBox{ 0.0f,     0.0f, 0.0625f, t,       1.0f, 0.9375f });
+    } else if (name.find("enchanting_table") != std::string_view::npos) {
+        shape.kind = CachedShapeKind::SubBoxes;
+        shape.boxes.push_back(SubBox{ 0.0f, 0.0f, 0.0f, 1.0f, 0.75f, 1.0f });
     } else if ((std::max(blk.getBlockType().getLightEmission(blk).mValue,
                          blk.mCachedComponentData->mEmissiveBrightness->mValue) == 0u) &&
-               (name.find("chest") != std::string_view::npos ||
-                name.find("anvil") != std::string_view::npos ||
-                name.find("cauldron") != std::string_view::npos ||
-                name.find("composter") != std::string_view::npos ||
-                name.find("hopper") != std::string_view::npos ||
-                name.find("lectern") != std::string_view::npos ||
-                name.find("stonecutter") != std::string_view::npos ||
-                name.find("grindstone") != std::string_view::npos ||
-                name.find("daylight_detector") != std::string_view::npos ||
-                name.find("bed") != std::string_view::npos ||
-                name.find("bell") != std::string_view::npos ||
-                name.find("scaffolding") != std::string_view::npos ||
-                name.find("iron_bars") != std::string_view::npos ||
-                name.find("chain") != std::string_view::npos ||
-                name.find("lightning_rod") != std::string_view::npos)) {
+               name.find("glass") == std::string_view::npos &&
+               name.find("air") == std::string_view::npos &&
+               name.find("rail") == std::string_view::npos &&
+               name.find("redstone_wire") == std::string_view::npos &&
+               name.find("tripwire") == std::string_view::npos &&
+               name.find("web") == std::string_view::npos &&
+               name.find("vine") == std::string_view::npos &&
+               name.find("lichen") == std::string_view::npos &&
+               name.find("portal") == std::string_view::npos &&
+               name.find("fire") == std::string_view::npos &&
+               name.find("torch") == std::string_view::npos &&
+               name.find("button") == std::string_view::npos &&
+               name.find("barrier") == std::string_view::npos &&
+               name.find("structure_void") == std::string_view::npos &&
+               name.find("light_block") == std::string_view::npos &&
+               name.find("invisible") == std::string_view::npos &&
+               name.find("leaf_litter") == std::string_view::npos &&
+               name.find("pink_petals") == std::string_view::npos &&
+               name.find("wildflowers") == std::string_view::npos) {
+        // Auto-mesh ANY non-emissive partial block from Bedrock's visual AABB
+        // (chests, anvils, cauldrons, hoppers, lecterns, beds, bells, carpets, pots, heads, levers, signs, etc.)
         AABB buf{};
         const AABB& sh = blk.getBlockType().getVisualShape(blk, buf);
         const float x0 = std::clamp(sh.min.x, 0.0f, 1.0f);
@@ -974,22 +1043,33 @@ uint8_t ResolveOpaqueMaterialId(std::string_view name, int faceDir) noexcept {
     if (name.find("mossy_") != std::string_view::npos)      return (name.find("brick") != std::string_view::npos) ? 7u : 8u;
     if (name.find("moss") != std::string_view::npos)        return 3u;
     if (name.find("dirt") != std::string_view::npos || name.find("mud") != std::string_view::npos || name.find("podzol") != std::string_view::npos) return 4u;
-    if (name.find("quartz") != std::string_view::npos || name.find("calcite") != std::string_view::npos || name.find("snow") != std::string_view::npos || name.find("white_concrete") != std::string_view::npos) return 5u;
+    if (name.find("quartz") != std::string_view::npos || name.find("calcite") != std::string_view::npos || name.find("snow") != std::string_view::npos || name.find("white_concrete") != std::string_view::npos || name.find("white_wool") != std::string_view::npos) return 5u;
+    if (name.find("light_gray") != std::string_view::npos || name.find("iron_block") != std::string_view::npos || name.find("iron_door") != std::string_view::npos) return 25u;
     if (name.find("deepslate") != std::string_view::npos || name.find("blackstone") != std::string_view::npos || name.find("obsidian") != std::string_view::npos || name.find("basalt") != std::string_view::npos) return 6u;
-    if (name.find("stone_brick") != std::string_view::npos || name.find("bricks") != std::string_view::npos) return 7u;
-    if (name.find("cobble") != std::string_view::npos || name.find("stone") != std::string_view::npos || name.find("andesite") != std::string_view::npos || name.find("diorite") != std::string_view::npos || name.find("gravel") != std::string_view::npos) return 8u;
-    if (name.find("planks") != std::string_view::npos || name.find("chest") != std::string_view::npos || name.find("barrel") != std::string_view::npos || name.find("bookshelf") != std::string_view::npos) return 9u;
+    if (name.find("stone_brick") != std::string_view::npos || name.find("tuff_brick") != std::string_view::npos) return 7u;
+    if (name.find("oxidized_copper") != std::string_view::npos || name.find("weathered_copper") != std::string_view::npos || name.find("oxidized_cut_copper") != std::string_view::npos || name.find("weathered_cut_copper") != std::string_view::npos) return 21u;
+    if (name.find("copper") != std::string_view::npos || name.find("lightning_rod") != std::string_view::npos) return 11u;
+    if (name.find("gold") != std::string_view::npos || name.find("yellow_") != std::string_view::npos || name.find("honey") != std::string_view::npos) return 24u;
+    if (name.find("red_") != std::string_view::npos || name.find("orange_") != std::string_view::npos || name.find("brick") != std::string_view::npos) return 22u;
+    if (name.find("blue_") != std::string_view::npos || name.find("cyan_") != std::string_view::npos || name.find("lapis") != std::string_view::npos || name.find("warped") != std::string_view::npos) return 23u;
+    if (name.find("cobble") != std::string_view::npos || name.find("stone") != std::string_view::npos || name.find("andesite") != std::string_view::npos || name.find("diorite") != std::string_view::npos || name.find("gravel") != std::string_view::npos || name.find("tuff") != std::string_view::npos) return 8u;
+    if (name.find("planks") != std::string_view::npos || name.find("chest") != std::string_view::npos || name.find("barrel") != std::string_view::npos || name.find("bookshelf") != std::string_view::npos || name.find("oak_") != std::string_view::npos || name.find("spruce_") != std::string_view::npos || name.find("birch_") != std::string_view::npos || name.find("jungle_") != std::string_view::npos || name.find("acacia_") != std::string_view::npos || name.find("mangrove_") != std::string_view::npos || name.find("cherry_") != std::string_view::npos || name.find("bamboo_") != std::string_view::npos) return 9u;
     if (name.find("log") != std::string_view::npos || name.find("wood") != std::string_view::npos || name.find("stem") != std::string_view::npos) return 10u;
-    if (name.find("copper") != std::string_view::npos)      return 11u;
     if (name.find("sand") != std::string_view::npos)        return 12u;
     if (name.find("terracotta") != std::string_view::npos || name.find("granite") != std::string_view::npos) return 13u;
     if (name.find("purple") != std::string_view::npos || name.find("amethyst") != std::string_view::npos || name.find("magenta") != std::string_view::npos) return 14u;
-    if (name.find("sea_lantern") != std::string_view::npos || name.find("prismarine") != std::string_view::npos) return 15u;
-    if (name.find("glowstone") != std::string_view::npos || name.find("lantern") != std::string_view::npos || name.find("lamp") != std::string_view::npos) return 16u;
+    if (name.find("sea_lantern") != std::string_view::npos || name.find("prismarine") != std::string_view::npos || name.find("end_rod") != std::string_view::npos || name.find("beacon") != std::string_view::npos) return 15u;
+    if (name.find("soul_") != std::string_view::npos)       return 18u;
+    if (name.find("lava") != std::string_view::npos || name.find("magma") != std::string_view::npos || name.find("brewing") != std::string_view::npos) return 17u;
+    if (name.find("portal") != std::string_view::npos || name.find("crying_obsidian") != std::string_view::npos || name.find("respawn_anchor") != std::string_view::npos) return 19u;
+    if (name.find("redstone_block") != std::string_view::npos || name.find("redstone_torch") != std::string_view::npos) return 20u;
+    if (name.find("glowstone") != std::string_view::npos || name.find("lantern") != std::string_view::npos || name.find("lamp") != std::string_view::npos || name.find("shroomlight") != std::string_view::npos || name.find("froglight") != std::string_view::npos) return 16u;
     return 8u;
 }
 
 uint8_t ResolveStainedGlassTintId(std::string_view name) noexcept {
+    if (name.find("slime") != std::string_view::npos) return 18u;
+    if (name.find("honey_block") != std::string_view::npos) return 19u;
     if (name.find("stained_glass") == std::string_view::npos) return 0u;
     if (name.find("light_blue") != std::string_view::npos) return 4u;
     if (name.find("light_gray") != std::string_view::npos || name.find("silver") != std::string_view::npos) return 9u;
@@ -1027,11 +1107,21 @@ uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
         name.find("door") != std::string_view::npos ||
         name.find("stairs") != std::string_view::npos ||
         name.find("fence") != std::string_view::npos ||
+        name.find("copper_grate") != std::string_view::npos ||
+        name.find("_bars") != std::string_view::npos ||
+        name.find("glass_pane") != std::string_view::npos ||
+        name.find("lightning_rod") != std::string_view::npos ||
+        name.find("chain") != std::string_view::npos ||
+        name.find("brewing_stand") != std::string_view::npos ||
+        name.find("enchanting_table") != std::string_view::npos ||
+        name.find("chest") != std::string_view::npos ||
         (name.find("slab") != std::string_view::npos && name.find("double_") == std::string_view::npos)) {
         return 0u;
     }
-    // M4: Stained glass enters RAY_MASK_WATER (3u) for RGB tinted shadows; clear glass stays open
-    if (name.find("stained_glass") != std::string_view::npos) {
+    // M4: Stained glass, slime, and honey enter RAY_MASK_WATER (3u) for RGB tinted light transmission; clear glass stays open
+    if (name.find("stained_glass") != std::string_view::npos ||
+        name.find("slime") != std::string_view::npos ||
+        name.find("honey_block") != std::string_view::npos) {
         return 3u;
     }
     if (name.find("glass") != std::string_view::npos &&
@@ -1055,8 +1145,6 @@ uint8_t ClassifyVoxelBlock(const Block& blk) noexcept {
         name.find("blue_ice") != std::string_view::npos ||
         name.find("crying_obsidian") != std::string_view::npos ||
         name.find("respawn_anchor") != std::string_view::npos ||
-        name.find("slime") != std::string_view::npos ||
-        name.find("honey_block") != std::string_view::npos ||
         name.find("beacon") != std::string_view::npos ||
         name.find("piston") != std::string_view::npos ||
         name.find("observer") != std::string_view::npos ||
@@ -1096,11 +1184,18 @@ bool TryBuildEmissiveLight(
     }
     const RevoxEmitterSpec spec     = LookupRevoxEmitter(typeName, em, isSolidOrLiquid);
     const float            bNorm    = std::clamp(spec.brightness / 22.0f, 0.15f, 1.35f);
-    const float            scale    = 34.0f * bNorm * bNorm;
+    const float            scale    = 14.5f * bNorm * bNorm;
 
     float lx = 0.50f;
     float ly = spec.smallEmitter ? 0.62f : 0.50f;
     float lz = 0.50f;
+    if (typeName.find("brewing") != std::string_view::npos) {
+        ly = 0.88f; // Above blaze rod top so central rod casts shadows & reflects without self-occluding emitter
+    } else if (typeName.find("enchanting_table") != std::string_view::npos) {
+        ly = 0.90f; // Above the 0..0.75 obsidian slab
+    } else if (typeName.find("ender_chest") != std::string_view::npos) {
+        ly = 0.94f; // Just above chest lid
+    }
 
     if (!isSolidOrLiquid) {
         const bool isTorch   = (typeName.find("torch") != std::string_view::npos);
@@ -1152,37 +1247,33 @@ bool TryBuildEmissiveLight(
     outLight.position[0] = wx + lx;
     outLight.position[1] = wy + ly;
     outLight.position[2] = wz + lz;
-    outLight.radius      = 6.0f + 16.0f * std::clamp(spec.brightness / 24.0f, 0.20f, 1.25f);
+    outLight.radius      = 5.5f + 14.0f * std::clamp(spec.brightness / 24.0f, 0.20f, 1.25f);
     outLight.radiance[0] = std::pow(spec.srgb[0], 2.2f) * scale;
     outLight.radiance[1] = std::pow(spec.srgb[1], 2.2f) * scale;
     outLight.radiance[2] = std::pow(spec.srgb[2], 2.2f) * scale;
     uint32_t blGroup = 0u;
     if (typeName.find("firefly") != std::string_view::npos || typeName.find("glow_lichen") != std::string_view::npos ||
-        typeName.find("amethyst") != std::string_view::npos || typeName.find("candle") != std::string_view::npos ||
-        typeName.find("cave_vines") != std::string_view::npos || typeName.find("glow_berries") != std::string_view::npos ||
-        typeName.find("sculk") != std::string_view::npos || typeName.find("eyeblossom") != std::string_view::npos ||
-        typeName.find("sea_pickle") != std::string_view::npos || typeName.find("enchanting") != std::string_view::npos ||
-        typeName.find("ender_chest") != std::string_view::npos || typeName.find("crying_obsidian") != std::string_view::npos ||
-        typeName.find("portal") != std::string_view::npos || typeName.find("respawn_anchor") != std::string_view::npos ||
-        typeName.find("spawner") != std::string_view::npos || typeName.find("brewing") != std::string_view::npos ||
-        typeName.find("dragon_egg") != std::string_view::npos || typeName.find("chorus_flower") != std::string_view::npos) {
-        blGroup = 5u;
+        typeName.find("eyeblossom") != std::string_view::npos) {
+        blGroup = 5u; // Strictly subtle decorative plants only (default 10%)
     } else if (typeName.find("soul_") != std::string_view::npos) {
         blGroup = 2u;
     } else if (typeName.find("redstone_lamp") != std::string_view::npos || typeName.find("sea_lantern") != std::string_view::npos ||
                typeName.find("glowstone") != std::string_view::npos || typeName.find("shroomlight") != std::string_view::npos ||
                typeName.find("froglight") != std::string_view::npos || typeName.find("copper_bulb") != std::string_view::npos ||
                typeName.find("end_rod") != std::string_view::npos || typeName.find("beacon") != std::string_view::npos ||
-               typeName.find("conduit") != std::string_view::npos) {
+               typeName.find("conduit") != std::string_view::npos || typeName.find("portal") != std::string_view::npos ||
+               typeName.find("crying_obsidian") != std::string_view::npos || typeName.find("respawn_anchor") != std::string_view::npos ||
+               typeName.find("ender_chest") != std::string_view::npos || typeName.find("amethyst") != std::string_view::npos ||
+               typeName.find("sea_pickle") != std::string_view::npos || typeName.find("sculk") != std::string_view::npos ||
+               typeName.find("dragon_egg") != std::string_view::npos || typeName.find("chorus_flower") != std::string_view::npos) {
         blGroup = 1u;
     } else if (typeName.find("redstone") != std::string_view::npos || typeName.find("repeater") != std::string_view::npos ||
                typeName.find("comparator") != std::string_view::npos) {
         blGroup = 4u;
     } else if (typeName.find("lava") != std::string_view::npos || typeName.find("magma") != std::string_view::npos ||
-               typeName.find("furnace") != std::string_view::npos || typeName.find("smoker") != std::string_view::npos) {
+               typeName.find("furnace") != std::string_view::npos || typeName.find("smoker") != std::string_view::npos ||
+               typeName.find("brewing") != std::string_view::npos) {
         blGroup = 3u;
-    } else if (spec.brightness <= 15.0f && typeName.find("torch") == std::string_view::npos && typeName.find("lantern") == std::string_view::npos) {
-        blGroup = 5u;
     }
     const bool solidFlag = !spec.smallEmitter && isSolidOrLiquid;
     outLight.blockTypeId =
@@ -1261,10 +1352,11 @@ const CachedBlockMeta& GetCachedBlockMeta(const Block& blk) {
     CachedBlockMeta meta{};
     meta.voxelClass = ClassifyVoxelBlock(blk);
     const std::string_view typeName = blk.getTypeName();
-    if (meta.voxelClass == 1u) {
-        meta.opaqueMatTop  = ResolveOpaqueMaterialId(typeName, 0);
-        meta.opaqueMatSide = ResolveOpaqueMaterialId(typeName, 2);
-    } else if (meta.voxelClass == 3u) {
+    // Always resolve opaque material IDs for ALL non-air blocks (including doors, slabs, stairs, grates, rods)
+    // so thin/partial DXR boxes carry accurate colored bounce albedos (e.g. copper_door -> orange bounce)!
+    meta.opaqueMatTop  = ResolveOpaqueMaterialId(typeName, 0);
+    meta.opaqueMatSide = ResolveOpaqueMaterialId(typeName, 2);
+    if (meta.voxelClass == 3u) {
         meta.stainedTintId = ResolveStainedGlassTintId(typeName);
     }
     uint8_t em = std::max(
@@ -1330,9 +1422,10 @@ bool BuildSubchunkMeshFromChunk(
     mesh.origin[1] = static_cast<float>(baseY);
     mesh.origin[2] = static_cast<float>(cz * 16);
 
-    uint8_t      cell[16][16][16]{};
-    const Block* blockPtrs[16][16][16]{};
-    bool         anyNonAir = false;
+    uint8_t                cell[16][16][16]{};
+    const Block*           blockPtrs[16][16][16]{};
+    const CachedBlockMeta* metaPtrs[16][16][16]{};
+    bool                   anyNonAir = false;
 
     for (int y = 0; y < 16; ++y) {
         const int wy = baseY + y;
@@ -1352,6 +1445,7 @@ bool BuildSubchunkMeshFromChunk(
                 const uint8_t cls  = meta.voxelClass;
                 cell[x][y][z]      = cls;
                 blockPtrs[x][y][z] = &blk;
+                metaPtrs[x][y][z]  = &meta;
             }
         }
     }
@@ -1368,8 +1462,8 @@ bool BuildSubchunkMeshFromChunk(
     auto sampleNeighborMeta = [&](int nx, int ny, int nz, uint8_t& outCls, uint8_t& outStainedTint) noexcept {
         if (nx >= 0 && nx < 16 && ny >= 0 && ny < 16 && nz >= 0 && nz < 16) {
             outCls = cell[nx][ny][nz];
-            outStainedTint = (outCls == 3u && blockPtrs[nx][ny][nz] != nullptr)
-                ? GetCachedBlockMeta(*blockPtrs[nx][ny][nz]).stainedTintId
+            outStainedTint = (outCls == 3u && metaPtrs[nx][ny][nz] != nullptr)
+                ? metaPtrs[nx][ny][nz]->stainedTintId
                 : 0u;
             return;
         }
@@ -1410,14 +1504,12 @@ bool BuildSubchunkMeshFromChunk(
     for (int y = 0; y < 16; ++y) {
         for (int z = 0; z < 16; ++z) {
             for (int x = 0; x < 16; ++x) {
+                const CachedBlockMeta* pMeta = metaPtrs[x][y][z];
+                if (pMeta == nullptr || pMeta->hasEmission == 0u) {
+                    continue;
+                }
+                const CachedBlockMeta& meta = *pMeta;
                 const Block* pBlk = blockPtrs[x][y][z];
-                if (pBlk == nullptr) {
-                    continue;
-                }
-                const CachedBlockMeta& meta = GetCachedBlockMeta(*pBlk);
-                if (meta.hasEmission == 0u) {
-                    continue;
-                }
                 const uint8_t cls = cell[x][y][z];
                 // Cull 100%-enclosed interior solid/liquid emitters (e.g. buried lava lake interior blocks)
                 if (cls == 1u || (cls == 3u && meta.stainedTintId == 0u)) {
@@ -1537,39 +1629,110 @@ bool BuildSubchunkMeshFromChunk(
                     if (pBlk == nullptr) {
                         continue;
                     }
-                    const CachedBlockShape& shape = GetOrBuildBlockShape(*pBlk);
+                    const uint8_t           boxMat = (metaPtrs[x][y][z] != nullptr) ? metaPtrs[x][y][z]->opaqueMatSide : 8u;
+                    const CachedBlockShape& shape  = GetOrBuildBlockShape(*pBlk);
                     if (shape.kind == CachedShapeKind::Fence) {
-                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.375f, 0.0f, 0.375f, 0.625f, 1.0f, 0.625f, 0u);
+                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.375f, 0.0f, 0.375f, 0.625f, 1.0f, 0.625f, boxMat);
                         if (neighborConnects(x + 1, y, z)) {
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.625f, 0.375f, 0.4375f, 1.0f, 0.5625f, 0.5625f, 0u);
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.625f, 0.750f, 0.4375f, 1.0f, 0.9375f, 0.5625f, 0u);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.625f, 0.375f, 0.4375f, 1.0f, 0.5625f, 0.5625f, boxMat);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.625f, 0.750f, 0.4375f, 1.0f, 0.9375f, 0.5625f, boxMat);
                         }
                         if (neighborConnects(x - 1, y, z)) {
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.375f, 0.4375f, 0.375f, 0.5625f, 0.5625f, 0u);
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.750f, 0.4375f, 0.375f, 0.9375f, 0.5625f, 0u);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.375f, 0.4375f, 0.375f, 0.5625f, 0.5625f, boxMat);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.750f, 0.4375f, 0.375f, 0.9375f, 0.5625f, boxMat);
                         }
                         if (neighborConnects(x, y, z + 1)) {
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.375f, 0.625f, 0.5625f, 0.5625f, 1.0f, 0u);
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.750f, 0.625f, 0.5625f, 0.9375f, 1.0f, 0u);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.375f, 0.625f, 0.5625f, 0.5625f, 1.0f, boxMat);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.750f, 0.625f, 0.5625f, 0.9375f, 1.0f, boxMat);
                         }
                         if (neighborConnects(x, y, z - 1)) {
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.375f, 0.0f, 0.5625f, 0.5625f, 0.375f, 0u);
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.750f, 0.0f, 0.5625f, 0.9375f, 0.375f, 0u);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.375f, 0.0f, 0.5625f, 0.5625f, 0.375f, boxMat);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.750f, 0.0f, 0.5625f, 0.9375f, 0.375f, boxMat);
                         }
                     } else if (shape.kind == CachedShapeKind::Wall) {
-                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.25f, 0.0f, 0.25f, 0.75f, 1.0f, 0.75f, 0u);
-                        if (neighborConnects(x + 1, y, z)) {
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.75f, 0.0f, 0.3125f, 1.0f, 0.875f, 0.6875f, 0u);
+                        const bool cPosX = neighborConnects(x + 1, y, z);
+                        const bool cNegX = neighborConnects(x - 1, y, z);
+                        const bool cPosZ = neighborConnects(x, y, z + 1);
+                        const bool cNegZ = neighborConnects(x, y, z - 1);
+                        const CompoundTag* wSt = GetBlockStatesTag(*pBlk);
+                        const bool straightX = (cPosX && cNegX && !cPosZ && !cNegZ);
+                        const bool straightZ = (cPosZ && cNegZ && !cPosX && !cNegX);
+                        const bool hasPost = (GetStateInt(wSt, "wall_post_bit", (straightX || straightZ) ? 0 : 1) != 0) ||
+                                             (!straightX && !straightZ);
+                        if (!hasPost && straightX) {
+                            // Straight connecting wall (6/16 wide, 14/16 tall): NO sticking-out 8/16 center post!
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.325f, 1.0f, 0.865f, 0.675f, boxMat);
+                        } else if (!hasPost && straightZ) {
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.325f, 0.0f, 0.0f, 0.675f, 0.865f, 1.0f, boxMat);
+                        } else {
+                            // Corner/end/junction pillar slightly inset from visual faces so it never self-shadows
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.26f, 0.0f, 0.26f, 0.74f, 0.99f, 0.74f, boxMat);
+                            if (cPosX) EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.74f, 0.0f, 0.325f, 1.0f,  0.865f, 0.675f, boxMat);
+                            if (cNegX) EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f,  0.0f, 0.325f, 0.26f, 0.865f, 0.675f, boxMat);
+                            if (cPosZ) EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.325f, 0.0f, 0.74f, 0.675f, 0.865f, 1.0f,  boxMat);
+                            if (cNegZ) EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.325f, 0.0f, 0.0f,  0.675f, 0.865f, 0.26f, boxMat);
                         }
-                        if (neighborConnects(x - 1, y, z)) {
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.3125f, 0.25f, 0.875f, 0.6875f, 0u);
+                    } else if (shape.kind == CachedShapeKind::ThinConnect) {
+                        const bool isPane = (pBlk->getTypeName().find("glass_pane") != std::string_view::npos);
+                        if (isPane) {
+                            const size_t vBefore = mesh.waterVerts.size();
+                            EmitVoxelBox(mesh.waterVerts, mesh.waterIdx, x, y, z, 0.4375f, 0.0f, 0.4375f, 0.5625f, 1.0f, 0.5625f, 2u);
+                            if (neighborConnects(x + 1, y, z)) EmitVoxelBox(mesh.waterVerts, mesh.waterIdx, x, y, z, 0.5625f, 0.0f, 0.4375f, 1.0f,    1.0f, 0.5625f, 2u);
+                            if (neighborConnects(x - 1, y, z)) EmitVoxelBox(mesh.waterVerts, mesh.waterIdx, x, y, z, 0.0f,    0.0f, 0.4375f, 0.4375f, 1.0f, 0.5625f, 2u);
+                            if (neighborConnects(x, y, z + 1)) EmitVoxelBox(mesh.waterVerts, mesh.waterIdx, x, y, z, 0.4375f, 0.0f, 0.5625f, 0.5625f, 1.0f, 1.0f,    2u);
+                            if (neighborConnects(x, y, z - 1)) EmitVoxelBox(mesh.waterVerts, mesh.waterIdx, x, y, z, 0.4375f, 0.0f, 0.0f,    0.5625f, 1.0f, 0.4375f, 2u);
+                            if (metaPtrs[x][y][z] != nullptr) {
+                                const uint8_t tintId = (metaPtrs[x][y][z]->stainedTintId > 0u) ? metaPtrs[x][y][z]->stainedTintId : 17u;
+                                const float sentinelU = -static_cast<float>(tintId);
+                                for (size_t vi = vBefore; vi < mesh.waterVerts.size(); ++vi) {
+                                    mesh.waterVerts[vi].uv[0] = sentinelU;
+                                    mesh.waterVerts[vi].uv[1] = -1.0f;
+                                }
+                            }
+                        } else {
+                            // Open metal bars (iron_bars, copper_bars, waxed/oxidized copper_bars): slender vertical posts + thin rails
+                            // so light streams freely through the open bar gaps while casting crisp patterned shadows!
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.453125f, 0.0f, 0.453125f, 0.546875f, 1.0f, 0.546875f, boxMat);
+                            if (neighborConnects(x + 1, y, z)) {
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.78125f, 0.0f,    0.453125f, 0.875f, 1.0f,    0.546875f, boxMat);
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.546875f, 0.0f,   0.453125f, 1.0f,   0.09375f, 0.546875f, boxMat);
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.546875f, 0.90625f, 0.453125f, 1.0f, 1.0f,    0.546875f, boxMat);
+                            }
+                            if (neighborConnects(x - 1, y, z)) {
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.125f,   0.0f,    0.453125f, 0.21875f, 1.0f,   0.546875f, boxMat);
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f,     0.0f,    0.453125f, 0.453125f, 0.09375f, 0.546875f, boxMat);
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0f,     0.90625f, 0.453125f, 0.453125f, 1.0f, 0.546875f, boxMat);
+                            }
+                            if (neighborConnects(x, y, z + 1)) {
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.453125f, 0.0f,    0.78125f, 0.546875f, 1.0f,    0.875f, boxMat);
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.453125f, 0.0f,    0.546875f, 0.546875f, 0.09375f, 1.0f, boxMat);
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.453125f, 0.90625f, 0.546875f, 0.546875f, 1.0f,    1.0f, boxMat);
+                            }
+                            if (neighborConnects(x, y, z - 1)) {
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.453125f, 0.0f,    0.125f,   0.546875f, 1.0f,    0.21875f, boxMat);
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.453125f, 0.0f,    0.0f,     0.546875f, 0.09375f, 0.453125f, boxMat);
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.453125f, 0.90625f, 0.0f,    0.546875f, 1.0f,    0.453125f, boxMat);
+                            }
                         }
-                        if (neighborConnects(x, y, z + 1)) {
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.3125f, 0.0f, 0.75f, 0.6875f, 0.875f, 1.0f, 0u);
-                        }
-                        if (neighborConnects(x, y, z - 1)) {
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.3125f, 0.0f, 0.0f, 0.6875f, 0.875f, 0.25f, 0u);
-                        }
+                    } else if (shape.kind == CachedShapeKind::Chest) {
+                        // Slightly inset inside the 14/16 (0.0625..0.9375 x 0..0.875) rendered chest model so chests
+                        // cast clean shadows onto floors/walls without ever self-occluding their own front/top/side faces!
+                        auto isSameChest = [&](int nx, int ny, int nz) noexcept -> bool {
+                            if (nx < 0 || nx >= 16 || ny < 0 || ny >= 16 || nz < 0 || nz >= 16) return false;
+                            const Block* nb = blockPtrs[nx][ny][nz];
+                            return (nb != nullptr && nb->getTypeName() == pBlk->getTypeName());
+                        };
+                        const bool notEnder = (pBlk->getTypeName().find("ender_chest") == std::string_view::npos);
+                        const float cx0 = (notEnder && isSameChest(x - 1, y, z)) ? 0.0f    : 0.085f;
+                        const float cx1 = (notEnder && isSameChest(x + 1, y, z)) ? 1.0f    : 0.915f;
+                        const float cz0 = (notEnder && isSameChest(x, y, z - 1)) ? 0.0f    : 0.085f;
+                        const float cz1 = (notEnder && isSameChest(x, y, z + 1)) ? 1.0f    : 0.915f;
+                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, cx0, 0.0f, cz0, cx1, 0.855f, cz1, boxMat);
+                    } else if (shape.kind == CachedShapeKind::BrewingStand) {
+                        // Opaque cobblestone base + glowing central blaze rod (matId=17) below ly=0.88 emitter
+                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.0625f, 0.0f,   0.0625f, 0.9375f, 0.125f,  0.9375f, 8u);
+                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.4375f, 0.125f, 0.4375f, 0.5625f, 0.8125f, 0.5625f, 17u);
+                        EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, 0.1875f, 0.50f,  0.4375f, 0.8125f, 0.75f,   0.5625f, 17u);
                     } else if (shape.kind == CachedShapeKind::Door) {
                         const int wx = cx * 16 + x;
                         const int wy = baseY + y;
@@ -1594,12 +1757,12 @@ bool BuildSubchunkMeshFromChunk(
                             doorBoxes.reserve(6u);
                             AppendBoxesForThinPanel(doorBoxes, panel, windowed);
                             for (const SubBox& b : doorBoxes) {
-                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, 0u);
+                                EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, boxMat);
                             }
                         }
                     } else if (shape.kind == CachedShapeKind::SubBoxes) {
                         for (const SubBox& b : shape.boxes) {
-                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, 0u);
+                            EmitVoxelBox(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, b.x0, b.y0, b.z0, b.x1, b.y1, b.z1, boxMat);
                         }
                     } else {
                         // Allowlisted procedural shadow-caster geometry for composite non-full emitters only.
@@ -1738,16 +1901,15 @@ bool BuildSubchunkMeshFromChunk(
                     }
                     if (selfType == 1u) {
                         uint8_t matId = 8u;
-                        if (blockPtrs[x][y][z] != nullptr) {
-                            const CachedBlockMeta& om = GetCachedBlockMeta(*blockPtrs[x][y][z]);
+                        if (metaPtrs[x][y][z] != nullptr) {
+                            const CachedBlockMeta& om = *metaPtrs[x][y][z];
                             matId = (d == 0) ? om.opaqueMatTop : om.opaqueMatSide;
                         }
                         EmitVoxelFace(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, d, matId);
                     } else if (selfType == 2u) {
                         EmitVoxelFace(mesh.cutoutVerts, mesh.cutoutIdx, x, y, z, d, 1u);
                     } else if (selfType == 3u) {
-                        const Block* pWatBlk = blockPtrs[x][y][z];
-                        const uint8_t tintId = (pWatBlk != nullptr) ? GetCachedBlockMeta(*pWatBlk).stainedTintId : 0u;
+                        const uint8_t tintId = (metaPtrs[x][y][z] != nullptr) ? metaPtrs[x][y][z]->stainedTintId : 0u;
                         const size_t  vBefore = mesh.waterVerts.size();
                         EmitVoxelFace(mesh.waterVerts, mesh.waterIdx, x, y, z, d, 2u);
                         if (tintId > 0u) {
@@ -1792,19 +1954,23 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     static int32_t sLastCenterCx = 0x7FFFFFFF;
     static int32_t sLastCenterCy = 0x7FFFFFFF;
     static int32_t sLastCenterCz = 0x7FFFFFFF;
+    static bool     sStreamerCaughtUp = false;
+    static uint32_t sStreamerRecheck  = 0u;
     const bool teleported =
         (sLastCenterCx == 0x7FFFFFFF) ||
         (std::abs(pcx - sLastCenterCx) >= 14 || std::abs(pcy - sLastCenterCy) >= 14 || std::abs(pcz - sLastCenterCz) >= 14);
     if (teleported) {
-        sLastCenterCx = pcx;
-        sLastCenterCy = pcy;
-        sLastCenterCz = pcz;
+        sLastCenterCx     = pcx;
+        sLastCenterCy     = pcy;
+        sLastCenterCz     = pcz;
+        sStreamerCaughtUp = false;
         std::lock_guard<std::mutex> lk(g_StreamerMutex);
         g_StreamedSubchunks.clear();
     } else if (pcx != sLastCenterCx || pcy != sLastCenterCy || pcz != sLastCenterCz) {
-        sLastCenterCx = pcx;
-        sLastCenterCy = pcy;
-        sLastCenterCz = pcz;
+        sLastCenterCx     = pcx;
+        sLastCenterCy     = pcy;
+        sLastCenterCz     = pcz;
+        sStreamerCaughtUp = false;
         std::lock_guard<std::mutex> lk(g_StreamerMutex);
         // Prune keys beyond 13 chunks 3D (208 blocks, strictly inside ASManager's 256-block 3D eviction radius)
         for (auto it = g_StreamedSubchunks.begin(); it != g_StreamedSubchunks.end();) {
@@ -1845,9 +2011,9 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    // 1. High-priority drain of dirty subchunks invalidated by block break/place (up to 12/frame for instant updates)
-    uint32_t dirtyBudget = 4u;
-    while (dirtyBudget > 0u && streamerElapsedMs() < 2.0) {
+    // 1. High-priority drain of dirty subchunks invalidated by block break/place (tight 1.2 ms budget)
+    uint32_t dirtyBudget = 3u;
+    while (dirtyBudget > 0u && streamerElapsedMs() < 1.2) {
         SubchunkCoord coord{};
         {
             std::lock_guard<std::mutex> lk(g_StreamerMutex);
@@ -1879,8 +2045,13 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    uint32_t budget    = (dirtyBudget < 4u) ? 8u : 24u;
-    uint32_t submitCap = (dirtyBudget < 4u) ? 2u : 6u;
+    if (sStreamerCaughtUp && (++sStreamerRecheck % 30u != 0u)) {
+        inst->getRuntime()->RecordStreamerMs(streamerElapsedMs());
+        return;
+    }
+
+    uint32_t budget    = (dirtyBudget < 3u) ? 6u : 16u;
+    uint32_t submitCap = (dirtyBudget < 3u) ? 2u : 3u;
 
     // 2. Stream full vertical columns around player (radius 8 chunks = 128 blocks XZ)
     constexpr int32_t kRadiusXZ = 8;
@@ -1901,7 +2072,8 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
                 }
                 const int32_t cx = pcx + dx;
                 const int32_t cz = pcz + dz;
-                const int32_t cyMin = std::max(-4, pcy - 3);
+                // Always reach down to Y=48 (cy=3) even when flying at high altitude (Y=150+) so surface ground & emitters stay streamed!
+                const int32_t cyMin = std::max(-4, std::min(pcy - 4, 3));
                 const int32_t cyMax = std::min(19, std::max(pcy + 8, 9));
                 for (int32_t cy = cyMin; cy <= cyMax; ++cy) {
                     const uint64_t key = PackSubchunkId(cx, cy, cz);
@@ -1933,10 +2105,12 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     });
 
     uint32_t submitted = 0u;
+    bool     anyUnloaded = false;
     for (const Candidate& cand : best) {
-        if (submitted >= submitCap || streamerElapsedMs() >= 1.2) break;
+        if (submitted >= submitCap || streamerElapsedMs() >= 0.75) break;
         std::shared_ptr<LevelChunk> lc = chunkSrc->getAvailableChunk(ChunkPos{ cand.cx, cand.cz });
         if (lc == nullptr) {
+            anyUnloaded = true;
             continue;
         }
         const int32_t minCy = lc->mMin->y >> 4;
@@ -1967,6 +2141,9 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
             std::lock_guard<std::mutex> lk(g_StreamerMutex);
             g_StreamedSubchunks.insert(PackSubchunkId(cand.cx, cand.cy, cand.cz));
         }
+    }
+    if (best.empty() && !anyUnloaded) {
+        sStreamerCaughtUp = true;
     }
     inst->getRuntime()->RecordStreamerMs(streamerElapsedMs());
 }
@@ -2518,6 +2695,16 @@ bool VanillaRTMod::enable() {
 }
 
 bool VanillaRTMod::disable() {
+    // Fast-path during Alt-F4 / ExitProcess: avoid FlushFileBuffers, hook thread-suspension,
+    // and D3D12 COM teardown while Windows is already terminating the process.
+    using RtlDllShutdownInProgressFn = BOOLEAN(NTAPI*)();
+    if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+        auto fn = reinterpret_cast<RtlDllShutdownInProgressFn>(GetProcAddress(ntdll, "RtlDllShutdownInProgress"));
+        if (fn != nullptr && fn() != 0) {
+            return true;
+        }
+    }
+
     WriteBootTrace("[VanillaRT] disable() enter");
     auto& logger = getSelf().getLogger();
     logger.info("VanillaRT: disabling hooks and releasing D3D12/Streamline resources");

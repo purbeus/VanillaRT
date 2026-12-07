@@ -176,6 +176,8 @@ void AccelerationStructureManager::Shutdown() noexcept {
         mUrgentKeys.clear();
         mEntities.clear();
         mPendingEntities.clear();
+        mSharedEntityBlas    = {};
+        mHasSharedEntityBlas = false;
         mRetiredDirect.clear();
         mRankedPendingScratch.clear();
         mQueuedBuildsScratch.clear();
@@ -221,6 +223,7 @@ void AccelerationStructureManager::RemoveSubchunk(const SubchunkKey& key) {
 
     auto it = mSubchunks.find(key);
     if (it != mSubchunks.end()) {
+        ++mTlasGeometryGen;
         for (size_t i = 0; i < 3; ++i) {
             if (it->second.hasSlice[i]) {
                 RetireBlasEntry(it->second.slices[i]);
@@ -249,7 +252,8 @@ void AccelerationStructureManager::RemoveDynamicEntity(uint64_t entityId) {
     mPendingEntities.erase(entityId);
     auto it = mEntities.find(entityId);
     if (it != mEntities.end()) {
-        if (it->second.hasMesh) {
+        if (it->second.hasMesh &&
+            (!mHasSharedEntityBlas || it->second.blas.blasResource.Get() != mSharedEntityBlas.blasResource.Get())) {
             RetireBlasEntry(it->second.blas);
         }
         mEntities.erase(it);
@@ -288,7 +292,7 @@ void AccelerationStructureManager::ReclaimDirectRetired() {
             if (front.vertAlloc.Valid()) {
                 const uint64_t w = front.resource->GetDesc().Width;
                 auto& bucket = mBlasFreePool[w];
-                if (mBlasFreePoolCount < 512u && w >= 65536ull && w <= (16ull * 1024ull * 1024ull) && bucket.size() < 96u) {
+                if (mBlasFreePoolCount < 1024u && w >= 65536ull && w <= (16ull * 1024ull * 1024ull) && bucket.size() < 128u) {
                     bucket.push_back(std::move(front.resource));
                     ++mBlasFreePoolCount;
                 } else {
@@ -364,10 +368,11 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             }
         }
 
-        bool        poolsInCopyDest = false;
-        uint64_t    scratchOffset   = 0ull;
-        uint32_t    buildsDone      = 0u;
-        const char* lastFailReason  = "none";
+        bool        poolsInCopyDest     = false;
+        uint64_t    scratchOffset       = 0ull;
+        uint32_t    buildsDone          = 0u;
+        uint32_t    newBlasAllocsDone   = 0u;
+        const char* lastFailReason      = "none";
         mQueuedBuildsScratch.clear();
 
         auto stageSlice = [&](
@@ -449,16 +454,19 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     --mBlasFreePoolCount;
                 }
             }
-            if (!blasRes && !CreateBuffer(
-                    mDevice5.Get(),
-                    bucketBytes,
-                    D3D12_HEAP_TYPE_DEFAULT,
-                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-                    blasRes)) {
-                lastFailReason = "blasAlloc";
-                mGeometryPool.DeferFree(vertAlloc, idxAlloc, mDirectFrameCounter + 4ull);
-                return false;
+            if (!blasRes) {
+                if (!CreateBuffer(
+                        mDevice5.Get(),
+                        bucketBytes,
+                        D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                        blasRes)) {
+                    lastFailReason = "blasAlloc";
+                    mGeometryPool.DeferFree(vertAlloc, idxAlloc, mDirectFrameCounter + 4ull);
+                    return false;
+                }
+                ++newBlasAllocsDone;
             }
 
             scratchOffset        = scratchAligned + prebuild.ScratchDataSizeInBytes;
@@ -483,6 +491,29 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             return true;
         };
 
+        // 0. Instant shared unit-cube BLAS for ALL dynamic entities (runs BEFORE subchunks so Elytra flights
+        // NEVER starve new-area entity shadows for 15s waiting on 500+ subchunk BLAS builds!)
+        if (!mPendingEntities.empty()) {
+            const float zeroOrigin[3]{ 0.0f, 0.0f, 0.0f };
+            if (!mHasSharedEntityBlas) {
+                for (const auto& [eid, pend] : mPendingEntities) {
+                    (void)eid;
+                    if (!pend.mesh.Empty() && stageSlice(pend.mesh, GeometryClass::Entity, zeroOrigin, mSharedEntityBlas)) {
+                        mHasSharedEntityBlas = true;
+                        break;
+                    }
+                }
+            }
+            if (mHasSharedEntityBlas) {
+                for (auto it = mPendingEntities.begin(); it != mPendingEntities.end();) {
+                    auto& ent = mEntities[it->first];
+                    ent.blas    = mSharedEntityBlas;
+                    ent.hasMesh = true;
+                    it = mPendingEntities.erase(it);
+                }
+            }
+        }
+
         // 1. Build pending subchunks nearest to cameraPos within budget
         if (!mPendingSubchunks.empty() && buildsDone < mConfig.maxBlasBuildsPerFrame) {
             mRankedPendingScratch.clear();
@@ -499,7 +530,8 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
 
             for (const auto& r : mRankedPendingScratch) {
                 if (buildsDone >= mConfig.maxBlasBuildsPerFrame ||
-                    scratchOffset >= mConfig.maxScratchBytesPerFrame) {
+                    scratchOffset >= mConfig.maxScratchBytesPerFrame ||
+                    (buildsDone > 0u && newBlasAllocsDone >= 3u)) {
                     break;
                 }
                 auto pIt = mPendingSubchunks.find(r.key);
@@ -620,6 +652,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                 }
 
                 auto& rec = mSubchunks[pending.key];
+                ++mTlasGeometryGen;
                 for (size_t i = 0; i < 3; ++i) {
                     if (rec.hasSlice[i]) {
                         RetireBlasEntry(rec.slices[i]);
@@ -631,14 +664,15 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             }
         }
 
-        // 2. Build pending dynamic entities within remaining budget
+        // 2. Fallback per-entity build only if shared unit-cube BLAS failed to stage
         for (auto it = mPendingEntities.begin(); it != mPendingEntities.end();) {
             if (buildsDone >= mConfig.maxBlasBuildsPerFrame ||
                 scratchOffset >= mConfig.maxScratchBytesPerFrame) {
                 break;
             }
             auto& ent = mEntities[it->first];
-            if (ent.hasMesh) {
+            if (ent.hasMesh &&
+                (!mHasSharedEntityBlas || ent.blas.blasResource.Get() != mSharedEntityBlas.blasResource.Get())) {
                 RetireBlasEntry(ent.blas);
                 ent.hasMesh = false;
             }
@@ -718,10 +752,15 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             ++instCount;
         };
 
+        // Reserve last 64 TLAS instance slots for dynamic entities so subchunks never evict entity shadows
+        const uint32_t maxSubchunkInstances = (mConfig.maxTlasInstances > 64u) ? (mConfig.maxTlasInstances - 64u) : mConfig.maxTlasInstances;
         for (const auto& [key, rec] : mSubchunks) {
             (void)key;
+            if (instCount >= maxSubchunkInstances) {
+                break;
+            }
             for (size_t i = 0; i < 3; ++i) {
-                if (!rec.hasSlice[i]) {
+                if (!rec.hasSlice[i] || instCount >= maxSubchunkInstances) {
                     continue;
                 }
                 const float relOrigin[3] = {
@@ -752,10 +791,8 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
         }
     }
 
-    uint32_t destroyed = 0u;
-    while (!sBlasDestroyQueue.empty() && destroyed < 2u) {
+    if (mQueuedBuildsScratch.empty() && !sBlasDestroyQueue.empty()) {
         sBlasDestroyQueue.pop_back();
-        ++destroyed;
     }
     if (instCount > 0u) {
         const size_t instByteOff = static_cast<size_t>(frameSlot) * static_cast<size_t>(mInstDescSlotBytes);

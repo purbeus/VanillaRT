@@ -16,7 +16,7 @@
 namespace vanillart::dxr {
 
 struct BlasBudgetConfig {
-    uint32_t maxBlasBuildsPerFrame   = 8u;
+    uint32_t maxBlasBuildsPerFrame   = 6u;
     uint64_t maxScratchBytesPerFrame = 16ull * 1024ull * 1024ull;
     uint32_t maxTlasInstances        = 16384u;
 };
@@ -67,6 +67,7 @@ public:
     [[nodiscard]] uint32_t        LightGridCellSize() const noexcept { return mGeometryPool.LightGridCellSize(); }
     [[nodiscard]] const int32_t*  LightGridOrigin() const noexcept { return mGeometryPool.LightGridOrigin(); }
     [[nodiscard]] uint32_t        ActiveTlasInstanceCount() const noexcept { return mActiveInstanceCount; }
+    [[nodiscard]] uint64_t        TlasGeometryGeneration() const noexcept { return mTlasGeometryGen; }
 
 private:
     static constexpr uint32_t kDirectFrameSlots = 3u;
@@ -140,6 +141,7 @@ private:
 
     uint32_t                                            mActiveInstanceCount = 0u;
     uint64_t                                            mDirectFrameCounter  = 0u;
+    uint64_t                                            mTlasGeometryGen     = 0ull;
 
     struct QueuedBlasBuild {
         D3D12_RAYTRACING_GEOMETRY_DESC                       geomDesc{};
@@ -159,6 +161,8 @@ private:
     std::unordered_set<SubchunkKey, SubchunkKeyHash>                          mUrgentKeys;
     std::unordered_map<uint64_t, EntityRecord>                                mEntities;
     std::unordered_map<uint64_t, PendingEntityBuild>                          mPendingEntities;
+    BlasEntry                                                                 mSharedEntityBlas{};
+    bool                                                                      mHasSharedEntityBlas = false;
     std::deque<RetiredBlasResource>                                           mRetiredDirect;
     std::vector<RankedPending>                                                mRankedPendingScratch;
     std::vector<QueuedBlasBuild>                                              mQueuedBuildsScratch;

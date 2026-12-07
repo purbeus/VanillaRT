@@ -41,7 +41,7 @@ void main() {
     vec3 linearAlbedo = clampLinearAlbedo(srgbToLinear(baseSrgb));
 
     vec4 labSpec   = texture(specular, vTexCoord);
-    bool hasLabPbr = dot(labSpec.rgb, vec3(1.0)) > 0.001;
+    bool hasLabPbr = (USE_LABPBR_TEXTURES != 0) && (dot(labSpec.rgb, vec3(1.0)) > 0.001);
     SurfaceMaterial mat = evaluateSurfaceMaterial(linearAlbedo, labSpec, 0, hasLabPbr);
 
     vec3 prevOffsetFeet = cameraPosition - previousCameraPosition;
@@ -59,9 +59,14 @@ void main() {
 #endif
     vec4 prevClip = gbufferPreviousProjection * prevView;
 
+    vec3 worldNormal = normalize(vWorldNormal);
+#if ENTITY_GENERATED_NORMALS != 0
+    worldNormal = computeTexelLockedGeneratedNormal(gtexture, vTexCoord, worldNormal, vFeetPos, hasLabPbr ? 0.0 : 0.65);
+#endif
+
     outColortex1 = vec4(linearAlbedo, packMaterialFlags(mat.extraEmissiveTier, 0u));
     outColortex2 = vec4(mat.specularF0, mat.linearRoughness);
     // alpha=1.0 signals RayQuery CS to suppress world-grid texel snap on dynamic moving entities
-    outColortex3 = vec4(normalize(vWorldNormal), 1.0);
+    outColortex3 = vec4(worldNormal, 1.0);
     outColortex4 = computeMotionVectorFromClips(currClip, prevClip);
 }

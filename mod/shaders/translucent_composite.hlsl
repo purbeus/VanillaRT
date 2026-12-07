@@ -11,6 +11,10 @@ float3 DecodeHitEmitT(uint instFlags) {
     uint m = (instFlags >> 8u) & 0xFFu;
     if (m == 15u) return float3(2.4, 3.3, 3.4);
     if (m == 16u) return float3(3.4, 1.9, 0.85);
+    if (m == 17u) return float3(4.5, 1.8, 0.25);
+    if (m == 18u) return float3(0.25, 2.8, 3.0);
+    if (m == 19u) return float3(2.8, 0.45, 3.6);
+    if (m == 20u) return float3(3.2, 0.15, 0.12);
     return float3(0, 0, 0);
 }
 float EvalProcTexelT(float3 wPos, float3 N) {
@@ -43,9 +47,9 @@ float3 ProbeSharcT(float3 wPos, float3 N, out float outSkyVis) {
         }
     }
     float hSky = saturate(N.y * 0.5 + 0.5);
-    outSkyVis = (w > 0.0) ? (skyS * rcp(w)) : (hSky * 0.35);
-    float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.14, g_SkyZenith.rgb * 0.24 + g_SkyHorizon.rgb * 0.14, hSky) * (0.25 + 0.75 * outSkyVis);
-    return (w > 0.0) ? max(sum * rcp(w), skyAmb) : skyAmb;
+    outSkyVis = (w > 0.0) ? (skyS * rcp(w)) : 0.0;
+    float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18 + g_SkyHorizon.rgb * 0.10, hSky) * outSkyVis;
+    return (w > 0.0) ? max(sum * rcp(w), skyAmb) : max(skyAmb, float3(0.004, 0.004, 0.004));
 }
 float3 ShadeReflHitT(float3 hitWorld, float3 hitN, float hitDist, bool hasAtlas, out float outSkyVis) {
     float3 hitRel = (hitWorld - g_CameraPos.xyz) + hitN * max(0.03, hitDist * 0.0012);
@@ -113,20 +117,155 @@ float3 ShadeReflHitT(float3 hitWorld, float3 hitN, float hitDist, bool hasAtlas,
     return irrad + sharc * 0.45 + float3(0.020, 0.018, 0.016);
 }
 float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
-    float outdoor = saturate(skyVis * 1.35);
+    float outdoor = smoothstep(0.06, 0.32, skyVis);
     if (outdoor <= 0.01) return col;
-    float3 fogCol = lerp(g_SkyHorizon.rgb * 0.92, g_SkyZenith.rgb * 0.45 + g_SkyHorizon.rgb * 0.65, 0.25);
+    float3 viewDir = normalize(wPos - g_CameraPos.xyz);
+    float3 fogCol = EvaluateSkyNoCloudsEx(normalize(float3(viewDir.x, 0.04, viewDir.z)), 0.0, g_SkyCloudParams.y);
+    if (g_SunRadiance.w > -0.05) {
+        float cosS = saturate(dot(viewDir, normalize(g_SunDir.xyz)));
+        float mie  = pow(cosS, 4.0) * 0.45 + pow(cosS, 18.0) * 0.55;
+        fogCol    += g_SunRadiance.rgb * (mie * 0.16 * smoothstep(-0.05, 0.08, g_SunRadiance.w));
+    }
     float fogF = 0.0;
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
-        float d = max(dist - g_FogParams.x, 0.0);
-        fogF = max(fogF, (1.0 - exp(-d * g_FogParams.y)) * 0.78);
+        float df = smoothstep(max(g_FogParams.x, 24.0), max(g_FogParams.x, 24.0) + 185.0, dist);
+        fogF = max(fogF, df * df * saturate(g_FogParams.y) * outdoor);
     }
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_GROUND_FOG) != 0u) {
-        float d = max(dist - g_FogParams.z, 0.0);
-        float hW = exp(-max(wPos.y - 62.0, 0.0) * 0.075);
-        fogF = max(fogF, (1.0 - exp(-d * g_FogParams.w * hW)) * 0.65);
+        float hm = 1.0 - smoothstep(56.0, 86.0, wPos.y);
+        float dm = smoothstep(max(g_FogParams.z, 8.0), max(g_FogParams.z, 8.0) + 96.0, dist);
+        fogF = max(fogF, saturate(hm * dm * saturate(g_FogParams.w) * outdoor));
     }
-    return lerp(col, fogCol, saturate(fogF * outdoor));
+    float nightMist = saturate((-g_SunRadiance.w - 0.01) / 0.14) * outdoor;
+    if (nightMist > 0.01) {
+        float altFrac = 1.0 - saturate((wPos.y - 63.0) / 60.0);
+        float altW    = 0.24 + 0.76 * (altFrac * altFrac);
+        float expFog  = 1.0 - exp(-max(dist - 24.0, 0.0) * 0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y)));
+        fogF = max(fogF, saturate(expFog * altW * 0.70) * nightMist);
+        fogCol = lerp(fogCol, float3(0.0150, 0.0275, 0.0425), 0.78 * nightMist);
+    }
+    return lerp(col, fogCol, saturate(fogF));
+}
+
+// Smooth deterministic post-DLSS volumetric sun/moon scattering in front of water/glass (zero grain/flicker)
+float3 EvalVolumetricSunScatteringT(float3 viewDir, float maxDist, float xi) {
+    float sunLuma = dot(g_SunRadiance.rgb, float3(0.2126, 0.7152, 0.0722));
+    if (sunLuma <= 1e-4) return float3(0.0, 0.0, 0.0);
+    float3 sunDir = normalize(g_SunDir.xyz);
+    float  sunEl  = g_SunRadiance.w;
+    bool   isNight = (sunEl < -0.02);
+    float  cosT   = dot(viewDir, sunDir);
+    if (!isNight && cosT < -0.15) return float3(0.0, 0.0, 0.0);
+    float  marchMax = min(maxDist, isNight ? 96.0 : 88.0);
+    if (marchMax < 2.2) return float3(0.0, 0.0, 0.0);
+
+    const uint steps = 4u;
+    float visAcc = 0.0;
+    float tPrev  = 1.2;
+    [unroll] for (uint s = 0u; s < steps; ++s) {
+        float u0   = (float(s) + xi) * 0.25;
+        float u1   = float(s + 1u) * 0.25;
+        float t    = 1.2 + (marchMax - 1.2) * (u0 * u0 * 0.65 + u0 * 0.35);
+        float tEnd = 1.2 + (marchMax - 1.2) * (u1 * u1 * 0.65 + u1 * 0.35);
+        float dt   = max(tEnd - tPrev, 0.25);
+        tPrev      = tEnd;
+        float3 pRel = viewDir * t;
+        float  vis  = TraceShadowVisibility(pRel, sunDir, 0.05, 180.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, false);
+        float  hDen = isNight
+            ? (0.42 + 0.88 * exp(-max(g_CameraPos.y + pRel.y - 63.0, 0.0) * 0.032))
+            : (0.65 + 0.55 * exp(-max(g_CameraPos.y + pRel.y - 64.0, 0.0) * 0.025));
+        visAcc     += vis * dt * hDen * exp(-t * (isNight ? 0.011 : 0.014));
+    }
+    if (visAcc <= 1e-4) return float3(0.0, 0.0, 0.0);
+
+    float fogBoost = 0.70 + 0.45 * saturate(g_FogParams.y);
+    if (isNight) {
+        float  moonFade   = smoothstep(-0.02, -0.14, sunEl);
+        float  vDotUM     = pow(1.0 - saturate(max(viewDir.y, 0.0)), 1.65);
+        float  vDotLM     = 0.42 + 0.58 * saturate(cosT * 0.5 + 0.5);
+        float  dM         = max(1.0 + 0.45 * 0.45 - 2.0 * 0.45 * cosT, 0.08);
+        float  hgMoon     = (1.0 - 0.45 * 0.45) * rcp(12.5663706 * dM * sqrt(dM));
+        float  nightPhase = (0.30 + 0.70 * vDotUM) * vDotLM + hgMoon * 0.48;
+        float  cScaleM    = g_BlocklightGroupScale1.w;
+        return min(g_SunRadiance.rgb * float3(0.50, 0.76, 1.02) * (visAcc * nightPhase * 0.0014 * fogBoost * moonFade * cScaleM), float3(0.032, 0.052, 0.080));
+    }
+    float  sunsetFac  = exp(-pow(max(sunEl - 0.06, 0.0) * 5.2, 2.0)) * smoothstep(-0.06, 0.03, sunEl);
+    float  d1         = max(1.0 + 0.74 * 0.74 - 2.0 * 0.74 * cosT, 0.035);
+    float  hgTight    = (1.0 - 0.74 * 0.74) * rcp(12.5663706 * d1 * sqrt(d1));
+    float  d2         = max(1.0 + 0.30 * 0.30 - 2.0 * 0.30 * cosT, 0.08);
+    float  hgWide     = (1.0 - 0.30 * 0.30) * rcp(12.5663706 * d2 * sqrt(d2));
+    float  phase      = hgTight * 0.82 + hgWide * 0.24;
+    float  horizonW   = 0.45 + 0.55 * pow(1.0 - saturate(abs(viewDir.y)), 1.6);
+    float  cScale     = g_BlocklightGroupScale1.z;
+    float  density    = lerp(0.0024, 0.0062, sunsetFac) * fogBoost * horizonW;
+    float3 warmTint   = lerp(float3(1.0, 0.96, 0.88), float3(1.18, 0.82, 0.52), sunsetFac * saturate(g_SkyCloudParams.y));
+    return min(g_SunRadiance.rgb * warmTint * (visAcc * phase * density * cScale), float3(1.15, 0.95, 0.78));
+}
+
+// Smooth deterministic post-DLSS volumetric blocklight mist in front of water/glass (noise-free analytic cell sum)
+float3 EvalVolumetricBlocklightT(float3 viewDir, float maxDist, float skyVis, float xi) {
+    float nightW = saturate((-g_SunRadiance.w - 0.01) / 0.14);
+    float envSky = (maxDist > 22.0) ? max(skyVis, 0.88) : skyVis;
+    float sceneMult = lerp(lerp(0.55, 0.22, envSky), 0.82, nightW);
+    float marchDist = min(maxDist, lerp(40.0, 96.0, nightW));
+    if (marchDist <= 1.2 || g_LightGridCellSize != 8u || g_LightGridIndexCount != 32768u || g_EmissiveLightCount == 0u) return float3(0, 0, 0);
+
+    float3 blScale = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
+    float3 volRaw  = 0.0;
+    float  tPrev   = 1.2;
+    [unroll] for (uint step = 0u; step < 4u; ++step) {
+        float u0   = (float(step) + xi) * 0.25;
+        float u1   = float(step + 1u) * 0.25;
+        float t    = 1.2 + (marchDist - 1.2) * (0.62 * u0 * u0 + 0.38 * u0);
+        float tEnd = 1.2 + (marchDist - 1.2) * (0.62 * u1 * u1 + 0.38 * u1);
+        float dt   = max(tEnd - tPrev, 0.35);
+        tPrev      = tEnd;
+        float3 pRel   = viewDir * t;
+        float3 pWorld = g_CameraPos.xyz + pRel;
+        int3 tc = int3(floor((pWorld - float3(g_LightGridOrigin)) * 0.125));
+        if (any(tc < 0) || any(tc >= int3(32, 32, 32))) continue;
+        uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
+        uint nNear = min(g_LightGridIndices[cBase], 20u);
+        float3 cellSum = 0.0;
+        uint   bestSlot = 0xFFFFFFFFu;
+        float  bestW = 0.0;
+        [loop] for (uint k = 0u; k < nNear; ++k) {
+            uint lSlot = g_LightGridIndices[cBase + 1u + k];
+            if (lSlot >= g_EmissiveLightCount) continue;
+            EmissiveLight cl = g_EmissiveLights[lSlot];
+            if (cl.radius <= 0.0) continue;
+            float maxR = min(cl.radius * 0.68, 10.5);
+            float3 toL = cl.position - pWorld; float d2 = dot(toL, toL), dist = sqrt(max(d2, 1e-6));
+            if (dist >= maxR) continue;
+            float3 L = toL / dist;
+            float cosT = dot(L, viewDir);
+            float dHg = max(1.25 - 1.0 * cosT, 0.06);
+            float phase = 0.75 * rcp(12.5663706 * dHg * sqrt(dHg));
+            float rn = dist * rcp(max(maxR, 0.5));
+            float win = saturate(1.0 - rn * rn);
+            float3 scRad = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win * win) * rcp(d2 + 1.25) * (0.38 + 0.62 * phase));
+            float w = dot(scRad, float3(0.2126, 0.7152, 0.0722));
+            if (w <= 0.0015) continue;
+            cellSum += scRad;
+            if (w > bestW) { bestW = w; bestSlot = lSlot; }
+        }
+        if (bestSlot != 0xFFFFFFFFu && bestW > 1e-5) {
+            EmissiveLight l = g_EmissiveLights[bestSlot];
+            float3 toL = l.position - pWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
+            float clr = ((l.blockTypeId & 0x80000000u) != 0u) ? 0.60 : 0.20;
+            float vis = (dist <= clr + 0.05 || t > 80.0) ? 1.0 : TraceShadowVisibility(pRel, L, 0.02, max(dist - clr, 0.02), RAY_MASK_OPAQUE | RAY_MASK_ENTITY, false);
+            if (vis > 0.0) {
+                float rnRamp   = saturate(t * (1.0 / 30.0));
+                float nearRamp = rnRamp * rnRamp;
+                float farEnv   = saturate(1.0 - t * (1.0 / 108.0));
+                float dens     = lerp(0.0028, 0.0042, nightW);
+                volRaw += min(cellSum, float3(2.8, 2.8, 2.8)) * (dt * dens * nearRamp * farEnv * sceneMult);
+            }
+        }
+    }
+    float volL = dot(volRaw, float3(0.2126, 0.7152, 0.0722));
+    if (volL <= 1e-5) return float3(0.0, 0.0, 0.0);
+    return min(volRaw * rcp(1.0 + volL * 1.45), float3(0.26, 0.26, 0.26));
 }
 float3 ReconstructOutRelPos(uint2 px, float depth) {
     float2 uv = (float2(px) + 0.5) / float2(g_OutputSize);
@@ -161,41 +300,62 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
     float skySteps = ((g_CacheFlags & TEXEL_CACHE_FLAG_STEPPED_SKY) != 0u) ? g_SkyCloudParams.x : 0.0;
     float sunsetW = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
     float3 radiance = behindCol;
-    if (c7.a > 0.5) {
+    float  transSkyVis = 0.0;
+    if (c7.a > 0.88) {
+        // 1.00: Emissive translucent portal (Nether portal swirl): vivid violet-magenta glow over dimmed backdrop
+        float swirlLum = max(albedo.r, max(albedo.g, albedo.b));
+        float3 portalCore = albedo * float3(1.45, 0.55, 1.65) * 4.4 + float3(0.32, 0.02, 0.62) * (0.45 + 0.85 * swirlLum);
+        radiance = behindCol * (1.0 - saturate(alpha * 0.78)) + portalCore * saturate(alpha * 1.15);
+    } else if (c7.a > 0.62) {
+        // 0.75: Crisp reflective glass & ice
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
         float ndotv = max(dot(gN, V), 0.001);
-        float3 F = F_SchlickT(ndotv, float3(0.04, 0.04, 0.04));
+        float3 F = F_SchlickT(ndotv, float3(0.055, 0.055, 0.055));
         float3 R = reflect(-V, gN), reflCol = 0.0; float rSky = 0.0;
         HitInfo rHit;
-        if (TraceClosestHit(relPos + gN * 0.03, R, 0.01, 64.0, RAY_MASK_OPAQUE 
-|
- RAY_MASK_CUTOUT 
-|
- RAY_MASK_ENTITY, hasAtlas, rHit)) {
+        if (TraceClosestHit(relPos + gN * 0.03, R, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
             float3 rw = g_CameraPos.xyz + rHit.worldPos;
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
             reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
-        float pSky; float3 pIrr = max(ProbeSharcT(worldPos, gN, pSky), float3(0.06, 0.055, 0.05));
-        float skyVis = max(rSky, pSky);
+        float pSky; float3 pIrr = ShadeReflHitT(worldPos, gN, distToCam, hasAtlas, pSky);
+        transSkyVis = max(rSky, pSky);
         float glassOpac = saturate(alpha * g_MaterialParams.z);
-        float isTinted = smoothstep(0.08, 0.24, alpha);
-        float frameW = smoothstep(0.68, 0.92, alpha);
-        float3 tint = lerp(float3(1, 1, 1), saturate(albedo * 1.45 + 0.14), saturate(glassOpac * 0.85) * isTinted);
-        float3 transBody = behindCol * tint + (albedo * pIrr) * (glassOpac * isTinted * 0.14);
-        float3 glassCol = lerp(transBody, albedo * pIrr, frameW * 0.78);
-        radiance = ApplyFogT(glassCol * (1.0 - F) + reflCol * F, worldPos, distToCam, skyVis);
+        float isTinted = smoothstep(0.14, 0.34, alpha);
+        float frameW = smoothstep(0.72, 0.94, alpha);
+        float3 tint = lerp(float3(1, 1, 1), saturate(albedo * 1.35 + 0.14), saturate(glassOpac * 0.68) * isTinted);
+        float3 transBody = behindCol * tint + albedo * pIrr * (saturate(glassOpac * 0.32) * isTinted);
+        float3 frameCol = albedo * (pIrr * 0.85 + float3(0.018, 0.020, 0.024));
+        float3 glassCol = lerp(transBody, frameCol, frameW * 0.85);
+        radiance = ApplyFogT(glassCol * (1.0 - F) + reflCol * F, worldPos, distToCam, transSkyVis);
+    } else if (c7.a > 0.37) {
+        // 0.50: Translucent gel & non-water translucent blocks (Slime Block, Honey Block, custom translucents)
+        // Preserves the block's own texture, color, and opacity with real DXR scene lighting + soft gelatinous Fresnel sheen!
+        float3 gN = (dot(N, V) < 0.0) ? -N : N;
+        float ndotv = max(dot(gN, V), 0.001);
+        float3 F = F_SchlickT(ndotv, float3(0.045, 0.045, 0.045));
+        float3 R = reflect(-V, gN), reflCol = 0.0; float rSky = 0.0;
+        HitInfo rHit;
+        if (TraceClosestHit(relPos + gN * 0.03, R, 0.01, 48.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            float3 rw = g_CameraPos.xyz + rHit.worldPos;
+            float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
+            reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
+        } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
+        float pSky; float3 surfIrr = ShadeReflHitT(worldPos, gN, distToCam, hasAtlas, pSky);
+        transSkyVis = max(rSky, pSky);
+        float bodyAlpha = saturate(alpha * 0.88);
+        float3 gelTint  = lerp(float3(1.0, 1.0, 1.0), saturate(albedo * 1.45 + 0.16), saturate(bodyAlpha * 0.75));
+        float3 litBody  = albedo * surfIrr;
+        float3 transMix = lerp(behindCol * gelTint, litBody, bodyAlpha * 0.72) + litBody * (0.14 * (1.0 - bodyAlpha * 0.72));
+        radiance = ApplyFogT(transMix * (1.0 - F * 0.65) + reflCol * (F * 0.65), worldPos, distToCam, transSkyVis);
     } else {
+        // 0.25: True Water ONLY (crystal-clear shallow pools & rich deep oceans, zero pitch-black night absorption)
         float3 wN = (dot(N, V) < 0.0) ? -N : N;
         float ndotv = max(dot(wN, V), 0.001);
         float3 F = F_SchlickT(ndotv, float3(0.02, 0.02, 0.02)) * saturate(g_MaterialParams.y);
         float3 R = reflect(-V, wN), reflCol = 0.0; float rSky = 0.0;
         HitInfo rHit;
-        if (TraceClosestHit(relPos + wN * 0.03, R, 0.01, 96.0, RAY_MASK_OPAQUE 
-|
- RAY_MASK_CUTOUT 
-|
- RAY_MASK_ENTITY, hasAtlas, rHit)) {
+        if (TraceClosestHit(relPos + wN * 0.03, R, 0.01, 96.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
             float3 rw = g_CameraPos.xyz + rHit.worldPos;
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
             reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
@@ -213,17 +373,28 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float clarity = clamp(g_MaterialParams.x, 0.25, 2.5);
         float daySun = saturate(g_SunRadiance.w * 3.5 + 0.15);
         float pSky; float3 surfIrr = ProbeSharcT(worldPos, wN, pSky);
-        float outdoorCtx = saturate(max(rSky, pSky));
-        float3 sigmaT = float3(0.95, 0.44, 0.30) * rcp(clarity) * lerp(0.70, 1.15, outdoorCtx);
+        // Far ocean water beyond TLAS/SHaRC range is always open-sky exposed
+        float farOceanSky = saturate((distToCam - 24.0) * 0.03) * saturate(wN.y * 0.5 + 0.5);
+        transSkyVis = max(max(rSky, pSky), farOceanSky);
+        float outdoorCtx = saturate(transSkyVis);
+        // Physical clear water Beer-Lambert extinction so shallow pools & night fountains stay translucent and crisp
+        float3 sigmaT = float3(0.42, 0.18, 0.12) * rcp(clarity) * lerp(0.70, 1.05, outdoorCtx);
         float3 absorb = exp(-waterThick * sigmaT);
-        float3 deepTint = lerp(float3(0.012, 0.032, 0.046), float3(0.022, 0.072, 0.095), daySun);
-        float3 bodyLight = (g_SkyHorizon.rgb * 0.35 + g_SkyZenith.rgb * 0.45 + g_SunRadiance.rgb * (0.28 * daySun)) * outdoorCtx + surfIrr * 0.24;
-        float3 inScatter = deepTint * max(bodyLight, float3(0.015, 0.020, 0.025));
+        float3 deepTint = lerp(float3(0.015, 0.042, 0.062), float3(0.025, 0.080, 0.108), daySun);
+        float3 bodyLight = (g_SkyHorizon.rgb * 0.35 + g_SkyZenith.rgb * 0.45 + g_SunRadiance.rgb * (0.28 * daySun)) * outdoorCtx + surfIrr * 0.32;
+        float3 inScatter = deepTint * max(bodyLight, float3(0.018, 0.026, 0.036));
         float3 transCol = bedCol * absorb + inScatter * (1.0 - absorb);
         float omv = 1.0 - ndotv; float omv2 = omv * omv;
-        float reflW = saturate(F.r + (omv2 * omv2) * 0.24 * saturate(g_MaterialParams.y));
-        radiance = ApplyFogT(lerp(transCol, reflCol, reflW), worldPos, distToCam, max(rSky, pSky));
+        float reflW = saturate(F.r + (omv2 * omv2) * 0.22 * saturate(g_MaterialParams.y));
+        radiance = ApplyFogT(lerp(transCol, reflCol, reflW), worldPos, distToCam, transSkyVis);
     }
+    // Composite foreground volumetric sun/moon mist & volumetric blocklights IN FRONT of water/glass/gel
+    // so translucent surfaces sit inside the atmosphere instead of drawing over volumetrics!
+    float volXi = frac(52.9829189 * frac(dot(float2(px), float2(0.06711056, 0.00583715))));
+    float3 volBlT = EvalVolumetricBlocklightT(-V, distToCam, transSkyVis, volXi);
+    float  volBlL = dot(volBlT, float3(0.2126, 0.7152, 0.0722));
+    radiance = radiance * rcp(1.0 + volBlL * 0.75) + volBlT;
+    radiance += EvalVolumetricSunScatteringT(-V, distToCam, volXi);
     g_OutColor0[px] = float4((any(isnan(radiance)) 
 ||
  any(isinf(radiance))) ? behindCol : clamp(radiance, 0.0, 64.0), 1.0);

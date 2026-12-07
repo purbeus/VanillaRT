@@ -1,13 +1,15 @@
-// VanillaRT GPU Light Tree Builder & Concentric Direct-Scatter Local Grid (191 Primary + 63 Secondary, cs_6_5)
+// VanillaRT GPU Light Tree Builder & Visibility-Pruned Concentric Direct-Scatter Local Grid (191 Primary + 63 Secondary, cs_6_5)
 struct EmissiveLight { float3 position; float radius; float3 radiance; uint blockTypeId; };
 struct LightTreeNode { float3 bboxMin; float totalFlux; float3 bboxMax; uint lightIndex; };
 struct EmitterSortKey { uint mortonKey; uint emitterSlot; };
 cbuffer TreeBuildCB : register(b0, space0) {
     uint g_SortedCount; uint g_LevelStart; uint g_LevelCount; uint g_MaxLights;
-    int g_GridMinX; int g_GridMinY; int g_GridMinZ; uint g_Pad0;
+    int g_GridMinX; int g_GridMinY; int g_GridMinZ; uint g_HasTlas;
+    float3 g_CamPos; uint g_Pad1;
 };
 StructuredBuffer<EmissiveLight>   g_EmissiveLights : register(t0, space0);
 StructuredBuffer<EmitterSortKey>  g_SortedKeys     : register(t1, space0);
+RaytracingAccelerationStructure   g_SceneTLAS      : register(t2, space0);
 RWStructuredBuffer<LightTreeNode> g_TreeNodes      : register(u0, space0);
 RWStructuredBuffer<uint>          g_Top4Grid       : register(u1, space0);
 [numthreads(256, 1, 1)]
@@ -39,6 +41,48 @@ void CSReduceLevel(uint3 dtid : SV_DispatchThreadID) {
     else { P.bboxMin = float3(1e20,1e20,1e20); P.bboxMax = float3(-1e20,-1e20,-1e20); }
     g_TreeNodes[nodeIdx] = P;
 }
+// 8-probe stratified TLAS visibility test from emitter to an 8x8x8 grid cell (opaque walls only: RAY_MASK_OPAQUE=0x01).
+// Returns true if ANY of the 8 probes reaches the cell unobstructed; false if wall-occluded across all 8 corners.
+bool IsLightVisibleToCell(EmissiveLight l, float3 cellMin) {
+    if (g_HasTlas == 0u) return true;
+    static const float3 kCellProbes[8] = {
+        float3(1.4, 1.4, 1.4), float3(6.6, 1.4, 1.4),
+        float3(1.4, 6.6, 1.4), float3(6.6, 6.6, 1.4),
+        float3(1.4, 1.4, 6.6), float3(6.6, 1.4, 6.6),
+        float3(1.4, 6.6, 6.6), float3(6.6, 6.6, 6.6)
+    };
+    float3 origRel = l.position - g_CamPos;
+    bool   isSolid = (l.blockTypeId & 0x80000000u) != 0u;
+    [loop] for (uint p = 0u; p < 8u; ++p) {
+        float3 targetW = cellMin + kCellProbes[p];
+        float3 toP     = targetW - l.position;
+        float  dist    = length(toP);
+        if (dist <= 0.65) return true;
+        float3 dir     = toP * rcp(dist);
+        float  tMin    = 0.16;
+        if (isSolid) {
+            // Exact exit distance out of emitter's own 1x1x1 solid cube so flush ceiling/wall lanterns never self-occlude
+            float3 invD = rcp(select(abs(dir) > 1e-6, dir, float3(1e-6, 1e-6, 1e-6)));
+            float3 tB   = max(-0.52 * invD, 0.52 * invD);
+            tMin        = min(tB.x, min(tB.y, tB.z)) + 0.03;
+        }
+        float tMax = dist - 0.12;
+        if (tMax <= tMin + 0.02) return true;
+        RayDesc ray;
+        ray.Origin    = origRel;
+        ray.Direction = dir;
+        ray.TMin      = tMin;
+        ray.TMax      = tMax;
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        q.TraceRayInline(g_SceneTLAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0x01u, ray);
+        q.Proceed();
+        if (q.CommittedStatus() == COMMITTED_NOTHING) {
+            return true;
+        }
+    }
+    return false;
+}
+
 [numthreads(64, 1, 1)]
 void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
     if (g_LevelStart == 0u) {
@@ -82,6 +126,8 @@ void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
                 if (g_LevelStart == 4u && d2 <= 100.0) continue;
                 if ((g_LevelStart == 5u || g_LevelStart == 6u) && d2 > 36.0) continue;
                 if ((g_LevelStart == 7u || g_LevelStart == 8u) && d2 <= 36.0) continue;
+                // Lossless concentric insertion: keep all primary lights in Primary (up to 191 slots) so recessed ceiling
+                // sea lanterns and hillside ground torches are NEVER falsely pruned at 8x8x8 cell boundaries.
                 uint cBase = (uint(cz) * 1024u + uint(cy) * 32u + uint(cx)) * 256u;
                 if (isPrimary) {
                     uint slot;

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <d3d12.h>
+#include <vector>
 #include <wrl/client.h>
 
 namespace vanillart::dxr {
@@ -75,6 +76,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>       mCacheTable;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mTexelSlotTex;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mParamsUpload;
+
+    struct DeferredTex {
+        Microsoft::WRL::ComPtr<ID3D12Resource> res;
+        uint32_t                               framesLeft = 0u;
+    };
+    std::vector<DeferredTex>                     mDeferredSlotTex;
 
     uint8_t* mMappedParams   = nullptr;
     uint32_t mDescriptorSize = 0u;

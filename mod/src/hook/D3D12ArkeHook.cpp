@@ -100,15 +100,23 @@ camera::CameraHistoryTracker   g_LatchedGbufferCamera{};
 bool                           g_HasLatchedGbufferCamera = false;
 int                            g_CamPopLogCount          = 0;
 
-dxr::GBufferDownsamplePass     g_DownsamplePass;
+// Heap-allocated so D3D12 COM destructors NEVER run inside DLL_PROCESS_DETACH under the Windows Loader Lock
+// on Alt-F4; both are still explicitly freed in D3D12ArkeHook::Uninstall() during live mod unload.
+dxr::GBufferDownsamplePass&    g_DownsamplePass          = *(new dxr::GBufferDownsamplePass());
 FILETIME                       g_LastDlssOptWrite{};
 bool                           g_HasDlssOptWrite         = false;
 uint32_t                       g_DlssPollCounter         = 0u;
 sl::DLSSMode                   g_LoggedDlssMode          = sl::DLSSMode::eCount;
 uint32_t                       g_LoggedRenderW           = 0u;
 uint32_t                       g_LoggedRenderH           = 0u;
-uint32_t                       g_ReloadCooldownFrames    = 0u;
-uint64_t                       g_TriggerCountAtLastReload = 0ull;
+uint32_t                       g_ReloadCooldownFrames      = 0u;
+uint64_t                       g_LastArkeRgba16fBurstFrame = 0ull;
+bool                           g_HasArkeRgba16fBurst       = false;
+struct DeferredOpaqueDepth {
+    Microsoft::WRL::ComPtr<ID3D12Resource> res;
+    uint32_t                               framesLeft = 0u;
+};
+std::vector<DeferredOpaqueDepth>& g_DeferredOpaqueDepths = *(new std::vector<DeferredOpaqueDepth>());
 
 const char* DlssModeName(sl::DLSSMode m) noexcept {
     switch (m) {
@@ -121,8 +129,23 @@ const char* DlssModeName(sl::DLSSMode m) noexcept {
     }
 }
 
+// Detect Windows process teardown (Alt-F4 / ExitProcess -> DLL_PROCESS_DETACH under Loader Lock).
+// During process termination, calling D3D12/DXGI Release() or removeHook thread-suspension under the
+// Loader Lock stalls DWM/Windows for ~1-2s; letting the OS kernel reclaim handles exits in < 1ms.
+bool IsProcessTerminating() noexcept {
+    using RtlDllShutdownInProgressFn = BOOLEAN(NTAPI*)();
+    static RtlDllShutdownInProgressFn sFn = []() noexcept -> RtlDllShutdownInProgressFn {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        return ntdll ? reinterpret_cast<RtlDllShutdownInProgressFn>(GetProcAddress(ntdll, "RtlDllShutdownInProgress")) : nullptr;
+    }();
+    return (sFn != nullptr) && (sFn() != 0);
+}
+
 void FlushCommandQueueIdle(ID3D12Device* device, ID3D12CommandQueue* queue) noexcept {
-    if (device == nullptr || queue == nullptr) {
+    if (device == nullptr || queue == nullptr || IsProcessTerminating()) {
+        return;
+    }
+    if (FAILED(device->GetDeviceRemovedReason())) {
         return;
     }
     Microsoft::WRL::ComPtr<ID3D12Fence> fence;
@@ -135,7 +158,7 @@ void FlushCommandQueueIdle(ID3D12Device* device, ID3D12CommandQueue* queue) noex
     }
     if (SUCCEEDED(queue->Signal(fence.Get(), 1ull)) &&
         SUCCEEDED(fence->SetEventOnCompletion(1ull, evt))) {
-        WaitForSingleObject(evt, 2000u);
+        WaitForSingleObject(evt, 150u);
     }
     CloseHandle(evt);
 }
@@ -159,24 +182,51 @@ const char* GetTempBenchTriggerPath() noexcept {
     return p.c_str();
 }
 
+// Raw pointer (never a static ComPtr) so IDXGIAdapter3::Release() NEVER executes inside DLL_PROCESS_DETACH
+// under the Windows Loader Lock during Alt-F4 exit. Released explicitly on live hot-unload in Uninstall().
+std::mutex     g_VramAdapterMutex;
+IDXGIAdapter3* g_CachedVramAdapter = nullptr;
+LUID           g_CachedVramLuid{};
+
+void ReleaseCachedVramAdapter() noexcept {
+    if (IsProcessTerminating()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lk(g_VramAdapterMutex);
+    if (g_CachedVramAdapter != nullptr) {
+        g_CachedVramAdapter->Release();
+        g_CachedVramAdapter = nullptr;
+    }
+    g_CachedVramLuid = {};
+}
+
 void QueryLocalVramMb(ID3D12Device* dev, uint32_t& outUsedMb, uint32_t& outBudgetMb) noexcept {
     outUsedMb   = 0u;
     outBudgetMb = 0u;
-    if (dev == nullptr) return;
-    Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) return;
-    Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter3;
+    if (dev == nullptr || IsProcessTerminating()) return;
+    std::lock_guard<std::mutex> lk(g_VramAdapterMutex);
     const LUID luid = dev->GetAdapterLuid();
-    if (FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter3))) || !adapter3) return;
+    if (g_CachedVramAdapter == nullptr || g_CachedVramLuid.LowPart != luid.LowPart || g_CachedVramLuid.HighPart != luid.HighPart) {
+        if (g_CachedVramAdapter != nullptr) {
+            g_CachedVramAdapter->Release();
+            g_CachedVramAdapter = nullptr;
+        }
+        Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory) {
+            factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&g_CachedVramAdapter));
+        }
+        g_CachedVramLuid = luid;
+    }
+    if (g_CachedVramAdapter == nullptr) return;
     DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-    if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+    if (SUCCEEDED(g_CachedVramAdapter->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
         outUsedMb   = static_cast<uint32_t>(info.CurrentUsage / (1024ull * 1024ull));
         outBudgetMb = static_cast<uint32_t>(info.Budget / (1024ull * 1024ull));
     }
 }
 
 bool PollDlssModeFromShaderpackTxt(dlss::StreamlineManager* slMgr) noexcept {
-    if (slMgr == nullptr || (g_DlssPollCounter++ % 30u != 0u)) return false;
+    if (slMgr == nullptr || (g_DlssPollCounter++ % 45u != 0u)) return false;
     const std::wstring& modDir = slMgr->PluginDirectory();
     if (modDir.empty()) return false;
     const std::filesystem::path optPath = std::filesystem::path(modDir).parent_path() / L"arke" / L"shaderpacks" / L"shaderpack.txt";
@@ -212,7 +262,9 @@ bool PollDlssModeFromShaderpackTxt(dlss::StreamlineManager* slMgr) noexcept {
         else if (line.rfind("BL_LAVA_MAGMA=", 0) == 0)         next.groupScale[3]        = pct(line, 14,  5, 400);
         else if (line.rfind("BL_REDSTONE=", 0) == 0)           next.groupScale[4]        = pct(line, 12,  5, 400);
         else if (line.rfind("BL_FIREFLY_SUBTLE=", 0) == 0)     next.groupScale[5]        = pct(line, 18,  5, 400);
+        else if (line.rfind("SKY_BIT_CRUSH=", 0) == 0)         next.skySteps             = static_cast<float>(std::clamp(std::atoi(line.c_str() + 14), 0, 64));
         else if (line.rfind("SKY_GRADIENT_STEPS=", 0) == 0)    next.skySteps             = static_cast<float>(std::clamp(std::atoi(line.c_str() + 19), 0, 64));
+        else if (line.rfind("SKY_DITHER_SIZE=", 0) == 0)       next.skyDitherSize        = static_cast<float>(std::clamp(std::atoi(line.c_str() + 16), 64, 640));
         else if (line.rfind("SUNSET_WARMTH=", 0) == 0)         next.sunsetWarmth         = pct(line, 14, 25, 250);
         else if (line.rfind("CLOUD_SSS_STRENGTH=", 0) == 0)    next.cloudSss             = pct(line, 19,  0, 300);
         else if (line.rfind("ENABLE_DISTANCE_FOG=", 0) == 0)   next.distanceFog          = (std::atoi(line.c_str() + 20) != 0);
@@ -260,8 +312,10 @@ D3D12ArkeHook::LiveTuning D3D12ArkeHook::GetLiveTuning() noexcept {
 }
 
 D3D12ArkeHook& D3D12ArkeHook::Instance() noexcept {
-    static D3D12ArkeHook instance;
-    return instance;
+    // Intentionally immortal singleton so member D3D12 ComPtrs never destruct under Windows Loader Lock on Alt-F4;
+    // live mod hot-unload cleans up explicitly via Uninstall().
+    static D3D12ArkeHook* instance = new D3D12ArkeHook();
+    return *instance;
 }
 
 bool D3D12ArkeHook::InstallSingleHook(void* target, void* detour, void** outOriginal) {
@@ -345,6 +399,13 @@ bool D3D12ArkeHook::Install(
 }
 
 void D3D12ArkeHook::Uninstall() {
+    if (IsProcessTerminating()) {
+        // Alt-F4 / ExitProcess: skip D3D12 COM Release() and thread-suspending removeHook() under the Loader Lock.
+        mInstalled = false;
+        return;
+    }
+
+    ReleaseCachedVramAdapter();
     ReleaseProfilerAndCaptureResources();
 
     std::vector<InstalledHook> toRemove;
@@ -371,6 +432,9 @@ void D3D12ArkeHook::Uninstall() {
         mDlssEvaluatedThisFrame   = false;
         g_HasLatchedGbufferCamera = false;
         g_PendingCamQueue.clear();
+        g_DeferredOpaqueDepths.clear();
+        g_HasArkeRgba16fBurst       = false;
+        g_LastArkeRgba16fBurstFrame = 0ull;
         g_DownsamplePass.Shutdown();
         g_HasDlssOptWrite = false;
         g_LoggedDlssMode  = sl::DLSSMode::eCount;
@@ -632,29 +696,9 @@ void D3D12ArkeHook::ClassifyAndTrackResource(
         }
     } else if (isRT && desc.Format == DXGI_FORMAT_R16G16_FLOAT) {
         mFrameRes.colortex4 = res;
-    } else if (isRT && desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
-               initialState == D3D12_RESOURCE_STATE_RENDER_TARGET) {
-        if (mFrameRes.colortex0 == res || mFrameRes.colortex3 == res || mFrameRes.colortex5 == res) {
-            return;
-        }
-        if (mFrameRes.colortex0 == nullptr) {
-            mFrameRes.colortex0 = res;
-        } else if (mFrameRes.colortex3 == nullptr) {
-            mFrameRes.colortex3 = res;
-        } else if (mFrameRes.colortex5 == nullptr) {
-            mFrameRes.colortex5 = res;
-        }
-    } else if (isRT && desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM &&
-               initialState == D3D12_RESOURCE_STATE_RENDER_TARGET) {
-        if (mFrameRes.colortex1 == res || mFrameRes.colortex2 == res) {
-            return;
-        }
-        if (mFrameRes.colortex1 == nullptr) {
-            mFrameRes.colortex1 = res;
-        } else if (mFrameRes.colortex2 == nullptr) {
-            mFrameRes.colortex2 = res;
-        }
     }
+    // Note: colortex0/1/2/3/5 are bound authoritatively in HookOMSetRenderTargets once Arke's
+    // exact (RGBA8, RGBA8, RGBA16F, RG16F) G-buffer pass executes; avoid guessing ping-pong pairs here.
 }
 
 void D3D12ArkeHook::RegisterRTV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resource* res) {
@@ -736,11 +780,16 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
             --g_ReloadCooldownFrames;
             return;
         }
-        ++mTriggerCount;
         res = mFrameRes;
-        if (!res.IsComplete()) {
+        if (!res.IsComplete() ||
+            res.renderWidth < 64u || res.renderHeight < 64u ||
+            res.outputWidth < 64u || res.outputHeight < 64u ||
+            res.colortex0 == res.colortex5 ||
+            res.colortex0 == res.colortex3 ||
+            res.colortex3 == res.colortex5) {
             return;
         }
+        ++mTriggerCount;
         keepC0 = res.colortex0;
         keepC1 = res.colortex1;
         keepC2 = res.colortex2;
@@ -842,9 +891,19 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
     uint32_t scaledH = res.renderHeight;
     const sl::DLSSMode activeMode = mStreamline ? mStreamline->QualityMode() : sl::DLSSMode::eDLAA;
     if (mStreamline != nullptr && mStreamline->IsDLSSRRSupported() && activeMode != sl::DLSSMode::eDLAA) {
-        mStreamline->QueryOptimalSettings(res.outputWidth, res.outputHeight, scaledW, scaledH);
-        scaledW = std::clamp(scaledW & ~1u, 16u, res.renderWidth);
-        scaledH = std::clamp(scaledH & ~1u, 16u, res.renderHeight);
+        static uint32_t     sOptOutW = 0u, sOptOutH = 0u, sOptScaledW = 0u, sOptScaledH = 0u;
+        static sl::DLSSMode sOptMode = sl::DLSSMode::eCount;
+        if (sOptOutW != res.outputWidth || sOptOutH != res.outputHeight || sOptMode != activeMode) {
+            uint32_t qW = res.renderWidth, qH = res.renderHeight;
+            mStreamline->QueryOptimalSettings(res.outputWidth, res.outputHeight, qW, qH);
+            sOptOutW    = res.outputWidth;
+            sOptOutH    = res.outputHeight;
+            sOptMode    = activeMode;
+            sOptScaledW = qW;
+            sOptScaledH = qH;
+        }
+        scaledW = std::clamp(sOptScaledW & ~1u, 16u, res.renderWidth);
+        scaledH = std::clamp(sOptScaledH & ~1u, 16u, res.renderHeight);
     }
 
     // P3: M3a Texel Cache + DLSS SR (off | dlaa | quality | balanced; default dlaa)
@@ -1759,51 +1818,72 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommittedResource(
         triedAddUav   = true;
     }
 
-    // Detect Arke shaderpack reload / DLSS mode Apply / shader toggle (new RGBA16F RTs created without ResizeBuffers)
-    if (triedAddUav && g_InternalCallDepth == 0) {
+    // Detect Arke shaderpack reload / switch / Apply: trigger ONCE at the START of a new
+    // screen-sized RGBA16F creation burst (never mid-burst after colortex0/3 were already created).
+    const bool isArkeRgba16fCreate =
+        triedAddUav &&
+        g_InternalCallDepth == 0 &&
+        InitialResourceState == D3D12_RESOURCE_STATE_RENDER_TARGET &&
+        effectiveDesc->Width >= 640ull &&
+        effectiveDesc->Height >= 360u &&
+        effectiveDesc->Width != effectiveDesc->Height;
+
+    if (isArkeRgba16fCreate) {
         ID3D12Device*       dev        = nullptr;
         ID3D12CommandQueue* q          = nullptr;
         bool                needReload = false;
         {
             std::lock_guard<std::mutex> lock(hook.mMutex);
-            if (hook.mFrameRes.IsComplete() &&
-                hook.mTriggerCount > g_TriggerCountAtLastReload &&
-                hook.mFrameRes.outputWidth > 0u &&
-                static_cast<uint32_t>(effectiveDesc->Width) == hook.mFrameRes.outputWidth &&
-                effectiveDesc->Height == hook.mFrameRes.outputHeight) {
-                g_TriggerCountAtLastReload   = hook.mTriggerCount;
-                dev                          = hook.mDevice;
-                q                            = hook.mCommandQueue;
-                hook.mFrameRes.colortex0     = nullptr;
-                hook.mFrameRes.colortex1     = nullptr;
-                hook.mFrameRes.colortex2     = nullptr;
-                hook.mFrameRes.colortex3     = nullptr;
-                hook.mFrameRes.colortex4     = nullptr;
-                hook.mFrameRes.colortex5     = nullptr;
-                hook.mFrameRes.colortex6     = nullptr;
-                hook.mFrameRes.colortex7     = nullptr;
-                hook.mFrameRes.depthtex0     = nullptr;
+            const uint64_t curFrame = hook.mFrameIndex;
+            if (g_HasArkeRgba16fBurst && curFrame > g_LastArkeRgba16fBurstFrame + 2ull) {
+                dev                              = hook.mDevice;
+                q                                = hook.mCommandQueue;
+                hook.mFrameRes.colortex0         = nullptr;
+                hook.mFrameRes.colortex1         = nullptr;
+                hook.mFrameRes.colortex2         = nullptr;
+                hook.mFrameRes.colortex3         = nullptr;
+                hook.mFrameRes.colortex4         = nullptr;
+                hook.mFrameRes.colortex5         = nullptr;
+                hook.mFrameRes.colortex6         = nullptr;
+                hook.mFrameRes.colortex7         = nullptr;
+                hook.mFrameRes.depthtex0         = nullptr;
                 hook.mOpaqueDepthCopiedThisFrame = false;
-                hook.mFrameRes.renderWidth   = 0u;
-                hook.mFrameRes.renderHeight  = 0u;
+                hook.mFrameRes.renderWidth       = 0u;
+                hook.mFrameRes.renderHeight      = 0u;
                 hook.mArkeRgba16fTargets.clear();
-                hook.mTrackedResourceStates.clear();
-                hook.mLastRgba16fToSrv       = nullptr;
-                hook.mGbufferSeenThisFrame   = false;
-                hook.mDlssEvaluatedThisFrame = false;
-                hook.mResetDlssHistory       = true;
-                g_ReloadCooldownFrames       = 12u;
-                needReload                   = true;
+                hook.mCmdListStates.clear();
+                hook.mLastRgba16fToSrv           = nullptr;
+                hook.mGbufferSeenThisFrame       = false;
+                hook.mDlssEvaluatedThisFrame     = false;
+                hook.mResetDlssHistory           = true;
+                g_ReloadCooldownFrames           = 12u;
+                needReload                       = true;
             }
+            g_HasArkeRgba16fBurst       = true;
+            g_LastArkeRgba16fBurstFrame = curFrame;
         }
         if (needReload) {
             FlushCommandQueueIdle(dev, q);
+            if (hook.mStreamline != nullptr) {
+                hook.mStreamline->FreeViewportResources();
+            }
+            if (hook.mStateTracker != nullptr) {
+                hook.mStateTracker->DeferReleaseScaledResources();
+                hook.mStateTracker->DeferReleaseResources();
+            }
+            {
+                std::lock_guard<std::mutex> lock(hook.mMutex);
+                hook.mOpaqueDepthTex.Reset();
+                hook.mOpaqueDepthW = 0u;
+                hook.mOpaqueDepthH = 0u;
+                g_DeferredOpaqueDepths.clear();
+            }
             uint32_t vramUsedMb = 0u, vramBudgetMb = 0u;
             QueryLocalVramMb(dev, vramUsedMb, vramBudgetMb);
-            char rBuf[192]{};
+            char rBuf[224]{};
             std::snprintf(
                 rBuf, sizeof(rBuf),
-                "[RELOAD_RESET] recreated Arke RGBA16F targets; flushed GPU & reset mFrameRes (kept DLSS-RR ctx) vram=%uMB/%uMB",
+                "[RELOAD_RESET] new Arke RGBA16F burst; flushed GPU, freed DLSS viewport & reset mFrameRes vram=%uMB/%uMB",
                 vramUsedMb, vramBudgetMb
             );
             D3D12ArkeHook::LogCalibrationLine(rBuf);
@@ -2233,66 +2313,44 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
                     if (c0Cand != nullptr) {
                         hook.mFrameRes.colortex0 = c0Cand;
                     }
-                    if (c5Cand != nullptr && hook.mFrameRes.colortex5 == nullptr) {
+                    if (c5Cand != nullptr) {
                         hook.mFrameRes.colortex5 = c5Cand;
                     }
                 }
             }
 
-            if (!matchedExact) {
-                for (UINT i = 0; i < count; ++i) {
-                    if (rts[i] == nullptr) {
-                        continue;
-                    }
-                    const D3D12_RESOURCE_DESC d = rts[i]->GetDesc();
-                    if (d.Format == DXGI_FORMAT_R8G8B8A8_UNORM) {
-                        if (hook.mFrameRes.colortex1 == nullptr) {
-                            hook.mFrameRes.colortex1 = rts[i];
-                        } else if (hook.mFrameRes.colortex2 == nullptr && hook.mFrameRes.colortex1 != rts[i]) {
-                            hook.mFrameRes.colortex2 = rts[i];
-                        }
-                    } else if (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-                        hook.mFrameRes.colortex3 = rts[i];
-                    } else if (d.Format == DXGI_FORMAT_R16G16_FLOAT) {
-                        hook.mFrameRes.colortex4 = rts[i];
-                    }
-                    if (hook.mFrameRes.renderWidth == 0u) {
-                        hook.mFrameRes.renderWidth  = static_cast<uint32_t>(d.Width);
-                        hook.mFrameRes.renderHeight = d.Height;
+            if (matchedExact) {
+                if (pDepthStencilDescriptor != nullptr) {
+                    auto dit = hook.mDsvToResource.find(pDepthStencilDescriptor->ptr);
+                    if (dit != hook.mDsvToResource.end() && dit->second != nullptr) {
+                        hook.mFrameRes.depthtex0 = dit->second;
                     }
                 }
-            }
-
-            if (pDepthStencilDescriptor != nullptr) {
-                auto dit = hook.mDsvToResource.find(pDepthStencilDescriptor->ptr);
-                if (dit != hook.mDsvToResource.end() && dit->second != nullptr) {
-                    hook.mFrameRes.depthtex0 = dit->second;
-                }
-            }
-            if (!hook.mGbufferSeenThisFrame) {
-                const size_t qBefore = g_PendingCamQueue.size();
-                if (!g_PendingCamQueue.empty()) {
-                    const PendingCameraFrame f = g_PendingCamQueue.front();
-                    g_PendingCamQueue.pop_front();
-                    hook.mCamera.SetCurrentCamera(
-                        f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
-                    );
-                    if (g_CamPopLogCount < 12) {
-                        ++g_CamPopLogCount;
-                        char popBuf[192]{};
-                        std::snprintf(
-                            popBuf, sizeof(popBuf),
-                            "[CAM_POP] tid=%lu qBefore=%zu pos=(%.3f,%.3f,%.3f)",
-                            static_cast<unsigned long>(GetCurrentThreadId()),
-                            qBefore, f.pos[0], f.pos[1], f.pos[2]
+                if (!hook.mGbufferSeenThisFrame) {
+                    const size_t qBefore = g_PendingCamQueue.size();
+                    if (!g_PendingCamQueue.empty()) {
+                        const PendingCameraFrame f = g_PendingCamQueue.front();
+                        g_PendingCamQueue.pop_front();
+                        hook.mCamera.SetCurrentCamera(
+                            f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
                         );
-                        WriteCalibrationLine(popBuf);
+                        if (g_CamPopLogCount < 12) {
+                            ++g_CamPopLogCount;
+                            char popBuf[192]{};
+                            std::snprintf(
+                                popBuf, sizeof(popBuf),
+                                "[CAM_POP] tid=%lu qBefore=%zu pos=(%.3f,%.3f,%.3f)",
+                                static_cast<unsigned long>(GetCurrentThreadId()),
+                                qBefore, f.pos[0], f.pos[1], f.pos[2]
+                            );
+                            WriteCalibrationLine(popBuf);
+                        }
                     }
+                    g_LatchedGbufferCamera    = hook.mCamera;
+                    g_HasLatchedGbufferCamera = true;
                 }
-                g_LatchedGbufferCamera    = hook.mCamera;
-                g_HasLatchedGbufferCamera = true;
+                hook.mGbufferSeenThisFrame = true;
             }
-            hook.mGbufferSeenThisFrame = true;
         }
         // Detect gbuffers_water (colortex6, colortex7 RGBA8) and snapshot pre-water opaque depth
         else if (hook.mGbufferSeenThisFrame && !hook.mDlssEvaluatedThisFrame &&
@@ -2588,6 +2646,14 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         hook.mGbufferSeenThisFrame       = false;
         hook.mDlssEvaluatedThisFrame     = false;
         hook.mOpaqueDepthCopiedThisFrame = false;
+        for (auto it = g_DeferredOpaqueDepths.begin(); it != g_DeferredOpaqueDepths.end();) {
+            if (it->framesLeft > 1u) {
+                --it->framesLeft;
+                ++it;
+            } else {
+                it = g_DeferredOpaqueDepths.erase(it);
+            }
+        }
     }
 
     if (PollDlssModeFromShaderpackTxt(hook.mStreamline)) {
@@ -2681,7 +2747,10 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                 cPre, cDxr, cPres, cStream, hTlas, hEmit, hVramUsedMb, hVramBudgetMb
             );
             sHitchLog << hBuf;
-            sHitchLog.flush();
+            static uint32_t sHitchFlushCounter = 0u;
+            if ((++sHitchFlushCounter & 7u) == 0u || presentMs > 50.0) {
+                sHitchLog.flush();
+            }
         }
     } else {
         g_LastCpuStreamerMs.store(0.0, std::memory_order_relaxed);
@@ -2849,12 +2918,27 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
         return hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
     }
 
+    ID3D12Device*       preDev = nullptr;
+    ID3D12CommandQueue* preQ   = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(hook.mMutex);
+        preDev = hook.mDevice;
+        preQ   = hook.mCommandQueue;
+    }
+    if (Width > 0u && Height > 0u && !IsProcessTerminating()) {
+        FlushCommandQueueIdle(preDev, preQ);
+        if (hook.mStreamline != nullptr) {
+            hook.mStreamline->FreeViewportResources();
+        }
+    }
+
     const HRESULT hr = hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
     if (SUCCEEDED(hr)) {
         {
             std::lock_guard<std::mutex> lock(hook.mMutex);
             hook.mSwapchainBackbuffers.clear();
             hook.mArkeRgba16fTargets.clear();
+            hook.mTrackedResourceStates.clear();
             hook.mCmdListStates.clear();
             hook.mFrameRes.colortex0    = nullptr;
             hook.mFrameRes.colortex1    = nullptr;
@@ -2867,6 +2951,9 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             hook.mFrameRes.depthtex0    = nullptr;
             hook.mOpaqueDepthCopiedThisFrame = false;
             hook.mOpaqueDepthTex.Reset();
+            hook.mOpaqueDepthW          = 0u;
+            hook.mOpaqueDepthH          = 0u;
+            g_DeferredOpaqueDepths.clear();
             hook.mFrameRes.renderWidth  = 0u;
             hook.mFrameRes.renderHeight = 0u;
             hook.mFrameRes.outputWidth  = Width;
@@ -2876,6 +2963,8 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             hook.mGbufferSeenThisFrame   = false;
             hook.mDlssEvaluatedThisFrame = false;
             g_HasLatchedGbufferCamera    = false;
+            g_HasArkeRgba16fBurst        = false;
+            g_ReloadCooldownFrames       = 8u;
             g_PendingCamQueue.clear();
             if (hook.mStateTracker != nullptr) {
                 hook.mStateTracker->DeferReleaseScaledResources();
@@ -2897,12 +2986,12 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
 }
 
 bool D3D12ArkeHook::EnsureOpaqueDepthCopy(ID3D12Resource* srcDepth) {
-    if (mDevice == nullptr 
-||
- srcDepth == nullptr) return false;
+    if (mDevice == nullptr || srcDepth == nullptr) return false;
     const D3D12_RESOURCE_DESC sd = srcDepth->GetDesc();
     if (mOpaqueDepthTex && mOpaqueDepthW == static_cast<uint32_t>(sd.Width) && mOpaqueDepthH == sd.Height && mOpaqueDepthFmt == sd.Format) return true;
-    mOpaqueDepthTex.Reset();
+    if (mOpaqueDepthTex) {
+        g_DeferredOpaqueDepths.push_back(DeferredOpaqueDepth{ std::move(mOpaqueDepthTex), 4u });
+    }
     D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC dd = sd; dd.Flags = D3D12_RESOURCE_FLAG_NONE;
     if (FAILED(mDevice->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&mOpaqueDepthTex)))) {

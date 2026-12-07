@@ -64,6 +64,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>       mEmitterSortKeysBuffer;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mEmitterMortonPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mEmitterSortPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mEmitterSortLocalPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTreeInitPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTreeReducePSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTop4GridPSO;

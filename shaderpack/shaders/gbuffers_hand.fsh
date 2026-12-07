@@ -25,7 +25,7 @@ void main() {
 
     vec3 linearAlbedo = clampLinearAlbedo(srgbToLinear(texSample.rgb * vColor.rgb));
     vec4 labSpec      = texture(specular, vTexCoord);
-    bool hasLabPbr    = dot(labSpec.rgb, vec3(1.0)) > 0.001;
+    bool hasLabPbr    = (USE_LABPBR_TEXTURES != 0) && (dot(labSpec.rgb, vec3(1.0)) > 0.001);
 
     SurfaceMaterial mat = evaluateSurfaceMaterial(linearAlbedo, labSpec, 0, hasLabPbr);
 

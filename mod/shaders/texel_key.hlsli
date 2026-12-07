@@ -18,7 +18,7 @@ cbuffer TexelCacheParamsCB : register(b1, space0) {
     float4 g_BlocklightTint;
     float4 g_BlocklightGroupScale0; // x=Torch/Lantern, y=Sea/Glow, z=Soul, w=Lava/Magma
     float4 g_BlocklightGroupScale1; // x=Redstone, y=Firefly/Subtle, z=SunMult, w=MoonMult
-    float4 g_SkyCloudParams;        // x=skySteps, y=sunsetWarmth, z=cloudY, w=cloudSSS
+    float4 g_SkyCloudParams;        // x=skyBitCrush, y=sunsetWarmth, z=skyDitherSize, w=cloudSSS
     float4 g_FogParams;             // x=distStart, y=distDens, z=gndStart, w=gndDens
     float4 g_MaterialParams;        // x=waterClarity, y=waterRefl, z=glassOpac, w=giBounce
     float4 g_DirtyAabbs[32];

@@ -2,6 +2,7 @@
 #include "hook/D3D12ArkeHook.h"
 #include "dxr/EmitterMortonDXIL.h"
 #include "dxr/EmitterSortDXIL.h"
+#include "dxr/EmitterSortLocalDXIL.h"
 #include "dxr/RayQueryLightingDXIL.h"
 #include "dxr/LightTreeInitDXIL.h"
 #include "dxr/LightTreeReduceDXIL.h"
@@ -284,10 +285,10 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
         return false;
     }
 
-    D3D12_ROOT_PARAMETER treeParams[5]{};
+    D3D12_ROOT_PARAMETER treeParams[6]{};
     treeParams[0].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     treeParams[0].Constants.ShaderRegister  = 0;
-    treeParams[0].Constants.Num32BitValues  = 8;
+    treeParams[0].Constants.Num32BitValues  = 12;
     treeParams[0].ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
     treeParams[1].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_SRV;
     treeParams[1].Descriptor.ShaderRegister = 0;
@@ -301,9 +302,12 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     treeParams[4].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_UAV;
     treeParams[4].Descriptor.ShaderRegister = 1;
     treeParams[4].ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
+    treeParams[5].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    treeParams[5].Descriptor.ShaderRegister = 2; // g_SceneTLAS for visibility-pruned light grid
+    treeParams[5].ShaderVisibility          = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC treeRsDesc{};
-    treeRsDesc.NumParameters = 5;
+    treeRsDesc.NumParameters = 6;
     treeRsDesc.pParameters   = treeParams;
     Microsoft::WRL::ComPtr<ID3DBlob> treeSigBlob, treeErrBlob;
     if (FAILED(D3D12SerializeRootSignature(&treeRsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &treeSigBlob, &treeErrBlob)) ||
@@ -372,6 +376,13 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
         return false;
     }
 
+    D3D12_COMPUTE_PIPELINE_STATE_DESC sortLocalPsoDesc{};
+    sortLocalPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
+    sortLocalPsoDesc.CS             = { kEmitterSortLocalDXIL, sizeof(kEmitterSortLocalDXIL) };
+    if (FAILED(mDevice->CreateComputePipelineState(&sortLocalPsoDesc, IID_PPV_ARGS(&mEmitterSortLocalPSO)))) {
+        return false;
+    }
+
     mTexelCache.Initialize(mDevice.Get());
     mLastSortedEmissiveGen = UINT64_MAX;
     mLastSortCamCell[0] = mLastSortCamCell[1] = mLastSortCamCell[2] = INT32_MIN;
@@ -397,6 +408,7 @@ void RayQueryLightingPass::Shutdown() noexcept {
     }
     mFallbackAtlas.Reset();
     mTexelCache.Shutdown();
+    mEmitterSortLocalPSO.Reset();
     mEmitterSortPSO.Reset();
     mEmitterMortonPSO.Reset();
     mEmitterSortKeysBuffer.Reset();
@@ -532,12 +544,17 @@ void RayQueryLightingPass::Dispatch(
             static_cast<int32_t>(std::floor(camPos[2] / 16.0f))
         };
         static uint64_t sLastGridEmissiveGen = UINT64_MAX;
+        static uint64_t sLastGridTlasGeoGen  = UINT64_MAX;
+        static uint32_t sLastGridFrame       = 0u;
         static uint32_t sLastTreeFrame       = 0u;
         if (mLastSortedEmissiveGen == UINT64_MAX) {
             sLastGridEmissiveGen = UINT64_MAX;
+            sLastGridTlasGeoGen  = UINT64_MAX;
+            sLastGridFrame       = frameIndex;
             sLastTreeFrame       = frameIndex;
         }
-        const uint64_t emGen = asManager.EmissiveGeneration();
+        const uint64_t emGen      = asManager.EmissiveGeneration();
+        const uint64_t tlasGeoGen = asManager.TlasGeometryGeneration();
         auto cellDist = [](int32_t a, int32_t b) noexcept { return (a >= b) ? (a - b) : (b - a); };
         const bool camCellMoved = (mLastSortCamCell[0] == INT32_MIN) || (cellDist(camCell[0], mLastSortCamCell[0]) >= 3) || (cellDist(camCell[1], mLastSortCamCell[1]) >= 3) || (cellDist(camCell[2], mLastSortCamCell[2]) >= 3);
         if (camCellMoved) {
@@ -548,7 +565,8 @@ void RayQueryLightingPass::Dispatch(
             mTop4GridOrigin[1]  = camCell[1] * 16 - 128;
             mTop4GridOrigin[2]  = camCell[2] * 16 - 128;
         }
-        const bool needGrid       = (emGen != sLastGridEmissiveGen) || camCellMoved || !mTop4GridValid;
+        const bool gridGeoCooldownOk = (sLastGridTlasGeoGen == UINT64_MAX) || (frameIndex < sLastGridFrame) || ((frameIndex - sLastGridFrame) >= 15u);
+        const bool needGrid       = (emGen != sLastGridEmissiveGen) || camCellMoved || !mTop4GridValid || (tlasGeoGen != sLastGridTlasGeoGen && gridGeoCooldownOk);
         const bool treeCooldownOk = (mLastSortedEmissiveGen == UINT64_MAX) || (frameIndex < sLastTreeFrame) || ((frameIndex - sLastTreeFrame) >= 8u);
         const bool needTree       = camCellMoved || (emGen != mLastSortedEmissiveGen && treeCooldownOk);
         const uint32_t maxLights  = asManager.ActiveEmissiveLightCount();
@@ -583,15 +601,29 @@ void RayQueryLightingPass::Dispatch(
             uavSort.UAV.pResource = mEmitterSortKeysBuffer.Get();
             cmdList->ResourceBarrier(1, &uavSort);
 
-            cmdList->SetPipelineState(mEmitterSortPSO.Get());
-            for (uint32_t k = 2u; k <= abi::kEmitterSortCapacity; k <<= 1u) {
-                for (uint32_t j = k >> 1u; j >= 1u; j >>= 1u) {
+            // Groupshared local bitonic sort collapses 105 dispatches + barriers into 21
+            cmdList->SetPipelineState(mEmitterSortLocalPSO.Get());
+            sortCB[1] = 0u;
+            sortCB[2] = 0u;
+            cmdList->SetComputeRoot32BitConstants(0, 8, sortCB, 0);
+            cmdList->Dispatch(32u, 1u, 1u);
+            cmdList->ResourceBarrier(1, &uavSort);
+
+            for (uint32_t k = 1024u; k <= abi::kEmitterSortCapacity; k <<= 1u) {
+                cmdList->SetPipelineState(mEmitterSortPSO.Get());
+                for (uint32_t j = k >> 1u; j >= 512u; j >>= 1u) {
                     sortCB[1] = k;
                     sortCB[2] = j;
                     cmdList->SetComputeRoot32BitConstants(0, 8, sortCB, 0);
                     cmdList->Dispatch(32u, 1u, 1u);
                     cmdList->ResourceBarrier(1, &uavSort);
                 }
+                cmdList->SetPipelineState(mEmitterSortLocalPSO.Get());
+                sortCB[1] = k;
+                sortCB[2] = 256u;
+                cmdList->SetComputeRoot32BitConstants(0, 8, sortCB, 0);
+                cmdList->Dispatch(32u, 1u, 1u);
+                cmdList->ResourceBarrier(1, &uavSort);
             }
 
             D3D12_RESOURCE_BARRIER bTree[2]{};
@@ -635,9 +667,20 @@ void RayQueryLightingPass::Dispatch(
 
         if (needGrid && mTop4GridBuffer && mTop4GridPSO) {
             sLastGridEmissiveGen = emGen;
+            sLastGridTlasGeoGen  = tlasGeoGen;
+            sLastGridFrame       = frameIndex;
+            auto floatBitsGrid = [](float f) noexcept -> uint32_t {
+                uint32_t u = 0u;
+                std::memcpy(&u, &f, sizeof(u));
+                return u;
+            };
             if (!needTree) {
                 cmdList->SetComputeRootSignature(mTreeBuildRootSig.Get());
                 cmdList->SetComputeRootShaderResourceView(1, emitters->GetGPUVirtualAddress());
+            }
+            const bool hasRealTlas = (tlas != nullptr && asManager.ActiveTlasInstanceCount() > 0u);
+            if (hasRealTlas) {
+                cmdList->SetComputeRootShaderResourceView(5, tlas->GetGPUVirtualAddress());
             }
             D3D12_RESOURCE_BARRIER bTop4{};
             bTop4.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -647,10 +690,20 @@ void RayQueryLightingPass::Dispatch(
             bTop4.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             cmdList->ResourceBarrier(1, &bTop4);
 
-            uint32_t top4CB[8] = { sortedCount, 0u, 0u, maxLights, static_cast<uint32_t>(mTop4GridOrigin[0]), static_cast<uint32_t>(mTop4GridOrigin[1]), static_cast<uint32_t>(mTop4GridOrigin[2]), 0u };
+            uint32_t top4CB[12] = {
+                sortedCount, 0u, 0u, maxLights,
+                static_cast<uint32_t>(mTop4GridOrigin[0]),
+                static_cast<uint32_t>(mTop4GridOrigin[1]),
+                static_cast<uint32_t>(mTop4GridOrigin[2]),
+                hasRealTlas ? 1u : 0u,
+                floatBitsGrid(camPos[0]),
+                floatBitsGrid(camPos[1]),
+                floatBitsGrid(camPos[2]),
+                0u
+            };
             cmdList->SetComputeRootUnorderedAccessView(4, mTop4GridBuffer->GetGPUVirtualAddress());
             cmdList->SetPipelineState(mTop4GridPSO.Get());
-            cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
+            cmdList->SetComputeRoot32BitConstants(0, 12, top4CB, 0);
             cmdList->Dispatch(32768u / 64u, 1u, 1u);
 
             if (maxLights > 0u) {
@@ -661,7 +714,7 @@ void RayQueryLightingPass::Dispatch(
                 for (uint32_t pass = 1u; pass <= 8u; ++pass) {
                     cmdList->ResourceBarrier(1, &uavGrid);
                     top4CB[1] = pass;
-                    cmdList->SetComputeRoot32BitConstants(0, 8, top4CB, 0);
+                    cmdList->SetComputeRoot32BitConstants(0, 12, top4CB, 0);
                     cmdList->Dispatch(emGroups, 1u, 1u);
                 }
             }
@@ -693,7 +746,7 @@ void RayQueryLightingPass::Dispatch(
         tcParams.blocklightGroupScale[7] = tuning.moonBrightness;
         tcParams.skyCloudParams[0] = tuning.skySteps;
         tcParams.skyCloudParams[1] = tuning.sunsetWarmth;
-        tcParams.skyCloudParams[2] = 192.0f;
+        tcParams.skyCloudParams[2] = tuning.skyDitherSize;
         tcParams.skyCloudParams[3] = tuning.cloudSss;
         tcParams.fogParams[0]      = tuning.distFogStart;
         tcParams.fogParams[1]      = tuning.distFogDensity;

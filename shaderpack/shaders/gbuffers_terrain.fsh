@@ -18,8 +18,12 @@ uniform vec3 previousCameraPosition;
 in vec2 vTexCoord;
 in vec4 vColor;
 in vec3 vWorldNormal;
+in vec3 vWorldTangent;
+in vec3 vWorldBitangent;
 in vec3 vFeetPos;
-flat in int vBlockId;
+flat in vec2 vMidCoord;
+flat in vec2 vAbsMidCoord;
+flat in int  vBlockId;
 
 /* RENDERTARGETS: 1,2,3,4 */
 layout(location = 0) out vec4 outColortex1;
@@ -50,13 +54,16 @@ void main() {
     vec3 vertexTint   = stripBakedVertexAO(vColor.rgb);
     vec3 linearAlbedo = clampLinearAlbedo(srgbToLinear(texSample.rgb * vertexTint));
 
-    // LabPBR specular optional sample (zero/empty if pack has no _s texture)
-    vec4 labSpec  = texture(specular, vTexCoord);
-    bool hasLabPbr = dot(labSpec.rgb, vec3(1.0)) > 0.001;
+    // LabPBR specular sample (only active when USE_LABPBR_TEXTURES=1 so Arke's default specular never disables IPBR+ / GN)
+    vec4 labSpec   = texture(specular, vTexCoord);
+    bool hasLabPbr = (USE_LABPBR_TEXTURES != 0) && (dot(labSpec.rgb, vec3(1.0)) > 0.001);
 
     SurfaceMaterial mat = evaluateSurfaceMaterial(linearAlbedo, labSpec, vBlockId, hasLabPbr);
     uint emissiveTier   = max(emissiveTierFromBlockId(vBlockId), mat.extraEmissiveTier);
     uint matFlags       = matFlagsFromBlockId(vBlockId);
+    if (mat.albedoBoost != 1.0) {
+        linearAlbedo = clampLinearAlbedo(linearAlbedo * mat.albedoBoost);
+    }
 
     // Procedural self-shadowing for composite emitters (torches, lanterns, candles, campfires):
     // non-glowing body texels (wood sticks, iron cages) drop to emissiveTier=0 so they receive shadows.
@@ -88,6 +95,14 @@ void main() {
     if (!gl_FrontFacing && (matFlags & MAT_FLAG_FOLIAGE_CUTOUT) != 0u) {
         worldNormal = -worldNormal;
     }
+
+    // Revox-style carved generated normals using Arke's at_tangent & mc_midTexCoord (with cotangent fallback)
+    float gnStrength = ((matFlags & (MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE)) != 0u || hasLabPbr)
+        ? 0.0
+        : 1.0;
+    worldNormal = computeGeneratedNormalTerrain(
+        gtexture, vTexCoord, worldNormal, vWorldTangent, vWorldBitangent, vMidCoord, vAbsMidCoord, vFeetPos, gnStrength
+    );
 
     vec2 mvec = computeStaticWorldMotion(
         vFeetPos,

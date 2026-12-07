@@ -28,7 +28,8 @@
 #define BL_FIREFLY_SUBTLE 10 // [10 20 35 50 75 100 150]
 
 // --- Sky, Sunset & Clouds ---
-#define SKY_GRADIENT_STEPS 32 // [0 8 12 16 24 32]
+#define SKY_BIT_CRUSH 32 // [0 4 8 12 16 24 32 48 64]
+#define SKY_DITHER_SIZE 240 // [96 128 160 200 240 320 420 560]
 #define SUNSET_WARMTH 160 // [50 75 100 115 135 160]
 #define CLOUD_SSS_STRENGTH 100 // [0 50 75 100 125 150 200]
 
@@ -54,6 +55,35 @@
 #define EXPOSURE_PCT 100 // [60 75 90 100 110 125 150]
 #define SATURATION_PCT 115 // [70 85 100 108 115 125 140]
 
+// --- IntegratedPBR+ Materials (Revox-translated; no Coated Textures) ---
+#define USE_LABPBR_TEXTURES 0 // [0 1]
+#define GENERATED_NORMALS 1 // [0 1]
+#define GENERATED_NORMAL_MULT 100 // [25 50 75 100 125 150 200 250]
+#define ENTITY_GENERATED_NORMALS 0 // [0 1]
+#define IPBR_MATERIAL_REFLECTIONS 1 // [0 1]
+
+// Glowing Ores (0=Off, 1=Custom Per-Ore, 2=All On)
+#define GLOWING_ORE_MASTER 2 // [0 1 2]
+#define GLOWING_ORE_MULT 100 // [50 75 100 125 150 200]
+#define GLOWING_ORE_IRON 1 // [0 1]
+#define GLOWING_ORE_GOLD 1 // [0 1]
+#define GLOWING_ORE_COPPER 1 // [0 1]
+#define GLOWING_ORE_REDSTONE 1 // [0 1]
+#define GLOWING_ORE_LAPIS 1 // [0 1]
+#define GLOWING_ORE_EMERALD 1 // [0 1]
+#define GLOWING_ORE_DIAMOND 1 // [0 1]
+#define GLOWING_ORE_NETHERQUARTZ 1 // [0 1]
+#define GLOWING_ORE_NETHERGOLD 1 // [0 1]
+#define GLOWING_ORE_GILDEDBLACKSTONE 1 // [0 1]
+#define GLOWING_ORE_ANCIENTDEBRIS 1 // [0 1]
+
+// Glowing Stuff (Amethyst: 0=Off, 1=Clusters, 2=All Amethyst)
+#define GLOWING_AMETHYST 1 // [0 1 2]
+#define GLOWING_LICHEN 1 // [0 1]
+#define EMISSIVE_REDSTONE_BLOCK 1 // [0 1]
+#define EMISSIVE_LAPIS_BLOCK 0 // [0 1]
+#define EMISSIVE_EMERALD_BLOCK 0 // [0 1]
+
 // ============================================================================
 // CONTRACT.md §2.3 Material & Emissive Bitfield (colortex1.a, 8-bit UNORM)
 // ============================================================================
@@ -64,12 +94,34 @@ const uint MAT_FLAG_FIRST_PERSON_HAND  = 0x40u;
 const uint MAT_FLAG_SKY_UNLIT          = 0x80u;
 
 // Block IDs mapped in block.properties (10011..10025 -> emissive tiers 1..15)
-const int BLOCK_ID_FOLIAGE_CUTOUT  = 10001;
-const int BLOCK_ID_WATER           = 10002;
-const int BLOCK_ID_GLASS_ICE       = 10003;
-const int BLOCK_ID_EMISSIVE_MIN    = 10011;
-const int BLOCK_ID_EMISSIVE_MAX    = 10025;
-const int BLOCK_ID_METALLIC        = 10030;
+const int BLOCK_ID_FOLIAGE_CUTOUT       = 10001;
+const int BLOCK_ID_WATER                = 10002;
+const int BLOCK_ID_GLASS_ICE            = 10003;
+const int BLOCK_ID_NETHER_PORTAL        = 10004;
+const int BLOCK_ID_GEL_TRANSLUCENT      = 10005;
+const int BLOCK_ID_EMISSIVE_MIN         = 10011;
+const int BLOCK_ID_EMISSIVE_MAX         = 10025;
+const int BLOCK_ID_METALLIC             = 10030;
+const int BLOCK_ID_GEM_CRYSTAL          = 10031;
+const int BLOCK_ID_POLISHED_GLAZED      = 10032;
+const int BLOCK_ID_REDSTONE_BLOCK       = 10033;
+const int BLOCK_ID_LAPIS_BLOCK          = 10034;
+const int BLOCK_ID_EMERALD_BLOCK        = 10035;
+const int BLOCK_ID_AMETHYST_CLUSTER     = 10036;
+const int BLOCK_ID_GLOW_LICHEN          = 10037;
+const int BLOCK_ID_WOOD_MATTE           = 10038;
+const int BLOCK_ID_ROUGH_MATTE          = 10039;
+const int BLOCK_ID_ORE_IRON             = 10040;
+const int BLOCK_ID_ORE_GOLD             = 10041;
+const int BLOCK_ID_ORE_COPPER           = 10042;
+const int BLOCK_ID_ORE_REDSTONE         = 10043;
+const int BLOCK_ID_ORE_LAPIS            = 10044;
+const int BLOCK_ID_ORE_EMERALD          = 10045;
+const int BLOCK_ID_ORE_DIAMOND          = 10046;
+const int BLOCK_ID_ORE_NETHERQUARTZ     = 10047;
+const int BLOCK_ID_ORE_NETHERGOLD       = 10048;
+const int BLOCK_ID_ORE_GILDEDBLACKSTONE = 10049;
+const int BLOCK_ID_ORE_ANCIENTDEBRIS    = 10050;
 
 // Exact IEC 61966-2-1 sRGB EOTF (sRGB -> Linear Rec.709)
 vec3 srgbToLinear(vec3 c) {
