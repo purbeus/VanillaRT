@@ -78,6 +78,10 @@ public:
         bool                                resetHistory
     );
 
+    /// Drives sl.common Present bookkeeping & D3D12 garbage collection under eUseManualHooking.
+    void OnBeforePresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags);
+    void OnAfterPresent(UINT flags);
+
     /// Frees Streamline feature resources (must be called after GPU flush).
     void FreeViewportResources();
 
@@ -95,6 +99,16 @@ public:
     [[nodiscard]] bool IsDLSSRRSupported() const noexcept { return mDlssRrSupported; }
     [[nodiscard]] const char* LastErrorStep() const noexcept { return mLastErrorStep; }
     [[nodiscard]] int LastSlResult() const noexcept { return mLastSlResult; }
+    [[nodiscard]] int LastFreeRes1() const noexcept { return mLastFreeRes1; }
+    [[nodiscard]] int LastFreeOffRes() const noexcept { return mLastFreeOffRes; }
+    [[nodiscard]] int LastFreeRes2() const noexcept { return mLastFreeRes2; }
+    [[nodiscard]] bool HasPresentHooks() const noexcept {
+#ifdef VANILLART_HAS_STREAMLINE
+        return mFnHookPresent != nullptr && mFnHookAfterPresent != nullptr;
+#else
+        return false;
+#endif
+    }
 
 private:
     std::wstring mPluginDirectory;
@@ -102,6 +116,11 @@ private:
     int          mPresetIdx       = 2; // 0=PresetD, 1=PresetE, 2=PresetF (default)
     const char*  mLastErrorStep   = "none";
     int          mLastSlResult    = 0;
+    int          mLastFreeRes1    = 0;
+    int          mLastFreeOffRes  = 0;
+    int          mLastFreeRes2    = 0;
+    uint32_t     mLastOutW        = 0u;
+    uint32_t     mLastOutH        = 0u;
     bool         mInitAttempted   = false;
     bool         mInitialized     = false;
     bool         mDeviceAttached  = false;
@@ -121,6 +140,11 @@ private:
     PFun_slEvaluateFeature*    mFnEvaluateFeature    = nullptr;
     PFun_slAllocateResources*  mFnAllocateResources  = nullptr;
     PFun_slFreeResources*      mFnFreeResources      = nullptr;
+
+    using PFun_slHookPresent      = HRESULT(*)(IDXGISwapChain*, UINT, UINT, bool&);
+    using PFun_slHookAfterPresent = HRESULT(*)(UINT);
+    PFun_slHookPresent         mFnHookPresent        = nullptr;
+    PFun_slHookAfterPresent    mFnHookAfterPresent   = nullptr;
 
 #if VANILLART_LEGACY_RR
     PFun_slDLSSDGetOptimalSettings* mFnDLSSDGetOptimalSettings = nullptr;

@@ -77,6 +77,13 @@ public:
     [[nodiscard]] ID3D12Resource* SpecHitDistResource() const noexcept { return mSpecHitDistTex.Get(); }
     [[nodiscard]] ID3D12Resource* CurrReservoirBuffer() const noexcept { return mReservoirs[mCurrReservoirIdx].Get(); }
     [[nodiscard]] ID3D12Resource* PrevReservoirBuffer() const noexcept { return mReservoirs[1u - mCurrReservoirIdx].Get(); }
+    [[nodiscard]] ID3D12Resource* CurrVolumetricResource() const noexcept { return mVolumetricTex[mVolPingPong & 1u].Get(); }
+    [[nodiscard]] ID3D12Resource* PrevVolumetricResource() const noexcept { return mVolumetricTex[1u - (mVolPingPong & 1u)].Get(); }
+    [[nodiscard]] bool ConsumeVolumetricReset() const noexcept {
+        const bool was = mVolumetricHistoryInvalid;
+        mVolumetricHistoryInvalid = false;
+        return was;
+    }
 
     [[nodiscard]] ID3D12Resource* ScaledColor0() const noexcept { return mScaledC0.Get(); }
     [[nodiscard]] ID3D12Resource* ScaledColor1() const noexcept { return mScaledC1.Get(); }
@@ -92,6 +99,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> mRoughnessTex;
     Microsoft::WRL::ComPtr<ID3D12Resource> mSpecHitDistTex;
     Microsoft::WRL::ComPtr<ID3D12Resource> mReservoirs[2];
+    Microsoft::WRL::ComPtr<ID3D12Resource> mVolumetricTex[2];
 
     Microsoft::WRL::ComPtr<ID3D12Resource> mScaledC0;
     Microsoft::WRL::ComPtr<ID3D12Resource> mScaledC1;
@@ -120,6 +128,8 @@ private:
     std::vector<DeferredAuxResource> mDeferredReleases;
 
     uint32_t mCurrReservoirIdx = 0u;
+    uint32_t mVolPingPong = 0u;
+    mutable bool mVolumetricHistoryInvalid = true;
     uint32_t mRenderWidth      = 0u;
     uint32_t mRenderHeight     = 0u;
 };

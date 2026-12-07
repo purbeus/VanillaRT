@@ -85,6 +85,26 @@ float3 EstimateColdHitIrradianceTexel(float3 hWorld, float3 hN, float3 blScale, 
     return irr;
 }
 
+float3 ProbeOrEstimateFoliageBackIrradianceTexel(float3 hWorld, float3 hN, float3 blScale, bool hasRealAtlas) {
+    float3 backN = -hN;
+    uint bSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hWorld, backN, 2u), g_TableMask, 12u);
+    uint bAge  = (bSlot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[bSlot].age16_lastFrame16) : 0u;
+    float3 backIrr = (bAge >= 4u)
+        ? UnpackRGB9E5(g_TexelCache[bSlot].historyRGB9E5)
+        : EstimateColdHitIrradianceTexel(hWorld, backN, blScale, hasRealAtlas);
+
+    if (hN.y < 0.7) {
+        float3 upN = float3(0.0, 1.0, 0.0);
+        uint uSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hWorld, upN, 2u), g_TableMask, 12u);
+        uint uAge  = (uSlot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[uSlot].age16_lastFrame16) : 0u;
+        float3 upIrr = (uAge >= 4u)
+            ? UnpackRGB9E5(g_TexelCache[uSlot].historyRGB9E5)
+            : EstimateColdHitIrradianceTexel(hWorld, upN, blScale, hasRealAtlas);
+        backIrr = max(backIrr, upIrr);
+    }
+    return backIrr;
+}
+
 float3 SampleSoftSunDir(inout uint rng) {
     float3 sunDir = normalize(g_SunDir.xyz);
     float  angRad = clamp(max(g_SunDir.w, 0.048) * max(g_ShadowSoftness, 0.0), 0.002, 0.10);
@@ -94,27 +114,17 @@ float3 SampleSoftSunDir(inout uint rng) {
     return normalize(sunDir + (T * cos(phi) + cross(sunDir, T) * sin(phi)) * r);
 }
 
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void CSTrace(uint3 dtid : SV_DispatchThreadID) {
-    uint2 px = dtid.xy;
-    if (px.x >= g_RenderSize.x || px.y >= g_RenderSize.y) return;
-    uint packedSlot = g_InTexelSlot.Load(int3(px, 0));
-    uint slot = UnpackSlotIndex(packedSlot), lod = UnpackSlotLod(packedSlot);
-    if (WaveActiveAllTrue(slot == TEXEL_SLOT_INVALID)) return;
-    if (slot == TEXEL_SLOT_INVALID) return;
-    uint curAge = UnpackAge(g_TexelCache[slot].age16_lastFrame16);
-    // Configurable SHaRC temporal update rate once warmed (age >= 4): 0=1/8, 1=1/4 (default), 2=1/2
-    if (curAge >= 4u) {
-        uint shRate = GetSharcUpdateRate();
-        if (shRate == 0u) {
-            uint phase = ((px.y & 1u) << 2u) | (px.x & 3u);
-            if (phase != (g_FrameIndex & 7u)) return;
-        } else if (shRate == 1u) {
-            if (((px.x & 1u) != (g_FrameIndex & 1u)) || ((px.y & 1u) != ((g_FrameIndex >> 1u) & 1u))) return;
-        } else {
-            if (((px.x ^ px.y) & 1u) != (g_FrameIndex & 1u)) return;
-        }
-    }
+    uint workIdx   = dtid.x;
+    uint workCount = g_SharcWorkList[SHARC_WORK_COUNT_IDX].x;
+    if (workIdx >= workCount) return;
+
+    uint2 item = g_SharcWorkList[workIdx];
+    uint  slot = UnpackSlotIndex(item.x);
+    uint  lod  = UnpackSlotLod(item.x);
+    uint2 px   = uint2(item.y & 0xFFFFu, (item.y >> 16u) & 0xFFFFu);
+    if (slot == TEXEL_SLOT_INVALID || px.x >= g_RenderSize.x || px.y >= g_RenderSize.y) return;
     float4 c3 = g_Colortex3.Load(int3(px, 0));
     float  depth = g_DepthTex0.Load(int3(px, 0));
     float3 N = (dot(c3.rgb, c3.rgb) > 1e-6) ? normalize(c3.rgb) : float3(0, 1, 0);
@@ -140,7 +150,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
     float  tBias = max(0.020, distToCam * 0.0009 + distToCam * distToCam * 0.000018);
     float3 originRel = (snappedWorld - g_CameraPos.xyz) + geoN * tBias;
 
-    uint rng = InitRng(px, g_FrameIndex);
+    uint rng = InitRng(uint2(slot & 0xFFFFu, (slot >> 16u) & 0xFFFFu), g_FrameIndex);
     bool hasRealAtlas = HasRealBlockAtlas(), skyExposed = false;
     float3 irrad = float3(0, 0, 0);
 
@@ -277,7 +287,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
         float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
         if (dot(bDir, geoN) < 0.04) bDir = SampleCosineHemisphere(NextFloat2(rng), geoN);
         HitInfo hit;
-        if (TraceClosestHit(originRel, bDir, 0.01, 48.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY, hasRealAtlas, hit)) {
+        if (TraceClosestHitOpaque(originRel, bDir, 0.01, 48.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas, hit)) {
             float3 hWorld = g_CameraPos.xyz + hit.worldPos;
             float3 hT = normalize(cross((abs(hit.worldNormal.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hit.worldNormal));
             float3 hB = cross(hit.worldNormal, hT);
@@ -291,6 +301,10 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                 float3 coldIrr = EstimateColdHitIrradianceTexel(hWorld, hit.worldNormal, blScale, hasRealAtlas);
                 hIrr = (hAge > 0u) ? lerp(coldIrr, UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5), float(hAge) * (1.0 / 6.0)) : coldIrr;
             }
+            if (IsFoliageMaterial(hit.instanceFlags)) {
+                float3 backIrr = ProbeOrEstimateFoliageBackIrradianceTexel(hWorld, hit.worldNormal, blScale, hasRealAtlas);
+                hIrr = max(hIrr, hIrr * 0.65 + backIrr * 0.55);
+            }
             hIrr = min(hIrr, float3(6.5, 6.5, 6.5));
             uint hMat = (hit.instanceFlags >> 8u) & 0xFFu;
             float3 hEmit = (hMat == 15u) ? float3(2.4, 3.3, 3.4)
@@ -301,7 +315,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                          : (hMat == 20u) ? float3(3.2, 0.15, 0.12)
                                          : float3(0.0, 0.0, 0.0);
             float bLuma = dot(hit.albedo, float3(0.2126, 0.7152, 0.0722));
-            float3 bounceAlb = lerp(bLuma.xxx, hit.albedo, 0.92);
+            float3 bounceAlb = clamp(lerp(bLuma.xxx, hit.albedo, 1.04), 0.02, 0.99);
             irrad += min((bounceAlb * hIrr + hEmit * 0.30) * clamp(g_MaterialParams.w, 0.0, 2.5), float3(4.2, 4.2, 4.2));
         } else {
             skyExposed = true;
@@ -314,12 +328,9 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
 
     if (any(isnan(irrad)) || any(isinf(irrad))) irrad = 0.0;
     irrad = clamp(irrad, 0.0, TEXEL_MAX_SAMPLE_RADIANCE);
-    uint prevCount = 0u;
-    InterlockedAdd(g_TexelCache[slot].sampleCount, 1u | (skyExposed ? 0x00010000u : 0u), prevCount);
-    if ((prevCount & 0xFFFFu) < TEXEL_MAX_SAMPLES_PER_FRAME) {
-        uint3 q = uint3(round(irrad * TEXEL_ACCUM_FIXED_SCALE));
-        InterlockedAdd(g_TexelCache[slot].accumR, q.r);
-        InterlockedAdd(g_TexelCache[slot].accumG, q.g);
-        InterlockedAdd(g_TexelCache[slot].accumB, q.b);
-    }
+    uint3 q = uint3(round(irrad * TEXEL_ACCUM_FIXED_SCALE));
+    g_TexelCache[slot].accumR      = q.r;
+    g_TexelCache[slot].accumG      = q.g;
+    g_TexelCache[slot].accumB      = q.b;
+    g_TexelCache[slot].sampleCount = 1u | (skyExposed ? 0x00010000u : 0u);
 }

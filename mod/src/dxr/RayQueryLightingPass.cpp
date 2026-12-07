@@ -472,6 +472,10 @@ void RayQueryLightingPass::Dispatch(
                     cmdList->SetComputeRoot32BitConstants(0, 12, top4CB, 0);
                     cmdList->Dispatch(emGroups, 1u, 1u);
                 }
+                cmdList->ResourceBarrier(1, &uavGrid);
+                top4CB[1] = 9u;
+                cmdList->SetComputeRoot32BitConstants(0, 12, top4CB, 0);
+                cmdList->Dispatch(32768u / 64u, 1u, 1u);
             }
 
             std::swap(bTop4.Transition.StateBefore, bTop4.Transition.StateAfter);
@@ -490,7 +494,8 @@ void RayQueryLightingPass::Dispatch(
                          (tuning.distanceFog   ? abi::kTexelCacheFlagDistFog       : 0u) |
                          (tuning.groundFog     ? abi::kTexelCacheFlagGroundFog     : 0u) |
                          (tuning.tintedShadows ? abi::kTexelCacheFlagTintedShadows : 0u) |
-                         ((tuning.skySteps >= 2.0f) ? abi::kTexelCacheFlagSteppedSky : 0u);
+                         ((tuning.skySteps >= 2.0f) ? abi::kTexelCacheFlagSteppedSky : 0u) |
+                         (((fc.flags & abi::kFeatureFlagResetReservoirs) != 0u || stateTracker.ConsumeVolumetricReset()) ? abi::kTexelCacheFlagResetVolumetric : 0u);
         tcParams.perfFlags =
             ((static_cast<uint32_t>(std::clamp(tuning.directLightSamples, 0, 2)) & 3u) << 0u) |
             ((static_cast<uint32_t>(std::clamp(tuning.volumetricQuality,  0, 2)) & 3u) << 2u) |
@@ -558,6 +563,7 @@ void RayQueryLightingPass::Dispatch(
             mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(),
             stateTracker.RoughnessResource(), stateTracker.SpecHitDistResource(),
             prevRes, currRes,
+            stateTracker.PrevVolumetricResource(), stateTracker.CurrVolumetricResource(),
             mFrameConstantsUpload->GetGPUVirtualAddress() + cbOffset,
             tcParams,
             tsHeap,

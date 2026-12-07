@@ -17,7 +17,7 @@ void CSResolve(uint3 dtid : SV_DispatchThreadID) {
             if (IsPosKeyInsideAabb(e.keyHi, g_DirtyAabbs[i * 2u].xyz, g_DirtyAabbs[i * 2u + 1u].xyz)) { inv = true; break; }
     }
 
-    uint count = e.sampleCount & 0xFFFFu, skyHits = (e.sampleCount >> 16u) & 0xFFFFu;
+    uint count = e.sampleCount & 0xFFFFu, skyHits = (e.sampleCount >> 16u) & 0x7FFFu;
     if (count > 0u) {
         uint used = min(count, TEXEL_MAX_SAMPLES_PER_FRAME);
         float3 mean = float3(float(e.accumR), float(e.accumG), float(e.accumB)) * rcp(float(used) * TEXEL_ACCUM_FIXED_SCALE);
@@ -38,8 +38,13 @@ void CSResolve(uint3 dtid : SV_DispatchThreadID) {
         g_TexelCache[slot].historyRGB9E5     = PackRGB9E5((oldAge == 0u) ? mean : lerp(oldH, mean, alpha));
         g_TexelCache[slot].age16_lastFrame16 = PackAgeSkyLastFrame(newAge, uint(round(saturate((oldAge == 0u) ? skyFrac : lerp(oldSky, skyFrac, max(alpha, 0.05))) * 255.0)), g_FrameIndex);
         g_TexelCache[slot].accumR = 0u; g_TexelCache[slot].accumG = 0u; g_TexelCache[slot].accumB = 0u; g_TexelCache[slot].sampleCount = 0u;
-    } else if (inv && oldAge > 0u) {
-        g_TexelCache[slot].historyRGB9E5     = 0u;
-        g_TexelCache[slot].age16_lastFrame16 = PackAgeSkyLastFrame(0u, uint(round(oldSky * 255.0)), lastF);
+    } else {
+        if (inv && oldAge > 0u) {
+            g_TexelCache[slot].historyRGB9E5     = 0u;
+            g_TexelCache[slot].age16_lastFrame16 = PackAgeSkyLastFrame(0u, uint(round(oldSky * 255.0)), lastF);
+        }
+        if ((e.sampleCount & 0x80000000u) != 0u) {
+            g_TexelCache[slot].sampleCount = 0u;
+        }
     }
 }

@@ -24,14 +24,45 @@ cbuffer TexelCacheParamsCB : register(b1, space0) {
     float4 g_DirtyAabbs[32];
 };
 
-Texture2D<uint>                     g_InTexelSlot  : register(t14, space0);
-RWTexture2D<uint>                   g_OutTexelSlot : register(u5, space0);
-RWStructuredBuffer<TexelCacheEntry> g_TexelCache   : register(u6, space0);
+static const uint SHARC_MAX_WORK_ITEMS = 131072u;
+static const uint SHARC_WORK_COUNT_IDX = SHARC_MAX_WORK_ITEMS;
+
+Texture2D<uint>                     g_InTexelSlot       : register(t14, space0);
+Texture2D<float4>                   g_PrevVolumetric    : register(t15, space0);
+Texture2D<float4>                   g_CurrVolumetricSrv : register(t16, space0);
+RWTexture2D<uint>                   g_OutTexelSlot      : register(u5, space0);
+RWStructuredBuffer<TexelCacheEntry> g_TexelCache        : register(u6, space0);
+RWStructuredBuffer<uint2>           g_SharcWorkList     : register(u7, space0);
+RWTexture2D<float4>                 g_OutVolumetric     : register(u9, space0);
 
 uint GetDirectLightQuality() { return (g_PerfFlags >> 0u) & 3u; } // 0=Fast(2+2), 1=Bal(4+2), 2=Ultra(8+4)
 uint GetVolumetricQuality()  { return (g_PerfFlags >> 2u) & 3u; } // 0=Off, 1=Perf(2-step), 2=High(4-step)
 uint GetReflectionQuality()  { return (g_PerfFlags >> 4u) & 3u; } // 0=SpecOnly, 1=Perf(48m), 2=High(72m)
 uint GetSharcUpdateRate()    { return (g_PerfFlags >> 6u) & 3u; } // 0=1/8, 1=1/4, 2=1/2
+
+float3 SampleVolumetricBilateral(uint2 px, float curDist) {
+    if (GetVolumetricQuality() == 0u) return float3(0.0, 0.0, 0.0);
+    int2 halfMax = max(int2((g_RenderSize + 1u) >> 1u) - 1, int2(0, 0));
+    float2 hf = (float2(px) + 0.5) * 0.5 - 0.5;
+    int2 b0 = clamp(int2(floor(hf)), int2(0, 0), halfMax);
+    float2 f = saturate(hf - float2(b0));
+    float invDepthScale = rcp(max(curDist * 0.25, 1.5));
+
+    float3 sum = 0.0;
+    float  wSum = 0.0;
+    [unroll] for (int dy = 0; dy <= 1; ++dy) {
+        [unroll] for (int dx = 0; dx <= 1; ++dx) {
+            int2 tc = clamp(b0 + int2(dx, dy), int2(0, 0), halfMax);
+            float4 tap = g_CurrVolumetricSrv.Load(int3(tc, 0));
+            float bw = ((dx == 0) ? (1.0 - f.x) : f.x) * ((dy == 0) ? (1.0 - f.y) : f.y);
+            float dw = exp(-abs(tap.a - curDist) * invDepthScale);
+            float w = bw * dw;
+            sum += tap.rgb * w;
+            wSum += w;
+        }
+    }
+    return (wSum > 1e-5) ? (sum * rcp(wSum)) : float3(0.0, 0.0, 0.0);
+}
 
 float GetBlocklightGroupScale(uint blockTypeId) {
     uint g = (blockTypeId >> 24u) & 7u;

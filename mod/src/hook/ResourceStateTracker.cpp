@@ -124,13 +124,16 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
         return false;
     }
     if (mRenderWidth == renderWidth && mRenderHeight == renderHeight &&
-        mRoughnessTex && mSpecHitDistTex && mReservoirs[0] && mReservoirs[1]) {
+        mRoughnessTex && mSpecHitDistTex && mReservoirs[0] && mReservoirs[1] &&
+        mVolumetricTex[0] && mVolumetricTex[1]) {
         return true;
     }
 
     DeferReleaseResources();
 
     const uint64_t reservoirBytes = std::max<uint64_t>(256ull, static_cast<uint64_t>(renderWidth) * static_cast<uint64_t>(renderHeight) * sizeof(abi::DIReservoir));
+    const uint32_t halfW = std::max(1u, (renderWidth + 1u) / 2u);
+    const uint32_t halfH = std::max(1u, (renderHeight + 1u) / 2u);
 
     const bool ok =
         CreateCommittedTexture2D(
@@ -146,6 +149,14 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
         ) &&
         CreateCommittedBuffer(
             device, reservoirBytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mReservoirs[1]
+        ) &&
+        CreateCommittedTexture2D(
+            device, halfW, halfH, DXGI_FORMAT_R16G16B16A16_FLOAT,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mVolumetricTex[0]
+        ) &&
+        CreateCommittedTexture2D(
+            device, halfW, halfH, DXGI_FORMAT_R16G16B16A16_FLOAT,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mVolumetricTex[1]
         );
 
     if (!ok) {
@@ -158,6 +169,8 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
     mReservoirState[0] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     mReservoirState[1] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     mCurrReservoirIdx  = 0u;
+    mVolPingPong       = 0u;
+    mVolumetricHistoryInvalid = true;
     mRenderWidth       = renderWidth;
     mRenderHeight      = renderHeight;
     return true;
@@ -364,6 +377,7 @@ void ResourceStateTracker::TransitionPreFinal(
     }
 
     mCurrReservoirIdx = 1u - mCurrReservoirIdx;
+    mVolPingPong     ^= 1u;
 }
 
 void ResourceStateTracker::DeferReleaseResources() noexcept {
@@ -380,6 +394,13 @@ void ResourceStateTracker::DeferReleaseResources() noexcept {
     if (mReservoirs[1]) {
         mDeferredReleases.push_back(DeferredAuxResource{ std::move(mReservoirs[1]), kDeferFrames });
     }
+    if (mVolumetricTex[0]) {
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mVolumetricTex[0]), kDeferFrames });
+    }
+    if (mVolumetricTex[1]) {
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mVolumetricTex[1]), kDeferFrames });
+    }
+    mVolumetricHistoryInvalid = true;
     mRenderWidth  = 0u;
     mRenderHeight = 0u;
 }
@@ -400,6 +421,9 @@ void ResourceStateTracker::ReleaseResources() noexcept {
     mSpecHitDistTex.Reset();
     mReservoirs[0].Reset();
     mReservoirs[1].Reset();
+    mVolumetricTex[0].Reset();
+    mVolumetricTex[1].Reset();
+    mVolumetricHistoryInvalid = true;
     mDeferredReleases.clear();
     mRenderWidth  = 0u;
     mRenderHeight = 0u;

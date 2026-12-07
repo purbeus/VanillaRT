@@ -93,6 +93,43 @@ void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
         g_Top4Grid[cBase + 192u] = 0u;
         return;
     }
+    if (g_LevelStart == 9u) {
+        uint cellIdx = dtid.x;
+        if (cellIdx >= 32768u) return;
+        uint cBase  = cellIdx * 256u;
+        uint nCell0 = min(g_Top4Grid[cBase], 191u);
+        if (nCell0 <= 1u) return;
+        uint cz = cellIdx >> 10u;
+        uint cy = (cellIdx >> 5u) & 31u;
+        uint cx = cellIdx & 31u;
+        float3 cellMin = float3(float(g_GridMinX), float(g_GridMinY), float(g_GridMinZ)) + float3(float(cx), float(cy), float(cz)) * 8.0;
+        float3 cellMax = cellMin + 8.0;
+        uint kSort = min(nCell0, 16u);
+        [loop] for (uint s = 0u; s < kSort; ++s) {
+            uint   bestJ     = s;
+            uint   bestSlot  = g_Top4Grid[cBase + 1u + s];
+            float  bestScore = -1.0;
+            [loop] for (uint j = s; j < nCell0; ++j) {
+                uint lSlot = g_Top4Grid[cBase + 1u + j];
+                EmissiveLight cl = g_EmissiveLights[lSlot];
+                float3 clamped = clamp(cl.position, cellMin, cellMax);
+                float3 delta   = cl.position - clamped;
+                float  d2Box   = dot(delta, delta);
+                float  score   = dot(max(cl.radiance, 0.0), float3(0.2126, 0.7152, 0.0722)) * rcp(d2Box + 2.0);
+                if (score > bestScore || (score == bestScore && lSlot < bestSlot)) {
+                    bestScore = score;
+                    bestJ     = j;
+                    bestSlot  = lSlot;
+                }
+            }
+            if (bestJ != s) {
+                uint tmp = g_Top4Grid[cBase + 1u + s];
+                g_Top4Grid[cBase + 1u + s]     = bestSlot;
+                g_Top4Grid[cBase + 1u + bestJ] = tmp;
+            }
+        }
+        return;
+    }
     uint i = dtid.x;
     if (i >= g_MaxLights || i >= 65536u) return;
     EmissiveLight l = g_EmissiveLights[i];

@@ -15,8 +15,8 @@ namespace vanillart::core {
 struct VanillaRTSettings {
     // --- Performance & Upscaling ---
     bool  enableDlssRr        = true;
-    int   dlssMode            = 0; // 0=UltraPerf, 1=Perf, 2=Balanced, 3=Quality, 4=DLAA
-    int   dlssRrPreset        = 2; // 0=PresetD, 1=PresetE, 2=PresetF (Transformer)
+    int   dlssMode            = 1; // 0=UltraPerf, 1=Perf, 2=Balanced, 3=Quality, 4=DLAA
+    int   dlssRrPreset        = 1; // 0=PresetD, 1=PresetE (Optimal), 2=PresetF (Transformer)
     int   directLightSamples  = 1; // 0=Low(2+2), 1=Balanced(4+2), 2=High(8+4)
     int   volumetricQuality   = 1; // 0=Off, 1=Performance, 2=High
     int   reflectionQuality   = 1; // 0=SpecOnly, 1=Performance(48m/56m), 2=High(72m/96m)
@@ -100,6 +100,12 @@ struct TelemetrySnapshot {
     int      eyeMedium     = 0;
 };
 
+/// Applies one of the 4 curated quality presets (0=RTX 3050 60fps, 1=Balanced, 2=Quality, 3=Ultra).
+void ApplyQualityPreset(VanillaRTSettings& s, int presetIndex) noexcept;
+
+/// Returns 0..3 if all 7 performance knobs match a preset, or -1 for Custom.
+[[nodiscard]] int MatchQualityPreset(const VanillaRTSettings& s) noexcept;
+
 class SettingsStore {
 public:
     static SettingsStore& Instance() noexcept;
@@ -114,6 +120,9 @@ public:
 
     /// Incremented on every Update/ResetDefaults so DLSS/renderer consumers detect changes cheaply.
     [[nodiscard]] uint64_t Revision() const noexcept { return mRevision.load(std::memory_order_acquire); }
+
+    [[nodiscard]] bool IsFirstRun() const noexcept { return mFirstRun.load(std::memory_order_acquire); }
+    void ApplyLowVramDefaultsIfFirstRun(uint32_t vramBudgetMb);
 
     /// Saves current settings immediately to vanillart_settings.json.
     bool Save() const;
@@ -144,6 +153,8 @@ private:
     TelemetrySnapshot     mTelemetry{};
     std::filesystem::path mJsonPath;
     bool                  mInitialized = false;
+    std::atomic<bool>     mFirstRun{ false };
+    std::atomic<bool>     mLowVramChecked{ false };
     std::atomic<uint64_t> mRevision{ 1ull };
     std::atomic<int>      mEyeMedium{ 0 };
     std::atomic<uint32_t> mBenchRequestFrames{ 0u };

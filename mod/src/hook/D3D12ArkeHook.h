@@ -145,6 +145,9 @@ private:
         double   b2TraceMs    = 0.0;
         double   b3ResMs      = 0.0;
         double   b4CompMs     = 0.0;
+        double   b4vMs        = 0.0;
+        double   b4aMs        = 0.0;
+        double   b4bMs        = 0.0;
         double   rayqueryMs   = 0.0;
         double   dlssRrMs     = 0.0;
         double   c2TransMs    = 0.0;
@@ -400,7 +403,7 @@ private:
     // Per-slot indices: 0=PreTLAS, 1=PostTLAS, 2=PostDS, 3=PostB0, 4=PostB1, 5=PostB2,
     //                   6=PostB3, 7=PostB4, 8=PostDLSS, 9=PostC2, 10=PostFinal
     static constexpr uint32_t kTimestampRingSlots = 4u;
-    static constexpr uint32_t kQueriesPerSlot     = 12u;
+    static constexpr uint32_t kQueriesPerSlot     = 14u;
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> mTimestampHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource>  mTimestampReadback;
     UINT64                                  mGpuTimestampFreq    = 0ull;

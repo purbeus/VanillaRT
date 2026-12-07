@@ -38,6 +38,8 @@ public:
         ID3D12Resource*                     specHitDistRes,
         ID3D12Resource*                     prevReservoirs,
         ID3D12Resource*                     currReservoirs,
+        ID3D12Resource*                     prevVolumetric,
+        ID3D12Resource*                     currVolumetric,
         D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa,
         const abi::TexelCacheParams&        params,
         ID3D12QueryHeap*                    tsHeap = nullptr,
@@ -62,22 +64,30 @@ public:
 
 private:
     static constexpr uint32_t kFrameSlots          = 3u;
-    static constexpr uint32_t kSrvCount            = 14u; // t1..t14
-    static constexpr uint32_t kUavCount            = 7u;  // u0..u6
-    static constexpr uint32_t kDescriptorsPerFrame = 24u; // 14 SRVs + 7 UAVs + 3 pad
+    static constexpr uint32_t kSrvCount            = 16u; // t1..t16
+    static constexpr uint32_t kUavCount            = 10u; // u0..u9
+    static constexpr uint32_t kDescriptorsPerFrame = 28u; // 16 SRVs + 10 UAVs + 2 pad
+    static constexpr uint32_t kMaxSharcWorkItems   = 131072u;
     static constexpr uint32_t kParamsSlotBytes     = 1024u; // >= sizeof(TexelCacheParams) (560B), 256B aligned
 
     Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>  mRootSignature;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mVisibilityPSO;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTracePSO;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mResolvePSO;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mCompositePSO;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mTranslucentPSO;
-    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mDescriptorHeap;
-    Microsoft::WRL::ComPtr<ID3D12Resource>       mCacheTable;
-    Microsoft::WRL::ComPtr<ID3D12Resource>       mTexelSlotTex;
-    Microsoft::WRL::ComPtr<ID3D12Resource>       mParamsUpload;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mClearMetaPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mVisibilityPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mBuildArgsPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mTracePSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mResolvePSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mVolumetricsPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mCompositePSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mIndirectSpecPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mTranslucentPSO;
+    Microsoft::WRL::ComPtr<ID3D12CommandSignature> mDispatchCmdSig;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap>  mDescriptorHeap;
+    Microsoft::WRL::ComPtr<ID3D12Resource>        mCacheTable;
+    Microsoft::WRL::ComPtr<ID3D12Resource>        mWorkListBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource>        mIndirectArgsBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource>        mTexelSlotTex;
+    Microsoft::WRL::ComPtr<ID3D12Resource>        mParamsUpload;
 
     struct DeferredTex {
         Microsoft::WRL::ComPtr<ID3D12Resource> res;

@@ -5,6 +5,17 @@ VanillaRT is a DXR 1.1 (`cs_6_5` inline `RayQuery`) + NVIDIA Streamline DLSS-RR 
 ## 1. Formatting & Response Standard
 - **Four-Backtick Fence Rule:** Always wrap PowerShell scripts and multi-line code blocks in four backticks (````) and never put raw triple/quadruple backticks inside here-strings.
 
+## Orchestrator-Relay-Executor Workflow
+
+- **Role Split:**
+  - **Orchestrator (Remote AI):** Designs architecture, ABI changes, optimization waves, and low-ambiguity batched Work Orders (`WO-XXX`). Never edits local files directly.
+  - **Relay (User):** Pastes Work Orders to the Executor, runs in-game verification/benchmarks once per Work Order, and pastes the Executor's Completion Packet + logs back to the Orchestrator.
+  - **Executor (Local Agent):** Has full filesystem/shell access. Executes all tasks in a Work Order autonomously, resolves trivial local details (line numbers, headers, symbol spelling), runs the full offline build/compile/export/deploy gate **once per Work Order**, and returns a single **Completion Packet**.
+- **Latency Rules:**
+  - Batch documentation, bug fixes, and feature tasks into a single Work Order whenever they share a build.
+  - Every Work Order includes a **Lookahead Prefetch** list of exact file/function slices needed for the *next* Work Order (`WO-(N+1)`), appended to the Completion Packet to eliminate read-only probe round-trips.
+  - Only pause/escalate if a task would break a `CONTRACT.md` hard invariant or fails compilation after 2 local fix attempts.
+
 ## 2. Codebase Map
 - `CONTRACT.md` — Authoritative C++/HLSL/GLSL ABI & formatting contract (`polish` v5.2–v5.3).
 - `OPTIMIZATION_RESEARCH_HANDOFF.md` — **Start here for optimization research:** RTX 3050 Laptop 4 GB @ 1080p 60 FPS gap analysis, 3-point GPU scaling data, P0–P2 ranked research backlog, and copy-paste build/benchmark playbook.

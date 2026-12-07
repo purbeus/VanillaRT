@@ -44,6 +44,7 @@ static const uint TEXEL_CACHE_FLAG_DIST_FOG    = (1u << 4u);
 static const uint TEXEL_CACHE_FLAG_GROUND_FOG  = (1u << 5u);
 static const uint TEXEL_CACHE_FLAG_TINTED_SHADOWS = (1u << 6u);
 static const uint TEXEL_CACHE_FLAG_STEPPED_SKY    = (1u << 7u);
+static const uint TEXEL_CACHE_FLAG_RESET_VOLUMETRIC = (1u << 8u);
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)
@@ -223,6 +224,17 @@ void FetchHitTriangle(
     outUv     = uv0 * w0 + uv1 * bary.x + uv2 * bary.y;
     float3 n  = n0 * w0 + n1 * bary.x + n2 * bary.y;
     outNormal = (dot(n, n) > 1e-6) ? normalize(n) : float3(0.0, 1.0, 0.0);
+}
+
+float2 FetchHitUV(uint instanceId, uint primIndex, float2 bary) {
+    InstanceMetadata meta = g_InstanceMetadata[instanceId];
+    uint3 idx   = g_ChunkIndices.Load3(meta.indexByteOffset + primIndex * 12u);
+    uint stride = max(meta.vertexStrideBytes, 24u);
+    float2 uv0  = asfloat(g_ChunkVertices.Load2(meta.vertexByteOffset + idx.x * stride + 12u));
+    float2 uv1  = asfloat(g_ChunkVertices.Load2(meta.vertexByteOffset + idx.y * stride + 12u));
+    float2 uv2  = asfloat(g_ChunkVertices.Load2(meta.vertexByteOffset + idx.z * stride + 12u));
+    float w0    = 1.0 - bary.x - bary.y;
+    return uv0 * w0 + uv1 * bary.x + uv2 * bary.y;
 }
 
 uint FetchHitMaterialId(uint instanceId, uint primIndex) {

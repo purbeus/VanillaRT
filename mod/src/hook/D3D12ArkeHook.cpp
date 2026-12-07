@@ -161,7 +161,7 @@ void FlushCommandQueueIdle(ID3D12Device* device, ID3D12CommandQueue* queue) noex
     }
     if (SUCCEEDED(queue->Signal(fence.Get(), 1ull)) &&
         SUCCEEDED(fence->SetEventOnCompletion(1ull, evt))) {
-        WaitForSingleObject(evt, 150u);
+        WaitForSingleObject(evt, 500u);
     }
     CloseHandle(evt);
 }
@@ -1064,7 +1064,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
             doTs ? mTimestampHeap.Get() : nullptr, tsBase
         );
     } else if (doTs) {
-        for (uint32_t qi = 3u; qi <= 7u; ++qi) {
+        for (uint32_t qi = 3u; qi <= 9u; ++qi) {
             cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + qi);
         }
     }
@@ -1079,10 +1079,20 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         );
     }
 
+    // Zero-copy HDR target owned by FinalPostPass (DLSS-RR + CSTranslucent render directly into it)
+    ID3D12Resource* hdrTarget = g_FinalPostPass.PrepareHdrTarget(mDevice, res.outputWidth, res.outputHeight);
+    const bool      useZeroCopyHdr = (hdrTarget != nullptr);
+    abi::ArkeFrameResources dlssExecRes = execRes;
+    abi::ArkeFrameResources transRes    = res;
+    if (useZeroCopyHdr) {
+        dlssExecRes.colortex5 = hdrTarget;
+        transRes.colortex5    = hdrTarget;
+    }
+
     // Stage C: P3 DLSS-RR (or bypass CopyResource when SR_MODE=off)
     const bool dlssOk = srOff ? false : mStreamline->Evaluate(
         cmdList,
-        execRes,
+        dlssExecRes,
         mStateTracker->RoughnessResource(),
         mStateTracker->SpecHitDistResource(),
         camSnap,
@@ -1092,6 +1102,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
     );
 
     if (!dlssOk && execRes.renderWidth == execRes.outputWidth && execRes.renderHeight == execRes.outputHeight) {
+        ID3D12Resource* dstHdr = useZeroCopyHdr ? hdrTarget : res.colortex5;
         D3D12_RESOURCE_BARRIER toCopy[2]{};
         toCopy[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         toCopy[0].Transition.pResource   = res.colortex0;
@@ -1099,13 +1110,13 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         toCopy[0].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         toCopy[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
         toCopy[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        toCopy[1].Transition.pResource   = res.colortex5;
+        toCopy[1].Transition.pResource   = dstHdr;
         toCopy[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         toCopy[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         toCopy[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
         cmdList->ResourceBarrier(2u, toCopy);
 
-        cmdList->CopyResource(res.colortex5, res.colortex0);
+        cmdList->CopyResource(dstHdr, res.colortex0);
 
         D3D12_RESOURCE_BARRIER fromCopy[2] = { toCopy[0], toCopy[1] };
         std::swap(fromCopy[0].Transition.StateBefore, fromCopy[0].Transition.StateAfter);
@@ -1114,28 +1125,30 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
     }
 
     if (doTs) {
-        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 8u);
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 10u);
     }
 
-    // Stage C2: Native-res Revox translucent glass & water composite onto colortex5
+    // Stage C2: Native-res Revox translucent glass & water composite onto HDR target
     if (mTranslucentCb && res.colortex6 != nullptr && res.colortex7 != nullptr) {
         D3D12_RESOURCE_BARRIER uavC5{};
         uavC5.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        uavC5.UAV.pResource = res.colortex5;
+        uavC5.UAV.pResource = transRes.colortex5;
         cmdList->ResourceBarrier(1u, &uavC5);
-        mTranslucentCb(cmdList, res, opaqueRes.depthtex0);
+        mTranslucentCb(cmdList, transRes, opaqueRes.depthtex0);
     }
 
     if (doTs) {
-        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 9u);
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 11u);
     }
 
-    // Stage D (Phase 1 Native HLSL Post-Processing): replaces Arke final.fsh with live F8-tunable CSFinalPost
+    // Stage D (Phase 1 Native HLSL Post-Processing): 1/4-res Dual-Kawase bloom + CSFinalPost -> colortex5
     if (g_FinalPostPass.Initialize(mDevice)) {
-        D3D12_RESOURCE_BARRIER uavC5Post{};
-        uavC5Post.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        uavC5Post.UAV.pResource = res.colortex5;
-        cmdList->ResourceBarrier(1u, &uavC5Post);
+        if (!useZeroCopyHdr) {
+            D3D12_RESOURCE_BARRIER uavC5Post{};
+            uavC5Post.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            uavC5Post.UAV.pResource = res.colortex5;
+            cmdList->ResourceBarrier(1u, &uavC5Post);
+        }
 
         LARGE_INTEGER nowQpc{};
         QueryPerformanceCounter(&nowQpc);
@@ -1145,19 +1158,19 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
 
         const core::VanillaRTSettings postSettings = core::SettingsStore::Instance().Snapshot();
         const int eyeMedium = core::SettingsStore::Instance().EyeMedium();
-        g_FinalPostPass.Dispatch(cmdList, res, execRes.colortex0, camSnap, postSettings, eyeMedium, frameTimeSec);
+        g_FinalPostPass.Dispatch(cmdList, res, execRes.colortex0, useZeroCopyHdr, camSnap, postSettings, eyeMedium, frameTimeSec);
     }
 
     // Barrier Set 3: colortex5 -> PIXEL_SHADER_RESOURCE (or saved SRV state) and restore Arke G-buffers
     mStateTracker->TransitionPreFinal(cmdList, res);
 
     if (doTs) {
-        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 10u);
+        cmdList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 12u);
         cmdList->ResolveQueryData(
             mTimestampHeap.Get(),
             D3D12_QUERY_TYPE_TIMESTAMP,
             tsBase,
-            11u,
+            13u,
             mTimestampReadback.Get(),
             static_cast<UINT64>(tsBase) * sizeof(uint64_t)
         );
@@ -2467,7 +2480,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
                  self == hook.mActiveTsCmdList && !hook.mTsSlotHasFinal[hook.mActiveTsSlot] &&
                  hook.mTimestampHeap && hook.mTimestampReadback) {
             const uint32_t tsSlot = hook.mActiveTsSlot;
-            const uint32_t qIdx   = tsSlot * kQueriesPerSlot + 11u;
+            const uint32_t qIdx   = tsSlot * kQueriesPerSlot + 13u;
             self->EndQuery(hook.mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, qIdx);
             self->ResolveQueryData(
                 hook.mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, qIdx, 1u,
@@ -2745,13 +2758,31 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             hook.mResetDlssHistory = true;
             g_ReloadCooldownFrames = 8u;
         }
+        uint32_t vramBefore = 0u, vramAfter = 0u, vramBudget = 0u;
+        QueryLocalVramMb(dev, vramBefore, vramBudget);
         FlushCommandQueueIdle(dev, q);
         if (hook.mStreamline != nullptr) {
             hook.mStreamline->FreeViewportResources();
         }
         if (hook.mStateTracker != nullptr) {
             hook.mStateTracker->DeferReleaseScaledResources();
+            hook.mStateTracker->DeferReleaseResources();
+            for (uint32_t i = 0u; i < 4u; ++i) {
+                hook.mStateTracker->TickDeferredReleases();
+            }
         }
+        QueryLocalVramMb(dev, vramAfter, vramBudget);
+        char swBuf[224]{};
+        std::snprintf(
+            swBuf, sizeof(swBuf),
+            "[DLSS_SWITCH_FREE] hooks=%d free1=%d off=%d free2=%d vram=%uMB->%uMB/%uMB",
+            (hook.mStreamline && hook.mStreamline->HasPresentHooks()) ? 1 : 0,
+            hook.mStreamline ? hook.mStreamline->LastFreeRes1() : -1,
+            hook.mStreamline ? hook.mStreamline->LastFreeOffRes() : -1,
+            hook.mStreamline ? hook.mStreamline->LastFreeRes2() : -1,
+            vramBefore, vramAfter, vramBudget
+        );
+        WriteCalibrationLine(swBuf);
     }
 
     // One-click F8 overlay CSV benchmark trigger
@@ -2775,6 +2806,9 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     double b1VisMs    = 0.0;
     double b2TraceMs  = 0.0;
     double b3ResMs    = 0.0;
+    double b4vMs      = 0.0;
+    double b4aMs      = 0.0;
+    double b4bMs      = 0.0;
     double b4CompMs   = 0.0;
     double rayqueryMs = 0.0;
     double dlssRrMs   = 0.0;
@@ -2785,7 +2819,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         const uint32_t    qBase = tsReadSlot * kQueriesPerSlot;
         const D3D12_RANGE rbRange{
             static_cast<SIZE_T>(qBase) * sizeof(uint64_t),
-            static_cast<SIZE_T>(qBase + 12u) * sizeof(uint64_t)
+            static_cast<SIZE_T>(qBase + kQueriesPerSlot) * sizeof(uint64_t)
         };
         const D3D12_RANGE emptyWrite{ 0u, 0u };
         uint64_t*         tsPtr = nullptr;
@@ -2801,13 +2835,16 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             b1VisMs    = dt(3u, 4u);
             b2TraceMs  = dt(4u, 5u);
             b3ResMs    = dt(5u, 6u);
-            b4CompMs   = dt(6u, 7u);
-            rayqueryMs = dt(1u, 7u);
-            dlssRrMs   = dt(7u, 8u);
-            c2TransMs  = dt(8u, 9u);
-            postMs     = dt(9u, 10u);
+            b4vMs      = dt(6u, 7u);
+            b4aMs      = dt(7u, 8u);
+            b4bMs      = dt(8u, 9u);
+            b4CompMs   = b4vMs + b4aMs + b4bMs;
+            rayqueryMs = dt(1u, 9u);
+            dlssRrMs   = dt(9u, 10u);
+            c2TransMs  = dt(10u, 11u);
+            postMs     = dt(11u, 12u);
             if (tsHasFinal) {
-                finalMs = dt(10u, 11u);
+                finalMs = dt(12u, 13u);
             }
             tsRbRes->Unmap(0u, &emptyWrite);
         }
@@ -2829,6 +2866,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             }
             uint32_t tVramUsed = 0u, tVramBudget = 0u;
             QueryLocalVramMb(tDev, tVramUsed, tVramBudget);
+            core::SettingsStore::Instance().ApplyLowVramDefaultsIfFirstRun(tVramBudget);
             core::TelemetrySnapshot ts{};
             ts.presentMs     = presentMs;
             ts.fps           = (presentMs > 0.1) ? (1000.0 / presentMs) : 0.0;
@@ -2874,18 +2912,23 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         uint32_t hVramUsedMb = 0u, hVramBudgetMb = 0u;
         QueryLocalVramMb(hDev, hVramUsedMb, hVramBudgetMb);
         const double cStream = g_LastCpuStreamerMs.exchange(0.0, std::memory_order_relaxed);
+        const double gpuTotalMs = tlasMs + dsMs + rayqueryMs + dlssRrMs + c2TransMs + postMs + finalMs;
         const char* culprit = "HOST_SYNC/DWM";
-        double maxStage = 6.0;
-        if (rayqueryMs > maxStage) { maxStage = rayqueryMs; culprit = "GPU_RAYQUERY"; }
-        if (tlasMs     > maxStage) { maxStage = tlasMs;     culprit = "GPU_TLAS"; }
-        if (dlssRrMs   > maxStage) { maxStage = dlssRrMs;   culprit = "GPU_DLSS"; }
-        if (c2TransMs  > maxStage) { maxStage = c2TransMs;  culprit = "GPU_TRANSLUCENT"; }
-        if (postMs     > maxStage) { maxStage = postMs;     culprit = "GPU_POST"; }
-        if (finalMs    > maxStage) { maxStage = finalMs;    culprit = "GPU_FINAL"; }
-        if (cPre       > maxStage) { maxStage = cPre;       culprit = "CPU_PREDXR"; }
-        if (cDxr       > maxStage) { maxStage = cDxr;       culprit = "CPU_DXR"; }
-        if (cPres      > maxStage) { maxStage = cPres;      culprit = "CPU_PRESENT"; }
-        if (cStream    > maxStage) { maxStage = cStream;    culprit = "CPU_STREAMER"; }
+        if (presentMs > 25.0 && (gpuTotalMs + cDxr + cStream) < presentMs * 0.55) {
+            culprit = "HOST_BEDROCK/ARKE";
+        } else {
+            double maxStage = 6.0;
+            if (rayqueryMs > maxStage) { maxStage = rayqueryMs; culprit = "GPU_RAYQUERY"; }
+            if (tlasMs     > maxStage) { maxStage = tlasMs;     culprit = "GPU_TLAS"; }
+            if (dlssRrMs   > maxStage) { maxStage = dlssRrMs;   culprit = "GPU_DLSS"; }
+            if (c2TransMs  > maxStage) { maxStage = c2TransMs;  culprit = "GPU_TRANSLUCENT"; }
+            if (postMs     > maxStage) { maxStage = postMs;     culprit = "GPU_POST"; }
+            if (finalMs    > maxStage) { maxStage = finalMs;    culprit = "GPU_FINAL"; }
+            if (cPre       > maxStage) { maxStage = cPre;       culprit = "CPU_PREDXR"; }
+            if (cDxr       > maxStage) { maxStage = cDxr;       culprit = "CPU_DXR"; }
+            if (cPres      > maxStage) { maxStage = cPres;      culprit = "CPU_PRESENT"; }
+            if (cStream    > maxStage) { maxStage = cStream;    culprit = "CPU_STREAMER"; }
+        }
 
         static std::ofstream sHitchLog;
         if (!sHitchLog.is_open()) {
@@ -2920,7 +2963,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         std::string                flushPath;
         {
             std::lock_guard<std::mutex> lock(hook.mMutex);
-            if (hook.mBenchActive) {
+            if (hook.mBenchActive && (b4CompMs > 0.0 || dlssRrMs > 0.0)) {
                 hook.mBenchRows.push_back(PerfSampleRow{
                     curFrameIdx,
                     presentMs,
@@ -2931,6 +2974,9 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                     b2TraceMs,
                     b3ResMs,
                     b4CompMs,
+                    b4vMs,
+                    b4aMs,
+                    b4bMs,
                     rayqueryMs,
                     dlssRrMs,
                     c2TransMs,
@@ -2954,13 +3000,14 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         if (!flushRows.empty() && !flushPath.empty()) {
             std::ofstream csvOut(flushPath, std::ios::trunc);
             if (csvOut.is_open()) {
-                csvOut << "frame_idx,present_ms,tlas_ms,ds_ms,b0_ms,b1_vis_ms,b2_trace_ms,b3_res_ms,b4_comp_ms,rayquery_ms,dlss_rr_ms,c2_trans_ms,post_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms\n";
-                char rowBuf[384]{};
+                csvOut << "frame_idx,present_ms,tlas_ms,ds_ms,b0_ms,b1_vis_ms,b2_trace_ms,b3_res_ms,b4_comp_ms,b4v_ms,b4a_ms,b4b_ms,rayquery_ms,dlss_rr_ms,c2_trans_ms,post_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms\n";
+                char rowBuf[448]{};
                 for (const PerfSampleRow& r : flushRows) {
                     std::snprintf(
                         rowBuf, sizeof(rowBuf),
-                        "%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                        "%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
                         r.frameIdx, r.presentMs, r.tlasMs, r.dsMs, r.b0Ms, r.b1VisMs, r.b2TraceMs, r.b3ResMs, r.b4CompMs,
+                        r.b4vMs, r.b4aMs, r.b4bMs,
                         r.rayqueryMs, r.dlssRrMs, r.c2TransMs, r.postMs, r.finalMs,
                         r.cpuPreDxrMs, r.cpuDxrMs, r.cpuPresentMs
                     );
@@ -3038,10 +3085,16 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         }
     }
 
+    if (hook.mStreamline != nullptr && !IsProcessTerminating()) {
+        hook.mStreamline->OnBeforePresent(self, SyncInterval, Flags);
+    }
     LARGE_INTEGER presQpc0{}, presQpc1{};
     QueryPerformanceCounter(&presQpc0);
     const HRESULT hr = hook.mOrigPresent(self, SyncInterval, Flags);
     QueryPerformanceCounter(&presQpc1);
+    if (hook.mStreamline != nullptr && !IsProcessTerminating()) {
+        hook.mStreamline->OnAfterPresent(Flags);
+    }
     {
         std::lock_guard<std::mutex> lock(hook.mMutex);
         if (hook.mQpcFreq.QuadPart > 0) {
@@ -3113,8 +3166,8 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
         overlay::ImGuiOverlay::Instance().OnBeforeResize();
     }
     if (Width > 0u && Height > 0u && !IsProcessTerminating()) {
-        g_FinalPostPass.DeferReleaseSizedResources();
         FlushCommandQueueIdle(preDev, preQ);
+        g_FinalPostPass.DeferReleaseSizedResources();
         if (hook.mStreamline != nullptr) {
             hook.mStreamline->FreeViewportResources();
         }

@@ -56,6 +56,7 @@ constexpr uint32_t kTexelCacheFlagDistFog    = 1u << 4u;
 constexpr uint32_t kTexelCacheFlagGroundFog  = 1u << 5u;
 constexpr uint32_t kTexelCacheFlagTintedShadows = 1u << 6u;
 constexpr uint32_t kTexelCacheFlagSteppedSky    = 1u << 7u;
+constexpr uint32_t kTexelCacheFlagResetVolumetric = 1u << 8u;
 
 enum class SrMode : uint32_t {
     Off      = 0u,

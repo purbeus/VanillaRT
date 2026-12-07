@@ -11,19 +11,25 @@
 namespace vanillart::dxr {
 
 /// Phase 1 Native HLSL Stage D Post-Processing Pass (replaces Arke's final.fsh).
-/// Copies colortex5 HDR -> internal scratch SRV, runs CSFinalPost (16x16 texel snap,
-/// motion-invariant 1/8-texel generated normal relief, underwater FX, dual-radius Karis bloom,
-/// AgX tonemapping, dither, debug views & version badge), and writes finished sRGB back to colortex5.
+/// Owns a frontend-agnostic HDR target (mHdrTarget) that DLSS-RR + CSTranslucent render into
+/// directly (zero CopyResource), runs a 1/4-res R11G11B10_FLOAT Dual-Kawase bloom pyramid,
+/// and executes CSFinalPost (16x16 texel snap, motion-invariant 1/8-texel normal relief,
+/// underwater FX, AgX tonemapping, dither, debug views & version badge) into colortex5.
 class FinalPostPass {
 public:
     bool Initialize(ID3D12Device* device);
     void Shutdown() noexcept;
     void DeferReleaseSizedResources() noexcept;
 
+    /// Ensures the zero-copy HDR target (and 1/4-res bloom pyramid) matches native output size.
+    /// Returns mHdrTarget (invariant state: UNORDERED_ACCESS) for DLSS-RR + CSTranslucent output.
+    [[nodiscard]] ID3D12Resource* PrepareHdrTarget(ID3D12Device* device, uint32_t width, uint32_t height);
+
     void Dispatch(
         ID3D12GraphicsCommandList*          cmdList,
         const abi::ArkeFrameResources&      nativeRes,
         ID3D12Resource*                     rawHdrColor0,
+        bool                                hdrAlreadyInInternalTarget,
         const camera::CameraHistoryTracker& camera,
         const core::VanillaRTSettings&      settings,
         int                                 eyeMedium,
@@ -34,21 +40,33 @@ public:
 
 private:
     static constexpr uint32_t kFrameSlots         = 4u;
-    static constexpr uint32_t kDescriptorsPerSlot = 10u; // 9 SRVs (t0..t8) + 1 UAV (u0)
+    static constexpr uint32_t kSubTablesPerSlot   = 4u;  // Prefilter, Downsample, Upsample, FinalPost
+    static constexpr uint32_t kDescriptorsPerSub  = 11u; // 10 SRVs (t0..t9) + 1 UAV (u0)
+    static constexpr uint32_t kDescriptorsPerSlot = kSubTablesPerSlot * kDescriptorsPerSub;
     static constexpr uint64_t kCbSlotBytes        = 256ull;
 
-    bool EnsureScratchTexture(uint32_t width, uint32_t height);
+    bool EnsureSizedResources(uint32_t width, uint32_t height);
 
     Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>  mRootSignature;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mPipelineState;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomPrefilterPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomDownsamplePSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomUpsamplePSO;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mDescriptorHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mCbUpload;
-    Microsoft::WRL::ComPtr<ID3D12Resource>       mSrcColor5Copy;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mHdrTarget;     // Invariant state: UNORDERED_ACCESS
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomQtrA;     // Invariant state: NON_PIXEL_SHADER_RESOURCE
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomEighth;   // Invariant state: NON_PIXEL_SHADER_RESOURCE
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomQtrB;     // Invariant state: NON_PIXEL_SHADER_RESOURCE
     Microsoft::WRL::ComPtr<ID3D12Resource>       mDummyTex;
     uint8_t*                                     mMappedCb = nullptr;
     uint32_t                                     mScratchW = 0u;
     uint32_t                                     mScratchH = 0u;
+    uint32_t                                     mBloomQtrW = 0u;
+    uint32_t                                     mBloomQtrH = 0u;
+    uint32_t                                     mBloomEighthW = 0u;
+    uint32_t                                     mBloomEighthH = 0u;
     uint32_t                                     mDescriptorSize = 0u;
     uint32_t                                     mSlotCursor = 0u;
     bool                                         mInitialized = false;

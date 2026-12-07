@@ -238,6 +238,26 @@ bool StreamlineManager::AttachD3D12Device(ID3D12Device* device, IDXGIAdapter* ad
 
     mDlssRrSupported = dlssLoaded && mFnDLSSGetOptimalSettings != nullptr && mFnDLSSSetOptions != nullptr;
 #endif
+    // Bind sl.common Present/AfterPresent hooks so Streamline's D3D12 garbage collector runs under eUseManualHooking
+    void* pPres = nullptr;
+    void* pAfter = nullptr;
+    if (mFnGetFeatureFunction != nullptr) {
+        if (mFnGetFeatureFunction(sl::kFeatureCommon, "slHookPresent", pPres) == sl::Result::eOk) {
+            mFnHookPresent = reinterpret_cast<PFun_slHookPresent>(pPres);
+        }
+        if (mFnGetFeatureFunction(sl::kFeatureCommon, "slHookAfterPresent", pAfter) == sl::Result::eOk) {
+            mFnHookAfterPresent = reinterpret_cast<PFun_slHookAfterPresent>(pAfter);
+        }
+    }
+    if (mFnHookPresent == nullptr || mFnHookAfterPresent == nullptr) {
+        if (HMODULE hCommon = GetModuleHandleW(L"sl.common.dll")) {
+            using PFun_GetPluginFn = void* (*)(const char*);
+            if (auto* getFn = reinterpret_cast<PFun_GetPluginFn>(GetProcAddress(hCommon, "slGetPluginFunction"))) {
+                if (mFnHookPresent == nullptr)      mFnHookPresent      = reinterpret_cast<PFun_slHookPresent>(getFn("slHookPresent"));
+                if (mFnHookAfterPresent == nullptr) mFnHookAfterPresent = reinterpret_cast<PFun_slHookAfterPresent>(getFn("slHookAfterPresent"));
+            }
+        }
+    }
     return mDlssRrSupported;
 #else
     (void)adapter;
@@ -377,6 +397,8 @@ bool StreamlineManager::Evaluate(
     }
 
     // 2. DLSS-RR feature options (unpacked normal/roughness, HDR, world<->view matrices)
+    mLastOutW = arkeRes.outputWidth;
+    mLastOutH = arkeRes.outputHeight;
     const bool isNativeRes = (arkeRes.renderWidth == arkeRes.outputWidth &&
                               arkeRes.renderHeight == arkeRes.outputHeight);
 #if VANILLART_LEGACY_RR
@@ -513,25 +535,60 @@ bool StreamlineManager::Evaluate(
 #endif
 }
 
+void StreamlineManager::OnBeforePresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags) {
+#ifdef VANILLART_HAS_STREAMLINE
+    if (mDeviceAttached && mFnHookPresent != nullptr) {
+        bool skip = false;
+        mFnHookPresent(swapChain, syncInterval, flags, skip);
+    }
+#else
+    (void)swapChain; (void)syncInterval; (void)flags;
+#endif
+}
+
+void StreamlineManager::OnAfterPresent(UINT flags) {
+#ifdef VANILLART_HAS_STREAMLINE
+    if (mDeviceAttached && mFnHookAfterPresent != nullptr) {
+        mFnHookAfterPresent(flags);
+    }
+#else
+    (void)flags;
+#endif
+}
+
 void StreamlineManager::FreeViewportResources() {
 #ifdef VANILLART_HAS_STREAMLINE
+    mLastFreeRes1   = -999;
+    mLastFreeOffRes = -999;
+    mLastFreeRes2   = -999;
     if (mDeviceAttached && mFnFreeResources != nullptr) {
         const sl::ViewportHandle viewport(0u);
 #if VANILLART_LEGACY_RR
+        mLastFreeRes1 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS_RR, viewport));
         if (mFnDLSSDSetOptions != nullptr) {
             sl::DLSSDOptions offOpts{};
-            offOpts.mode = sl::DLSSMode::eOff;
-            mFnDLSSDSetOptions(viewport, offOpts);
+            offOpts.mode         = sl::DLSSMode::eOff;
+            offOpts.outputWidth  = mLastOutW;
+            offOpts.outputHeight = mLastOutH;
+            mLastFreeOffRes      = static_cast<int>(mFnDLSSDSetOptions(viewport, offOpts));
         }
-        mFnFreeResources(sl::kFeatureDLSS_RR, viewport);
+        mLastFreeRes2 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS_RR, viewport));
 #else
+        mLastFreeRes1 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS, viewport));
         if (mFnDLSSSetOptions != nullptr) {
             sl::DLSSOptions offOpts{};
-            offOpts.mode = sl::DLSSMode::eOff;
-            mFnDLSSSetOptions(viewport, offOpts);
+            offOpts.mode         = sl::DLSSMode::eOff;
+            offOpts.outputWidth  = mLastOutW;
+            offOpts.outputHeight = mLastOutH;
+            mLastFreeOffRes      = static_cast<int>(mFnDLSSSetOptions(viewport, offOpts));
         }
-        mFnFreeResources(sl::kFeatureDLSS, viewport);
+        mLastFreeRes2 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS, viewport));
 #endif
+        // Pump sl.common garbage collector (GPU queue is already flushed idle before FreeViewportResources)
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            OnBeforePresent(nullptr, 0u, 0u);
+            OnAfterPresent(0u);
+        }
     }
 #endif
 }
@@ -556,6 +613,8 @@ void StreamlineManager::Shutdown() {
     mFnEvaluateFeature        = nullptr;
     mFnAllocateResources      = nullptr;
     mFnFreeResources          = nullptr;
+    mFnHookPresent            = nullptr;
+    mFnHookAfterPresent       = nullptr;
 #if VANILLART_LEGACY_RR
     mFnDLSSDGetOptimalSettings = nullptr;
     mFnDLSSDSetOptions         = nullptr;

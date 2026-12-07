@@ -888,6 +888,15 @@ const CachedBlockShape& GetOrBuildBlockShape(const Block& blk) {
         else if (fd == 3) shape.boxes.push_back(SubBox{ 0.0625f, 0.0f, 0.0f,     0.9375f, 1.0f, t });
         else if (fd == 4) shape.boxes.push_back(SubBox{ 1.0f - t, 0.0f, 0.0625f, 1.0f,    1.0f, 0.9375f });
         else              shape.boxes.push_back(SubBox{ 0.0f,     0.0f, 0.0625f, t,       1.0f, 0.9375f });
+    } else if (name.find("carpet") != std::string_view::npos) {
+        // Carpets (all 16 wool dyes + moss_carpet): always emit 1/16 opaque box so they bounce dye GI
+        shape.kind = CachedShapeKind::SubBoxes;
+        shape.boxes.push_back(SubBox{ 0.0f, 0.0f, 0.0f, 1.0f, 0.0625f, 1.0f });
+    } else if (name.find("snow_layer") != std::string_view::npos ||
+               name.find("top_snow") != std::string_view::npos) {
+        shape.kind = CachedShapeKind::SubBoxes;
+        const int h = std::clamp(GetStateInt(states, "height", 0), 0, 7);
+        shape.boxes.push_back(SubBox{ 0.0f, 0.0f, 0.0f, 1.0f, static_cast<float>(h + 1) * 0.125f, 1.0f });
     } else if (name.find("enchanting_table") != std::string_view::npos) {
         shape.kind = CachedShapeKind::SubBoxes;
         shape.boxes.push_back(SubBox{ 0.0f, 0.0f, 0.0f, 1.0f, 0.75f, 1.0f });
@@ -1017,32 +1026,145 @@ bool IsCrossFoliageCutout(std::string_view name) noexcept {
 }
 
 
-uint8_t ResolveOpaqueMaterialId(std::string_view name, int faceDir) noexcept {
+uint8_t ResolveDyeColorMaterialId(std::string_view s) noexcept {
+    if (s.empty()) return 0u;
+    if (s.find("light_gray") != std::string_view::npos || s.find("silver") != std::string_view::npos) return 27u;
+    if (s.find("light_blue") != std::string_view::npos) return 37u;
+    if (s.find("white")      != std::string_view::npos) return 26u;
+    if (s.find("gray")       != std::string_view::npos) return 28u;
+    if (s.find("black")      != std::string_view::npos) return 29u;
+    if (s.find("brown")      != std::string_view::npos) return 30u;
+    if (s.find("red")        != std::string_view::npos) return 31u;
+    if (s.find("orange")     != std::string_view::npos) return 32u;
+    if (s.find("yellow")     != std::string_view::npos) return 33u;
+    if (s.find("lime")       != std::string_view::npos) return 34u;
+    if (s.find("green")      != std::string_view::npos) return 35u;
+    if (s.find("cyan")       != std::string_view::npos) return 36u;
+    if (s.find("blue")       != std::string_view::npos) return 38u;
+    if (s.find("purple")     != std::string_view::npos) return 39u;
+    if (s.find("magenta")    != std::string_view::npos) return 40u;
+    if (s.find("pink")       != std::string_view::npos) return 41u;
+    return 0u;
+}
+
+uint8_t ResolveOpaqueMaterialId(std::string_view name, int faceDir, const CompoundTag* states = nullptr) noexcept {
+    // 1. Emissive families (preserve 15..20 for texel_trace / composite emissive bounce)
+    if (name.find("sea_lantern") != std::string_view::npos ||
+        name.find("end_rod") != std::string_view::npos ||
+        name.find("beacon") != std::string_view::npos) return 15u;
+    if (name.find("soul_") != std::string_view::npos) return 18u;
+    if (name.find("lava") != std::string_view::npos || name.find("magma") != std::string_view::npos ||
+        name.find("brewing") != std::string_view::npos || name.find("shroomlight") != std::string_view::npos) return 17u;
+    if (name.find("portal") != std::string_view::npos || name.find("crying_obsidian") != std::string_view::npos ||
+        name.find("respawn_anchor") != std::string_view::npos) return 19u;
+    if (name.find("redstone_block") != std::string_view::npos || name.find("redstone_torch") != std::string_view::npos ||
+        name.find("redstone_lamp") != std::string_view::npos) return 20u;
+    if (name.find("glowstone") != std::string_view::npos || name.find("lantern") != std::string_view::npos ||
+        name.find("lamp") != std::string_view::npos || name.find("froglight") != std::string_view::npos) return 16u;
+
+    // 2. Moss / grass / dirt / leaves (check moss_carpet before carpet, cherry_leaves before leaves)
+    if (name.find("moss_carpet") != std::string_view::npos || name.find("moss_block") != std::string_view::npos) return 3u;
     if (name.find("grass_block") != std::string_view::npos) return (faceDir == 0) ? 3u : 4u;
-    if (name.find("mossy_") != std::string_view::npos)      return (name.find("brick") != std::string_view::npos) ? 7u : 8u;
-    if (name.find("moss") != std::string_view::npos)        return 3u;
-    if (name.find("dirt") != std::string_view::npos || name.find("mud") != std::string_view::npos || name.find("podzol") != std::string_view::npos) return 4u;
-    if (name.find("quartz") != std::string_view::npos || name.find("calcite") != std::string_view::npos || name.find("snow") != std::string_view::npos || name.find("white_concrete") != std::string_view::npos || name.find("white_wool") != std::string_view::npos) return 5u;
-    if (name.find("light_gray") != std::string_view::npos || name.find("iron_block") != std::string_view::npos || name.find("iron_door") != std::string_view::npos) return 25u;
-    if (name.find("deepslate") != std::string_view::npos || name.find("blackstone") != std::string_view::npos || name.find("obsidian") != std::string_view::npos || name.find("basalt") != std::string_view::npos) return 6u;
-    if (name.find("stone_brick") != std::string_view::npos || name.find("tuff_brick") != std::string_view::npos) return 7u;
-    if (name.find("oxidized_copper") != std::string_view::npos || name.find("weathered_copper") != std::string_view::npos || name.find("oxidized_cut_copper") != std::string_view::npos || name.find("weathered_cut_copper") != std::string_view::npos) return 21u;
+    if (name.find("leaves") != std::string_view::npos || name.find("azalea") != std::string_view::npos) {
+        if (name.find("cherry") != std::string_view::npos) return 44u;
+        if (name.find("pale_oak") != std::string_view::npos) return 45u;
+        if (name.find("mangrove") != std::string_view::npos) return 46u;
+        if (name.find("spruce") != std::string_view::npos || name.find("dark_oak") != std::string_view::npos) return 42u;
+        if (name.find("birch") != std::string_view::npos) return 43u;
+        const std::string_view oldLeaf = GetStateStr(states, "old_leaf_type");
+        const std::string_view newLeaf = GetStateStr(states, "new_leaf_type");
+        if (oldLeaf == "spruce" || newLeaf == "dark_oak") return 42u;
+        if (oldLeaf == "birch") return 43u;
+        return 1u;
+    }
+
+    // 3. Dyed block families (flattened names + Bedrock unflattened "color" state)
+    const bool isDyedFamily =
+        name.find("wool") != std::string_view::npos ||
+        name.find("carpet") != std::string_view::npos ||
+        name.find("concrete") != std::string_view::npos ||
+        name.find("terracotta") != std::string_view::npos ||
+        name.find("stained_glass") != std::string_view::npos ||
+        name.find("bed") != std::string_view::npos ||
+        name.find("shulker_box") != std::string_view::npos ||
+        name.find("banner") != std::string_view::npos ||
+        name.find("candle") != std::string_view::npos;
+    if (isDyedFamily) {
+        uint8_t dye = ResolveDyeColorMaterialId(name);
+        if (dye == 0u) dye = ResolveDyeColorMaterialId(GetStateStr(states, "color"));
+        if (dye != 0u) return dye;
+        if (name.find("shulker_box") != std::string_view::npos) return 39u; // Undyed shulker box
+        if (name.find("terracotta") != std::string_view::npos) return 13u;  // Plain terracotta
+        if (name.find("wool") != std::string_view::npos || name.find("carpet") != std::string_view::npos) return 26u;
+    }
+
+    // 4. Copper oxidation states (check oxidized/weathered/exposed before copper)
+    if (name.find("oxidized_copper") != std::string_view::npos || name.find("oxidized_cut_copper") != std::string_view::npos ||
+        name.find("oxidized_chiseled_copper") != std::string_view::npos || name.find("oxidized_grate") != std::string_view::npos) return 55u;
+    if (name.find("weathered_copper") != std::string_view::npos || name.find("weathered_cut_copper") != std::string_view::npos ||
+        name.find("weathered_chiseled_copper") != std::string_view::npos || name.find("weathered_grate") != std::string_view::npos) return 21u;
+    if (name.find("exposed_copper") != std::string_view::npos || name.find("exposed_cut_copper") != std::string_view::npos ||
+        name.find("exposed_chiseled_copper") != std::string_view::npos || name.find("exposed_grate") != std::string_view::npos) return 54u;
     if (name.find("copper") != std::string_view::npos || name.find("lightning_rod") != std::string_view::npos) return 11u;
-    if (name.find("gold") != std::string_view::npos || name.find("yellow_") != std::string_view::npos || name.find("honey") != std::string_view::npos) return 24u;
-    if (name.find("red_") != std::string_view::npos || name.find("orange_") != std::string_view::npos || name.find("brick") != std::string_view::npos) return 22u;
-    if (name.find("blue_") != std::string_view::npos || name.find("cyan_") != std::string_view::npos || name.find("lapis") != std::string_view::npos || name.find("warped") != std::string_view::npos) return 23u;
-    if (name.find("cobble") != std::string_view::npos || name.find("stone") != std::string_view::npos || name.find("andesite") != std::string_view::npos || name.find("diorite") != std::string_view::npos || name.find("gravel") != std::string_view::npos || name.find("tuff") != std::string_view::npos) return 8u;
-    if (name.find("planks") != std::string_view::npos || name.find("chest") != std::string_view::npos || name.find("barrel") != std::string_view::npos || name.find("bookshelf") != std::string_view::npos || name.find("oak_") != std::string_view::npos || name.find("spruce_") != std::string_view::npos || name.find("birch_") != std::string_view::npos || name.find("jungle_") != std::string_view::npos || name.find("acacia_") != std::string_view::npos || name.find("mangrove_") != std::string_view::npos || name.find("cherry_") != std::string_view::npos || name.find("bamboo_") != std::string_view::npos) return 9u;
-    if (name.find("log") != std::string_view::npos || name.find("wood") != std::string_view::npos || name.find("stem") != std::string_view::npos) return 10u;
-    if (name.find("sand") != std::string_view::npos)        return 12u;
-    if (name.find("terracotta") != std::string_view::npos || name.find("granite") != std::string_view::npos) return 13u;
-    if (name.find("purple") != std::string_view::npos || name.find("amethyst") != std::string_view::npos || name.find("magenta") != std::string_view::npos) return 14u;
-    if (name.find("sea_lantern") != std::string_view::npos || name.find("prismarine") != std::string_view::npos || name.find("end_rod") != std::string_view::npos || name.find("beacon") != std::string_view::npos) return 15u;
-    if (name.find("soul_") != std::string_view::npos)       return 18u;
-    if (name.find("lava") != std::string_view::npos || name.find("magma") != std::string_view::npos || name.find("brewing") != std::string_view::npos) return 17u;
-    if (name.find("portal") != std::string_view::npos || name.find("crying_obsidian") != std::string_view::npos || name.find("respawn_anchor") != std::string_view::npos) return 19u;
-    if (name.find("redstone_block") != std::string_view::npos || name.find("redstone_torch") != std::string_view::npos) return 20u;
-    if (name.find("glowstone") != std::string_view::npos || name.find("lantern") != std::string_view::npos || name.find("lamp") != std::string_view::npos || name.find("shroomlight") != std::string_view::npos || name.find("froglight") != std::string_view::npos) return 16u;
+
+    // 5. Metals, gems & bright minerals
+    if (name.find("gold") != std::string_view::npos || name.find("honey") != std::string_view::npos) return 24u;
+    if (name.find("diamond") != std::string_view::npos || name.find("prismarine") != std::string_view::npos) return 56u;
+    if (name.find("emerald") != std::string_view::npos || name.find("slime") != std::string_view::npos) return 57u;
+    if (name.find("lapis") != std::string_view::npos) return 23u;
+    if (name.find("iron_block") != std::string_view::npos || name.find("iron_door") != std::string_view::npos ||
+        name.find("iron_bars") != std::string_view::npos || name.find("iron_trapdoor") != std::string_view::npos) return 25u;
+    if (name.find("quartz") != std::string_view::npos || name.find("calcite") != std::string_view::npos ||
+        name.find("snow") != std::string_view::npos || name.find("diorite") != std::string_view::npos) return 5u;
+
+    // 6. Nether, End, sand, stone & soil (check red_sand/red_nether before generic sand/red)
+    if (name.find("red_sand") != std::string_view::npos) return 58u;
+    if (name.find("sand") != std::string_view::npos || name.find("end_stone") != std::string_view::npos) return 12u;
+    if (name.find("netherrack") != std::string_view::npos || name.find("nether_brick") != std::string_view::npos ||
+        name.find("red_nether") != std::string_view::npos) return 59u;
+    if (name.find("purpur") != std::string_view::npos || name.find("amethyst") != std::string_view::npos) return 14u;
+    if (name.find("deepslate") != std::string_view::npos || name.find("blackstone") != std::string_view::npos ||
+        name.find("obsidian") != std::string_view::npos || name.find("basalt") != std::string_view::npos) return 6u;
+    if (name.find("mossy_") != std::string_view::npos) return (name.find("brick") != std::string_view::npos) ? 7u : 8u;
+    if (name.find("moss") != std::string_view::npos) return 3u;
+    if (name.find("dirt") != std::string_view::npos || name.find("mud") != std::string_view::npos ||
+        name.find("podzol") != std::string_view::npos || name.find("mycelium") != std::string_view::npos) return 4u;
+    if (name.find("stone_brick") != std::string_view::npos || name.find("tuff_brick") != std::string_view::npos) return 7u;
+    if (name.find("granite") != std::string_view::npos || name.find("bricks") != std::string_view::npos ||
+        name.find("brick") != std::string_view::npos) return 13u;
+
+    // 7. Wood families (check pale_oak/dark_oak before oak)
+    const bool isWoodItem =
+        name.find("planks") != std::string_view::npos || name.find("chest") != std::string_view::npos ||
+        name.find("barrel") != std::string_view::npos || name.find("bookshelf") != std::string_view::npos ||
+        name.find("log") != std::string_view::npos || name.find("wood") != std::string_view::npos ||
+        name.find("stem") != std::string_view::npos || name.find("hyphae") != std::string_view::npos ||
+        name.find("stairs") != std::string_view::npos || name.find("slab") != std::string_view::npos ||
+        name.find("fence") != std::string_view::npos || name.find("door") != std::string_view::npos ||
+        name.find("trapdoor") != std::string_view::npos;
+    if (isWoodItem) {
+        const std::string_view wt = GetStateStr(states, "wood_type");
+        if (name.find("pale_oak") != std::string_view::npos || wt == "pale_oak") return 53u;
+        if (name.find("spruce") != std::string_view::npos || name.find("dark_oak") != std::string_view::npos ||
+            wt == "spruce" || wt == "dark_oak") return 47u;
+        if (name.find("jungle") != std::string_view::npos || name.find("acacia") != std::string_view::npos ||
+            wt == "jungle" || wt == "acacia") return 48u;
+        if (name.find("mangrove") != std::string_view::npos || wt == "mangrove") return 49u;
+        if (name.find("cherry") != std::string_view::npos || wt == "cherry") return 50u;
+        if (name.find("crimson") != std::string_view::npos) return 51u;
+        if (name.find("warped") != std::string_view::npos) return 52u;
+        if (name.find("log") != std::string_view::npos || name.find("stem") != std::string_view::npos) return 10u;
+        if (name.find("oak") != std::string_view::npos || name.find("birch") != std::string_view::npos ||
+            name.find("bamboo") != std::string_view::npos || name.find("planks") != std::string_view::npos ||
+            name.find("chest") != std::string_view::npos || name.find("barrel") != std::string_view::npos ||
+            name.find("bookshelf") != std::string_view::npos || !wt.empty()) return 9u;
+    }
+
+    // 8. Generic dye fallback (coral, glazed_terracotta, etc.) & stone
+    if (uint8_t dye = ResolveDyeColorMaterialId(name); dye != 0u) return dye;
+    if (name.find("cobble") != std::string_view::npos || name.find("stone") != std::string_view::npos ||
+        name.find("andesite") != std::string_view::npos || name.find("gravel") != std::string_view::npos ||
+        name.find("tuff") != std::string_view::npos) return 8u;
     return 8u;
 }
 
@@ -1333,8 +1455,9 @@ const CachedBlockMeta& GetCachedBlockMeta(const Block& blk) {
     const std::string_view typeName = blk.getTypeName();
     // Always resolve opaque material IDs for ALL non-air blocks (including doors, slabs, stairs, grates, rods)
     // so thin/partial DXR boxes carry accurate colored bounce albedos (e.g. copper_door -> orange bounce)!
-    meta.opaqueMatTop  = ResolveOpaqueMaterialId(typeName, 0);
-    meta.opaqueMatSide = ResolveOpaqueMaterialId(typeName, 2);
+    const CompoundTag* states = GetBlockStatesTag(blk);
+    meta.opaqueMatTop  = ResolveOpaqueMaterialId(typeName, 0, states);
+    meta.opaqueMatSide = ResolveOpaqueMaterialId(typeName, 2, states);
     if (meta.voxelClass == 3u) {
         meta.stainedTintId = ResolveStainedGlassTintId(typeName);
     }
@@ -1948,8 +2071,9 @@ bool BuildSubchunkMeshFromChunk(
                         }
                         EmitVoxelFace(mesh.opaqueVerts, mesh.opaqueIdx, x, y, z, d, matId);
                     } else if (selfType == 2u) {
-                        const size_t vBefore = mesh.cutoutVerts.size();
-                        EmitVoxelFace(mesh.cutoutVerts, mesh.cutoutIdx, x, y, z, d, 1u);
+                        const size_t  vBefore = mesh.cutoutVerts.size();
+                        const uint8_t leafMat = (metaPtrs[x][y][z] != nullptr) ? metaPtrs[x][y][z]->opaqueMatSide : 1u;
+                        EmitVoxelFace(mesh.cutoutVerts, mesh.cutoutIdx, x, y, z, d, leafMat);
                         // Tag 3D leaf canopy faces with uv=(-3,-3) for 16x16 dappled sunlight pores in ray_helpers.hlsli
                         for (size_t vi = vBefore; vi < mesh.cutoutVerts.size(); ++vi) {
                             mesh.cutoutVerts[vi].uv[0] = -3.0f;
@@ -2006,6 +2130,12 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     const bool teleported =
         (sLastCenterCx == 0x7FFFFFFF) ||
         (std::abs(pcx - sLastCenterCx) >= 14 || std::abs(pcy - sLastCenterCy) >= 14 || std::abs(pcz - sLastCenterCz) >= 14);
+    static bool sReservedOnce = false;
+    if (!sReservedOnce) {
+        sReservedOnce = true;
+        std::lock_guard<std::mutex> lk(g_StreamerMutex);
+        g_StreamedSubchunks.reserve(4096u);
+    }
     if (teleported) {
         sLastCenterCx     = pcx;
         sLastCenterCy     = pcy;
@@ -2058,8 +2188,8 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    // 1. High-priority drain of dirty subchunks invalidated by block break/place (tight 1.2 ms budget)
-    uint32_t dirtyBudget = 3u;
+    // 1. High-priority drain of dirty subchunks invalidated by block break/place (tight 1.2 ms budget, 1.8 ms hard cap)
+    uint32_t dirtyBudget = teleported ? 1u : 3u;
     while (dirtyBudget > 0u && streamerElapsedMs() < 1.2) {
         SubchunkCoord coord{};
         {
@@ -2092,13 +2222,13 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    if (sStreamerCaughtUp && (++sStreamerRecheck % 30u != 0u)) {
+    if (streamerElapsedMs() >= 1.5 || (sStreamerCaughtUp && (++sStreamerRecheck % 30u != 0u))) {
         inst->getRuntime()->RecordStreamerMs(streamerElapsedMs());
         return;
     }
 
-    uint32_t budget    = (dirtyBudget < 3u) ? 6u : 16u;
-    uint32_t submitCap = (dirtyBudget < 3u) ? 2u : 3u;
+    uint32_t budget    = teleported ? 8u : ((dirtyBudget < 3u) ? 6u : 16u);
+    uint32_t submitCap = teleported ? 1u : ((dirtyBudget < 3u) ? 2u : 3u);
 
     // 2. Stream full vertical columns around player (radius 8 chunks = 128 blocks XZ)
     constexpr int32_t kRadiusXZ = 8;
@@ -2106,13 +2236,18 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         int32_t cx, cy, cz;
         int32_t score;
     };
-    std::vector<Candidate> best;
-    best.reserve(24u);
+    static std::vector<Candidate> sBest;
+    sBest.clear();
+    if (sBest.capacity() < 24u) {
+        sBest.reserve(24u);
+    }
 
     {
         std::lock_guard<std::mutex> lk(g_StreamerMutex);
         for (int32_t dz = -kRadiusXZ; dz <= kRadiusXZ; ++dz) {
+            if (streamerElapsedMs() >= 1.5) break;
             for (int32_t dx = -kRadiusXZ; dx <= kRadiusXZ; ++dx) {
+                if (streamerElapsedMs() >= 1.5) break;
                 const int32_t d2xz = dx * dx + dz * dz;
                 if (d2xz > kRadiusXZ * kRadiusXZ + 2) {
                     continue;
@@ -2131,11 +2266,11 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
                     const int32_t dy = cy - pcy;
                     const int32_t yWeight = (dy >= 0) ? (dy * dy) : (dy * dy * 2 + 4);
                     const int32_t score = d2xz * 3 + yWeight;
-                    if (best.size() < budget) {
-                        best.push_back(Candidate{ cx, cy, cz, score });
+                    if (sBest.size() < budget) {
+                        sBest.push_back(Candidate{ cx, cy, cz, score });
                     } else {
                         auto worstIt = std::max_element(
-                            best.begin(), best.end(),
+                            sBest.begin(), sBest.end(),
                             [](const Candidate& a, const Candidate& b) noexcept { return a.score < b.score; }
                         );
                         if (score < worstIt->score) {
@@ -2147,14 +2282,14 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    std::sort(best.begin(), best.end(), [](const Candidate& a, const Candidate& b) noexcept {
+    std::sort(sBest.begin(), sBest.end(), [](const Candidate& a, const Candidate& b) noexcept {
         return a.score < b.score;
     });
 
     uint32_t submitted = 0u;
     bool     anyUnloaded = false;
-    for (const Candidate& cand : best) {
-        if (submitted >= submitCap || streamerElapsedMs() >= 0.75) break;
+    for (const Candidate& cand : sBest) {
+        if (submitted >= submitCap || streamerElapsedMs() >= 1.8) break;
         std::shared_ptr<LevelChunk> lc = chunkSrc->getAvailableChunk(ChunkPos{ cand.cx, cand.cz });
         if (lc == nullptr) {
             anyUnloaded = true;
@@ -2189,7 +2324,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
             g_StreamedSubchunks.insert(PackSubchunkId(cand.cx, cand.cy, cand.cz));
         }
     }
-    if (best.empty() && !anyUnloaded) {
+    if (sBest.empty() && !anyUnloaded) {
         sStreamerCaughtUp = true;
     }
     inst->getRuntime()->RecordStreamerMs(streamerElapsedMs());

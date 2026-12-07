@@ -34,6 +34,8 @@ cbuffer FinalPostCB : register(b0) {
     float              g_Saturation;
     float              g_UnderwaterFogDens;
     float              g_UnderwaterDistort;
+    uint2              g_BloomQtrSize;
+    uint2              g_BloomEighthSize;
 };
 
 Texture2D<float4> g_SrcColor5 : register(t0);
@@ -45,6 +47,7 @@ Texture2D<float2> g_Color4    : register(t5);
 Texture2D<float4> g_Color6    : register(t6);
 Texture2D<float4> g_Color7    : register(t7);
 Texture2D<float>  g_Depth0    : register(t8);
+Texture2D<float4> g_BloomTex  : register(t9);
 
 RWTexture2D<float4> g_OutColor5 : register(u0);
 
@@ -296,10 +299,14 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
     return baseHdr;
 }
 
-float3 SampleUnifiedBloom(float2 uv, float2 texel) {
-    if (g_BloomQuality == 0u) {
-        return float3(0.0, 0.0, 0.0);
+[numthreads(8, 8, 1)]
+void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
+    uint2 px = tid.xy;
+    if (px.x >= g_BloomQtrSize.x || px.y >= g_BloomQtrSize.y) {
+        return;
     }
+    float2 uv       = (float2(px) + 0.5) * rcp(max(float2(g_BloomQtrSize), float2(1.0, 1.0)));
+    float2 srcTexel = rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
 
     float skyProbeLum = 0.0;
     [unroll]
@@ -310,59 +317,90 @@ float3 SampleUnifiedBloom(float2 uv, float2 texel) {
     skyProbeLum *= 0.25;
     float nightBloomFogW = 1.0 - smoothstep(0.035, 0.14, skyProbeLum);
 
-    static const float2 innerOff[8] = {
-        float2(-1.4, -1.4), float2( 1.4, -1.4), float2(-1.4,  1.4), float2( 1.4,  1.4),
-        float2(-3.5,  0.0), float2( 3.5,  0.0), float2( 0.0, -3.5), float2( 0.0,  3.5)
-    };
-    float3 innerAcc = float3(0.0, 0.0, 0.0);
-    float  innerW   = 0.0;
-    uint   innerN   = (g_BloomQuality >= 2u) ? 8u : 4u;
-    [loop]
-    for (uint i = 0u; i < innerN; ++i) {
-        float3 s      = max(g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + innerOff[i] * texel, 0.001, 0.999), 0).rgb, 0.0);
-        float  lum    = Luminance(s);
-        float  soft   = max(lum - 0.95, 0.0) / max(lum, 1e-4);
-        float3 bright = s * soft;
-        float  karis  = rcp(1.0 + Luminance(bright));
-        innerAcc     += bright * karis;
-        innerW       += karis;
+    float distMist = 0.0;
+    if (nightBloomFogW > 0.01) {
+        float tapD    = g_Depth0.SampleLevel(g_PointClamp, uv, 0);
+        float tapDist = IsFarSkyDepth(tapD) ? 240.0 : LinearizeDist(tapD);
+        float b1      = 1.0 - exp(-tapDist * 0.02);
+        float b2      = b1 * b1;
+        distMist      = b2 * b2 * nightBloomFogW;
     }
-    float3 tightBloom = innerAcc / max(innerW, 1e-4);
 
-    static const float2 wideOff[12] = {
-        float2(-6.5,  -6.5), float2( 6.5,  -6.5), float2(-6.5,   6.5), float2( 6.5,   6.5),
-        float2(-16.0,  0.0), float2(16.0,   0.0), float2( 0.0, -16.0), float2( 0.0,  16.0),
-        float2(-32.0,-14.0), float2(32.0, -14.0), float2(-32.0, 14.0), float2(32.0,  14.0)
+    static const float2 kBox[4] = {
+        float2(-1.0, -1.0), float2( 1.0, -1.0), float2(-1.0,  1.0), float2( 1.0,  1.0)
     };
-    static const float wideRadW[12] = {
-        1.00, 1.00, 1.00, 1.00,
-        0.80, 0.80, 0.80, 0.80,
-        0.52, 0.52, 0.52, 0.52
-    };
-    float3 wideAcc = float3(0.0, 0.0, 0.0);
-    float  wideW   = 0.0;
-    uint   wideN   = (g_BloomQuality >= 2u) ? 12u : 8u;
-    [loop]
-    for (uint j = 0u; j < wideN; ++j) {
-        float2 suv      = clamp(uv + wideOff[j] * texel, 0.002, 0.998);
-        float3 s        = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
-        float  lum      = Luminance(s);
-        float  distMist = 0.0;
-        if (nightBloomFogW > 0.01) {
-            float tapD    = g_Depth0.SampleLevel(g_PointClamp, suv, 0);
-            float tapDist = IsFarSkyDepth(tapD) ? 240.0 : LinearizeDist(tapD);
-            float b1      = 1.0 - exp(-tapDist * 0.02);
-            float b2      = b1 * b1;
-            distMist      = b2 * b2 * nightBloomFogW;
-        }
-        float  softBright = max(lum - 0.44, 0.0) / max(lum, 1e-4);
-        float3 br         = s * (softBright * 0.82 + distMist * (0.55 + 0.55 * smoothstep(0.02, 0.25, lum)));
-        float  kw         = wideRadW[j] * rcp(1.0 + Luminance(br) * 0.72);
-        wideAcc          += br * kw;
-        wideW            += kw;
+    float3 tightAcc = 0.0;
+    float  tightW   = 0.0;
+    float3 wideAcc  = 0.0;
+    float  wideW    = 0.0;
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i) {
+        float2 suv   = clamp(uv + kBox[i] * srcTexel, 0.001, 0.999);
+        float3 s     = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+        float  lum   = Luminance(s);
+        float  invL  = rcp(max(lum, 1e-4));
+        float3 tBr   = s * (max(lum - 0.95, 0.0) * invL);
+        float  tk    = rcp(1.0 + Luminance(tBr));
+        tightAcc    += tBr * tk;
+        tightW      += tk;
+
+        float  wSoft = max(lum - 0.44, 0.0) * invL;
+        float3 wBr   = s * (wSoft * 0.82 + distMist * (0.55 + 0.55 * smoothstep(0.02, 0.25, lum)));
+        float  wk    = rcp(1.0 + Luminance(wBr) * 0.72);
+        wideAcc     += wBr * wk;
+        wideW       += wk;
     }
-    float3 wideBloom = wideAcc / max(wideW, 1e-4);
-    return tightBloom * 0.115 + wideBloom * 0.165;
+    float3 tightCol = tightAcc * rcp(max(tightW, 1e-4));
+    float3 wideCol  = wideAcc  * rcp(max(wideW,  1e-4));
+    g_OutColor5[px] = float4(tightCol * 0.41 + wideCol * 0.59, 1.0);
+}
+
+[numthreads(8, 8, 1)]
+void CSBloomDownsample(uint3 tid : SV_DispatchThreadID) {
+    uint2 px = tid.xy;
+    if (px.x >= g_BloomEighthSize.x || px.y >= g_BloomEighthSize.y) {
+        return;
+    }
+    float2 uv = (float2(px) + 0.5) * rcp(max(float2(g_BloomEighthSize), float2(1.0, 1.0)));
+    float2 ht = rcp(max(float2(g_BloomQtrSize), float2(1.0, 1.0)));
+    float3 c  = g_SrcColor5.SampleLevel(g_LinearClamp, uv, 0).rgb * 0.5;
+    c        += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2(-1.0, -1.0) * ht, 0.001, 0.999), 0).rgb * 0.125;
+    c        += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2( 1.0, -1.0) * ht, 0.001, 0.999), 0).rgb * 0.125;
+    c        += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2(-1.0,  1.0) * ht, 0.001, 0.999), 0).rgb * 0.125;
+    c        += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2( 1.0,  1.0) * ht, 0.001, 0.999), 0).rgb * 0.125;
+    g_OutColor5[px] = float4(max(c, 0.0), 1.0);
+}
+
+[numthreads(8, 8, 1)]
+void CSBloomUpsample(uint3 tid : SV_DispatchThreadID) {
+    uint2 px = tid.xy;
+    if (px.x >= g_BloomQtrSize.x || px.y >= g_BloomQtrSize.y) {
+        return;
+    }
+    float2 uv = (float2(px) + 0.5) * rcp(max(float2(g_BloomQtrSize), float2(1.0, 1.0)));
+    float2 ht = rcp(max(float2(g_BloomEighthSize), float2(1.0, 1.0)));
+    float3 wideUp;
+    if (g_BloomQuality >= 2u) {
+        float3 s = 0.0;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2(-1.5,  0.0) * ht, 0.001, 0.999), 0).rgb;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2( 1.5,  0.0) * ht, 0.001, 0.999), 0).rgb;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2( 0.0, -1.5) * ht, 0.001, 0.999), 0).rgb;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2( 0.0,  1.5) * ht, 0.001, 0.999), 0).rgb;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2(-0.85, -0.85) * ht, 0.001, 0.999), 0).rgb * 2.0;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2( 0.85, -0.85) * ht, 0.001, 0.999), 0).rgb * 2.0;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2(-0.85,  0.85) * ht, 0.001, 0.999), 0).rgb * 2.0;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2( 0.85,  0.85) * ht, 0.001, 0.999), 0).rgb * 2.0;
+        wideUp = s * (1.0 / 12.0);
+    } else {
+        float3 s = 0.0;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2(-0.85, -0.85) * ht, 0.001, 0.999), 0).rgb;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2( 0.85, -0.85) * ht, 0.001, 0.999), 0).rgb;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2(-0.85,  0.85) * ht, 0.001, 0.999), 0).rgb;
+        s += g_SrcColor5.SampleLevel(g_LinearClamp, clamp(uv + float2( 0.85,  0.85) * ht, 0.001, 0.999), 0).rgb;
+        wideUp = s * 0.25;
+    }
+    float3 tightQtr = g_BloomTex.SampleLevel(g_LinearClamp, uv, 0).rgb;
+    g_OutColor5[px] = float4(max(lerp(tightQtr, wideUp, 0.62), 0.0), 1.0);
 }
 
 float3 AgxContrastApprox(float3 x) {
@@ -523,7 +561,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     }
 
     if ((g_Flags & POST_FLAG_BLOOM) != 0u && g_BloomQuality > 0u) {
-        hdr += SampleUnifiedBloom(sampleUv, texel) * g_BloomStrength;
+        hdr += max(g_BloomTex.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0) * (0.28 * g_BloomStrength);
     }
 
     hdr *= g_Exposure;

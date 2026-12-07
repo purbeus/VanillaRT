@@ -69,6 +69,46 @@
         "cpu_present_median_ms": 0.3185,
         "vanillart_stall_16ms_count": 0
       }
+    },
+    {
+      "version": "v5.4-wave6-4k-perf",
+      "timestamp_utc": "2026-12-07T10:25:03Z",
+      "config": {
+        "output": "3840x2160",
+        "render": "1920x1080",
+        "dlss_mode": "Performance",
+        "dlss_rr_preset": "E",
+        "preset": "Balanced"
+      },
+      "stats": {
+        "sample_frames": 300,
+        "median_ms": 15.19,
+        "mean_ms": 15.33,
+        "p95_ms": 17.17,
+        "max_ms": 18.15,
+        "std_ms": 0.91,
+        "pct_under_60fps_budget": 86.3,
+        "passes_median_ms": {
+          "tlas_ms": 0.15,
+          "ds_ms": 0.20,
+          "b1_vis_ms": 0.06,
+          "b2_trace_ms": 0.26,
+          "b3_res_ms": 0.07,
+          "b4v_ms": 0.17,
+          "b4a_ms": 2.59,
+          "b4b_ms": 1.78,
+          "b4_comp_ms": 4.54,
+          "rayquery_ms": 5.15,
+          "dlss_rr_ms": 5.18,
+          "c2_trans_ms": 0.38,
+          "post_ms": 0.83,
+          "final_ms": 0.10,
+          "cpu_predxr_ms": 0.13,
+          "cpu_dxr_ms": 0.53,
+          "cpu_present_ms": 0.27
+        },
+        "vanillart_gpu_total_median_ms": 12.50
+      }
     }
   ]
 }

@@ -297,6 +297,29 @@ void ImGuiOverlay::DrawSettingsWindow() {
         if (ImGui::BeginTabBar("##vrt_tabs")) {
             // ---------------- PERFORMANCE ----------------
             if (ImGui::BeginTabItem("Performance")) {
+                const int activePreset = core::MatchQualityPreset(s);
+                const char* presetNames[4] = { "RTX 3050 60fps", "Balanced", "Quality", "Ultra" };
+                ImGui::TextUnformatted("Quality Preset:");
+                for (int p = 0; p < 4; ++p) {
+                    if (p > 0) ImGui::SameLine();
+                    const bool isActive = (activePreset == p);
+                    if (isActive) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.22f, 0.56f, 0.88f, 0.90f));
+                    }
+                    if (ImGui::Button(presetNames[p])) {
+                        core::ApplyQualityPreset(s, p);
+                        changed = true;
+                    }
+                    if (isActive) {
+                        ImGui::PopStyleColor();
+                    }
+                }
+                if (activePreset < 0) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("(Custom)");
+                }
+                ImGui::Separator();
+
                 const char* dlssModes[] = { "Ultra Performance", "Performance (1080p 3050)", "Balanced", "Quality", "DLAA (Native)" };
                 changed |= ImGui::Combo("DLSS Upscaling Mode", &s.dlssMode, dlssModes, 5);
                 changed |= ImGui::Checkbox("Enable DLSS Ray Reconstruction", &s.enableDlssRr);

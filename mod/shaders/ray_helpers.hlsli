@@ -12,6 +12,92 @@ struct HitInfo {
     uint   instanceFlags;
 };
 
+static const float3 kMatFallbackAlbedo[64] = {
+    float3(0.32, 0.30, 0.28), // 0: Default / generic
+    float3(0.11, 0.34, 0.06), // 1: Oak / jungle / acacia / moss / azalea leaves
+    float3(0.03, 0.15, 0.22), // 2: Water
+    float3(0.18, 0.32, 0.10), // 3: Grass top / moss block
+    float3(0.24, 0.14, 0.07), // 4: Dirt / mud / podzol
+    float3(0.74, 0.72, 0.68), // 5: Quartz / calcite / snow / iron
+    float3(0.09, 0.09, 0.11), // 6: Deepslate / blackstone / obsidian / basalt
+    float3(0.30, 0.30, 0.29), // 7: Stone bricks
+    float3(0.26, 0.26, 0.26), // 8: Stone / cobble / andesite / tuff
+    float3(0.36, 0.22, 0.10), // 9: Oak / birch / bamboo planks / chests
+    float3(0.20, 0.13, 0.07), // 10: Logs / bark
+    float3(0.68, 0.22, 0.10), // 11: Raw / fresh copper
+    float3(0.66, 0.58, 0.34), // 12: Sand / sandstone / end_stone
+    float3(0.42, 0.18, 0.12), // 13: Terracotta / granite / bricks
+    float3(0.42, 0.16, 0.54), // 14: Purpur / amethyst
+    float3(0.55, 0.78, 0.74), // 15: Emissive: Sea lantern / prismarine / end rod
+    float3(0.75, 0.52, 0.22), // 16: Emissive: Glowstone / lamp / torch / lantern
+    float3(0.95, 0.42, 0.08), // 17: Emissive: Lava / magma / shroomlight / brewing
+    float3(0.14, 0.76, 0.78), // 18: Emissive: Soul lantern / soul fire
+    float3(0.58, 0.12, 0.85), // 19: Emissive: Nether portal / crying obsidian / respawn anchor
+    float3(0.85, 0.08, 0.06), // 20: Emissive: Redstone block / redstone torch
+    float3(0.16, 0.44, 0.30), // 21: Weathered copper
+    float3(0.62, 0.11, 0.08), // 22: Generic red / orange
+    float3(0.07, 0.16, 0.56), // 23: Lapis / generic blue
+    float3(0.86, 0.62, 0.10), // 24: Gold / generic yellow
+    float3(0.54, 0.54, 0.55), // 25: Iron / light gray generic
+    // 26..41: All 16 Minecraft dye colors
+    float3(0.78, 0.78, 0.78), // 26: White
+    float3(0.42, 0.42, 0.40), // 27: Light gray
+    float3(0.14, 0.15, 0.16), // 28: Gray
+    float3(0.03, 0.03, 0.04), // 29: Black
+    float3(0.22, 0.12, 0.06), // 30: Brown
+    float3(0.58, 0.06, 0.05), // 31: Red
+    float3(0.82, 0.24, 0.03), // 32: Orange
+    float3(0.84, 0.64, 0.05), // 33: Yellow
+    float3(0.24, 0.64, 0.06), // 34: Lime
+    float3(0.12, 0.30, 0.06), // 35: Green
+    float3(0.04, 0.34, 0.38), // 36: Cyan
+    float3(0.14, 0.46, 0.76), // 37: Light blue
+    float3(0.06, 0.12, 0.56), // 38: Blue
+    float3(0.34, 0.06, 0.58), // 39: Purple
+    float3(0.64, 0.10, 0.54), // 40: Magenta
+    float3(0.82, 0.34, 0.54), // 41: Pink
+    // 42..46: Distinct foliage & leaf variants
+    float3(0.07, 0.20, 0.07), // 42: Spruce / dark_oak leaves
+    float3(0.18, 0.36, 0.10), // 43: Birch leaves
+    float3(0.84, 0.44, 0.62), // 44: Cherry leaves
+    float3(0.36, 0.38, 0.36), // 45: Pale oak leaves
+    float3(0.14, 0.30, 0.06), // 46: Mangrove leaves
+    // 47..53: Distinct wood families
+    float3(0.18, 0.10, 0.05), // 47: Spruce / dark_oak wood
+    float3(0.48, 0.24, 0.10), // 48: Jungle / acacia wood
+    float3(0.34, 0.10, 0.07), // 49: Mangrove wood
+    float3(0.66, 0.38, 0.40), // 50: Cherry wood
+    float3(0.36, 0.08, 0.14), // 51: Crimson wood
+    float3(0.08, 0.34, 0.32), // 52: Warped wood
+    float3(0.68, 0.64, 0.58), // 53: Pale oak wood
+    // 54..57: Copper oxidation & minerals
+    float3(0.46, 0.26, 0.20), // 54: Exposed copper
+    float3(0.10, 0.52, 0.42), // 55: Oxidized copper
+    float3(0.14, 0.56, 0.52), // 56: Diamond / prismarine
+    float3(0.08, 0.64, 0.20), // 57: Emerald
+    // 58..59: Nether / red sand
+    float3(0.58, 0.20, 0.07), // 58: Red sand / red sandstone
+    float3(0.26, 0.07, 0.07), // 59: Netherrack / nether bricks
+    // 60..63: Reserved
+    float3(0.32, 0.30, 0.28),
+    float3(0.32, 0.30, 0.28),
+    float3(0.32, 0.30, 0.28),
+    float3(0.32, 0.30, 0.28)
+};
+
+float3 GetMaterialFallbackAlbedo(uint matId, uint instFlags) {
+    if (matId == 0u) {
+        if ((instFlags & 1u) != 0u) return kMatFallbackAlbedo[1];
+        if ((instFlags & 2u) != 0u) return kMatFallbackAlbedo[2];
+    }
+    return kMatFallbackAlbedo[min(matId, 63u)];
+}
+
+bool IsFoliageMaterial(uint hitInstanceFlags) {
+    uint matId = (hitInstanceFlags >> 8u) & 0xFFu;
+    return ((hitInstanceFlags & 1u) != 0u) || (matId == 1u) || (matId >= 42u && matId <= 46u);
+}
+
 bool HasRealBlockAtlas() {
     uint atlasW = 0u;
     uint atlasH = 0u;
@@ -99,18 +185,19 @@ float TraceShadowVisibility(
 
     while (q.Proceed()) {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            float2 uv;
-            float3 n;
-            FetchHitTriangle(
+            float  candT = q.CandidateTriangleRayT();
+            float2 uv    = FetchHitUV(
                 q.CandidateInstanceID(),
                 q.CandidatePrimitiveIndex(),
-                q.CandidateTriangleBarycentrics(),
-                uv,
-                n
+                q.CandidateTriangleBarycentrics()
             );
-            float3 candW = g_CameraPos.xyz + origin + dir * q.CandidateTriangleRayT();
-            float  alpha = EvalProceduralCutoutAlpha(uv, candW, hasRealAtlas);
-            if (alpha >= 0.5) {
+            // Far porous canopy leaves (>44m) are sub-pixel: commit immediately to avoid forest Proceed() stalls
+            if (uv.x <= -2.5 && candT > 44.0) {
+                q.CommitNonOpaqueTriangleHit();
+                break;
+            }
+            float3 candW = g_CameraPos.xyz + origin + dir * candT;
+            if (EvalProceduralCutoutAlpha(uv, candW, hasRealAtlas) >= 0.5) {
                 q.CommitNonOpaqueTriangleHit();
                 break;
             }
@@ -178,19 +265,70 @@ float3 TraceTintedShadowVisibility(
     }
 
     if (qTrans.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-        float2 uv;
-        float3 n;
-        FetchHitTriangle(
+        float2 uv = FetchHitUV(
             qTrans.CommittedInstanceID(),
             qTrans.CommittedPrimitiveIndex(),
-            qTrans.CommittedTriangleBarycentrics(),
-            uv,
-            n
+            qTrans.CommittedTriangleBarycentrics()
         );
         uint tintId = (uv.x < -0.5) ? (uint)round(-uv.x) : 0u;
         return DecodeTransmissiveTint(tintId);
     }
     return 1.0;
+}
+
+bool TraceClosestHitOpaque(
+    float3      origin,
+    float3      dir,
+    float       tMin,
+    float       tMax,
+    uint        instanceMask,
+    bool        hasRealAtlas,
+    out HitInfo outHit
+) {
+    outHit = (HitInfo)0;
+    RayDesc ray;
+    ray.Origin    = origin;
+    ray.Direction = dir;
+    ray.TMin      = tMin;
+    ray.TMax      = tMax;
+
+    const uint flags = RAY_FLAG_FORCE_OPAQUE |
+                       RAY_FLAG_CULL_BACK_FACING_TRIANGLES |
+                       RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(g_SceneTLAS, flags, instanceMask, ray);
+    q.Proceed();
+
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+        return false;
+    }
+
+    uint instId = q.CommittedInstanceID();
+    float2 uv;
+    float3 worldNormal;
+    FetchHitTriangle(
+        instId,
+        q.CommittedPrimitiveIndex(),
+        q.CommittedTriangleBarycentrics(),
+        uv,
+        worldNormal
+    );
+    if (dot(worldNormal, dir) > 0.0) {
+        worldNormal = -worldNormal;
+    }
+    uint instFlags = g_InstanceMetadata[instId].instanceFlags;
+    uint matId     = FetchHitMaterialId(instId, q.CommittedPrimitiveIndex());
+    float3 fallbackAlbedo = GetMaterialFallbackAlbedo(matId, instFlags);
+
+    outHit.valid         = true;
+    outHit.t             = q.CommittedRayT();
+    outHit.worldPos      = origin + dir * outHit.t;
+    outHit.worldNormal   = worldNormal;
+    outHit.albedo        = (hasRealAtlas && uv.x >= 0.0 && uv.x < 1.5 && uv.y >= 0.0)
+        ? clamp(SrgbToLinear(g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).rgb), 0.02, 0.99)
+        : fallbackAlbedo;
+    outHit.instanceFlags = (instFlags & 0xFFu) | ((matId & 0xFFu) << 8u);
+    return true;
 }
 
 bool TraceClosestHit(
@@ -215,19 +353,19 @@ bool TraceClosestHit(
 
     while (q.Proceed()) {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-            float2 uv;
-            float3 n;
-            FetchHitTriangle(
+            float  candT = q.CandidateTriangleRayT();
+            float2 uv    = FetchHitUV(
                 q.CandidateInstanceID(),
                 q.CandidatePrimitiveIndex(),
-                q.CandidateTriangleBarycentrics(),
-                uv,
-                n
+                q.CandidateTriangleBarycentrics()
             );
-            float3 candW = g_CameraPos.xyz + origin + dir * q.CandidateTriangleRayT();
-            float  alpha = EvalProceduralCutoutAlpha(uv, candW, hasRealAtlas);
-            if (alpha >= 0.5) {
+            if (uv.x <= -2.5 && candT > 44.0) {
                 q.CommitNonOpaqueTriangleHit();
+            } else {
+                float3 candW = g_CameraPos.xyz + origin + dir * candT;
+                if (EvalProceduralCutoutAlpha(uv, candW, hasRealAtlas) >= 0.5) {
+                    q.CommitNonOpaqueTriangleHit();
+                }
             }
         }
     }
@@ -258,62 +396,9 @@ bool TraceClosestHit(
     th             = (th ^ (th >> 13u)) * 1274126177u;
     float tNoise   = float((th ^ (th >> 16u)) & 0xFFu) * (1.0 / 255.0);
 
-    float3 fallbackAlbedo = float3(0.32, 0.30, 0.28);
-    if ((instFlags & 1u) != 0u || matId == 1u) {
-        fallbackAlbedo = float3(0.11, 0.26, 0.06) * (0.78 + 0.44 * tNoise); // Foliage / leaves
-    } else if ((instFlags & 2u) != 0u || matId == 2u) {
-        fallbackAlbedo = float3(0.03, 0.15, 0.22); // Water
-    } else if (matId == 3u) {
-        fallbackAlbedo = float3(0.18, 0.30, 0.11) * (0.85 + 0.30 * tNoise); // Grass top / moss
-    } else if (matId == 4u) {
-        fallbackAlbedo = float3(0.24, 0.14, 0.07) * (0.82 + 0.36 * tNoise); // Dirt / mud
-    } else if (matId == 5u) {
-        float border   = (tPx.x == 0u || tPx.y == 0u) ? 0.92 : 1.0;
-        fallbackAlbedo = float3(0.74, 0.72, 0.68) * border * (0.95 + 0.08 * tNoise); // Quartz / white concrete
-    } else if (matId == 6u) {
-        float mortar   = ((tPx.y & 3u) == 0u) ? 0.72 : 1.0;
-        fallbackAlbedo = float3(0.11, 0.11, 0.13) * mortar * (0.84 + 0.32 * tNoise); // Deepslate / blackstone
-    } else if (matId == 7u) {
-        bool  isMortar = ((tPx.y & 7u) == 0u) || (((tPx.x + ((tPx.y >> 3u) * 8u)) & 15u) == 0u);
-        fallbackAlbedo = float3(0.30, 0.30, 0.29) * (isMortar ? 0.68 : (0.88 + 0.24 * tNoise)); // Stone bricks
-    } else if (matId == 8u) {
-        fallbackAlbedo = float3(0.30, 0.30, 0.30) * (0.84 + 0.32 * tNoise); // Stone / cobble
-    } else if (matId == 9u) {
-        float plankSeam = ((tPx.y & 3u) == 0u) ? 0.76 : 1.0;
-        fallbackAlbedo  = float3(0.36, 0.22, 0.10) * plankSeam * (0.88 + 0.22 * tNoise); // Wood planks / chests
-    } else if (matId == 10u) {
-        float barkLine = ((tPx.x & 1u) == 0u) ? 0.85 : 1.0;
-        fallbackAlbedo = float3(0.20, 0.13, 0.07) * barkLine * (0.85 + 0.28 * tNoise); // Logs / bark
-    } else if (matId == 11u) {
-        fallbackAlbedo = float3(0.64, 0.20, 0.07) * (0.88 + 0.24 * tNoise); // Unoxidized copper (rich warm orange bounce)
-    } else if (matId == 12u) {
-        fallbackAlbedo = float3(0.68, 0.62, 0.40) * (0.90 + 0.20 * tNoise); // Sand
-    } else if (matId == 13u) {
-        fallbackAlbedo = float3(0.46, 0.20, 0.12) * (0.88 + 0.22 * tNoise); // Terracotta / granite / brick
-    } else if (matId == 14u) {
-        fallbackAlbedo = float3(0.38, 0.14, 0.50) * (0.84 + 0.32 * tNoise); // Purple / amethyst
-    } else if (matId == 15u) {
-        fallbackAlbedo = float3(0.55, 0.78, 0.74) * (0.90 + 0.18 * tNoise); // Sea lantern / prismarine / end rod
-    } else if (matId == 16u) {
-        fallbackAlbedo = float3(0.75, 0.52, 0.22) * (0.88 + 0.24 * tNoise); // Glowstone / lamp / torch
-    } else if (matId == 17u) {
-        fallbackAlbedo = float3(0.95, 0.42, 0.08); // Brewing stand blaze / lava / magma
-    } else if (matId == 18u) {
-        fallbackAlbedo = float3(0.14, 0.76, 0.78); // Soul lantern / soul fire
-    } else if (matId == 19u) {
-        fallbackAlbedo = float3(0.58, 0.12, 0.85); // Nether portal / crying obsidian
-    } else if (matId == 20u) {
-        fallbackAlbedo = float3(0.85, 0.08, 0.06); // Redstone block / redstone torch
-    } else if (matId == 21u) {
-        fallbackAlbedo = float3(0.14, 0.44, 0.34) * (0.88 + 0.22 * tNoise); // Weathered / oxidized copper patina
-    } else if (matId == 22u) {
-        fallbackAlbedo = float3(0.62, 0.11, 0.08) * (0.90 + 0.18 * tNoise); // Red / orange wool, concrete, glazed
-    } else if (matId == 23u) {
-        fallbackAlbedo = float3(0.10, 0.26, 0.56) * (0.90 + 0.18 * tNoise); // Blue / cyan / lapis blocks
-    } else if (matId == 24u) {
-        fallbackAlbedo = float3(0.86, 0.62, 0.10) * (0.90 + 0.18 * tNoise); // Gold / yellow blocks
-    } else if (matId == 25u) {
-        fallbackAlbedo = float3(0.54, 0.54, 0.55) * (0.94 + 0.10 * tNoise); // Light gray concrete / iron
+    float3 fallbackAlbedo = GetMaterialFallbackAlbedo(matId, instFlags);
+    if (matId != 2u && (matId < 15u || matId > 20u)) {
+        fallbackAlbedo *= (0.90 + 0.20 * tNoise);
     }
 
     outHit.valid         = true;

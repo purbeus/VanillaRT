@@ -83,6 +83,64 @@ bool ParseFlatJson(const std::string& content, std::unordered_map<std::string, s
 
 } // namespace
 
+void ApplyQualityPreset(VanillaRTSettings& s, int presetIndex) noexcept {
+    switch (presetIndex) {
+    case 0: // RTX 3050 60fps
+        s.dlssMode           = 1; // Performance
+        s.dlssRrPreset       = 1; // Preset E
+        s.directLightSamples = 0; // Fast (2+1)
+        s.volumetricQuality  = 1; // Performance
+        s.reflectionQuality  = 1; // Performance
+        s.sharcUpdateRate    = 0; // 1/8
+        s.bloomQuality       = 1; // Fast Dual
+        break;
+    case 2: // Quality
+        s.dlssMode           = 2; // Balanced
+        s.dlssRrPreset       = 2; // Preset F
+        s.directLightSamples = 1; // Balanced (4+2)
+        s.volumetricQuality  = 2; // High
+        s.reflectionQuality  = 2; // High
+        s.sharcUpdateRate    = 1; // 1/4
+        s.bloomQuality       = 2; // Full
+        break;
+    case 3: // Ultra
+        s.dlssMode           = 3; // Quality
+        s.dlssRrPreset       = 2; // Preset F
+        s.directLightSamples = 2; // Ultra (6+3)
+        s.volumetricQuality  = 2; // High
+        s.reflectionQuality  = 2; // High
+        s.sharcUpdateRate    = 2; // 1/2
+        s.bloomQuality       = 2; // Full
+        break;
+    default: // 1 = Balanced (Default)
+        s.dlssMode           = 1; // Performance
+        s.dlssRrPreset       = 1; // Preset E
+        s.directLightSamples = 1; // Balanced (4+2)
+        s.volumetricQuality  = 1; // Performance
+        s.reflectionQuality  = 1; // Performance
+        s.sharcUpdateRate    = 1; // 1/4
+        s.bloomQuality       = 1; // Fast Dual
+        break;
+    }
+}
+
+int MatchQualityPreset(const VanillaRTSettings& s) noexcept {
+    for (int p = 0; p < 4; ++p) {
+        VanillaRTSettings ref = s;
+        ApplyQualityPreset(ref, p);
+        if (s.dlssMode == ref.dlssMode &&
+            s.dlssRrPreset == ref.dlssRrPreset &&
+            s.directLightSamples == ref.directLightSamples &&
+            s.volumetricQuality == ref.volumetricQuality &&
+            s.reflectionQuality == ref.reflectionQuality &&
+            s.sharcUpdateRate == ref.sharcUpdateRate &&
+            s.bloomQuality == ref.bloomQuality) {
+            return p;
+        }
+    }
+    return -1;
+}
+
 SettingsStore& SettingsStore::Instance() noexcept {
     // Immortal singleton: never runs destructor under Loader Lock on Alt-F4.
     static SettingsStore* inst = new SettingsStore();
@@ -98,7 +156,9 @@ void SettingsStore::Initialize(const std::filesystem::path& modDirectory) {
     VanillaRTSettings loaded{};
 
     std::error_code ec;
-    if (std::filesystem::exists(mJsonPath, ec)) {
+    const bool jsonExists = std::filesystem::exists(mJsonPath, ec);
+    mFirstRun.store(!jsonExists, std::memory_order_release);
+    if (jsonExists) {
         LoadFromJsonFile(mJsonPath, loaded);
     } else {
         // First boot migration: import any existing overrides from Arke's shaderpack.txt once.
@@ -113,7 +173,7 @@ void SettingsStore::Initialize(const std::filesystem::path& modDirectory) {
     mInitialized = true;
     mRevision.fetch_add(1ull, std::memory_order_release);
 
-    if (!std::filesystem::exists(mJsonPath, ec)) {
+    if (!jsonExists) {
         // Persist initial vanillart_settings.json so users immediately have a clean standalone config.
         std::ofstream out(mJsonPath, std::ios::trunc);
         if (out.is_open()) {
@@ -425,6 +485,26 @@ bool SettingsStore::ImportLegacyShaderpackTxt(const std::filesystem::path& path,
         else if (k == "DEBUG_VIEW")            out.debugView = v;
     }
     return true;
+}
+
+void SettingsStore::ApplyLowVramDefaultsIfFirstRun(uint32_t vramBudgetMb) {
+    if (vramBudgetMb == 0u || mLowVramChecked.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    if (!mFirstRun.load(std::memory_order_acquire) || vramBudgetMb > 5120u) {
+        return;
+    }
+    VanillaRTSettings next{};
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        next = mSettings;
+        ApplyQualityPreset(next, 0); // RTX 3050 60fps
+        ClampSettings(next);
+        mSettings = next;
+    }
+    mFirstRun.store(false, std::memory_order_release);
+    mRevision.fetch_add(1ull, std::memory_order_release);
+    Save();
 }
 
 } // namespace vanillart::core
