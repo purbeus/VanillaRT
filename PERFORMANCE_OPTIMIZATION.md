@@ -1,4 +1,4 @@
-# VanillaRT Performance Optimization & GPU Frametime Report (`polish` v5.2)
+# VanillaRT Performance Optimization & GPU Frametime Report (`polish` v5.2–v5.3)
 
 **Target Hardware & Mode:** NVIDIA RTX 3050 Laptop GPU (4 GB GDDR6 VRAM, 2048 CUDA / 16 RT / 64 Tensor cores, ~192 GB/s bandwidth) at **1080p DLSS Performance** (`960×540` internal render resolution -> `1920×1080` output, **60 FPS = `16.67 ms` total frame budget**).  
 **Reference Capture Hardware:** NVIDIA RTX 4070 Super (12 GB VRAM) at **4K DLSS Ultra Performance** (`1280×720` internal render resolution -> `3840×2160` output).
@@ -126,10 +126,79 @@ Captured directly from `E:\TMP\vanillart_hitch.log` (RTX 4070 Super @ `3840×216
 | **VRAM Working Set** | **4,604 MB p50** | **4,348 MB p50 (4K, >5 GB tier)** | **~2.7–3.2 GB (1080p, 4 GB tier)** |
 
 ### How to Capture Exact Measured "After" Numbers
-Launch Minecraft with the deployed `polish` build and either play normally (hitches > `16.67 ms` log to `%TEMP%\vanillart_hitch.log`) or trigger a deterministic 300-frame benchmark CSV with zero hitches required:
+Launch Minecraft with the deployed `polish` build and either play normally (hitches > `16.67 ms` log to `%TEMP%\vanillart_hitch.log`), press **`F8`** -> **Performance / Telemetry -> Benchmark 300f** (writes `%TEMP%\vanillart_bench.csv`), or trigger a deterministic CSV via file:
 
 ````powershell
 Set-Content -Path "$env:TEMP\vanillart_trigger_bench.txt" -Value "E:\TMP\vanillart_polish_bench.csv|300";
 ````
 
-The CSV automatically records every individual GPU pass (`tlas_ms, ds_ms, b0_ms, b1_vis_ms, b2_trace_ms, b3_res_ms, b4_comp_ms, rayquery_ms, dlss_ms, c2_trans_ms, final_ms, present_ms, vram_mb`) for direct side-by-side comparison against the baseline table above.
+The CSV automatically records every individual GPU pass (`tlas_ms, ds_ms, b0_ms, b1_vis_ms, b2_trace_ms, b3_res_ms, b4_comp_ms, rayquery_ms, dlss_rr_ms, c2_trans_ms, post_ms, final_ms, present_ms`) for direct side-by-side comparison against the baseline table above.
+
+---
+
+## 4. Phase 1 Decoupling & F8 Overlay Evaluation (`v5.3`, commit `0eec188`)
+
+Measured from the user's Phase 1 live verification run on RTX 4070 Super (`E:\TMP\vanillart_bench.csv`, `E:\TMP\vanillart_hitch.log`, `E:\TMP\vanillart_calibration.log`, `E:\TMP\vanillart_boot.log`). Settings from `vanillart_settings.json`: `dlssMode=0` (UltraPerf `1280×720` -> `3840×2160`), `dlssRrPreset=2` (Preset F), `directLightSamples=1` (`4+2`), `volumetricQuality=1`, `reflectionQuality=1`, `sharcUpdateRate=1` (`1/4`), `bloomQuality=1`, `entityMotionVectors=true`, `skyDitherSize=560`.
+
+> **Important Context:** Between the v5.2 hitch log (`e28c525`) and the v5.3 Phase 1 run (`0eec188`), commit `b8affd4` also landed **3-tier procedural cutout shadows** (`ray_helpers.hlsli`) and **4-step `TraceSunContactShadow`** (`composite.hlsl`) to fix leaf-litter/foliage shadowing and entity black cards. Both changes are reflected in `b4_comp_ms` below.
+
+### A. 300-Frame Steady-State Benchmark (`vanillart_bench.csv`, 4K UltraPerf / 720p Internal)
+Triggered via the in-game `F8` overlay (300 consecutive frames, **all frames** — not filtered to `>16.67 ms`):
+
+| GPU / CPU Function | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) | Share of GPU Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tlas_ms` (BLAS + TLAS rebuild) | 0.45 | 0.33 | 1.45 | 1.68 | 1.72 | 2.9% |
+| `ds_ms` (`GBufferDownsample` + Entity MV) | 0.33 | 0.23 | 1.24 | 1.71 | 1.76 | 2.1% |
+| `b0_ms` (Emitter Sort / Tree / 191+63 Grid) | 0.04 | 0.00 | 0.24 | 0.30 | 1.70 | 0.3% |
+| `b1_vis_ms` (SHaRC `CSVisibility`) | 0.03 | 0.03 | 0.03 | 0.36 | 0.70 | 0.2% |
+| **`b2_trace_ms` (SHaRC `CSTrace`)** | **2.51** | **2.46** | **3.29** | **3.92** | 4.49 | **16.3%** |
+| `b3_res_ms` (SHaRC `CSResolve`) | 0.06 | 0.06 | 0.07 | 0.08 | 0.09 | 0.4% |
+| **`b4_comp_ms` (`CSComposite` Path Tracer)** | **6.31** | **6.20** | **7.95** | **8.16** | 8.43 | **41.0%** |
+| `rayquery_ms` (Total DS + B0–B4) | 9.28 | 9.09 | 10.73 | 11.25 | 11.71 | 60.3% |
+| **`dlss_rr_ms` (Pure DLSS-RR Preset F @ 4K)** | **3.80** | **3.63** | **5.06** | **5.28** | 5.48 | **24.7%** |
+| `c2_trans_ms` (`CSTranslucent` @ 4K) | 0.49 | 0.49 | 0.72 | 0.93 | 1.08 | 3.2% |
+| **`post_ms` (`CSFinalPost` HLSL @ 4K)** | **1.25** | **1.23** | **1.37** | **1.59** | 1.60 | **8.1%** |
+| `final_ms` (1-tap `final.fsh` passthrough @ 4K) | 0.10 | 0.10 | 0.10 | 0.11 | 0.12 | 0.7% |
+| **GPU Sum (`tlas + rq + dlss + c2 + post + final`)** | **15.38** | **15.31** | **16.61** | **17.17** | 17.71 | **100.0%** |
+| Raster / Arke / DWM (`present - GPU sum`) | 2.46 | 2.49 | 4.44 | 6.17 | 6.85 | — |
+| **`present_ms` (Total Frame Time)** | **17.84** | **17.89** | **19.43** | **20.68** | **22.70** | **56.1 FPS mean** |
+| `cpu_predxr_ms` / `cpu_dxr_ms` / `cpu_present_ms` | 0.28 / 0.74 / 0.34 | 0.26 / 0.70 / 0.32 | 0.49 / 1.09 / 0.47 | 1.25 / 1.76 / 0.61 | 1.93 / 2.58 / 0.71 | CPU < 1.4 ms |
+
+### B. Apples-to-Apples Evolution (`v5.1` -> `v5.2` -> `v5.3`, UltraPerf Hitched Rows `>16.67 ms`)
+Segmenting `E:\TMP\vanillart_hitch.log` (**14,432 active DXR rows**) to isolate the initial UltraPerf segment (`n=10,167` rows, before live switching to Native 4K / 4K Performance) for an exact comparison against v5.1 and v5.2:
+
+| GPU Function | v5.1 p50 / p95 | v5.2 p50 / p95 | v5.3 UltraPerf p50 / p95 | v5.3 Bench CSV p50 / p95 | Verdict (`v5.2` -> `v5.3`) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `tlas_ms` | 0.34 / 0.71 | 0.18 / 0.87 | 0.16 / 1.29 | 0.33 / 1.45 | Neutral |
+| `b2_trace_ms` | *(in rq)* | 2.70 / 3.83 | **2.71 / 3.67** | **2.46 / 3.29** | **Slightly faster (-4% to -9%)** |
+| `b4_comp_ms` | *(in rq)* | 5.58 / 6.31 | 6.17 / 8.19 | 6.20 / 7.95 | **+0.62 ms p50 / +1.88 ms p95** (from `b8affd4` cutout alpha + `TraceSunContactShadow`) |
+| `dlss_ms` | 4.18 / 16.92* | 3.59 / 4.51 | **3.56 / 4.35** | 3.63 / 5.06 | **Neutral / tighter p95** |
+| `c2_trans_ms` | *(in dlss)* | 0.26 / 0.99 | 0.51 / 0.89 | 0.49 / 0.72 | Tighter p95 (-10% to -27%) |
+| `post_ms + final_ms` | 2.30 / 2.95 | 1.12 / 1.39 | **1.41 / 1.64** (`1.31+0.10`) | **1.33 / 1.47** (`1.23+0.10`) | **+0.21 to +0.29 ms** (full-4K `CopyResource` `colortex5 -> mSrcColor5Copy` + 4K bloom) |
+| **`present_ms`** | **18.09 / 35.40** | **17.75 / 20.18** | **18.36 / 20.80** | **17.89 / 19.43** | Within 0.14–0.61 ms (bench p95 improved) |
+| **`vram_mb` (initial)** | 4,604 MB | 4,348 MB | **4,447 MB** | — | **+99 MB** (64 MB 4K `mSrcColor5Copy` + ImGui heap) |
+
+### C. Measured Resolution Scaling (Same Session, Live `F8` Mode Switches on RTX 4070 Super)
+Because the user live-switched DLSS modes via `F8` during the session (zero crashes, zero shaderpack reloads), we captured **exact 3-point GPU scaling** across internal resolutions:
+
+| Internal Resolution (DLSS Mode @ 4K Out) | Internal Pixels | `b2_trace_ms` p50 | `b4_comp_ms` p50 | `rayquery_ms` p50 | `dlss_ms` p50 | `post+fin` p50 | `present_ms` p50 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `1280×720` (UltraPerf, 1.00×) | 0.92M | 2.46–2.71 ms | 6.17–6.20 ms | 9.09–9.28 ms | 3.56–3.63 ms | 1.33–1.41 ms | 17.89–18.36 ms |
+| `1920×1080` (Performance, 2.25×) | 2.07M | **6.02 ms (2.22×)** | **13.46 ms (2.18×)** | **20.00 ms (2.16×)** | 5.97 ms (1.68×) | 1.42 ms | 31.22 ms |
+| `3840×2160` (Native 4K, 9.00×) | 8.29M | **23.97 ms (8.85×)** | **51.69 ms (8.38×)** | **76.03 ms (8.20×)** | 0.25 ms *(off)* | 1.38 ms | 81.70 ms |
+
+> **Critical Research Insight:** `b2_trace_ms` (world-space SHaRC update) scales **8.85×** for **9.00×** pixels! That proves `CSTrace` is executing redundant per-pixel work on identical world cells instead of compacting unique visible cells. Similarly, `b4_comp_ms` scales **8.38×** (purely ray- and pixel-count bound).
+
+### D. Phase 1 Reliability, Stability & Performance Verdict
+1. **Reliability — MAJOR WIN:**
+   - **Zero `ERR`, zero `FAIL`, zero `CRASH`, zero `RELOAD`** across 14,555 frames and **5 consecutive live DLSS mode switches** (`UltraPerf 720p -> Native 4K -> UltraPerf 720p -> Perf 1080p -> UltraPerf 720p`) in `vanillart_calibration.log`.
+   - Clean MinHook install (zero `ll::memory::hook` in `D3D12ArkeHook`) and clean `disable() enter -> exit` teardown in `vanillart_boot.log`.
+   - First live confirmation of per-entity motion vectors firing: `[ENTITY_MV] moving=2 total=70 ... delta=(0.0157,0.0053,0.0000)`.
+   - Arke `final.fsh` reduced to a 1-tap passthrough (`0.10 ms`) — post-processing and settings are now fully decoupled from Arke uniform/shader-reload fragility.
+2. **Stability — MAJOR WIN (with 1 newly uncovered VRAM bug to fix next):**
+   - Instant live settings edits via `F8` overlay + `vanillart_settings.json` with zero Arke shaderpack reloads and negligible CPU cost (`cpu_dxr_ms = 0.70 ms` p50).
+   - Transient backbuffer acquisition fixed the startup `ResizeBuffers` crash completely.
+   - **Uncovered Bug (Live Mode-Switch VRAM Retention):** Each live DLSS resolution change retained ~900–1,000 MB of VRAM (`4,469 MB -> 5,418 MB -> 6,380 MB -> 6,663 MB` after returning to UltraPerf). On a 4 GB RTX 3050 Laptop, switching DLSS modes once in-game would immediately spill VRAM over 4 GB! Fixing Streamline / render-target release (`slFreeResources` + GPU wait + releasing stale internal targets) on mode switch is a **P0 item** for the optimization pass.
+3. **Performance — NEUTRAL / SLIGHTLY HEAVIER (+0.21 ms post copy, +0.62 ms cutout/contact shadows):**
+   - Phase 1 was an architectural decoupling milestone, not a speed pass: native `CSFinalPost` (`1.23 ms`) + 1-tap `final.fsh` (`0.10 ms`) is currently **+0.21 ms** over v5.2's `final.fsh` (`1.12 ms`) strictly because `FinalPostPass` does a full-4K `CopyResource` (`64 MB` `RGBA16F` read+write) before dispatching and runs 12-tap bloom at native 4K. Eliminating that copy (ping-pong or `R11G11B10F` + 1/4-res bloom pyramid) will flip Phase 1 into a **net performance + VRAM win**.
+   - **Realistic RTX 3050 Laptop 4 GB Gap Analysis:** Scaling the measured 4070 Super 720p numbers (`rayquery = 9.09 ms`, `dlss = 3.63 ms`, `c2 + post = 1.82 ms`) to an **RTX 3050 Laptop 4 GB @ 1080p Performance (`960×540` internal = 0.5625× of 720p, ~3.5–4.2× slower RT/shader throughput than desktop 4070 Super)** puts current performance around **~24–27 ms (~37–42 FPS)**. Reaching a **locked 60 FPS (`<= 16.67 ms`)** on RTX 3050 Laptop 4 GB requires cutting `rayquery_ms` (`b2 + b4`) by **~2.0–2.5×** (target `<= 4.0–4.5 ms` on 4070S 720p) and trimming `dlss_ms + post_ms` by **30–50%** — see `OPTIMIZATION_RESEARCH_HANDOFF.md` for the full research plan.
