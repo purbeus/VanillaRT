@@ -23,6 +23,8 @@ struct RenderDragonFrameTargets {
     ID3D12GraphicsCommandList* opaqueGbufDoneCmdList      = nullptr;
     ID3D12GraphicsCommandList* translucentGbufDoneCmdList = nullptr;
     ID3D12GraphicsCommandList* preHudDoneCmdList          = nullptr;
+    ID3D12GraphicsCommandList* forwardBeginCmdList        = nullptr;
+    ID3D12GraphicsCommandList* forwardEndCmdList          = nullptr;
     uint32_t        width            = 0u;
     uint32_t        height           = 0u;
 

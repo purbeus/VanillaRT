@@ -917,9 +917,11 @@ void D3D12ArkeHook::ReleaseRdSpliceResources() noexcept {
         mRdSpliceRing[i].listA.Reset();
         mRdSpliceRing[i].listB.Reset();
         mRdSpliceRing[i].listA2.Reset();
+        mRdSpliceRing[i].listC.Reset();
         mRdSpliceRing[i].allocA.Reset();
         mRdSpliceRing[i].allocA2.Reset();
         mRdSpliceRing[i].allocB.Reset();
+        mRdSpliceRing[i].allocC.Reset();
         mRdSpliceRing[i].fenceValue = 0ull;
     }
     mRdSpliceFence.Reset();
@@ -961,6 +963,9 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
         if (!s.allocB && FAILED(mDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.allocB)))) {
             return false;
         }
+        if (!s.allocC && FAILED(mDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.allocC)))) {
+            return false;
+        }
         if (!s.listA) {
             if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocA.Get(), nullptr, IID_PPV_ARGS(&s.listA)))) {
                 return false;
@@ -981,6 +986,13 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
             }
             s.listB->SetName(L"VanillaRT_listB");
             s.listB->Close();
+        }
+        if (!s.listC) {
+            if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocC.Get(), nullptr, IID_PPV_ARGS(&s.listC)))) {
+                return false;
+            }
+            s.listC->SetName(L"VanillaRT_listC");
+            s.listC->Close();
         }
     }
 
@@ -1317,8 +1329,10 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     }
     if (doTs) mainList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 11u);
 
-    // 5. Stage D: FinalPost -> mRdOutputLdr (R8G8B8A8_UNORM UAV)
-    if (g_FinalPostPass.Initialize(mDevice)) {
+    // w39f: When RenderChunkForwardPBR is present on deferredHdr, let forward glass/portals blend
+    // onto deferredHdr between listA2 and listC, then run Stage D FinalPost in listC afterward.
+    const bool deferFinalPostToForward = (targets.deferredHdr != nullptr && targets.forwardBeginCmdList != nullptr && targets.forwardEndCmdList != nullptr);
+    if (!deferFinalPostToForward && g_FinalPostPass.Initialize(mDevice)) {
         abi::ArkeFrameResources postRes = execRes;
         postRes.colortex5 = mRdOutputLdr.Get();
 
@@ -2865,9 +2879,11 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
             const RenderDragonFrameTargets targets = RenderDragonFrontend::Instance().Targets();
             const bool hasGbuf   = targets.HasOpaqueGBuffer();
             const bool hasPreHud = (targets.preHudLdr != nullptr);
-            int opaqueIdx = -1;
-            int transIdx  = -1;
-            int preHudIdx = -1;
+            int opaqueIdx  = -1;
+            int transIdx   = -1;
+            int fwdBegIdx  = -1;
+            int fwdEndIdx  = -1;
+            int preHudIdx  = -1;
             if (camReady && hasGbuf && hasPreHud &&
                 targets.opaqueGbufDoneCmdList != nullptr &&
                 targets.preHudDoneCmdList != nullptr) {
@@ -2875,12 +2891,17 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                 for (UINT i = 0u; i < NumCommandLists; ++i) {
                     auto* gcl = static_cast<ID3D12GraphicsCommandList*>(ppCommandLists[i]);
                     if (rdFeIdx.IsGbufDoneCmdList(gcl)) {
-                        // w39d: GPU submission order guarantees earliest = opaque G-buffer, latest = translucent G-buffer.
                         if (opaqueIdx < 0) {
                             opaqueIdx = static_cast<int>(i);
                         } else {
                             transIdx = static_cast<int>(i);
                         }
+                    }
+                    if (targets.forwardBeginCmdList != nullptr && ppCommandLists[i] == targets.forwardBeginCmdList && fwdBegIdx < 0) {
+                        fwdBegIdx = static_cast<int>(i);
+                    }
+                    if (targets.forwardEndCmdList != nullptr && ppCommandLists[i] == targets.forwardEndCmdList && fwdEndIdx < 0) {
+                        fwdEndIdx = static_cast<int>(i);
                     }
                     if (ppCommandLists[i] == targets.preHudDoneCmdList && preHudIdx < 0) {
                         preHudIdx = static_cast<int>(i);
@@ -2918,10 +2939,13 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             WaitForSingleObject(hook.mRdSpliceFenceEvent, 2000u);
                         }
 
+                        const bool hasForwardSplice = hasTranslucentSplice && (targets.deferredHdr != nullptr) &&
+                                                      (fwdBegIdx > transIdx) && (fwdEndIdx >= fwdBegIdx) && (fwdEndIdx < preHudIdx);
                         const bool resetOk =
                             SUCCEEDED(slot.allocA->Reset()) &&
                             SUCCEEDED(slot.listA->Reset(slot.allocA.Get(), nullptr)) &&
                             (!hasTranslucentSplice || (SUCCEEDED(slot.allocA2->Reset()) && SUCCEEDED(slot.listA2->Reset(slot.allocA2.Get(), nullptr)))) &&
+                            (!hasForwardSplice || (SUCCEEDED(slot.allocC->Reset()) && SUCCEEDED(slot.listC->Reset(slot.allocC.Get(), nullptr)))) &&
                             SUCCEEDED(slot.allocB->Reset()) &&
                             SUCCEEDED(slot.listB->Reset(slot.allocB.Get(), nullptr));
 
@@ -2952,6 +2976,39 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                     spliced.push_back(slot.listA.Get());
                                 } else if (hasTranslucentSplice && static_cast<int>(i) == transIdx) {
                                     spliced.push_back(slot.listA2.Get());
+                                } else if (hasForwardSplice && static_cast<int>(i) == fwdEndIdx) {
+                                    // w39f: Run Stage D FinalPost right after Mojang RenderChunkForwardPBR blends glass/portals onto deferredHdr
+                                    if (g_FinalPostPass.Initialize(hook.mDevice)) {
+                                        abi::ArkeFrameResources postRes{};
+                                        postRes.colortex0    = hook.mStateTracker->ScaledColor0();
+                                        postRes.colortex1    = hook.mStateTracker->ScaledColor1();
+                                        postRes.colortex2    = hook.mStateTracker->ScaledColor2();
+                                        postRes.colortex3    = hook.mStateTracker->ScaledColor3();
+                                        postRes.colortex4    = hook.mStateTracker->ScaledColor4();
+                                        postRes.depthtex0    = targets.translucentDepth;
+                                        postRes.colortex5    = hook.mRdOutputLdr.Get();
+                                        postRes.colortex6    = hook.mRdC6.Get();
+                                        postRes.colortex7    = hook.mRdC7.Get();
+                                        postRes.renderWidth  = targets.width;
+                                        postRes.renderHeight = targets.height;
+                                        postRes.outputWidth  = targets.width;
+                                        postRes.outputHeight = targets.height;
+                                        LARGE_INTEGER nowQpc{};
+                                        QueryPerformanceCounter(&nowQpc);
+                                        const float frameTimeSec = (hook.mQpcFreq.QuadPart > 0)
+                                            ? static_cast<float>(static_cast<double>(nowQpc.QuadPart - g_PostStartQpc.QuadPart) / static_cast<double>(hook.mQpcFreq.QuadPart))
+                                            : 0.0f;
+                                        const core::VanillaRTSettings postSettings = core::SettingsStore::Instance().Snapshot();
+                                        const int eyeMedium = core::SettingsStore::Instance().EyeMedium();
+                                        float ba[28]{};
+                                        GetLiveBiomeAtmosphere(ba);
+                                        g_FinalPostPass.Dispatch(
+                                            slot.listC.Get(), postRes, targets.deferredHdr, false, hook.mCamera,
+                                            postSettings, eyeMedium, frameTimeSec, ba[26], ba[27], hook.mStateTracker->SpecAlbedoResource()
+                                        );
+                                    }
+                                    slot.listC->Close();
+                                    spliced.push_back(slot.listC.Get());
                                 } else if (static_cast<int>(i) == preHudIdx) {
                                     spliced.push_back(slot.listB.Get());
                                 }

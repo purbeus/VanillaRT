@@ -444,9 +444,11 @@ private:
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocA;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocA2;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocB;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocC;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listA;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listA2;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listB;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listC;
         uint64_t                                           fenceValue = 0ull;
     };
     RdSpliceSlot                           mRdSpliceRing[kRdSpliceSlots]{};

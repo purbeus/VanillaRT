@@ -666,6 +666,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         const RevoxEmitterSpec spec = LookupRevoxEmitter(typeName, effEmit, isSolidOrLiq);
         info.isEmissive  = 1u;
         info.isSmallEmit = spec.smallEmitter ? 1u : 0u;
+        const bool isBeaconBeamSrc = has("beacon");
         auto srgbToLin = [](float c) noexcept {
             const float cl = std::clamp(c, 0.0f, 1.0f);
             return std::pow(cl, 2.2f);
@@ -688,6 +689,9 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             group = 1u;
         } else if (has("glow_lichen") || has("firefly_bush") || has("eyeblossom") || has("cave_vines") || has("glow_berries") || has("candle") || has("portal") || has("crying_obsidian") || has("respawn_anchor")) {
             group = 5u;
+        }
+        if (isBeaconBeamSrc) {
+            info.isEmissive |= 0x80u;
         }
         const bool solidClearance = (!spec.smallEmitter) && isSolidOrLiq;
         info.blockTypeId = (solidClearance ? 0x80000000u : 0u) | ((group & 7u) << 24u);

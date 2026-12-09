@@ -188,6 +188,18 @@ void RenderDragonFrontend::OnResourceBarrier(
             mTargets.preHudDoneCmdList = cmdList;
         }
     }
+
+    // w39f: Detect RenderChunkForwardPBR pass on deferredHdr (0x8C0->0x4 begin, 0x4->0xAC3 end)
+    if (mTargets.deferredHdr != nullptr && res == mTargets.deferredHdr) {
+        if (((beforeState & 0x800u) != 0) && ((afterState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0) &&
+            mTargets.forwardBeginCmdList == nullptr) {
+            mTargets.forwardBeginCmdList = cmdList;
+        } else if (((beforeState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0) &&
+                   ((afterState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0) &&
+                   mTargets.forwardBeginCmdList != nullptr && mTargets.forwardEndCmdList == nullptr) {
+            mTargets.forwardEndCmdList = cmdList;
+        }
+    }
 }
 
 void RenderDragonFrontend::OnDispatch(ID3D12GraphicsCommandList* cmdList) noexcept {
@@ -234,6 +246,8 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mTargets.opaqueGbufDoneCmdList      = nullptr;
         mTargets.translucentGbufDoneCmdList = nullptr;
         mTargets.preHudDoneCmdList          = nullptr;
+        mTargets.forwardBeginCmdList        = nullptr;
+        mTargets.forwardEndCmdList          = nullptr;
         mGbufDoneCmdLists.clear();
         mShadowCandidateCmdLists.clear();
         mDisqualifiedShadowCmdLists.clear();
