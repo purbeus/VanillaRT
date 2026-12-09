@@ -1049,11 +1049,20 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     {
         std::lock_guard<std::mutex> lock(mMutex);
         if (!g_PendingCamQueue.empty()) {
-            const PendingCameraFrame f = g_PendingCamQueue.front();
-            g_PendingCamQueue.pop_front();
+            // w39: Consume latest RenderDragon frame camera and drain any load-screen backlog (zero 1-frame lag).
+            const size_t qBefore = g_PendingCamQueue.size();
+            const PendingCameraFrame f = g_PendingCamQueue.back();
+            g_PendingCamQueue.clear();
             mCamera.SetCurrentCamera(
                 f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
             );
+            static uint32_t sRdCamPopLogs = 0u;
+            if (sRdCamPopLogs < 8u) {
+                ++sRdCamPopLogs;
+                char pbuf[192]{};
+                std::snprintf(pbuf, sizeof(pbuf), "[RD_CAM_POP] qBefore=%zu pos=(%.3f,%.3f,%.3f)", qBefore, f.pos[0], f.pos[1], f.pos[2]);
+                WriteCalibrationLine(pbuf);
+            }
         }
         camSnap   = mCamera;
         tlas      = mTlasResource;

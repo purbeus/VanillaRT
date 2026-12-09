@@ -48,6 +48,8 @@ All living project documentation resides under **`docs/`**:
 - **New-Chat Relay Pack:** When starting a fresh Orchestrator conversation, attach the five Markdown files in `docs/` alongside the latest benchmark CSV, screenshot/video, or `docs/<tag>_audit.txt` dump.
 - **Temporary Audit Files:** All generated audit dumps (`docs/*_audit.txt`) are excluded by `.gitignore` so diagnostic snapshots never clutter Git history.
 - **Lookahead Prefetch (Executor Mode):** Work Orders ending a phase include exact struct/function slices needed for `w(N+1)`.
+- **Mandatory `docs/ARCHITECTURE.md` Sync Rule:** Every Work Order or Direct Mode iteration that adds, removes, renames, or alters pipeline stages, hooks, module ownership, build/deploy gates, or performance budgets **MUST** update `docs/ARCHITECTURE.md` in the same commit so the architectural reference never drifts behind live code.
+- **Legacy Compatibility Policy:** Native RenderDragon Standalone (`1.26.7003.0`) is the primary target; the LeviLamina + Arke (`1.26.60.05`) frontend is preserved under `legacy/` (scheduled for `w40` alongside standalone module renaming).
 
 ---
 

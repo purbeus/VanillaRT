@@ -33,12 +33,13 @@ struct SubchunkKeyHash {
 };
 
 struct CachedBlockInfo {
-    uint8_t voxelClass    = 0u; // 0=air, 1=opaque, 2=cutout, 3=water
-    uint8_t matId         = 0u;
+    uint8_t voxelClass    = 0u; // 0=air, 1=opaque, 2=foliage-cutout, 3=water
+    uint8_t matIdTop      = 0u;
+    uint8_t matIdSide     = 0u;
     uint8_t isEmissive    = 0u;
     uint8_t isSmallEmit   = 0u;
     float   radiance[3]{};
-    float   radius        = 12.0f;
+    float   radius        = 14.0f;
     uint32_t blockTypeId  = 0u;
 };
 
@@ -56,6 +57,10 @@ BedrockStructOffsets      g_Structs{};
 void (*g_LogFn)(const char*) = nullptr;
 std::atomic<void*>        g_LatestChunkSource{ nullptr };
 std::atomic<void*>        g_FallbackChunkSource{ nullptr };
+std::atomic<void*>        g_ActiveDimChunkSource{ nullptr };
+std::atomic<bool>         g_WorldResetPending{ false };
+bool                      g_HasSeededOnce = false;
+int32_t                   g_LastSeedCy    = 0x7FFFFFFF;
 std::atomic<uint32_t>     g_BuildHits{ 0u };
 std::atomic<int>          g_LastBuildErr{ 0 };
 
@@ -253,80 +258,198 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         return info;
     }
 
+    auto resolveDyeMat = [has]() noexcept -> uint8_t {
+        if (has("light_gray") || has("silver")) return 27u;
+        if (has("light_blue")) return 37u;
+        if (has("white"))   return 26u;
+        if (has("gray"))    return 28u;
+        if (has("black"))   return 29u;
+        if (has("brown"))   return 30u;
+        if (has("red"))     return 31u;
+        if (has("orange"))  return 32u;
+        if (has("yellow"))  return 33u;
+        if (has("lime"))    return 34u;
+        if (has("green"))   return 35u;
+        if (has("cyan"))    return 36u;
+        if (has("blue"))    return 38u;
+        if (has("purple"))  return 39u;
+        if (has("magenta")) return 40u;
+        if (has("pink"))    return 41u;
+        return 0u;
+    };
+    auto resolveMat64 = [has, resolveDyeMat](int faceDir) noexcept -> uint8_t {
+        if (has("sea_lantern") || has("end_rod") || has("beacon")) return 15u;
+        if (has("soul_")) return 18u;
+        if (has("lava") || has("magma") || has("brewing") || has("shroomlight")) return 17u;
+        if (has("portal") || has("crying_obsidian") || has("respawn_anchor")) return 19u;
+        if (has("redstone_block") || has("redstone_torch") || has("lit_redstone_lamp")) return 20u;
+        if (has("glowstone") || has("lantern") || has("lamp") || has("froglight") || has("copper_bulb") || has("lit_pumpkin")) return 16u;
+        if (has("moss_carpet") || has("moss_block")) return 3u;
+        if (has("grass_block")) return (faceDir == 0) ? 3u : 4u;
+        if (has("leaves") || has("azalea") || has("vine") || has("bamboo")) {
+            if (has("cherry")) return 44u;
+            if (has("pale_oak")) return 45u;
+            if (has("mangrove")) return 46u;
+            if (has("spruce") || has("dark_oak")) return 42u;
+            if (has("birch")) return 43u;
+            return 1u;
+        }
+        if (has("wool") || has("carpet") || has("concrete") || has("terracotta") || has("stained_glass") || has("bed") || has("shulker_box") || has("banner") || has("candle")) {
+            if (const uint8_t d = resolveDyeMat(); d != 0u) return d;
+            if (has("shulker_box")) return 39u;
+            if (has("terracotta")) return 13u;
+            if (has("wool") || has("carpet")) return 26u;
+        }
+        if (has("oxidized_copper") || has("oxidized_cut_copper") || has("oxidized_chiseled_copper") || has("oxidized_grate")) return 55u;
+        if (has("weathered_copper") || has("weathered_cut_copper") || has("weathered_chiseled_copper") || has("weathered_grate")) return 21u;
+        if (has("exposed_copper") || has("exposed_cut_copper") || has("exposed_chiseled_copper") || has("exposed_grate")) return 54u;
+        if (has("copper") || has("lightning_rod")) return 11u;
+        if (has("gold") || has("honey")) return 24u;
+        if (has("diamond") || has("prismarine")) return 56u;
+        if (has("emerald") || has("slime")) return 57u;
+        if (has("lapis")) return 23u;
+        if (has("iron_block") || has("iron_door") || has("iron_bars") || has("iron_trapdoor")) return 25u;
+        if (has("quartz") || has("calcite") || has("snow") || has("diorite") || has("ice")) return 5u;
+        if (has("red_sand")) return 58u;
+        if (has("sand") || has("end_stone")) return 12u;
+        if (has("netherrack") || has("nether_brick") || has("red_nether")) return 59u;
+        if (has("purpur") || has("amethyst")) return 14u;
+        if (has("deepslate") || has("blackstone") || has("obsidian") || has("basalt")) return 6u;
+        if (has("mossy_")) return has("brick") ? 7u : 8u;
+        if (has("moss")) return 3u;
+        if (has("dirt") || has("mud") || has("podzol") || has("mycelium") || has("farmland")) return 4u;
+        if (has("stone_brick") || has("tuff_brick")) return 7u;
+        if (has("granite") || has("brick")) return 13u;
+        if (has("planks") || has("chest") || has("barrel") || has("bookshelf") || has("log") || has("wood") || has("stem") || has("hyphae") || has("stairs") || has("slab") || has("fence") || has("door") || has("trapdoor")) {
+            if (has("pale_oak")) return 53u;
+            if (has("spruce") || has("dark_oak")) return 47u;
+            if (has("jungle") || has("acacia")) return 48u;
+            if (has("mangrove")) return 49u;
+            if (has("cherry")) return 50u;
+            if (has("crimson")) return 51u;
+            if (has("warped")) return 52u;
+            if (has("log") || has("stem")) return 10u;
+            return 9u;
+        }
+        if (const uint8_t d = resolveDyeMat(); d != 0u) return d;
+        return 8u;
+    };
+
     const bool isWaterBlk = has("water") && !has("waterlily") && !has("lily_pad");
+    const bool isSolidEmitter =
+        has("sea_lantern") || has("glowstone") || has("shroomlight") || has("froglight") ||
+        has("lit_redstone_lamp") || has("redstone_lamp") || has("copper_bulb") ||
+        has("jack_o_lantern") || has("lit_pumpkin") || has("beacon") || has("lava") ||
+        has("magma") || has("crying_obsidian") || has("respawn_anchor") || has("creaking_heart") ||
+        has("redstone_block");
     const bool isSolidGround = has("grass_block") || has("grass_path") || has("dirt_path") ||
                                has("podzol") || has("mycelium") || has("moss_block") ||
                                has("farmland") || has("mud") || has("packed_ice") || has("blue_ice");
-    const bool isTinyNonOccluding =
+    // w39: Non-occluding flora, decals, glass, and thin/grated panels (trapdoors/grates/bars/fences/doors/hanging lanterns)
+    // stay off full-cube BLAS & cutoutVerts so skylight sea lanterns are never sealed off or tinted foliage-green.
+    const bool isNonOccludingOrThin =
         has("short_grass") || has("tall_grass") || has("tallgrass") || has("fern") ||
         has("flower") || has("dandelion") || has("poppy") || has("orchid") || has("allium") ||
         has("bluet") || has("tulip") || has("daisy") || has("cornflower") || has("wither_rose") ||
         has("pink_petals") || has("wildflowers") || has("leaf_litter") || has("bush") ||
         has("mushroom") || has("fungus") || has("roots") || has("sprouts") || has("seagrass") ||
         has("kelp") || has("coral_fan") || has("rail") || has("torch") || has("candle") ||
-        has("sea_pickle") || has("glow_lichen") || has("snow_layer") || has("carpet") ||
-        has("pressure_plate") || has("button") || has("lever") || has("redstone_wire") ||
+        has("sea_pickle") || has("glow_lichen") || has("cave_vines") || has("glow_berries") ||
+        has("snow_layer") || has("carpet") || has("pressure_plate") || has("button") ||
+        has("lever") || has("redstone_wire") || has("repeater") || has("comparator") ||
         has("tripwire") || has("glass") || has("sign") || has("banner") || has("waterlily") ||
-        has("lily_pad") || has("moss_carpet");
+        has("lily_pad") || has("moss_carpet") || has("trapdoor") || has("grate") ||
+        has("bars") || has("chain") || has("fence") || has("door") || has("ladder") ||
+        has("web") || has("campfire") || has("crop") || has("wheat") || has("cane") ||
+        has("reeds") || has("sapling") || has("portal") || has("end_rod") || has("conduit") ||
+        has("amethyst_bud") || has("amethyst_cluster") || has("hopper") || has("lantern");
+    const bool isTrueFoliageCutout =
+        has("leaves") || has("vine") || has("azalea") || has("bamboo") || has("cactus");
 
     if (isWaterBlk) {
         info.voxelClass = 3u;
-        info.matId      = 2u;
-    } else if (isSolidGround) {
+        info.matIdTop   = 2u;
+        info.matIdSide  = 2u;
+    } else if (isSolidEmitter || isSolidGround) {
         info.voxelClass = 1u;
-        info.matId      = (has("grass_block") || has("moss_block")) ? 3u : (has("ice") ? 15u : 7u);
-    } else if (isTinyNonOccluding) {
-        // Non-occluding ground flora/decals/glass: skip 1x1x1 shadow box; emissives still register below.
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = resolveMat64(2);
+    } else if (isNonOccludingOrThin) {
         info.voxelClass = 0u;
-        info.matId      = 0u;
-    } else if (has("leaves") || has("vine") || has("sapling") || has("fence") || has("bars") ||
-               has("door") || has("trapdoor") || has("bamboo") || has("azalea") || has("lantern") ||
-               has("crop") || has("wheat") || has("cane") || has("reeds") || has("chain") ||
-               has("web") || has("ladder") || has("campfire") || has("cactus")) {
+        info.matIdTop   = 0u;
+        info.matIdSide  = 0u;
+    } else if (isTrueFoliageCutout) {
         info.voxelClass = 2u;
-        info.matId      = (has("leaves") || has("vine") || has("azalea") || has("bamboo")) ? 1u : 0u;
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = info.matIdTop;
     } else if (isOpaqueFull || isFull || has("stone") || has("dirt") || has("sand") || has("log") ||
                has("planks") || has("ore") || has("brick") || has("deepslate") || has("netherrack") ||
                has("obsidian") || has("wood") || has("terracotta") || has("concrete") || has("wool") ||
-               has("ice") || has("snow") || has("clay") || has("gravel") || has("bedrock")) {
+               has("ice") || has("snow") || has("clay") || has("gravel") || has("bedrock") ||
+               has("copper") || has("quartz") || has("prismarine") || has("blackstone") || has("basalt") ||
+               has("tuff") || has("calcite") || has("diorite") || has("granite") || has("andesite") ||
+               has("purpur") || has("amethyst") || has("iron_block") || has("gold_block") || has("diamond_block") ||
+               has("emerald_block") || has("lapis_block") || has("netherite") || has("end_stone") ||
+               has("barrel") || has("bookshelf") || has("chest") || has("shulker_box") ||
+               has("stairs") || has("slab") || has("wall") || has("furnace") || has("smoker") ||
+               has("dispenser") || has("dropper") || has("observer") || has("piston") || has("crafter")) {
         info.voxelClass = 1u;
-        info.matId      = has("sand") ? 12u : (has("deepslate") ? 6u : (has("snow") ? 15u : (has("log") || has("planks") || has("wood") ? 4u : 8u)));
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = resolveMat64(2);
     } else {
         info.voxelClass = 0u;
-        info.matId      = 0u;
+        info.matIdTop   = 0u;
+        info.matIdSide  = 0u;
     }
 
-    if (has("torch") || has("lantern") || has("glowstone") ||
+    const bool isUnlitRedstoneTorch = has("unlit_redstone_torch");
+    const bool isKnownEmitter =
+        (!isUnlitRedstoneTorch && has("torch")) || has("lantern") || has("glowstone") ||
         has("sea_lantern") || has("lava") || has("magma") || has("shroomlight") ||
         has("froglight") || has("campfire") || has("soul_fire") || has("beacon") ||
-        has("end_rod") || has("portal") || has("crying_obsidian") || has("redstone_lamp") ||
+        has("end_rod") || has("portal") || has("crying_obsidian") || has("lit_redstone_lamp") ||
         has("candle") || has("jack_o_lantern") || has("lit_pumpkin") || has("conduit") ||
         has("respawn_anchor") || has("sea_pickle") || has("glow_lichen") ||
-        has("cave_vines") || has("glow_berries") || has("copper_bulb") ||
-        has("creaking_heart") || has("eyeblossom") || has("firefly_bush")) {
+        has("cave_vines") || has("glow_berries") || has("lit_furnace") || has("lit_smoker") ||
+        has("lit_blast_furnace") || has("creaking_heart") || has("eyeblossom") || has("firefly_bush");
+
+    if (isKnownEmitter) {
         static std::atomic<uint32_t> s_EmitLogCount{ 0u };
         if (s_EmitLogCount.fetch_add(1u, std::memory_order_relaxed) < 5u && g_LogFn != nullptr) {
             char ebuf[320]{};
-            std::snprintf(ebuf, sizeof(ebuf), "[STANDALONE_EMIT] name=\"%s\" rawEmit=%u", nameBuf, static_cast<unsigned>(lightEmission));
+            std::snprintf(ebuf, sizeof(ebuf), "[STANDALONE_EMIT] name=\"%s\" rawEmit=%u vcls=%u", nameBuf, static_cast<unsigned>(lightEmission), static_cast<unsigned>(info.voxelClass));
             g_LogFn(ebuf);
         }
-        const RevoxEmitterSpec spec = LookupRevoxEmitter(typeName, lightEmission, isOpaqueFull || info.voxelClass == 3u);
+        const uint8_t effEmit = (lightEmission > 0u) ? lightEmission : 15u;
+        const bool isSolidOrLiq = (info.voxelClass == 1u || info.voxelClass == 3u);
+        const RevoxEmitterSpec spec = LookupRevoxEmitter(typeName, effEmit, isSolidOrLiq);
         info.isEmissive  = 1u;
         info.isSmallEmit = spec.smallEmitter ? 1u : 0u;
         auto srgbToLin = [](float c) noexcept {
             const float cl = std::clamp(c, 0.0f, 1.0f);
             return std::pow(cl, 2.2f);
         };
-        const float scale = spec.brightness * 0.14f;
+        // w39: Exact VanillaRTMod.cpp Revox radiance, radius, and CONTRACT.md bit-31 solid-emitter packing.
+        const float bNorm = std::clamp(spec.brightness / 22.0f, 0.15f, 1.35f);
+        const float scale = 14.5f * bNorm * bNorm;
         info.radiance[0] = srgbToLin(spec.srgb[0]) * scale;
         info.radiance[1] = srgbToLin(spec.srgb[1]) * scale;
         info.radiance[2] = srgbToLin(spec.srgb[2]) * scale;
-        info.radius      = spec.smallEmitter ? 11.0f : 14.0f;
-        if (has("soul_"))       info.blockTypeId = 4u;
-        else if (has("redstone")) info.blockTypeId = 5u;
-        else if (has("lava") || has("magma")) info.blockTypeId = 2u;
-        else if (has("torch") || has("lantern") || has("campfire")) info.blockTypeId = 1u;
-        else info.blockTypeId = 3u;
+        info.radius      = 5.5f + 14.0f * std::clamp(spec.brightness / 24.0f, 0.20f, 1.25f);
+        uint32_t group = 0u; // 0=Torch/Lantern/Glowstone/Lamp, 1=Sea/Frog/Beacon, 2=Soul, 3=Lava/Magma, 4=Redstone, 5=Subtle/Misc
+        if (has("soul_")) {
+            group = 2u;
+        } else if (has("lava") || has("magma")) {
+            group = 3u;
+        } else if (has("redstone") && !has("redstone_lamp")) {
+            group = 4u;
+        } else if (has("sea_lantern") || has("froglight") || has("beacon") || has("conduit") || has("end_rod") || has("sea_pickle")) {
+            group = 1u;
+        } else if (has("glow_lichen") || has("firefly_bush") || has("eyeblossom") || has("cave_vines") || has("glow_berries") || has("candle") || has("portal") || has("crying_obsidian") || has("respawn_anchor")) {
+            group = 5u;
+        }
+        const bool solidClearance = (!spec.smallEmitter) && isSolidOrLiq;
+        info.blockTypeId = (solidClearance ? 0x80000000u : 0u) | ((group & 7u) << 24u);
     }
 
     if (g_BlockCache.size() > 8192u) {
@@ -455,7 +578,7 @@ bool BuildSubchunkMesh(
                     if (info.isEmissive != 0u) {
                         BridgeEmissiveLight l{};
                         l.position[0] = outMesh.origin[0] + static_cast<float>(x) + 0.5f;
-                        l.position[1] = outMesh.origin[1] + static_cast<float>(y) + (info.isSmallEmit ? 0.35f : 0.5f);
+                        l.position[1] = outMesh.origin[1] + static_cast<float>(y) + (info.isSmallEmit ? 0.62f : 0.50f);
                         l.position[2] = outMesh.origin[2] + static_cast<float>(z) + 0.5f;
                         l.radius      = info.radius;
                         l.radiance[0] = info.radiance[0];
@@ -510,8 +633,6 @@ bool BuildSubchunkMesh(
                 if (c.voxelClass == 0u) continue;
                 auto& verts   = (c.voxelClass == 1u) ? outMesh.opaqueVerts : ((c.voxelClass == 2u) ? outMesh.cutoutVerts : outMesh.waterVerts);
                 auto& indices = (c.voxelClass == 1u) ? outMesh.opaqueIdx   : ((c.voxelClass == 2u) ? outMesh.cutoutIdx   : outMesh.waterIdx);
-                const uint8_t flags = static_cast<uint8_t>((c.matId & 0x3Fu) | (c.isEmissive ? 0x80u : 0u));
-
                 for (int d = 0; d < 6; ++d) {
                     const uint8_t nb = sampleNeighborClass(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
                     bool emit = false;
@@ -519,7 +640,8 @@ bool BuildSubchunkMesh(
                     else if (c.voxelClass == 2u) emit = (nb == 0u || nb == 3u);
                     else                         emit = (nb == 0u);
                     if (emit) {
-                        EmitCubeFace(verts, indices, x, y, z, d, flags);
+                        const uint8_t faceMatId = static_cast<uint8_t>(((d == 0) ? c.matIdTop : c.matIdSide) & 0x3Fu);
+                        EmitCubeFace(verts, indices, x, y, z, d, faceMatId);
                     }
                     if (waterloggedGrid[x][y][z] && nb == 0u) {
                         EmitCubeFace(outMesh.waterVerts, outMesh.waterIdx, x, y, z, d, 2u);
@@ -616,6 +738,11 @@ void StandaloneChunkStreamer::Uninstall() noexcept {
 void StandaloneChunkStreamer::SetFallbackChunkSource(void* chunkSrc) noexcept {
     if (chunkSrc != nullptr) {
         g_FallbackChunkSource.store(chunkSrc, std::memory_order_release);
+        void* prev = g_ActiveDimChunkSource.exchange(chunkSrc, std::memory_order_acq_rel);
+        if (prev != nullptr && prev != chunkSrc) {
+            g_LatestChunkSource.store(nullptr, std::memory_order_release);
+            g_WorldResetPending.store(true, std::memory_order_release);
+        }
     }
 }
 
@@ -686,20 +813,68 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     const int32_t camCy = static_cast<int32_t>(std::floor(camPos[1] / 16.0f));
     const int32_t camCz = static_cast<int32_t>(std::floor(camPos[2] / 16.0f));
 
-    // Seed spiral neighborhood when camera moves to a new chunk
-    if (camCx != mLastSeedCx || camCz != mLastSeedCz) {
-        mLastSeedCx = camCx;
-        mLastSeedCz = camCz;
-        constexpr int kRad = 4;
+    // w39: Reset stale subchunks from prior world/dimension immediately on chunkSource change or long teleport.
+    const bool bigJump = g_HasSeededOnce &&
+        (std::llabs(static_cast<int64_t>(camCx) - static_cast<int64_t>(mLastSeedCx)) > 16 ||
+         std::llabs(static_cast<int64_t>(camCz) - static_cast<int64_t>(mLastSeedCz)) > 16);
+    if (g_WorldResetPending.exchange(false, std::memory_order_acq_rel) || bigJump) {
+        std::vector<SubchunkKey> stale;
+        {
+            std::lock_guard<std::mutex> lk(g_QueueMutex);
+            stale.reserve(g_BuiltSet.size());
+            for (const auto& sk : g_BuiltSet) stale.push_back(sk);
+            g_DirtyQueue.clear();
+            g_QueuedSet.clear();
+            g_BuiltSet.clear();
+        }
+        g_BlockCache.clear();
+        for (const auto& sk : stale) {
+            mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
+        }
+        g_HasSeededOnce = false;
+        g_LastSeedCy    = 0x7FFFFFFF;
+        mStreamedCount.store(0u, std::memory_order_relaxed);
+        if (mLogFn != nullptr && !stale.empty()) {
+            char rbuf[160]{};
+            std::snprintf(rbuf, sizeof(rbuf), "[STANDALONE_CHUNKS] World/dimension reset: evicted %zu stale subchunks", stale.size());
+            mLogFn(rbuf);
+        }
+    }
+
+    // Seed spiral neighborhood (kRad=6, +/-96m XZ, +/-48m Y) and prune faraway subchunks (>14 chunks)
+    if (!g_HasSeededOnce || camCx != mLastSeedCx || camCy != g_LastSeedCy || camCz != mLastSeedCz) {
+        g_HasSeededOnce = true;
+        mLastSeedCx     = camCx;
+        g_LastSeedCy    = camCy;
+        mLastSeedCz     = camCz;
+        std::vector<SubchunkKey> farEvict;
+        {
+            std::lock_guard<std::mutex> lk(g_QueueMutex);
+            for (auto it = g_BuiltSet.begin(); it != g_BuiltSet.end(); ) {
+                if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 14 ||
+                    std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 14) {
+                    farEvict.push_back(*it);
+                    it = g_BuiltSet.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (const auto& sk : farEvict) {
+            mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
+        }
+        constexpr int kRad = 6;
         for (int r = 0; r <= kRad; ++r) {
             for (int dx = -r; dx <= r; ++dx) {
                 for (int dz = -r; dz <= r; ++dz) {
                     if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
-                    for (int dy = -2; dy <= 2; ++dy) {
-                        const SubchunkKey k{ camCx + dx, camCy + dy, camCz + dz };
+                    for (int dy = -3; dy <= 3; ++dy) {
+                        const int32_t sy = camCy + dy;
+                        if (sy < -8 || sy > 24) continue;
+                        const SubchunkKey k{ camCx + dx, sy, camCz + dz };
                         std::lock_guard<std::mutex> lk(g_QueueMutex);
                         if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() &&
-                            g_DirtyQueue.size() < 2048u) {
+                            g_DirtyQueue.size() < 4096u) {
                             g_QueuedSet.insert(k);
                             g_DirtyQueue.push_back(k);
                         }
@@ -712,7 +887,12 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     LARGE_INTEGER t0{};
     QueryPerformanceCounter(&t0);
 
-    const uint32_t maxPerTick = (mStreamedCount.load(std::memory_order_relaxed) < 160u) ? 12u : 4u;
+    size_t pendingDirty = 0u;
+    {
+        std::lock_guard<std::mutex> lk(g_QueueMutex);
+        pendingDirty = g_DirtyQueue.size();
+    }
+    const uint32_t maxPerTick = (pendingDirty > 48u) ? 16u : 6u;
     uint32_t processed = 0u;
 
     while (processed < maxPerTick) {

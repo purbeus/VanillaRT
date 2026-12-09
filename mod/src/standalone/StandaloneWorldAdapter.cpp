@@ -633,8 +633,11 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
     }
 }
 
+std::atomic<bool> g_PreRenderUpdateSeen{ false };
+
 void __fastcall DetourPreRenderUpdate(void* self, void* screenContext, void* params) {
     g_OrigPreRenderUpdate(self, screenContext, params);
+    g_PreRenderUpdateSeen.store(true, std::memory_order_relaxed);
     if (g_Bridge == nullptr || self == nullptr) return;
     if (!g_SetupCameraActive.load(std::memory_order_relaxed)) {
         const auto* lrc = static_cast<const uint8_t*>(self);
@@ -646,6 +649,8 @@ void __fastcall DetourRenderCamera(void* self, void* actorCtx, const void* rende
     // Do NOT perform SEH-guarded reads on renderObj before calling g_OrigRenderCamera:
     // an SEH unwind would clobber volatile rcx/rdx/r8/r9 before forwarding.
     g_OrigRenderCamera(self, actorCtx, renderObj, ci);
+    // w39: Avoid pushing duplicate per-subpass cameras once preRenderUpdate is active (prevents 1-frame FIFO lag).
+    if (g_PreRenderUpdateSeen.load(std::memory_order_relaxed)) return;
     if (g_Bridge == nullptr || self == nullptr) return;
     if (!g_SetupCameraActive.load(std::memory_order_relaxed) && !TryReadIsShadowPass(renderObj, g_Structs)) {
         const void* fallbackPtr = (renderObj != nullptr)

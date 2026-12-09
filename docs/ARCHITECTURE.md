@@ -1,41 +1,61 @@
-# VanillaRT Architecture & Monolithic Single-AI Workflow
+# VanillaRT Architecture & Pipeline Reference (`docs/ARCHITECTURE.md`)
 
-VanillaRT is a DXR 1.1 (`cs_6_5` inline `RayQuery`) + NVIDIA Streamline DLSS-RR companion mod for Minecraft Bedrock (`1.26.60.05`, LeviLamina `26.60.12`) with an Arke/Iris GLSL shaderpack. Multi-agent files (`.agents/`, `AGENTS.md`) have been pruned for a direct single-model workflow.
+VanillaRT is a standalone DXR 1.1 (`cs_6_5` inline `RayQuery`) + 2-bounce SHaRC GI + ReSTIR DI + NVIDIA Streamline DLSS Ray Reconstruction (`sl::kFeatureDLSS_RR`) path-tracing renderer running natively inside retail **Minecraft Bedrock `1.26.7003.0`** (PE key `6AFF85C6_149C6000`) with **zero LeviLamina and zero Arke dependencies**.
 
-## 1. Formatting & Response Standard
-- **Four-Backtick Fence Rule:** Always wrap PowerShell scripts and multi-line code blocks in four backticks (````) and never put raw triple/quadruple backticks inside here-strings.
+The original LeviLamina (`26.60.12`) + Arke/Iris GLSL target (`vanillart-mod` + `shaderpack/`) is preserved for `1.26.60.05` compatibility (slated to be isolated under `legacy/` during the `w40` standalone naming refactor).
 
-## Orchestrator-Relay-Executor Workflow
-See [WORKFLOW.md](WORKFLOW.md) for the authoritative Orchestrator-Relay-Executor workflow (role split, Work Order `WO-XXX` batching, Lookahead Prefetch rules, one-gate build/deploy, and escalation rules).
+---
 
-## 2. Codebase Map
-- `CONTRACT.md` — Authoritative C++/HLSL/GLSL ABI & formatting contract (`polish` v5.2–v5.3).
-- `WORKFLOW.md` — Orchestrator-Relay-Executor protocol, `WO-XXX` batching, Lookahead Prefetch, and Verification Gate rules.
-- `VIBRANT_VISUALS_PARITY.md` — Feature-by-feature parity tracker against Bedrock Vibrant Visuals + GPU cost estimates.
-- `DECOUPLING_INVESTIGATION.md` — Architectural analysis of LeviLamina & Arke dependency reduction options (Phase 1 implemented; Phase 2 & 3 on ice).
-- *Historical Optimization Milestones:* `v5.1` (4.6 GB VRAM, 18.1 ms) -> `v5.3` (3.1 GB VRAM, 15.4 ms) -> `Wave 6+` (4K DLSS Performance `>= 60 FPS`; live regression targets tracked in `tools/baselines.json`).
-- `mod/src/VanillaRTMod.cpp` — LeviLamina hooks, idle-skipping time-budgeted `TickFullColumnWorldStreamer`, Bedrock `StairBlock::addAABBs` + flat-decal cutout detection, `SyncDynamicEntities` (`LevelRendererCameraRenderHook` 1:1 per-frame sync for `EntityMotionBox` + shadow boxes), eye-medium `water`/`lava` detection for native post-processing, fast `RtlDllShutdownInProgress` Alt-F4 teardown, Revox-saturated sky palette, `EmissivePalette.h`.
-- `mod/src/core/` — `IBedrockWorldAdapter.h`, `IGBufferFrontend.h`, `SettingsStore.*` (live `vanillart_settings.json` persistence with one-time `shaderpack.txt` migration), `BiomeAtmosphere.*` (14-archetype biome grading, sky/fog/cloud presets, and per-biome mist/cloud packing).
-- `mod/src/overlay/` — `ImGuiOverlay.*` (vendored Dear ImGui `v1.91.8` in-game `F8` D3D12 settings & telemetry overlay, lazy DX12 init, transient backbuffer acquisition, `WM_INPUT` mouse capture).
-- `mod/src/hook/D3D12ArkeHook.*` — Standalone vendored **MinHook** (`third_party/minhook/`) D3D12/DXGI hooks (zero `ll::memory::hook` dependency), GPU-flushed resize (`OnBeforeResize`), Alt-F4 Loader-Lock-safe shutdown, 13-query per-pass GPU timestamp ring (`tlas_ms`, `ds_ms`, `b0_ms`, `b1_vis_ms`, `b2_trace_ms`, `b3_res_ms`, `b4_comp_ms`, `dlss_ms`, `c2_trans_ms`, `post_ms`, `final_ms`), buffered hitch profiler (`%TEMP%\vanillart_hitch.log`) and 300-frame CSV benchmark trigger.
-- `mod/src/dxr/` — `ChunkGeometryPool` (65,536 emitter pool, VRAM-budget-parameterized geometry pools), `AccelerationStructureManager` (DXGI VRAM-budget-aware sizing for `<= 5 GB` vs `> 5 GB` GPUs, linear 64 KB / 128 KB BLAS free-pool buckets with 24 MB / 48 MB byte cap), `GBufferDownsamplePass` (distant entity pixel preservation + `EntityMotionBox` motion vector patching), `RayQueryLightingPass` (Stage B0 groupshared bitonic sort + lossless 32 MB concentric 191+63 light grid), `TexelCache` (32 MB `2^20` Stage B1–B4 + C2 translucent), `FinalPostPass` (Stage D native HLSL `CSFinalPost` replacing `final.fsh`).
-- `mod/src/dlss/StreamlineManager.*` — `sl.interposer.dll` loader for `sl::kFeatureDLSS_RR` (configurable Presets D/E/F, default Preset F Transformer, default `DLSS_MODE=0` Ultra Performance).
-- `mod/shaders/` — `gbuffer_downsample.hlsl`, `emitter_sort.hlsl`, `light_tree_build.hlsl`, `texel_visibility.hlsl`, `texel_trace.hlsl`, `texel_resolve.hlsl`, `composite.hlsl`, `translucent_composite.hlsl`, `final_post.hlsl`, `sky.hlsli`, `ray_helpers.hlsli` (`TraceOpaqueShadowVisibility` + 3-tier procedural cutout alpha), `texel_key.hlsli`.
-- `shaderpack/shaders/` — Arke G-buffers (`gbuffers_skybasic.fsh`, `gbuffers_terrain.vsh/.fsh`, `gbuffers_block.vsh/.fsh`, `gbuffers_entities.fsh`, `gbuffers_water.fsh`, `gbuffers_weather.vsh/.fsh`, `gbuffers_textured.fsh`, `lib/material.glsl`), 1-tap passthrough `final.fsh`, `lib/common.glsl`, `block.properties`, `shaders.properties`, `lang/en_US.lang`.
+## 1. Operating Protocol & Living Documentation (`docs/`)
+- `docs/WORKFLOW.md` - Dual-mode operating protocol (**Direct Mode** vs. **Executor Mode**), startup `/mode` prompt, J.A.R.V.I.S. communication style, mandatory `docs/ARCHITECTURE.md` sync rule, and GitHub push gate.
+- `docs/CONTRACT.md` - Authoritative C++/HLSL/GLSL ABI (`TexelCacheParams = 960 B`, `FinalPostCBData = 304 B`, `u0..u10`, bit-31 solid-emitter packing, `0` GLSL `shadow*`).
+- `docs/VIBRANT_VISUALS_PARITY.md` - Feature parity matrix against Bedrock Vibrant Visuals.
+- `docs/DECOUPLING_INVESTIGATION.md` - Complete post-mortem and porting playbook for zero-LeviLamina + native RenderDragon execution.
 
-## 3. Build, Validate & Deploy Checklist
-1. Compile changed HLSL (`gbuffer_downsample.hlsl`, `emitter_sort.hlsl`, `light_tree_build.hlsl`, `texel_visibility.hlsl`, `texel_trace.hlsl`, `texel_resolve.hlsl`, `composite.hlsl`, `translucent_composite.hlsl`, `final_post.hlsl`) with `dxc.exe -T cs_6_5 -WX -O3`.
-2. Validate all `.vsh`/`.fsh` via `glslangValidator.exe -l` (plain + `-DIS_ARKE=1`); verify zero `shadow*` refs.
-3. Build DLL via `xmake build -P mod -v`; verify `ll_mod_load` and `ll_memory_operator_overrided` via `dumpbin /EXPORTS`.
-4. Deploy DLL + shaderpack and clear both Arke shader cache directories if GLSL changed.
+---
 
-## 4. Telemetry (RTX 4070 Super Reference & RTX 3050 4 GB Target)
-- Live hitch log: `%TEMP%\vanillart_hitch.log` (or `E:\TMP\vanillart_hitch.log` when `TEMP` is redirected).
-- On-demand CSV bench: write `<out.csv>|<frames>` to `%TEMP%\vanillart_trigger_bench.txt`.
+## 2. Standalone Native RenderDragon Frame Pipeline (`feat/renderdragon-native`)
 
-## 5. Decoupling Roadmap & Breakage Reminder (`DECOUPLING_INVESTIGATION.md`)
-- **Phase 1 (IMPLEMENTED):** `core/IBedrockWorldAdapter.h`, `core/IGBufferFrontend.h`, `core/SettingsStore.*` (`vanillart_settings.json`), vendored **MinHook** (`third_party/minhook/`) replacing `ll::memory::hook` in `D3D12ArkeHook`, native HLSL **`final_post.hlsl`** (`dxr/FinalPostPass.*`) replacing `final.fsh` (now a 1-tap passthrough), and the in-game **`F8` D3D12 ImGui settings & telemetry overlay** (`overlay/ImGuiOverlay.*`, `third_party/imgui/`).
-- **Phase 2 & Phase 3 (ON ICE):**
-  - *Phase 2:* Standalone pattern-scanned / `offsets.json` world adapter (removes LeviLamina dependency).
-  - *Phase 3:* Native RenderDragon / Vibrant Visuals D3D12 G-buffer frontend (removes Arke dependency).
-- **Mandatory Assistant Reminder:** If a future LeviLamina or Arke update breaks VanillaRT, proactively remind the user about the parked **Phase 2** (LeviLamina) and **Phase 3** (Arke) decoupling plan in `DECOUPLING_INVESTIGATION.md`.
+1. **Pre-Device Injection (`tools/vanillart-inject.cpp` -> `build\standalone\vanillart-inject.exe`):**
+   - Activates retail `Minecraft.Windows.exe` via COM `IApplicationActivationManager` (`--launch`), polls at `5 ms`, and injects `build\standalone\vanillart-standalone.dll` prior to `D3D12CreateDevice`. `icacls` grants `*S-1-15-2-1:(OI)(CI)(RX)` (`ALL APPLICATION PACKAGES`).
+2. **Bedrock World & Voxel Streaming (`mod/src/standalone/`):**
+   - `BedrockOffsets.*` + `PatternScanner.*`: PE-keyed `build\standalone\offsets.json` + `.pdata` body-anchor snapping via `RtlLookupFunctionEntry`.
+   - `StandaloneWorldAdapter.*`: Hooks `LevelRendererCamera::$preRenderUpdate` (primary single-push camera/environment source; `DetourRenderCamera` gated as fallback so `g_PendingCamQueue` never overflows with duplicate sub-pass pushes) and `MouseDevice::feed`. Remaps `mWorldSpaceCamera` row-vector column 2 from OpenGL `[-1, 1]` -> D3D12 `[0, 1]` (`w38`, `n = 0.025`), aligns Bedrock `timeOfDay` by `(ticks - 6000) % 24000`, and pushes Overworld/Nether/End `BiomeArchetypeStore` + `CloudShapeStore` profiles.
+   - `StandaloneChunkStreamer.*`: Hooks `RenderChunkBuilder::build` + reads live `Dimension::mChunkSource` (`LevelChunk::mSubChunks` -> `SubChunk::mBlocksReadPtr[0..1]`). Performs 6-face neighbor culling, full 64-material bounce LUT mapping (`ResolveOpaqueMaterialId` parity), foliage-only `cutoutVerts` isolation (preventing green leaf bounce on trapdoors/lanterns), exact `EmissivePalette.h` Revox radiance/radius + bit-31 solid-emitter packing (`w39`), world/dimension switch eviction, `kRad = 6` (`+/-96 m`) spiral seeding, and live `SampleEyeMedium` (`EYE_IN_WATER` / `EYE_IN_LAVA`).
+3. **Passive Frame-Graph Observation & 3-Point `ExecuteCommandLists` Splice (`mod/src/hook/`):**
+   - `RenderDragonFrontend.*`: Passively observes `OMSetRenderTargets`, `ResourceBarrier`, and `Dispatch` to lock Vibrant Visuals MRTs (`RT0: R16G16B16A16_UINT`, `RT1: R8G8B8A8_UNORM`, `RT2: R16G16B16A16_FLOAT`, `opaqueDepth`, `translucentDepth`, `preHudLdr`) and isolate 21 skippable `2048x2048` `R16_TYPELESS` native shadow-map worker lists (`F8 -> Skip Native RenderDragon Shadows`).
+   - `D3D12ArkeHook.*` (planned `w40` split into `d3d12/D3D12Hook`, `RenderDragonSplice`, `FrameTelemetry`): Vendored MinHook DXGI/D3D12 detours, forced DRED auto-breadcrumbs, `RecordRdSpliceLists` consuming the latest frame-matched camera (`g_PendingCamQueue.back()` + backlog clear), and 3-point insertion:
+     - **`listA1` (after `opaqueIdx`):** Copies `opaqueDepth -> mRdOpaqueDepthCopy` and dispatches `RenderDragonUnpackPass` (`gbuffer_rd_unpack.hlsl`, `~0.13 ms`, direct world-space octahedral normals + analytical static/entity motion vectors + native Bedrock MERS roughness/metalness/emissive/SSS).
+     - **`listA2` (after `transIdx`, all 13 GPU timestamps contiguous):** `PreDXR` (BLAS/TLAS + UAV barrier) -> `DispatchTranslucent` (`gbuffer_rd_translucent_unpack.hlsl` into `mRdC6`/`mRdC7`) -> Stage B0 (GPU emitter Morton sort, 14-level Light Tree, 32 MB 191+63 concentric Light Grid) -> Stage B1-B3 (32 MB `2^20` 2-bounce SHaRC cache) -> Stage B4v (`CSVolumetrics`) -> Stage B4a (`CSDirectLighting`, ReSTIR DI) -> Stage B4b (`CSIndirectAndSpec`, 1-bounce GI + GGX reflections) -> Stage C (`StreamlineManager` DLSS-RR `sl::kFeatureDLSS_RR`) -> Stage C2 (`CSTranslucent` water/glass/caustics/Snell window) -> Stage D (`CSFinalPost` bloom, AgX, demodulated 16x16 texel snap, underwater FX -> `mRdOutputLdr`).
+     - **`listB` (after `preHudIdx`):** `CopyResource(preHudLdr, mRdOutputLdr)` immediately before Mojang renders the native Bedrock HUD.
+   - `ImGuiOverlay.*`: Lazy-initialized D3D12 Dear ImGui `v1.91.8` `F8` overlay rendered on the swapchain backbuffer in `HookPresent`, persisting live JSON stores (`vanillart_settings.json`, `vanillart_biomes.json`, `vanillart_clouds.json`) and one-click `ShippingDefaults.inl` export.
+
+---
+
+## 3. Codebase Map
+- `mod/src/standalone/` - `StandaloneEntry.cpp` (DllMain + VEH), `BedrockOffsets.*`, `PatternScanner.*`, `StandaloneWorldAdapter.*`, `StandaloneChunkStreamer.*`.
+- `mod/src/hook/` - `D3D12ArkeHook.*`, `RenderDragonFrontend.*`, `RenderDragonDumper.*`, `ResourceStateTracker.*`.
+- `mod/src/dxr/` - `ChunkGeometryPool.*`, `AccelerationStructureManager.*`, `RenderDragonUnpackPass.*`, `GBufferDownsamplePass.*` (legacy Arke), `RayQueryLightingPass.*`, `TexelCache.*`, `FinalPostPass.*`.
+- `mod/src/dlss/` - `StreamlineManager.*` (`sl.interposer.dll` + `nvngx_dlssd.dll 310.9.16.0`, Presets D/E/F).
+- `mod/src/camera/` - `HaltonJitter.*` (`CameraHistoryTracker`, invView row-3 `mCameraPos` lock, camera-relative `mRelViewProj` / `mInvRelViewProj`).
+- `mod/src/core/` - `IBedrockWorldAdapter.h`, `IGBufferFrontend.h`, `SettingsStore.*`, `BiomeAtmosphere.*`, `CloudShapeStore.*`, `ShippingDefaults.inl`.
+- `mod/src/overlay/` - `ImGuiOverlay.*` (`F8` D3D12 overlay).
+- `mod/shaders/` - `gbuffer_rd_unpack.hlsl`, `gbuffer_rd_translucent_unpack.hlsl`, `emitter_sort.hlsl`, `light_tree_build.hlsl`, `texel_visibility.hlsl`, `texel_trace.hlsl`, `texel_resolve.hlsl`, `volumetrics.hlsl`, `composite.hlsl`, `indirect_spec.hlsl`, `translucent_composite.hlsl`, `final_post.hlsl`, `sky.hlsli`, `ray_helpers.hlsli`, `texel_key.hlsli`, `contract_abi.hlsli`.
+- `tools/` - `vanillart-inject.cpp`, `port_bedrock_offsets.py`, `inspect_vv_gbuffer.py`, `baselines.json`.
+- Legacy (`1.26.60.05` LeviLamina/Arke): `mod/src/VanillaRTMod.cpp`, `shaderpack/shaders/` (planned move to `legacy/` in `w40`).
+
+---
+
+## 4. Performance Baselines & Active Optimization Targets (4K DLSS Performance)
+- **Arke Reference Baseline (Storage Hall, 7,932 emitters):** `present_ms = 15.19-15.63 ms` (`64.0 FPS`).
+- **Standalone `w38` Measurement (Storage Hall, Skip Native Shadows ON):** `present_ms = 19.10 ms` (`52.3 FPS`) = **`8.50 ms` VanillaRT GPU total** (`tlas 0.09`, `ds 0.13`, `b1 0.06`, `b2 0.06`, `b3 0.07`, `b4v 0.12`, `b4a 0.41`, `b4b 1.04`, `dlss_rr 5.21`, `c2 0.19`, `post 0.93`) + **`10.54 ms` Mojang/Host residual** (redundant Vibrant Visuals deferred shading, froxel fog, SSR, and bloom passes between `transIdx` and `preHudIdx`).
+- **Roadmap:** `w40` = Standalone module rename, `D3D12ArkeHook.cpp` split, and `legacy/` isolation -> `w41` = Skip remaining redundant Mojang post-`transIdx` deferred/froxel/SSR/bloom passes (targeting `present_ms <= 14-15 ms`) -> `w42` = Standalone dynamic entities (`Dimension::mActorIDEntityIDMap` + `fetchEntity`) and 2-arg `BlockSource::getBiome`.
+
+---
+
+## 5. Build, Verify, Stage & Telemetry Commands
+1. **Compile changed HLSL:** `C:\VulkanSDK\1.4.363.0\Bin\dxc.exe -T cs_6_5 -WX -O3 -E <Entry> -Fh <Header> -Vn <Var> <Shader.hlsl>`.
+2. **Build all 3 targets:** `xmake build -P mod -v vanillart-standalone vanillart-inject vanillart-mod` (outputs to `build\windows\x64\release\`).
+3. **Verify PE boundaries:** `dumpbin /DEPENDENTS build\windows\x64\release\vanillart-standalone.dll` (ZERO `LeviLamina.dll` / `bedrock_runtime_api.dll` imports) and `dumpbin /EXPORTS build\windows\x64\release\vanillart-mod.dll` (`ll_mod_load`, `ll_memory_operator_overrided`).
+4. **Stage & Launch:** Stop `Minecraft.Windows`, copy `vanillart-standalone.dll`, `.pdb`, and `vanillart-inject.exe` to `build\standalone\` with SHA-256 parity, refresh `icacls build\standalone /grant *S-1-15-2-1:(OI)(CI)(RX) /T`, and launch via `build\standalone\vanillart-inject.exe --launch`.
+5. **Telemetry Logs (`%TEMP%` / `E:\TMP`):** `vanillart_standalone.log`, `vanillart_calibration.log`, `vanillart_hitch.log`, and `vanillart_bench.csv` (`F8` 300-frame benchmark button).
