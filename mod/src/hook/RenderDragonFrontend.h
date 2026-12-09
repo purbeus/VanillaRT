@@ -63,6 +63,7 @@ public:
 
     void OnDispatch(ID3D12GraphicsCommandList* cmdList) noexcept;
     [[nodiscard]] bool IsShadowOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
 
     void OnPresent(uint32_t frameIndex) noexcept;
     void OnBeforeResize() noexcept;
@@ -95,6 +96,10 @@ private:
     mutable std::mutex       mMutex;
     RenderDragonFrameTargets mTargets{};
     bool                     mOpaqueDsvLockedThisFrame = false;
+    bool                     mDepthRolesLockedByBarrier = false;
+    uint32_t                 mPostRtLogCount           = 0u;
+    std::unordered_set<uint64_t>                   mLoggedPostRtKeys;
+    std::unordered_set<ID3D12GraphicsCommandList*> mGbufDoneCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mShadowCandidateCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mDisqualifiedShadowCmdLists;
 };

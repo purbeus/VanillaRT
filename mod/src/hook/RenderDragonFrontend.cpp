@@ -83,10 +83,15 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             mTargets.gbuf2Fp16   = rtvs[2];
             mTargets.width       = swapW;
             mTargets.height      = swapH;
-            if (!mOpaqueDsvLockedThisFrame) {
-                mTargets.opaqueDepth      = dsv;
-                mOpaqueDsvLockedThisFrame = true;
-            } else if (dsv != mTargets.opaqueDepth) {
+            // w39d: Once barrier detection locks opaqueDepth vs translucentDepth, never let worker-thread races swap them.
+            if (!mDepthRolesLockedByBarrier) {
+                if (!mOpaqueDsvLockedThisFrame) {
+                    mTargets.opaqueDepth      = dsv;
+                    mOpaqueDsvLockedThisFrame = true;
+                } else if (dsv != mTargets.opaqueDepth) {
+                    mTargets.translucentDepth = dsv;
+                }
+            } else if (mTargets.translucentDepth == nullptr && dsv != mTargets.opaqueDepth) {
                 mTargets.translucentDepth = dsv;
             }
             return;
@@ -99,10 +104,35 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
         if (d0.Width == swapW && d0.Height == swapH) {
             if (d0.Format == DXGI_FORMAT_R32_FLOAT && dsv == nullptr) {
                 mTargets.linearDepthR32 = rtvs[0];
-            } else if (d0.Format == DXGI_FORMAT_R11G11B10_FLOAT && dsv != nullptr && dsv == mTargets.opaqueDepth) {
+            } else if (d0.Format == DXGI_FORMAT_R11G11B10_FLOAT && dsv != nullptr && (dsv == mTargets.opaqueDepth || dsv == mTargets.translucentDepth)) {
                 mTargets.deferredHdr = rtvs[0];
             } else if (d0.Format == DXGI_FORMAT_R8G8B8A8_UNORM && dsv == nullptr && !firstRtvIsBackbuffer) {
                 mTargets.preHudLdr = rtvs[0];
+            }
+        }
+    }
+
+    // w39d: One-shot full-res post-G-buffer RT spy (identifies RenderChunkForwardPBR glass/portal targets).
+    if (mLocked && !firstRtvIsBackbuffer && numRTVs >= 1u && rtvs[0] != nullptr && mPostRtLogCount < 24u) {
+        const D3D12_RESOURCE_DESC d0 = rtvs[0]->GetDesc();
+        if (d0.Width == swapW && d0.Height == swapH) {
+            const uint32_t f0 = static_cast<uint32_t>(d0.Format);
+            const uint32_t f1 = (numRTVs >= 2u && rtvs[1] != nullptr) ? static_cast<uint32_t>(rtvs[1]->GetDesc().Format) : 0u;
+            const uint32_t df = (dsv != nullptr) ? static_cast<uint32_t>(dsv->GetDesc().Format) : 0u;
+            const uint64_t sig = (static_cast<uint64_t>(numRTVs) << 48u) | (static_cast<uint64_t>(f0) << 32u) | (static_cast<uint64_t>(f1) << 16u) | df;
+            if (mLoggedPostRtKeys.insert(sig).second) {
+                ++mPostRtLogCount;
+                char pbuf[256]{};
+                std::snprintf(
+                    pbuf, sizeof(pbuf),
+                    "[RD_POST_RT] nRT=%u rt0=%p(f=%u) rt1=%p(f=%u) dsv=%p(f=%u isOpq=%d isTr=%d)",
+                    numRTVs, static_cast<void*>(rtvs[0]), f0,
+                    (numRTVs >= 2u) ? static_cast<void*>(rtvs[1]) : nullptr, f1,
+                    static_cast<void*>(dsv), df,
+                    (dsv != nullptr && dsv == mTargets.opaqueDepth) ? 1 : 0,
+                    (dsv != nullptr && dsv == mTargets.translucentDepth) ? 1 : 0
+                );
+                D3D12ArkeHook::LogCalibrationLine(pbuf);
             }
         }
     }
@@ -121,9 +151,32 @@ void RenderDragonFrontend::OnResourceBarrier(
     mDisqualifiedShadowCmdLists.insert(cmdList);
     mShadowCandidateCmdLists.erase(cmdList);
 
+    // w39d: Deterministic depth-copy barrier lock (Mojang copies opaqueDepth [DW->COPY_SRC] -> translucentDepth [->COPY_DEST]).
+    if (mTargets.width > 0u && mTargets.height > 0u) {
+        const bool isCopySrc = ((beforeState & D3D12_RESOURCE_STATE_DEPTH_WRITE) != 0) &&
+                               ((afterState & D3D12_RESOURCE_STATE_COPY_SOURCE) != 0);
+        const bool isCopyDst = ((afterState & D3D12_RESOURCE_STATE_COPY_DEST) != 0);
+        if (isCopySrc || isCopyDst) {
+            const D3D12_RESOURCE_DESC rd = res->GetDesc();
+            if (rd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+                rd.Width == mTargets.width && rd.Height == mTargets.height &&
+                (rd.Format == DXGI_FORMAT_R24G8_TYPELESS || rd.Format == DXGI_FORMAT_D24_UNORM_S8_UINT || rd.Format == DXGI_FORMAT_R32_TYPELESS)) {
+                if (isCopySrc) {
+                    mTargets.opaqueDepth       = res;
+                    mDepthRolesLockedByBarrier = true;
+                    if (mTargets.translucentDepth == res) mTargets.translucentDepth = nullptr;
+                } else if (isCopyDst && res != mTargets.opaqueDepth) {
+                    mTargets.translucentDepth  = res;
+                    mDepthRolesLockedByBarrier = true;
+                }
+            }
+        }
+    }
+
     if ((beforeState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0 &&
         (afterState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0) {
         if (res == mTargets.gbuf1Unorm8 || res == mTargets.gbuf0Uint16) {
+            mGbufDoneCmdLists.insert(cmdList);
             if (mTargets.opaqueGbufDoneCmdList == nullptr) {
                 mTargets.opaqueGbufDoneCmdList = cmdList;
             } else if (cmdList != mTargets.opaqueGbufDoneCmdList &&
@@ -151,6 +204,12 @@ bool RenderDragonFrontend::IsShadowOnlyCmdList(ID3D12GraphicsCommandList* cmdLis
            mDisqualifiedShadowCmdLists.find(cmdList) == mDisqualifiedShadowCmdLists.end();
 }
 
+bool RenderDragonFrontend::IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    if (!mEnabled || cmdList == nullptr) return false;
+    std::lock_guard<std::mutex> lock(mMutex);
+    return mGbufDoneCmdLists.find(cmdList) != mGbufDoneCmdLists.end();
+}
+
 void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
     if (!mEnabled) {
         return;
@@ -175,6 +234,7 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mTargets.opaqueGbufDoneCmdList      = nullptr;
         mTargets.translucentGbufDoneCmdList = nullptr;
         mTargets.preHudDoneCmdList          = nullptr;
+        mGbufDoneCmdLists.clear();
         mShadowCandidateCmdLists.clear();
         mDisqualifiedShadowCmdLists.clear();
     }
@@ -200,8 +260,12 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
 
 void RenderDragonFrontend::OnBeforeResize() noexcept {
     std::lock_guard<std::mutex> lock(mMutex);
-    mTargets                  = {};
-    mOpaqueDsvLockedThisFrame = false;
+    mTargets                   = {};
+    mOpaqueDsvLockedThisFrame  = false;
+    mDepthRolesLockedByBarrier = false;
+    mPostRtLogCount            = 0u;
+    mLoggedPostRtKeys.clear();
+    mGbufDoneCmdLists.clear();
     mShadowCandidateCmdLists.clear();
     mDisqualifiedShadowCmdLists.clear();
     mLocked                   = false;

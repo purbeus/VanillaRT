@@ -183,7 +183,17 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
 
     float3 albedo = max(c1.rgb, 0.02), F0 = max(c2.rgb, 0.04);
     float  roughness = clamp(c2.a, 0.02, 1.0);
-    float3 emissive = EvalEmissiveSurfaceRadiance(matFlags & MAT_EMISSIVE_TIER_MASK, albedo);
+    uint   emTier   = matFlags & MAT_EMISSIVE_TIER_MASK;
+    float3 emissive = float3(0.0, 0.0, 0.0);
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_D3D12_Y_DOWN) != 0u) {
+        // w39d: Native RenderDragon stores scalar MERS emissive (1..15); preserve exact hue & core brightness (no lava 1.4-lum clamp).
+        if (emTier > 0u) {
+            float emFrac = float(emTier) * (1.0 / 15.0);
+            emissive = albedo * (emFrac * emFrac * 9.2 + emFrac * 1.3);
+        }
+    } else {
+        emissive = EvalEmissiveSurfaceRadiance(emTier, albedo);
+    }
     float  emDesat  = saturate(g_LightingTuningA.y);
     if (emDesat > 1e-4) {
         float emLum = dot(emissive, float3(0.2126, 0.7152, 0.0722));

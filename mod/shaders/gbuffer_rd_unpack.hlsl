@@ -154,7 +154,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
 
     // 4. Material flags (contract_abi.hlsli)
     uint matFlags = 0u;
-    if (emissive > 0.05) {
+    if (emissive > 0.02) {
         uint tier = uint(clamp(round(emissive * 15.0), 1.0, 15.0));
         matFlags |= (tier & MAT_EMISSIVE_TIER_MASK);
     }
@@ -178,10 +178,20 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    float3 f0 = lerp(float3(0.04, 0.04, 0.04), linearAlbedo, metalness);
+    // w39d: Native MERS + IntegratedPBR+ polish (bounded metallic F0 <= 0.92, glossy dielectric sheen, crisp matte terrain)
+    float  glossMask   = smoothstep(0.58, 0.18, linearRoughness);
+    float3 dielecF0    = lerp(float3(0.04, 0.04, 0.04), float3(0.088, 0.088, 0.088), glossMask);
+    float3 metalF0     = clamp(lerp(float3(0.22, 0.22, 0.22), linearAlbedo * 0.95, 0.88), float3(0.22, 0.22, 0.22), float3(0.92, 0.92, 0.92));
+    float3 f0          = lerp(dielecF0, metalF0, metalness);
+    float  metalRough  = clamp(linearRoughness * 0.78, 0.08, 0.42);
+    float  dielecRough = lerp(linearRoughness, clamp(linearRoughness * 0.84, 0.06, 0.52), glossMask);
+    float  outRough    = lerp(dielecRough, metalRough, metalness);
+    if (emissive > 0.02) {
+        outRough = max(outRough, 0.30);
+    }
 
     g_DstC1[dstPx]    = float4(linearAlbedo, float(matFlags) / 255.0);
-    g_DstC2[dstPx]    = float4(f0, linearRoughness);
+    g_DstC2[dstPx]    = float4(f0, outRough);
     g_DstC3[dstPx]    = float4(worldN, entityMask);
     g_DstC4[dstPx]    = mv;
     g_DstDepth[dstPx] = depth;

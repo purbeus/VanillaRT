@@ -2869,13 +2869,16 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
             if (camReady && hasGbuf && hasPreHud &&
                 targets.opaqueGbufDoneCmdList != nullptr &&
                 targets.preHudDoneCmdList != nullptr) {
+                auto& rdFeIdx = RenderDragonFrontend::Instance();
                 for (UINT i = 0u; i < NumCommandLists; ++i) {
-                    if (ppCommandLists[i] == targets.opaqueGbufDoneCmdList && opaqueIdx < 0) {
-                        opaqueIdx = static_cast<int>(i);
-                    }
-                    if (targets.translucentGbufDoneCmdList != nullptr &&
-                        ppCommandLists[i] == targets.translucentGbufDoneCmdList && transIdx < 0) {
-                        transIdx = static_cast<int>(i);
+                    auto* gcl = static_cast<ID3D12GraphicsCommandList*>(ppCommandLists[i]);
+                    if (rdFeIdx.IsGbufDoneCmdList(gcl)) {
+                        // w39d: GPU submission order guarantees earliest = opaque G-buffer, latest = translucent G-buffer.
+                        if (opaqueIdx < 0) {
+                            opaqueIdx = static_cast<int>(i);
+                        } else {
+                            transIdx = static_cast<int>(i);
+                        }
                     }
                     if (ppCommandLists[i] == targets.preHudDoneCmdList && preHudIdx < 0) {
                         preHudIdx = static_cast<int>(i);
@@ -2887,8 +2890,9 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                     return (n > 0u && b[0] == '0');
                 }();
                 const bool hasTranslucentSplice =
-                    !sRdTransDisabled && (transIdx > opaqueIdx) && (transIdx < preHudIdx) &&
-                    (targets.translucentDepth != nullptr) && (targets.opaqueDepth != nullptr);
+                    !sRdTransDisabled && (opaqueIdx >= 0) && (transIdx > opaqueIdx) && (transIdx < preHudIdx) &&
+                    (targets.translucentDepth != nullptr) && (targets.opaqueDepth != nullptr) &&
+                    (targets.translucentDepth != targets.opaqueDepth);
                 if (hasTranslucentSplice) {
                     static bool sLoggedTrans = false;
                     if (!sLoggedTrans) {

@@ -271,6 +271,7 @@ struct DecodedBlockStates {
     int  weirdoDir   = 0;
     bool upsideDown  = false;
     bool topSlab     = false;
+    bool wallPost    = true;
     bool validStates = false;
 };
 
@@ -360,6 +361,10 @@ bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcep
             }
         } else if (const uint8_t* ts = FindCompoundMapValueNoSeh(statesVar, "top_slot_bit"); ts != nullptr) {
             out.topSlab     = (*reinterpret_cast<const uint8_t*>(ts + 8u)) != 0u;
+            out.validStates = true;
+        }
+        if (const uint8_t* wp = FindCompoundMapValueNoSeh(statesVar, "wall_post_bit"); wp != nullptr) {
+            out.wallPost    = (*reinterpret_cast<const uint8_t*>(wp + 8u)) != 0u;
             out.validStates = true;
         }
         return out.validStates;
@@ -554,7 +559,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("lever") || has("redstone_wire") || has("repeater") || has("comparator") ||
         has("tripwire") || has("glass") || has("sign") || has("banner") || has("waterlily") ||
         has("lily_pad") || has("moss_carpet") || has("trapdoor") || has("grate") ||
-        has("bars") || has("chain") || has("fence") || has("door") || has("ladder") ||
+        has("chain") || has("fence_gate") || has("door") || has("ladder") ||
         has("web") || has("campfire") || has("crop") || has("wheat") || has("cane") ||
         has("reeds") || has("sapling") || has("portal") || has("end_rod") || has("conduit") ||
         has("amethyst_bud") || has("amethyst_cluster") || has("hopper") || has("lantern");
@@ -562,23 +567,37 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("leaves") || has("vine") || has("azalea") || has("bamboo") || has("cactus");
     const bool isStairBlk    = has("stairs");
     const bool isHalfSlabBlk = has("slab") && !has("double_");
+    const bool isWallBlk     = has("wall") && !has("sign") && !has("torch") && !has("banner") && !has("fan") && !has("coral");
+    const bool isFenceBlk    = has("fence") && !has("fence_gate");
+    const bool isBarsBlk     = has("_bars");
 
     if (isWaterBlk) {
         info.voxelClass = 3u;
         info.matIdTop   = 2u;
         info.matIdSide  = 2u;
-    } else if (isStairBlk || isHalfSlabBlk) {
+    } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk) {
         DecodedBlockStates ds{};
-        TryReadBlockStatesSafe(blkPtr, ds);
+        if (isStairBlk || isHalfSlabBlk || isWallBlk) {
+            TryReadBlockStatesSafe(blkPtr, ds);
+        }
         info.voxelClass = 4u; // Partial opaque (keeps adjacent full-cube faces sealed)
         info.matIdTop   = resolveMat64(0);
         info.matIdSide  = resolveMat64(2);
         if (isStairBlk) {
             info.shapeKind = 1u;
             info.shapeMeta = static_cast<uint8_t>((ds.weirdoDir & 3) | (ds.upsideDown ? 4u : 0u));
-        } else {
+        } else if (isHalfSlabBlk) {
             info.shapeKind = 2u;
             info.shapeMeta = ds.topSlab ? 1u : 0u;
+        } else if (isWallBlk) {
+            info.shapeKind = 3u;
+            info.shapeMeta = ds.wallPost ? 1u : 0u;
+        } else if (isFenceBlk) {
+            info.shapeKind = 4u;
+            info.shapeMeta = 0u;
+        } else {
+            info.shapeKind = 5u;
+            info.shapeMeta = 0u;
         }
         static std::atomic<uint32_t> s_ShapeLogs{ 0u };
         if (s_ShapeLogs.fetch_add(1u, std::memory_order_relaxed) < 8u && g_LogFn != nullptr) {
@@ -607,7 +626,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
                has("purpur") || has("amethyst") || has("iron_block") || has("gold_block") || has("diamond_block") ||
                has("emerald_block") || has("lapis_block") || has("netherite") || has("end_stone") ||
                has("barrel") || has("bookshelf") || has("chest") || has("shulker_box") ||
-               has("wall") || has("furnace") || has("smoker") ||
+               has("furnace") || has("smoker") ||
                has("dispenser") || has("dropper") || has("observer") || has("piston") || has("crafter")) {
         info.voxelClass = 1u;
         info.matIdTop   = resolveMat64(0);
@@ -921,6 +940,78 @@ bool BuildSubchunkMesh(
                                     }
                                 }
                             }
+                        }
+                    } else if (c.shapeKind == 3u) {
+                        // w39d: Exact Stone Wall posts (0.26..0.74) + neighbor-connected arms (0.325..0.675)
+                        auto wallConn = [&](int qx, int qy, int qz) noexcept {
+                            const CachedBlockInfo ni = sampleNeighborInfo(qx, qy, qz);
+                            return (ni.voxelClass == 1u) || (ni.voxelClass == 4u && (ni.shapeKind == 3u || ni.shapeKind == 4u || ni.shapeKind == 5u));
+                        };
+                        const bool cPX = wallConn(x + 1, y, z), cNX = wallConn(x - 1, y, z);
+                        const bool cPZ = wallConn(x, y, z + 1), cNZ = wallConn(x, y, z - 1);
+                        const bool straightX = (cPX && cNX && !cPZ && !cNZ);
+                        const bool straightZ = (cPZ && cNZ && !cPX && !cNX);
+                        const bool hasPost = ((c.shapeMeta & 1u) != 0u) || (!straightX && !straightZ);
+                        if (!hasPost && straightX) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.325f, 1.0f, 0.865f, 0.675f, c.matIdTop, c.matIdSide, cullMask);
+                        } else if (!hasPost && straightZ) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.325f, 0.0f, 0.0f, 0.675f, 0.865f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                        } else {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.26f, 0.0f, 0.26f, 0.74f, 0.99f, 0.74f, c.matIdTop, c.matIdSide, cullMask);
+                            if (cPX) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.74f, 0.0f, 0.325f, 1.0f, 0.865f, 0.675f, c.matIdTop, c.matIdSide, cullMask);
+                            if (cNX) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.325f, 0.26f, 0.865f, 0.675f, c.matIdTop, c.matIdSide, cullMask);
+                            if (cPZ) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.325f, 0.0f, 0.74f, 0.675f, 0.865f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                            if (cNZ) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.325f, 0.0f, 0.0f, 0.675f, 0.865f, 0.26f, c.matIdTop, c.matIdSide, cullMask);
+                        }
+                    } else if (c.shapeKind == 4u) {
+                        // Wooden fence post + dual horizontal rails
+                        auto fenConn = [&](int qx, int qy, int qz) noexcept {
+                            const CachedBlockInfo ni = sampleNeighborInfo(qx, qy, qz);
+                            return (ni.voxelClass == 1u) || (ni.voxelClass == 4u && (ni.shapeKind == 4u || ni.shapeKind == 3u));
+                        };
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.375f, 0.0f, 0.375f, 0.625f, 1.0f, 0.625f, c.matIdTop, c.matIdSide, cullMask);
+                        if (fenConn(x + 1, y, z)) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.625f, 0.375f, 0.4375f, 1.0f, 0.5625f, 0.5625f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.625f, 0.750f, 0.4375f, 1.0f, 0.9375f, 0.5625f, c.matIdTop, c.matIdSide, cullMask);
+                        }
+                        if (fenConn(x - 1, y, z)) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.375f, 0.4375f, 0.375f, 0.5625f, 0.5625f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.750f, 0.4375f, 0.375f, 0.9375f, 0.5625f, c.matIdTop, c.matIdSide, cullMask);
+                        }
+                        if (fenConn(x, y, z + 1)) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.375f, 0.625f, 0.5625f, 0.5625f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.750f, 0.625f, 0.5625f, 0.9375f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                        }
+                        if (fenConn(x, y, z - 1)) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.375f, 0.0f, 0.5625f, 0.5625f, 0.375f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.750f, 0.0f, 0.5625f, 0.9375f, 0.375f, c.matIdTop, c.matIdSide, cullMask);
+                        }
+                    } else if (c.shapeKind == 5u) {
+                        // Open iron/copper bars (slender posts + thin rails matching VanillaRTMod.cpp)
+                        auto barConn = [&](int qx, int qy, int qz) noexcept {
+                            const CachedBlockInfo ni = sampleNeighborInfo(qx, qy, qz);
+                            return (ni.voxelClass == 1u) || (ni.voxelClass == 4u && (ni.shapeKind == 5u || ni.shapeKind == 3u));
+                        };
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.453125f, 0.0f, 0.453125f, 0.546875f, 1.0f, 0.546875f, c.matIdTop, c.matIdSide, cullMask);
+                        if (barConn(x + 1, y, z)) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.78125f, 0.0f, 0.453125f, 0.875f, 1.0f, 0.546875f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.546875f, 0.0f, 0.453125f, 1.0f, 0.09375f, 0.546875f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.546875f, 0.90625f, 0.453125f, 1.0f, 1.0f, 0.546875f, c.matIdTop, c.matIdSide, cullMask);
+                        }
+                        if (barConn(x - 1, y, z)) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.125f, 0.0f, 0.453125f, 0.21875f, 1.0f, 0.546875f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.453125f, 0.453125f, 0.09375f, 0.546875f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.90625f, 0.453125f, 0.453125f, 1.0f, 0.546875f, c.matIdTop, c.matIdSide, cullMask);
+                        }
+                        if (barConn(x, y, z + 1)) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.453125f, 0.0f, 0.78125f, 0.546875f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.453125f, 0.0f, 0.546875f, 0.546875f, 0.09375f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.453125f, 0.90625f, 0.546875f, 0.546875f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                        }
+                        if (barConn(x, y, z - 1)) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.453125f, 0.0f, 0.125f, 0.546875f, 1.0f, 0.21875f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.453125f, 0.0f, 0.0f, 0.546875f, 0.09375f, 0.453125f, c.matIdTop, c.matIdSide, cullMask);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.453125f, 0.90625f, 0.0f, 0.546875f, 1.0f, 0.453125f, c.matIdTop, c.matIdSide, cullMask);
                         }
                     }
                     continue;
