@@ -274,15 +274,75 @@ struct DecodedBlockStates {
     bool validStates = false;
 };
 
+std::atomic<int32_t>  g_DiscoveredSerIdOff{ -1 };
+std::atomic<uint32_t> g_SerIdProbeTries{ 0u };
+std::atomic<bool>     g_SerIdDiagLogged{ false };
+
+bool ProbeCompoundTagAtNoSeh(const uint8_t* base, size_t mapOff, const uint8_t*& outStatesVar) noexcept {
+    outStatesVar = nullptr;
+    const uint8_t* ct = base + mapOff - 8u;
+    const uint8_t* sv = FindCompoundMapValueNoSeh(ct, "states");
+    if (sv == nullptr) return false;
+    if (FindCompoundMapValueNoSeh(ct, "name") == nullptr) return false;
+    outStatesVar = sv;
+    return true;
+}
+
+int32_t DiscoverSerIdOffsetSafe(const void* blkPtr, int32_t& outFirstHitOff, uint32_t& outBestMapCount) noexcept {
+    outFirstHitOff  = -1;
+    outBestMapCount = 0u;
+    if (blkPtr == nullptr) return -1;
+    const auto* blk = static_cast<const uint8_t*>(blkPtr);
+    for (uint32_t off = 120u; off <= 448u; off += 8u) {
+        __try {
+            const uint8_t* sv = nullptr;
+            if (ProbeCompoundTagAtNoSeh(blk + off, 8u, sv)) {
+                return static_cast<int32_t>(off);
+            }
+            // Track any plausible MSVC std::map header for diagnostics if exact match fails
+            const auto* head = *reinterpret_cast<const uint8_t* const*>(blk + off);
+            const size_t sz  = *reinterpret_cast<const size_t*>(blk + off + 8u);
+            if (head != nullptr && sz >= 2u && sz <= 16u && *(head + 25u) == 1u) {
+                if (outFirstHitOff < 0) {
+                    outFirstHitOff  = static_cast<int32_t>(off);
+                    outBestMapCount = static_cast<uint32_t>(sz);
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    return -1;
+}
+
 bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcept {
     out = {};
     if (blkPtr == nullptr) return false;
+    int32_t serOff = g_DiscoveredSerIdOff.load(std::memory_order_acquire);
+    if (serOff < 0) {
+        if (g_SerIdProbeTries.fetch_add(1u, std::memory_order_relaxed) < 32u) {
+            int32_t candMap = -1;
+            uint32_t candSz = 0u;
+            const int32_t found = DiscoverSerIdOffsetSafe(blkPtr, candMap, candSz);
+            if (found >= 0) {
+                g_DiscoveredSerIdOff.store(found, std::memory_order_release);
+                serOff = found;
+                if (g_LogFn != nullptr) {
+                    char dbuf[192]{};
+                    std::snprintf(dbuf, sizeof(dbuf), "[STANDALONE_BLOCK_PROBE] Auto-discovered Block::mSerializationId at +%d", found);
+                    g_LogFn(dbuf);
+                }
+            } else if (!g_SerIdDiagLogged.exchange(true, std::memory_order_acq_rel) && g_LogFn != nullptr) {
+                char dbuf[192]{};
+                std::snprintf(dbuf, sizeof(dbuf), "[STANDALONE_BLOCK_PROBE] mSerializationId not found in +120..+448 (candMapOff=%d candSz=%u)", candMap, candSz);
+                g_LogFn(dbuf);
+            }
+        }
+    }
+    if (serOff < 0) return false;
     __try {
-        // Block::mSerializationId is CompoundTag at +240 (verified across 1.26.60.5 & 1.26.7003.0)
-        const auto* serCt = static_cast<const uint8_t*>(blkPtr) + 240u;
+        const auto* serCt = static_cast<const uint8_t*>(blkPtr) + static_cast<size_t>(serOff);
         const uint8_t* statesVar = FindCompoundMapValueNoSeh(serCt, "states");
         if (statesVar == nullptr) return false;
-        // CompoundTagVariant stores CompoundTag directly at +0 (vptr +0, std::map +8)
         if (const uint8_t* wd = FindCompoundMapValueNoSeh(statesVar, "weirdo_direction"); wd != nullptr) {
             const int32_t v = *reinterpret_cast<const int32_t*>(wd + 8u);
             if (v >= 0 && v <= 3) { out.weirdoDir = v; out.validStates = true; }

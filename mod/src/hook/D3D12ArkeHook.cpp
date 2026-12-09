@@ -1049,18 +1049,31 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     {
         std::lock_guard<std::mutex> lock(mMutex);
         if (!g_PendingCamQueue.empty()) {
-            // w39: Consume latest RenderDragon frame camera and drain any load-screen backlog (zero 1-frame lag).
+            // w39c: Drain pre-splice loading backlog once on first splice frame, then strict FIFO (front/pop_front).
+            static bool sRdFirstSplicePopped = false;
             const size_t qBefore = g_PendingCamQueue.size();
-            const PendingCameraFrame f = g_PendingCamQueue.back();
-            g_PendingCamQueue.clear();
+            PendingCameraFrame f{};
+            if (!sRdFirstSplicePopped) {
+                sRdFirstSplicePopped = true;
+                f = g_PendingCamQueue.back();
+                g_PendingCamQueue.clear();
+            } else {
+                f = g_PendingCamQueue.front();
+                g_PendingCamQueue.pop_front();
+            }
             mCamera.SetCurrentCamera(
                 f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
             );
-            static uint32_t sRdCamPopLogs = 0u;
-            if (sRdCamPopLogs < 8u) {
-                ++sRdCamPopLogs;
-                char pbuf[192]{};
-                std::snprintf(pbuf, sizeof(pbuf), "[RD_CAM_POP] qBefore=%zu pos=(%.3f,%.3f,%.3f)", qBefore, f.pos[0], f.pos[1], f.pos[2]);
+            static float sLastPopFwd[3]{ 0.0f, 0.0f, 0.0f };
+            static uint32_t sRdRotPopLogs = 0u;
+            const float fx = -f.view[2], fy = -f.view[6], fz = -f.view[10];
+            const float df = std::fabs(fx - sLastPopFwd[0]) + std::fabs(fy - sLastPopFwd[1]) + std::fabs(fz - sLastPopFwd[2]);
+            if (sRdRotPopLogs < 12u && (df > 0.015f || sRdRotPopLogs < 3u)) {
+                ++sRdRotPopLogs;
+                sLastPopFwd[0] = fx; sLastPopFwd[1] = fy; sLastPopFwd[2] = fz;
+                char pbuf[240]{};
+                std::snprintf(pbuf, sizeof(pbuf), "[RD_CAM_POP] tid=%lu qBefore=%zu fwd=(%.3f,%.3f,%.3f) pos=(%.2f,%.2f,%.2f)",
+                    static_cast<unsigned long>(GetCurrentThreadId()), qBefore, fx, fy, fz, f.pos[0], f.pos[1], f.pos[2]);
                 WriteCalibrationLine(pbuf);
             }
         }

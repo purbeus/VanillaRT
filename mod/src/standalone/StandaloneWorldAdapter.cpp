@@ -579,12 +579,30 @@ bool TryReadViewRenderDataSafe(const void* renderObj, const BedrockStructOffsets
     }
 }
 
-void OnRenderCameraBegin(const void* renderObj) noexcept {
+std::atomic<int> g_RenderRotLogs{ 0 };
+float            g_LastRenderFwd[3]{ 0.0f, 0.0f, 0.0f };
+
+void OnRenderCameraBegin(void* lrcSelf, const void* renderObj, CamExtract& outPreCe, bool& outHasPre) noexcept {
+    outHasPre = false;
     if (g_Bridge == nullptr || renderObj == nullptr) return;
     bool isShadow = false;
     float vdPos[3]{}, vdTgt[3]{};
     if (!TryReadViewRenderDataSafe(renderObj, g_Structs, isShadow, vdPos, vdTgt) || isShadow) {
         return;
+    }
+    // w39c: Extract live mWorldSpaceCamera directly from LevelRendererCamera* at $render time
+    // so pure camera rotations are never held back by preRenderUpdate's earlier snapshot.
+    if (lrcSelf != nullptr) {
+        const auto* lrc = static_cast<const uint8_t*>(lrcSelf);
+        if (TryExtractCamera(vdPos, lrc + g_Structs.lrcWorldSpaceCamera, g_Structs, outPreCe)) {
+            outHasPre = true;
+            g_Bridge->UpdateCamera(
+                outPreCe.view, outPreCe.proj, outPreCe.pos,
+                outPreCe.nearP, outPreCe.farP, outPreCe.fov, outPreCe.aspect, outPreCe.depthInverted
+            );
+            g_RenderMatchActive.store(true, std::memory_order_release);
+            return;
+        }
     }
     const bool vdTgtOk = IsFinite3(vdTgt) && ((vdTgt[0] * vdTgt[0] + vdTgt[1] * vdTgt[1] + vdTgt[2] * vdTgt[2]) > 1e-4f);
     CamRingEntry best{};
@@ -760,11 +778,46 @@ void __fastcall DetourPreRenderUpdate(void* self, void* screenContext, void* par
     }
 }
 
+void OnRenderCameraEnd(void* lrcSelf, const void* renderObj, const CamExtract& preCe, bool hasPre) noexcept {
+    if (!hasPre || g_Log == nullptr || lrcSelf == nullptr || renderObj == nullptr) return;
+    if (g_RenderRotLogs.load(std::memory_order_relaxed) >= 10) return;
+    const float fx = -preCe.view[2], fy = -preCe.view[6], fz = -preCe.view[10];
+    const float df = std::fabs(fx - g_LastRenderFwd[0]) + std::fabs(fy - g_LastRenderFwd[1]) + std::fabs(fz - g_LastRenderFwd[2]);
+    if (df <= 0.015f) return;
+    g_LastRenderFwd[0] = fx; g_LastRenderFwd[1] = fy; g_LastRenderFwd[2] = fz;
+    CamExtract postCe{};
+    const auto* lrc = static_cast<const uint8_t*>(lrcSelf);
+    const bool postOk = TryExtractCamera(preCe.pos, lrc + g_Structs.lrcWorldSpaceCamera, g_Structs, postCe);
+    CamExtract ringCe{};
+    uint64_t ringSeq = 0u;
+    {
+        std::lock_guard<std::mutex> lock(g_CamRingMutex);
+        for (const CamRingEntry& e : g_CamRing) {
+            if (e.seq > ringSeq) { ringSeq = e.seq; ringCe = e.ce; }
+        }
+    }
+    const int idx = g_RenderRotLogs.fetch_add(1, std::memory_order_relaxed);
+    if (idx < 10) {
+        char rbuf[320]{};
+        std::snprintf(
+            rbuf, sizeof(rbuf),
+            "[RD_CAM_ROT] tid=%lu seq=%llu ringFwd=(%.3f,%.3f,%.3f) preFwd=(%.3f,%.3f,%.3f) postFwd=(%.3f,%.3f,%.3f) postOk=%d",
+            static_cast<unsigned long>(GetCurrentThreadId()), static_cast<unsigned long long>(ringSeq),
+            -ringCe.view[2], -ringCe.view[6], -ringCe.view[10],
+            fx, fy, fz,
+            postOk ? -postCe.view[2] : 0.0f, postOk ? -postCe.view[6] : 0.0f, postOk ? -postCe.view[10] : 0.0f,
+            postOk ? 1 : 0
+        );
+        g_Log(rbuf);
+    }
+}
+
 void __fastcall DetourRenderCamera(void* self, void* actorCtx, const void* renderObj, void* ci) {
-    // w39b: Match ViewRenderData (!mIsShadowPass) against g_CamRing inside a separate SEH-guarded helper
-    // BEFORE forwarding to g_OrigRenderCamera so RenderDragon frame N gets exact frame N camera (lag=0).
-    OnRenderCameraBegin(renderObj);
+    CamExtract preCe{};
+    bool hasPre = false;
+    OnRenderCameraBegin(self, renderObj, preCe, hasPre);
     g_OrigRenderCamera(self, actorCtx, renderObj, ci);
+    OnRenderCameraEnd(self, renderObj, preCe, hasPre);
 }
 
 bool InstallDetour(void* target, void* detour, void** orig, const char* name, void (*logFn)(const char*)) {
