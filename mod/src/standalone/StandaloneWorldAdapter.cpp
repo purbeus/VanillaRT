@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <array>
+#include <mutex>
 #include <vector>
 
 namespace vanillart::standalone {
@@ -538,6 +540,104 @@ void PushEnvironmentToBridge(int dimId, float rain, float timeOfDay, float moonP
     g_Bridge->SetVibrantVisualsEnv(vvEnv12);
 }
 
+struct CamRingEntry {
+    CamExtract ce{};
+    float      target[3]{};
+    bool       hasTarget = false;
+    uint64_t   seq       = 0u;
+};
+
+constexpr size_t                       kCamRingSize = 16u;
+std::mutex                             g_CamRingMutex;
+std::array<CamRingEntry, kCamRingSize> g_CamRing{};
+uint64_t                               g_CamSeqCounter  = 0u;
+uint64_t                               g_LastAppliedSeq = 0u;
+std::atomic<bool>                      g_RenderMatchActive{ false };
+std::atomic<int>                       g_RenderMatchLogs{ 0 };
+
+bool TryReadVec3Safe(const void* ptr, float out3[3]) noexcept {
+    if (ptr == nullptr) return false;
+    __try {
+        std::memcpy(out3, ptr, 12u);
+        return IsFinite3(out3);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool TryReadViewRenderDataSafe(const void* renderObj, const BedrockStructOffsets& st, bool& outShadow, float outPos[3], float outTgt[3]) noexcept {
+    outShadow = false;
+    if (renderObj == nullptr) return false;
+    __try {
+        const auto* vd = static_cast<const uint8_t*>(renderObj);
+        outShadow = (*reinterpret_cast<const uint8_t*>(vd + st.vrdIsShadowPass)) != 0u;
+        std::memcpy(outPos, vd + st.vrdCameraPos, 12u);
+        std::memcpy(outTgt, vd + st.vrdCameraTargetPos, 12u);
+        return IsFinite3(outPos);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void OnRenderCameraBegin(const void* renderObj) noexcept {
+    if (g_Bridge == nullptr || renderObj == nullptr) return;
+    bool isShadow = false;
+    float vdPos[3]{}, vdTgt[3]{};
+    if (!TryReadViewRenderDataSafe(renderObj, g_Structs, isShadow, vdPos, vdTgt) || isShadow) {
+        return;
+    }
+    const bool vdTgtOk = IsFinite3(vdTgt) && ((vdTgt[0] * vdTgt[0] + vdTgt[1] * vdTgt[1] + vdTgt[2] * vdTgt[2]) > 1e-4f);
+    CamRingEntry best{};
+    CamRingEntry newestEntry{};
+    float bestCost = 1e30f;
+    uint64_t newest = 0u;
+    {
+        std::lock_guard<std::mutex> lock(g_CamRingMutex);
+        newest = g_CamSeqCounter;
+        for (const CamRingEntry& e : g_CamRing) {
+            if (e.seq == 0u) continue;
+            if (e.seq > newestEntry.seq) newestEntry = e;
+            const float dx = e.ce.pos[0] - vdPos[0];
+            const float dy = e.ce.pos[1] - vdPos[1];
+            const float dz = e.ce.pos[2] - vdPos[2];
+            float cost = dx * dx + dy * dy + dz * dz;
+            if (vdTgtOk && e.hasTarget) {
+                const float tx = e.target[0] - vdTgt[0];
+                const float ty = e.target[1] - vdTgt[1];
+                const float tz = e.target[2] - vdTgt[2];
+                cost += 0.25f * (tx * tx + ty * ty + tz * tz);
+            }
+            if (cost < bestCost || (cost == bestCost && e.seq > best.seq)) {
+                bestCost = cost;
+                best     = e;
+            }
+        }
+    }
+    const CamRingEntry& chosen = (best.seq != 0u && bestCost < 4.0f) ? best : newestEntry;
+    if (chosen.seq == 0u) return;
+    if (chosen.seq != g_LastAppliedSeq) {
+        g_Bridge->UpdateCamera(
+            chosen.ce.view, chosen.ce.proj, chosen.ce.pos,
+            chosen.ce.nearP, chosen.ce.farP, chosen.ce.fov, chosen.ce.aspect, chosen.ce.depthInverted
+        );
+        g_LastAppliedSeq = chosen.seq;
+        g_RenderMatchActive.store(true, std::memory_order_release);
+    }
+    if (g_Log != nullptr && g_RenderMatchLogs.fetch_add(1, std::memory_order_relaxed) < 12) {
+        char rbuf[320]{};
+        std::snprintf(
+            rbuf, sizeof(rbuf),
+            "[RD_CAM_RENDER] tid=%lu vdPos=(%.3f,%.3f,%.3f) vdTgt=(%.2f,%.2f,%.2f) ringTgt=(%.2f,%.2f,%.2f) seq=%llu/%llu lag=%lld cost=%.6f",
+            static_cast<unsigned long>(GetCurrentThreadId()),
+            vdPos[0], vdPos[1], vdPos[2], vdTgt[0], vdTgt[1], vdTgt[2],
+            chosen.target[0], chosen.target[1], chosen.target[2],
+            static_cast<unsigned long long>(chosen.seq), static_cast<unsigned long long>(newest),
+            static_cast<long long>(newest) - static_cast<long long>(chosen.seq), bestCost
+        );
+        g_Log(rbuf);
+    }
+}
+
 void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackPtr) noexcept {
     if (g_Bridge == nullptr || lrcSelf == nullptr) return;
     const auto* lrc = static_cast<const uint8_t*>(lrcSelf);
@@ -545,7 +645,22 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
     CamExtract ce{};
     CamDiag diag{};
     if (TryExtractCamera(fallbackPtr, worldCam, g_Structs, ce, g_WarnedCam ? nullptr : &diag)) {
-        g_Bridge->UpdateCamera(ce.view, ce.proj, ce.pos, ce.nearP, ce.farP, ce.fov, ce.aspect, ce.depthInverted);
+        CamRingEntry entry{};
+        entry.ce = ce;
+        float tpos[3]{};
+        if (TryReadVec3Safe(lrc + g_Structs.lrpCameraTargetPos, tpos) &&
+            ((tpos[0] * tpos[0] + tpos[1] * tpos[1] + tpos[2] * tpos[2]) > 1e-4f)) {
+            entry.target[0] = tpos[0]; entry.target[1] = tpos[1]; entry.target[2] = tpos[2];
+            entry.hasTarget = true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_CamRingMutex);
+            entry.seq = ++g_CamSeqCounter;
+            g_CamRing[entry.seq % kCamRingSize] = entry;
+        }
+        if (!g_RenderMatchActive.load(std::memory_order_acquire)) {
+            g_Bridge->UpdateCamera(ce.view, ce.proj, ce.pos, ce.nearP, ce.farP, ce.fov, ce.aspect, ce.depthInverted);
+        }
         g_WorldActive.store(true, std::memory_order_release);
 
         int dimId = 0;
@@ -646,18 +761,10 @@ void __fastcall DetourPreRenderUpdate(void* self, void* screenContext, void* par
 }
 
 void __fastcall DetourRenderCamera(void* self, void* actorCtx, const void* renderObj, void* ci) {
-    // Do NOT perform SEH-guarded reads on renderObj before calling g_OrigRenderCamera:
-    // an SEH unwind would clobber volatile rcx/rdx/r8/r9 before forwarding.
+    // w39b: Match ViewRenderData (!mIsShadowPass) against g_CamRing inside a separate SEH-guarded helper
+    // BEFORE forwarding to g_OrigRenderCamera so RenderDragon frame N gets exact frame N camera (lag=0).
+    OnRenderCameraBegin(renderObj);
     g_OrigRenderCamera(self, actorCtx, renderObj, ci);
-    // w39: Avoid pushing duplicate per-subpass cameras once preRenderUpdate is active (prevents 1-frame FIFO lag).
-    if (g_PreRenderUpdateSeen.load(std::memory_order_relaxed)) return;
-    if (g_Bridge == nullptr || self == nullptr) return;
-    if (!g_SetupCameraActive.load(std::memory_order_relaxed) && !TryReadIsShadowPass(renderObj, g_Structs)) {
-        const void* fallbackPtr = (renderObj != nullptr)
-            ? static_cast<const void*>(static_cast<const uint8_t*>(renderObj) + g_Structs.vrdCameraPos)
-            : static_cast<const void*>(static_cast<const uint8_t*>(self) + g_Structs.lrcCameraPos);
-        HandleCameraUpdate("render", self, fallbackPtr);
-    }
 }
 
 bool InstallDetour(void* target, void* detour, void** orig, const char* name, void (*logFn)(const char*)) {

@@ -33,9 +33,11 @@ struct SubchunkKeyHash {
 };
 
 struct CachedBlockInfo {
-    uint8_t voxelClass    = 0u; // 0=air, 1=opaque, 2=foliage-cutout, 3=water
+    uint8_t voxelClass    = 0u; // 0=air, 1=opaque-cube, 2=foliage-cutout, 3=water, 4=partial-opaque (stair/slab)
     uint8_t matIdTop      = 0u;
     uint8_t matIdSide     = 0u;
+    uint8_t shapeKind     = 0u; // 0=full-cube, 1=stair, 2=half-slab
+    uint8_t shapeMeta     = 0u; // stair: [0..1]=wdir (0=+X,1=-X,2=+Z,3=-Z), [2]=upsideDn; slab: [0]=top
     uint8_t isEmissive    = 0u;
     uint8_t isSmallEmit   = 0u;
     float   radiance[3]{};
@@ -174,6 +176,138 @@ void EmitCubeFace(
     indices.push_back(base + 3u);
 }
 
+void EmitSubBox(
+    std::vector<BridgeChunkVertex>& verts,
+    std::vector<uint32_t>&          indices,
+    int                             bx,
+    int                             by,
+    int                             bz,
+    float                           x0,
+    float                           y0,
+    float                           z0,
+    float                           x1,
+    float                           y1,
+    float                           z1,
+    uint8_t                         matTop,
+    uint8_t                         matSide,
+    uint8_t                         cullMask
+) {
+    if (x1 <= x0 + 1e-4f || y1 <= y0 + 1e-4f || z1 <= z0 + 1e-4f) return;
+    static constexpr float kFaceNorms[6][3] = {
+        {  0.0f,  1.0f,  0.0f }, {  0.0f, -1.0f,  0.0f },
+        {  1.0f,  0.0f,  0.0f }, { -1.0f,  0.0f,  0.0f },
+        {  0.0f,  0.0f,  1.0f }, {  0.0f,  0.0f, -1.0f },
+    };
+    const float fx = static_cast<float>(bx);
+    const float fy = static_cast<float>(by);
+    const float fz = static_cast<float>(bz);
+    const float c[6][4][3] = {
+        { {x0,y1,z0}, {x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0} }, // +Y
+        { {x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1} }, // -Y
+        { {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}, {x1,y0,z1} }, // +X
+        { {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}, {x0,y0,z0} }, // -X
+        { {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}, {x0,y0,z1} }, // +Z
+        { {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}, {x1,y0,z0} }, // -Z
+    };
+    const bool onBoundary[6] = {
+        (y1 >= 0.999f), (y0 <= 0.001f), (x1 >= 0.999f), (x0 <= 0.001f), (z1 >= 0.999f), (z0 <= 0.001f)
+    };
+    static constexpr float kQuadUv[4][2] = { {0,0}, {0,1}, {1,1}, {1,0} };
+    for (int d = 0; d < 6; ++d) {
+        if (onBoundary[d] && ((cullMask & (1u << d)) != 0u)) continue;
+        const uint32_t base = static_cast<uint32_t>(verts.size());
+        const uint8_t matId = static_cast<uint8_t>(((d == 0) ? matTop : matSide) & 0x3Fu);
+        const uint32_t pnf  = PackNormal24(kFaceNorms[d][0], kFaceNorms[d][1], kFaceNorms[d][2], matId);
+        for (int k = 0; k < 4; ++k) {
+            BridgeChunkVertex v{};
+            v.position[0] = fx + c[d][k][0];
+            v.position[1] = fy + c[d][k][1];
+            v.position[2] = fz + c[d][k][2];
+            v.uv[0] = kQuadUv[k][0];
+            v.uv[1] = kQuadUv[k][1];
+            v.packedNormalFlags = pnf;
+            verts.push_back(v);
+        }
+        indices.push_back(base + 0u); indices.push_back(base + 1u); indices.push_back(base + 2u);
+        indices.push_back(base + 0u); indices.push_back(base + 2u); indices.push_back(base + 3u);
+    }
+}
+
+bool ReadStdStringRawNoSeh(const uint8_t* base, char* outBuf, size_t outCap, size_t& outLen) noexcept {
+    outLen = 0u;
+    if (base == nullptr || outBuf == nullptr || outCap == 0u) return false;
+    const size_t size = *reinterpret_cast<const size_t*>(base + 16u);
+    const size_t res  = *reinterpret_cast<const size_t*>(base + 24u);
+    if (size == 0u || size >= outCap || res < size) return false;
+    const char* chars = (res >= 16u) ? *reinterpret_cast<const char* const*>(base) : reinterpret_cast<const char*>(base);
+    if (chars == nullptr) return false;
+    std::memcpy(outBuf, chars, size);
+    outBuf[size] = '\0';
+    outLen = size;
+    return true;
+}
+
+const uint8_t* FindCompoundMapValueNoSeh(const uint8_t* compoundTag, const char* keyName) noexcept {
+    if (compoundTag == nullptr || keyName == nullptr) return nullptr;
+    // CompoundTag: +0 vptr (8B), +8 std::map._Myhead (8B), +16 std::map._Mysize (8B)
+    const auto* head   = *reinterpret_cast<const uint8_t* const*>(compoundTag + 8u);
+    const size_t mSize = *reinterpret_cast<const size_t*>(compoundTag + 16u);
+    if (head == nullptr || mSize == 0u || mSize > 64u) return nullptr;
+    if (*(head + 25u) != 1u) return nullptr; // MSVC _Tree_node::_Isnil must be 1 on sentinel head
+    const uint8_t* node = *reinterpret_cast<const uint8_t* const*>(head + 8u); // _Parent == root
+    char kbuf[128]{};
+    for (int step = 0; step < 64 && node != nullptr && node != head; ++step) {
+        if (*(node + 25u) != 0u) break;
+        size_t klen = 0u;
+        if (!ReadStdStringRawNoSeh(node + 32u, kbuf, sizeof(kbuf), klen)) return nullptr;
+        const int cmp = std::strcmp(keyName, kbuf);
+        if (cmp == 0) return node + 64u; // CompoundTagVariant starts at _Myval.second (+64)
+        node = *reinterpret_cast<const uint8_t* const*>(node + ((cmp < 0) ? 0u : 16u));
+    }
+    return nullptr;
+}
+
+struct DecodedBlockStates {
+    int  weirdoDir   = 0;
+    bool upsideDown  = false;
+    bool topSlab     = false;
+    bool validStates = false;
+};
+
+bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcept {
+    out = {};
+    if (blkPtr == nullptr) return false;
+    __try {
+        // Block::mSerializationId is CompoundTag at +240 (verified across 1.26.60.5 & 1.26.7003.0)
+        const auto* serCt = static_cast<const uint8_t*>(blkPtr) + 240u;
+        const uint8_t* statesVar = FindCompoundMapValueNoSeh(serCt, "states");
+        if (statesVar == nullptr) return false;
+        // CompoundTagVariant stores CompoundTag directly at +0 (vptr +0, std::map +8)
+        if (const uint8_t* wd = FindCompoundMapValueNoSeh(statesVar, "weirdo_direction"); wd != nullptr) {
+            const int32_t v = *reinterpret_cast<const int32_t*>(wd + 8u);
+            if (v >= 0 && v <= 3) { out.weirdoDir = v; out.validStates = true; }
+        }
+        if (const uint8_t* ud = FindCompoundMapValueNoSeh(statesVar, "upside_down_bit"); ud != nullptr) {
+            out.upsideDown  = (*reinterpret_cast<const uint8_t*>(ud + 8u)) != 0u;
+            out.validStates = true;
+        }
+        if (const uint8_t* vh = FindCompoundMapValueNoSeh(statesVar, "minecraft:vertical_half"); vh != nullptr) {
+            char vbuf[32]{};
+            size_t vlen = 0u;
+            if (ReadStdStringRawNoSeh(vh + 8u, vbuf, sizeof(vbuf), vlen)) {
+                out.topSlab     = (std::strcmp(vbuf, "top") == 0);
+                out.validStates = true;
+            }
+        } else if (const uint8_t* ts = FindCompoundMapValueNoSeh(statesVar, "top_slot_bit"); ts != nullptr) {
+            out.topSlab     = (*reinterpret_cast<const uint8_t*>(ts + 8u)) != 0u;
+            out.validStates = true;
+        }
+        return out.validStates;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 bool TryReadStdStringToBuf(const void* stdStrPtr, char* outBuf, size_t outCap, size_t& outLen) noexcept {
     outLen = 0u;
     if (stdStrPtr == nullptr || outBuf == nullptr || outCap == 0u) return false;
@@ -215,10 +349,11 @@ bool TryReadBlockRawFields(
     __try {
         const auto* blk = static_cast<const uint8_t*>(blkPtr);
         const auto* bt  = *reinterpret_cast<const uint8_t* const*>(blk + st.blkBlockType);
-        const auto* cd  = blk + st.blkCachedCompData;
-        outIsFull        = (*reinterpret_cast<const uint8_t*>(cd + st.bcddIsFullBlock)) != 0u;
-        outIsOpaqueFull  = (*reinterpret_cast<const uint8_t*>(cd + st.bcddIsOpaqueFullBlock)) != 0u;
-        outLightEmission = (*reinterpret_cast<const uint8_t*>(cd + st.bcddLightEmission)) & 0x0Fu;
+        // w39b: CachedComponentData is 8B at +112; BlockComponentDirectData (mDirectData) begins at +120.
+        const auto* dd  = blk + st.blkCachedCompData + 8u;
+        outIsFull        = (*reinterpret_cast<const uint8_t*>(dd + st.bcddIsFullBlock)) != 0u;
+        outIsOpaqueFull  = (*reinterpret_cast<const uint8_t*>(dd + st.bcddIsOpaqueFullBlock)) != 0u;
+        outLightEmission = (*reinterpret_cast<const uint8_t*>(dd + st.bcddLightEmission)) & 0x0Fu;
         if (bt != nullptr) {
             TryReadStdStringToBuf(bt + st.btNameInfo + st.btFullNameStrOffset, nameBuf, nameCap, nameLen);
         }
@@ -365,11 +500,32 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("amethyst_bud") || has("amethyst_cluster") || has("hopper") || has("lantern");
     const bool isTrueFoliageCutout =
         has("leaves") || has("vine") || has("azalea") || has("bamboo") || has("cactus");
+    const bool isStairBlk    = has("stairs");
+    const bool isHalfSlabBlk = has("slab") && !has("double_");
 
     if (isWaterBlk) {
         info.voxelClass = 3u;
         info.matIdTop   = 2u;
         info.matIdSide  = 2u;
+    } else if (isStairBlk || isHalfSlabBlk) {
+        DecodedBlockStates ds{};
+        TryReadBlockStatesSafe(blkPtr, ds);
+        info.voxelClass = 4u; // Partial opaque (keeps adjacent full-cube faces sealed)
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = resolveMat64(2);
+        if (isStairBlk) {
+            info.shapeKind = 1u;
+            info.shapeMeta = static_cast<uint8_t>((ds.weirdoDir & 3) | (ds.upsideDown ? 4u : 0u));
+        } else {
+            info.shapeKind = 2u;
+            info.shapeMeta = ds.topSlab ? 1u : 0u;
+        }
+        static std::atomic<uint32_t> s_ShapeLogs{ 0u };
+        if (s_ShapeLogs.fetch_add(1u, std::memory_order_relaxed) < 8u && g_LogFn != nullptr) {
+            char sbuf[256]{};
+            std::snprintf(sbuf, sizeof(sbuf), "[STANDALONE_SHAPE] name=\"%s\" kind=%u meta=%u valid=%d", nameBuf, static_cast<unsigned>(info.shapeKind), static_cast<unsigned>(info.shapeMeta), ds.validStates ? 1 : 0);
+            g_LogFn(sbuf);
+        }
     } else if (isSolidEmitter || isSolidGround) {
         info.voxelClass = 1u;
         info.matIdTop   = resolveMat64(0);
@@ -382,7 +538,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.voxelClass = 2u;
         info.matIdTop   = resolveMat64(0);
         info.matIdSide  = info.matIdTop;
-    } else if (isOpaqueFull || isFull || has("stone") || has("dirt") || has("sand") || has("log") ||
+    } else if (isOpaqueFull || isFull || has("double_") || has("stone") || has("dirt") || has("sand") || has("log") ||
                has("planks") || has("ore") || has("brick") || has("deepslate") || has("netherrack") ||
                has("obsidian") || has("wood") || has("terracotta") || has("concrete") || has("wool") ||
                has("ice") || has("snow") || has("clay") || has("gravel") || has("bedrock") ||
@@ -391,7 +547,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
                has("purpur") || has("amethyst") || has("iron_block") || has("gold_block") || has("diamond_block") ||
                has("emerald_block") || has("lapis_block") || has("netherite") || has("end_stone") ||
                has("barrel") || has("bookshelf") || has("chest") || has("shulker_box") ||
-               has("stairs") || has("slab") || has("wall") || has("furnace") || has("smoker") ||
+               has("wall") || has("furnace") || has("smoker") ||
                has("dispenser") || has("dropper") || has("observer") || has("piston") || has("crafter")) {
         info.voxelClass = 1u;
         info.matIdTop   = resolveMat64(0);
@@ -603,9 +759,9 @@ bool BuildSubchunkMesh(
         return true; // Empty subchunk (still valid, clears stale mesh if any)
     }
 
-    auto sampleNeighborClass = [&](int nx, int ny, int nz) noexcept -> uint8_t {
+    auto sampleNeighborInfo = [&](int nx, int ny, int nz) noexcept -> CachedBlockInfo {
         if (nx >= 0 && nx < 16 && ny >= 0 && ny < 16 && nz >= 0 && nz < 16) {
-            return grid[nx][ny][nz].voxelClass;
+            return grid[nx][ny][nz];
         }
         const void* targetStor = nullptr;
         int lx = nx, ly = ny, lz = nz;
@@ -615,9 +771,12 @@ bool BuildSubchunkMesh(
         else if (ny >= 16){ targetStor = storPY; ly = 0; }
         else if (nz < 0)  { targetStor = storNZ; lz = 15; }
         else if (nz >= 16){ targetStor = storPZ; lz = 0; }
-        if (targetStor == nullptr) return 0u;
+        if (targetStor == nullptr) return {};
         const uint16_t idx = static_cast<uint16_t>((lx << 8) | (lz << 4) | ly);
-        return ClassifyBlockRaw(SafeGetElement(targetStor, idx, st.scsGetElementVidx), st).voxelClass;
+        return ClassifyBlockRaw(SafeGetElement(targetStor, idx, st.scsGetElementVidx), st);
+    };
+    auto sampleNeighborClass = [&](int nx, int ny, int nz) noexcept -> uint8_t {
+        return sampleNeighborInfo(nx, ny, nz).voxelClass;
     };
 
     static constexpr int kDirs[6][3] = {
@@ -625,19 +784,94 @@ bool BuildSubchunkMesh(
         { 1,  0,  0 }, {-1,  0,  0 },
         { 0,  0,  1 }, { 0,  0, -1 },
     };
+    static constexpr int kStairBack[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
 
     for (int x = 0; x < 16; ++x) {
         for (int y = 0; y < 16; ++y) {
             for (int z = 0; z < 16; ++z) {
                 const CachedBlockInfo& c = grid[x][y][z];
                 if (c.voxelClass == 0u) continue;
+                if (c.voxelClass == 4u) {
+                    uint8_t cullMask = 0u;
+                    for (int d = 0; d < 6; ++d) {
+                        const uint8_t nb = sampleNeighborClass(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
+                        if (nb == 1u) cullMask |= static_cast<uint8_t>(1u << d);
+                        if (waterloggedGrid[x][y][z] && nb == 0u) {
+                            EmitCubeFace(outMesh.waterVerts, outMesh.waterIdx, x, y, z, d, 2u);
+                        }
+                    }
+                    if (c.shapeKind == 2u) {
+                        const bool top = (c.shapeMeta & 1u) != 0u;
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z,
+                            0.0f, top ? 0.5f : 0.0f, 0.0f, 1.0f, top ? 1.0f : 0.5f, 1.0f,
+                            c.matIdTop, c.matIdSide, cullMask);
+                    } else if (c.shapeKind == 1u) {
+                        const int  wdir     = static_cast<int>(c.shapeMeta & 3u);
+                        const bool upsideDn = (c.shapeMeta & 4u) != 0u;
+                        const float by0 = upsideDn ? 0.5f : 0.0f;
+                        const float by1 = upsideDn ? 1.0f : 0.5f;
+                        const float sy0 = upsideDn ? 0.0f : 0.5f;
+                        const float sy1 = upsideDn ? 0.5f : 1.0f;
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z,
+                            0.0f, by0, 0.0f, 1.0f, by1, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+
+                        float sx0 = (wdir == 0) ? 0.5f : 0.0f;
+                        float sx1 = (wdir == 1) ? 0.5f : 1.0f;
+                        float sz0 = (wdir == 2) ? 0.5f : 0.0f;
+                        float sz1 = (wdir == 3) ? 0.5f : 1.0f;
+
+                        auto isMatchingStair = [&](int qx, int qy, int qz, int dir, bool ud) noexcept {
+                            const CachedBlockInfo ni = sampleNeighborInfo(qx, qy, qz);
+                            return (ni.voxelClass == 4u && ni.shapeKind == 1u &&
+                                    static_cast<int>(ni.shapeMeta & 3u) == dir &&
+                                    ((ni.shapeMeta & 4u) != 0u) == ud);
+                        };
+                        const int bdx = kStairBack[wdir][0], bdz = kStairBack[wdir][1];
+                        const CachedBlockInfo backNb = sampleNeighborInfo(x + bdx, y, z + bdz);
+                        bool didOuter = false;
+                        if (backNb.voxelClass == 4u && backNb.shapeKind == 1u && (((backNb.shapeMeta & 4u) != 0u) == upsideDn)) {
+                            const int nw = static_cast<int>(backNb.shapeMeta & 3u);
+                            if ((nw >> 1) != (wdir >> 1)) {
+                                const int sdx = -kStairBack[nw][0], sdz = -kStairBack[nw][1];
+                                if (!isMatchingStair(x + sdx, y, z + sdz, wdir, upsideDn)) {
+                                    if (nw == 0) sx0 = 0.5f;
+                                    else if (nw == 1) sx1 = 0.5f;
+                                    else if (nw == 2) sz0 = 0.5f;
+                                    else sz1 = 0.5f;
+                                    didOuter = true;
+                                }
+                            }
+                        }
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z,
+                            sx0, sy0, sz0, sx1, sy1, sz1, c.matIdTop, c.matIdSide, cullMask);
+
+                        if (!didOuter) {
+                            const CachedBlockInfo frontNb = sampleNeighborInfo(x - bdx, y, z - bdz);
+                            if (frontNb.voxelClass == 4u && frontNb.shapeKind == 1u && (((frontNb.shapeMeta & 4u) != 0u) == upsideDn)) {
+                                const int nw = static_cast<int>(frontNb.shapeMeta & 3u);
+                                if ((nw >> 1) != (wdir >> 1)) {
+                                    const int sdx = kStairBack[nw][0], sdz = kStairBack[nw][1];
+                                    if (!isMatchingStair(x + sdx, y, z + sdz, wdir, upsideDn)) {
+                                        float ix0 = (wdir == 0) ? 0.0f : ((wdir == 1) ? 0.5f : ((nw == 0) ? 0.5f : 0.0f));
+                                        float ix1 = (wdir == 0) ? 0.5f : ((wdir == 1) ? 1.0f : ((nw == 1) ? 0.5f : 1.0f));
+                                        float iz0 = (wdir == 2) ? 0.0f : ((wdir == 3) ? 0.5f : ((nw == 2) ? 0.5f : 0.0f));
+                                        float iz1 = (wdir == 2) ? 0.5f : ((wdir == 3) ? 1.0f : ((nw == 3) ? 0.5f : 1.0f));
+                                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z,
+                                            ix0, sy0, iz0, ix1, sy1, iz1, c.matIdTop, c.matIdSide, cullMask);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 auto& verts   = (c.voxelClass == 1u) ? outMesh.opaqueVerts : ((c.voxelClass == 2u) ? outMesh.cutoutVerts : outMesh.waterVerts);
                 auto& indices = (c.voxelClass == 1u) ? outMesh.opaqueIdx   : ((c.voxelClass == 2u) ? outMesh.cutoutIdx   : outMesh.waterIdx);
                 for (int d = 0; d < 6; ++d) {
                     const uint8_t nb = sampleNeighborClass(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
                     bool emit = false;
                     if (c.voxelClass == 1u)      emit = (nb != 1u);
-                    else if (c.voxelClass == 2u) emit = (nb == 0u || nb == 3u);
+                    else if (c.voxelClass == 2u) emit = (nb == 0u || nb == 3u || nb == 4u);
                     else                         emit = (nb == 0u);
                     if (emit) {
                         const uint8_t faceMatId = static_cast<uint8_t>(((d == 0) ? c.matIdTop : c.matIdSide) & 0x3Fu);
