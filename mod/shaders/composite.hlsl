@@ -522,6 +522,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     bool  isRdNative   = ((g_CacheFlags & TEXEL_CACHE_FLAG_D3D12_Y_DOWN) != 0u);
                     int3  surfVoxel    = int3(floor(directWorld - geoN * 0.08));
                     float albLuma      = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+                    float albPeak      = max(albedo.r, max(albedo.g, albedo.b));
                     float f0Peak       = max(F0.r, max(F0.g, F0.b));
                     // w39f: Only emit on solid/bright cores (never dark iron lantern cages or wooden torch sticks).
                     bool  needSurfEmit = isRdNative && ((emissive.r + emissive.g + emissive.b) <= 1e-4) && (f0Peak < 0.14);
@@ -533,11 +534,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         if (lSlot >= g_EmissiveLightCount) continue;
                         EmissiveLight cl = g_EmissiveLights[lSlot];
                         if (cl.radius <= 0.0) continue;
-                        int3 cVox = int3(floor(cl.position));
-                        bool isSolidSrc = ((cl.blockTypeId & 0x80000000u) != 0u);
-                        bool isBeamCol  = (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
-                                           surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48 &&
-                                           albLuma > 0.28);
+                        int3 cVox        = int3(floor(cl.position));
+                        bool isSolidSrc  = ((cl.blockTypeId & 0x80000000u) != 0u);
+                        bool isBeaconSrc = ((cl.blockTypeId & 0x08000000u) != 0u);
+                        bool isBeamCol   = isBeaconSrc &&
+                                           (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
+                                            surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48 &&
+                                            albPeak > 0.28);
                         if (needSurfEmit && (all(cVox == surfVoxel) || isBeamCol)) {
                             bool allowCore = isSolidSrc || isBeamCol || (albLuma > 0.44);
                             if (allowCore) {

@@ -189,15 +189,25 @@ void RenderDragonFrontend::OnResourceBarrier(
         }
     }
 
-    // w39f: Detect RenderChunkForwardPBR pass on deferredHdr (0x8C0->0x4 begin, 0x4->0xAC3 end)
-    if (mTargets.deferredHdr != nullptr && res == mTargets.deferredHdr) {
-        if (((beforeState & 0x800u) != 0) && ((afterState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0) &&
+    // w39f: Detect RenderChunkForwardPBR pass on deferredHdr (0x8C0->0x4 begin, 0x4->0xAC3 end).
+    // Gate on translucentGbufDoneCmdList != nullptr so deferred lighting's earlier 0xAC3->0x4 is ignored.
+    if (mTargets.deferredHdr != nullptr && res == mTargets.deferredHdr &&
+        mTargets.translucentGbufDoneCmdList != nullptr) {
+        constexpr D3D12_RESOURCE_STATES kForwardPreState =
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+            D3D12_RESOURCE_STATE_COPY_SOURCE; // 0x8C0
+        if (beforeState == kForwardPreState &&
+            (afterState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0 &&
             mTargets.forwardBeginCmdList == nullptr) {
-            mTargets.forwardBeginCmdList = cmdList;
-        } else if (((beforeState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0) &&
-                   ((afterState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0) &&
-                   mTargets.forwardBeginCmdList != nullptr && mTargets.forwardEndCmdList == nullptr) {
-            mTargets.forwardEndCmdList = cmdList;
+            mTargets.forwardBeginCmdList     = cmdList;
+            mTargets.forwardBeginBeforeState = static_cast<uint32_t>(beforeState);
+        } else if ((beforeState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0 &&
+                   (afterState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0 &&
+                   mTargets.forwardBeginCmdList != nullptr &&
+                   mTargets.forwardEndCmdList == nullptr) {
+            mTargets.forwardEndCmdList    = cmdList;
+            mTargets.forwardEndAfterState = static_cast<uint32_t>(afterState);
         }
     }
 }
@@ -248,6 +258,8 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mTargets.preHudDoneCmdList          = nullptr;
         mTargets.forwardBeginCmdList        = nullptr;
         mTargets.forwardEndCmdList          = nullptr;
+        mTargets.forwardBeginBeforeState    = 0u;
+        mTargets.forwardEndAfterState       = 0u;
         mGbufDoneCmdLists.clear();
         mShadowCandidateCmdLists.clear();
         mDisqualifiedShadowCmdLists.clear();

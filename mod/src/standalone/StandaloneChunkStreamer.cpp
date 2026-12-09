@@ -690,11 +690,11 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         } else if (has("glow_lichen") || has("firefly_bush") || has("eyeblossom") || has("cave_vines") || has("glow_berries") || has("candle") || has("portal") || has("crying_obsidian") || has("respawn_anchor")) {
             group = 5u;
         }
-        if (isBeaconBeamSrc) {
-            info.isEmissive |= 0x80u;
-        }
         const bool solidClearance = (!spec.smallEmitter) && isSolidOrLiq;
-        info.blockTypeId = (solidClearance ? 0x80000000u : 0u) | ((group & 7u) << 24u);
+        info.blockTypeId =
+            (solidClearance ? 0x80000000u : 0u) |
+            (isBeaconBeamSrc ? 0x08000000u : 0u) |
+            ((group & 7u) << 24u);
     }
 
     if (g_BlockCache.size() > 8192u) {

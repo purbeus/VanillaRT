@@ -197,9 +197,12 @@ private:
     bool RecordRdSpliceLists(
         ID3D12GraphicsCommandList4*     listA1,
         ID3D12GraphicsCommandList4*     listA2,
+        ID3D12GraphicsCommandList4*     listCPre,
+        ID3D12GraphicsCommandList4*     listC,
         ID3D12GraphicsCommandList4*     listB,
         const RenderDragonFrameTargets& targets,
-        bool                            hasTranslucentSplice
+        bool                            hasTranslucentSplice,
+        bool                            hasForwardSplice
     );
     bool EnsureTimestampResources() noexcept;
     bool EnsureCaptureResources(
@@ -444,10 +447,12 @@ private:
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocA;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocA2;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocB;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocCPre;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocC;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listA;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listA2;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listB;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listCPre;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listC;
         uint64_t                                           fenceValue = 0ull;
     };

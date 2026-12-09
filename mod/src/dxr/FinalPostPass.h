@@ -25,6 +25,16 @@ public:
     /// Returns mHdrTarget (invariant state: UNORDERED_ACCESS) for DLSS-RR + CSTranslucent output.
     [[nodiscard]] ID3D12Resource* PrepareHdrTarget(ID3D12Device* device, uint32_t width, uint32_t height);
 
+    /// Blits mHdrTarget (R16G16B16A16_FLOAT, invariant state UNORDERED_ACCESS) onto a RenderDragon
+    /// R11G11B10_FLOAT render target via fullscreen triangle draw, restoring both states afterward.
+    bool BlitHdrToRenderTarget(
+        ID3D12GraphicsCommandList* cmdList,
+        ID3D12Resource*            dstRt,
+        D3D12_RESOURCE_STATES      dstRtInitialState,
+        uint32_t                   width,
+        uint32_t                   height
+    );
+
     void Dispatch(
         ID3D12GraphicsCommandList*          cmdList,
         const abi::ArkeFrameResources&      nativeRes,
@@ -36,7 +46,8 @@ public:
         float                               frameTimeSec,
         float                               biomeGradeTemp = 0.0f,
         float                               biomeGradeSat  = 1.0f,
-        ID3D12Resource*                     specAlbedoRes  = nullptr
+        ID3D12Resource*                     specAlbedoRes  = nullptr,
+        ID3D12Resource*                     externalHdrInput = nullptr
     );
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
@@ -56,7 +67,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomPrefilterPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomDownsamplePSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomUpsamplePSO;
+    Microsoft::WRL::ComPtr<ID3D12RootSignature>  mBlitRootSignature;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBlitPSO;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mDescriptorHeap;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mBlitSrvHeap;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mBlitRtvHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mCbUpload;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mHdrTarget;     // Invariant state: UNORDERED_ACCESS
     Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomQtrA;     // Invariant state: NON_PIXEL_SHADER_RESOURCE
@@ -72,6 +87,7 @@ private:
     uint32_t                                     mBloomEighthH = 0u;
     uint32_t                                     mDescriptorSize = 0u;
     uint32_t                                     mSlotCursor = 0u;
+    uint32_t                                     mBlitSlotCursor = 0u;
     bool                                         mInitialized = false;
 };
 

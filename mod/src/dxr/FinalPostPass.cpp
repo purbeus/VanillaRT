@@ -4,6 +4,8 @@
 #include "dxr/BloomPrefilterDXIL.h"
 #include "dxr/BloomDownsampleDXIL.h"
 #include "dxr/BloomUpsampleDXIL.h"
+#include "dxr/HdrBlitVSDXIL.h"
+#include "dxr/HdrBlitPSDXIL.h"
 
 #include <algorithm>
 #include <cstring>
@@ -216,6 +218,73 @@ bool FinalPostPass::Initialize(ID3D12Device* device) {
         return false;
     }
 
+    // Graphics fullscreen-triangle blit pipeline (mHdrTarget RGBA16F -> deferredHdr R11G11B10F)
+    D3D12_DESCRIPTOR_RANGE blitSrvRange{};
+    blitSrvRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    blitSrvRange.NumDescriptors                    = 1u;
+    blitSrvRange.BaseShaderRegister                = 0u;
+    blitSrvRange.RegisterSpace                     = 0u;
+    blitSrvRange.OffsetInDescriptorsFromTableStart = 0u;
+
+    D3D12_ROOT_PARAMETER blitParam{};
+    blitParam.ParameterType                       = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    blitParam.DescriptorTable.NumDescriptorRanges = 1u;
+    blitParam.DescriptorTable.pDescriptorRanges   = &blitSrvRange;
+    blitParam.ShaderVisibility                    = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    D3D12_ROOT_SIGNATURE_DESC blitRsDesc{};
+    blitRsDesc.NumParameters     = 1u;
+    blitRsDesc.pParameters       = &blitParam;
+    blitRsDesc.NumStaticSamplers = 0u;
+    blitRsDesc.Flags             = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+    Microsoft::WRL::ComPtr<ID3DBlob> blitSer, blitErr;
+    if (FAILED(D3D12SerializeRootSignature(&blitRsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blitSer, &blitErr)) ||
+        FAILED(mDevice->CreateRootSignature(0u, blitSer->GetBufferPointer(), blitSer->GetBufferSize(), IID_PPV_ARGS(&mBlitRootSignature)))) {
+        Shutdown();
+        return false;
+    }
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC blitPso{};
+    blitPso.pRootSignature                = mBlitRootSignature.Get();
+    blitPso.VS.pShaderBytecode            = kHdrBlitVSDXIL;
+    blitPso.VS.BytecodeLength             = sizeof(kHdrBlitVSDXIL);
+    blitPso.PS.pShaderBytecode            = kHdrBlitPSDXIL;
+    blitPso.PS.BytecodeLength             = sizeof(kHdrBlitPSDXIL);
+    blitPso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    blitPso.SampleMask                    = UINT_MAX;
+    blitPso.RasterizerState.FillMode      = D3D12_FILL_MODE_SOLID;
+    blitPso.RasterizerState.CullMode      = D3D12_CULL_MODE_NONE;
+    blitPso.RasterizerState.DepthClipEnable = FALSE;
+    blitPso.DepthStencilState.DepthEnable = FALSE;
+    blitPso.DepthStencilState.StencilEnable = FALSE;
+    blitPso.PrimitiveTopologyType         = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    blitPso.NumRenderTargets              = 1u;
+    blitPso.RTVFormats[0]                 = DXGI_FORMAT_R11G11B10_FLOAT;
+    blitPso.SampleDesc.Count              = 1u;
+    if (FAILED(mDevice->CreateGraphicsPipelineState(&blitPso, IID_PPV_ARGS(&mBlitPSO)))) {
+        Shutdown();
+        return false;
+    }
+
+    D3D12_DESCRIPTOR_HEAP_DESC blitSrvHeapDesc{};
+    blitSrvHeapDesc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    blitSrvHeapDesc.NumDescriptors = kFrameSlots;
+    blitSrvHeapDesc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if (FAILED(mDevice->CreateDescriptorHeap(&blitSrvHeapDesc, IID_PPV_ARGS(&mBlitSrvHeap)))) {
+        Shutdown();
+        return false;
+    }
+
+    D3D12_DESCRIPTOR_HEAP_DESC blitRtvHeapDesc{};
+    blitRtvHeapDesc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    blitRtvHeapDesc.NumDescriptors = 1u;
+    blitRtvHeapDesc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+    if (FAILED(mDevice->CreateDescriptorHeap(&blitRtvHeapDesc, IID_PPV_ARGS(&mBlitRtvHeap)))) {
+        Shutdown();
+        return false;
+    }
+
     D3D12_HEAP_PROPERTIES upHeap{};
     upHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
     D3D12_RESOURCE_DESC cbDesc{};
@@ -257,6 +326,7 @@ bool FinalPostPass::Initialize(ID3D12Device* device) {
 
     mDescriptorSize = mDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     mSlotCursor     = 0u;
+    mBlitSlotCursor = 0u;
     mInitialized    = true;
     return true;
 }
@@ -272,7 +342,11 @@ void FinalPostPass::Shutdown() noexcept {
     mBloomQtrB.Reset();
     mDummyTex.Reset();
     mCbUpload.Reset();
+    mBlitRtvHeap.Reset();
+    mBlitSrvHeap.Reset();
     mDescriptorHeap.Reset();
+    mBlitPSO.Reset();
+    mBlitRootSignature.Reset();
     mBloomUpsamplePSO.Reset();
     mBloomDownsamplePSO.Reset();
     mBloomPrefilterPSO.Reset();
@@ -287,6 +361,7 @@ void FinalPostPass::Shutdown() noexcept {
     mBloomEighthH   = 0u;
     mDescriptorSize = 0u;
     mSlotCursor     = 0u;
+    mBlitSlotCursor = 0u;
     mInitialized    = false;
 }
 
@@ -344,6 +419,67 @@ ID3D12Resource* FinalPostPass::PrepareHdrTarget(ID3D12Device* device, uint32_t w
     return mHdrTarget.Get();
 }
 
+bool FinalPostPass::BlitHdrToRenderTarget(
+    ID3D12GraphicsCommandList* cmdList,
+    ID3D12Resource*            dstRt,
+    D3D12_RESOURCE_STATES      dstRtInitialState,
+    uint32_t                   width,
+    uint32_t                   height
+) {
+    if (!mInitialized || cmdList == nullptr || dstRt == nullptr || width == 0u || height == 0u) {
+        return false;
+    }
+    if (!EnsureSizedResources(width, height) || !mHdrTarget || !mBlitPSO || !mBlitRootSignature || !mBlitSrvHeap || !mBlitRtvHeap) {
+        return false;
+    }
+
+    const uint32_t blitSlot = mBlitSlotCursor % kFrameSlots;
+    mBlitSlotCursor         = (mBlitSlotCursor + 1u) % kFrameSlots;
+
+    D3D12_CPU_DESCRIPTOR_HANDLE srvCpu = mBlitSrvHeap->GetCPUDescriptorHandleForHeapStart();
+    srvCpu.ptr += static_cast<SIZE_T>(blitSlot) * mDescriptorSize;
+    D3D12_GPU_DESCRIPTOR_HANDLE srvGpu = mBlitSrvHeap->GetGPUDescriptorHandleForHeapStart();
+    srvGpu.ptr += static_cast<UINT64>(blitSlot) * mDescriptorSize;
+    CreateTexSRV(mDevice.Get(), mHdrTarget.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, srvCpu);
+
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtvCpu = mBlitRtvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
+    rtvDesc.Format        = dstRt->GetDesc().Format;
+    rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    mDevice->CreateRenderTargetView(dstRt, &rtvDesc, rtvCpu);
+
+    D3D12_RESOURCE_BARRIER pre[2]{};
+    uint32_t preCount = 0u;
+    if (dstRtInitialState != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+        pre[preCount++] = MakeTransition(dstRt, dstRtInitialState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
+    pre[preCount++] = MakeTransition(mHdrTarget.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    cmdList->ResourceBarrier(preCount, pre);
+
+    D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
+    D3D12_RECT     sc{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
+    cmdList->RSSetViewports(1u, &vp);
+    cmdList->RSSetScissorRects(1u, &sc);
+    cmdList->OMSetRenderTargets(1u, &rtvCpu, FALSE, nullptr);
+
+    ID3D12DescriptorHeap* heaps[] = { mBlitSrvHeap.Get() };
+    cmdList->SetDescriptorHeaps(1u, heaps);
+    cmdList->SetGraphicsRootSignature(mBlitRootSignature.Get());
+    cmdList->SetGraphicsRootDescriptorTable(0u, srvGpu);
+    cmdList->SetPipelineState(mBlitPSO.Get());
+    cmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    cmdList->DrawInstanced(3u, 1u, 0u, 0u);
+
+    D3D12_RESOURCE_BARRIER post[2]{};
+    uint32_t postCount = 0u;
+    post[postCount++] = MakeTransition(mHdrTarget.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (dstRtInitialState != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+        post[postCount++] = MakeTransition(dstRt, D3D12_RESOURCE_STATE_RENDER_TARGET, dstRtInitialState);
+    }
+    cmdList->ResourceBarrier(postCount, post);
+    return true;
+}
+
 void FinalPostPass::Dispatch(
     ID3D12GraphicsCommandList*          cmdList,
     const abi::ArkeFrameResources&      nativeRes,
@@ -355,7 +491,8 @@ void FinalPostPass::Dispatch(
     float                               frameTimeSec,
     float                               biomeGradeTemp,
     float                               biomeGradeSat,
-    ID3D12Resource*                     specAlbedoRes
+    ID3D12Resource*                     specAlbedoRes,
+    ID3D12Resource*                     externalHdrInput
 ) {
     if (!mInitialized || cmdList == nullptr || !nativeRes.IsComplete()) {
         return;
@@ -366,8 +503,13 @@ void FinalPostPass::Dispatch(
         return;
     }
 
-    // 1. Transition mHdrTarget -> SRV (zero CopyResource when DLSS-RR + CSTranslucent wrote mHdrTarget directly!)
-    if (hdrAlreadyInInternalTarget) {
+    // 1. Resolve HDR source (external R11G11B10F target after forward PBR, or internal mHdrTarget)
+    ID3D12Resource* srcHdrRes = mHdrTarget.Get();
+    DXGI_FORMAT     srcHdrFmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if (externalHdrInput != nullptr) {
+        srcHdrRes = externalHdrInput;
+        srcHdrFmt = externalHdrInput->GetDesc().Format;
+    } else if (hdrAlreadyInInternalTarget) {
         D3D12_RESOURCE_BARRIER b = MakeTransition(
             mHdrTarget.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
         );
@@ -480,8 +622,8 @@ void FinalPostPass::Dispatch(
     // 3. 1/4-res Dual-Kawase Bloom Pyramid (only when bloom is enabled and not in G-buffer debug view)
     const bool runBloom = settings.enableBloom && (cb.bloomQuality > 0u) && (cb.debugView <= 2u);
     if (runBloom) {
-        // Sub-table 0: CSBloomPrefilter (mHdrTarget + depth0 -> mBloomQtrA)
-        CreateTexSRV(mDevice.Get(), mHdrTarget.Get(),    DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(0u, 0u));
+        // Sub-table 0: CSBloomPrefilter (srcHdrRes + depth0 -> mBloomQtrA)
+        CreateTexSRV(mDevice.Get(), srcHdrRes,           srcHdrFmt,                      cpuAt(0u, 0u));
         for (uint32_t k = 1u; k <= 7u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0u, k));
         CreateTexSRV(mDevice.Get(), nativeRes.depthtex0, depthFmt,                       cpuAt(0u, 8u));
         CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 9u));
@@ -531,9 +673,9 @@ void FinalPostPass::Dispatch(
         cmdList->ResourceBarrier(1u, &bDone);
     }
 
-    // 4. Sub-table 3: CSFinalPost (mHdrTarget + mBloomQtrB + G-buffers -> nativeRes.colortex5)
+    // 4. Sub-table 3: CSFinalPost (srcHdrRes + mBloomQtrB + G-buffers -> nativeRes.colortex5)
     ID3D12Resource* specAlbRes = specAlbedoRes ? specAlbedoRes : nativeRes.colortex2;
-    CreateTexSRV(mDevice.Get(), mHdrTarget.Get(),    DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(3u, 0u));
+    CreateTexSRV(mDevice.Get(), srcHdrRes,           srcHdrFmt,                      cpuAt(3u, 0u));
     CreateTexSRV(mDevice.Get(), c0Res,               DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(3u, 1u));
     CreateTexSRV(mDevice.Get(), nativeRes.colortex1, DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(3u, 2u));
     CreateTexSRV(mDevice.Get(), nativeRes.colortex2, DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(3u, 3u));
@@ -553,10 +695,12 @@ void FinalPostPass::Dispatch(
     cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);
 
     // 5. Restore mHdrTarget -> UNORDERED_ACCESS for next frame's DLSS-RR + CSTranslucent
-    D3D12_RESOURCE_BARRIER bRestore = MakeTransition(
-        mHdrTarget.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-    );
-    cmdList->ResourceBarrier(1u, &bRestore);
+    if (externalHdrInput == nullptr) {
+        D3D12_RESOURCE_BARRIER bRestore = MakeTransition(
+            mHdrTarget.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+        );
+        cmdList->ResourceBarrier(1u, &bRestore);
+    }
 }
 
 } // namespace vanillart::dxr
