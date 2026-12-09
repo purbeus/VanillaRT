@@ -61,7 +61,7 @@ When Mojang shipped the **1.26.7003.0** Game Drop, LeviLamina was not yet update
 - **`tools/inspect_vv_gbuffer.py`:** Extracted embedded `DXBC`/`DXIL` blobs from Mojang's `DeferredMixedResolutionSurfaceRadiance.material.bin` and `DeferredWater.material.bin` and ran `dxc.exe -dumpbin`, recovering the exact native Vibrant Visuals G-buffer contract:
   - **RT0 (`R16G16B16A16_UINT`, `s_EmissiveAmbientLinearRoughnessTexture`):** `emissive = (u.x & 0xFF) / 255.0`, `linearRoughness = ((u.x >> 8) & 0xFF) / 255.0`, `ambient = (u.w & 0xFF) / 255.0`.
   - **RT1 (`R8G8B8A8_UNORM`, `s_ColorMetalnessSubsurfaceTexture`):** sRGB albedo in `.rgb`; dual-packed PBR in `.a` (`metalness = saturate((a - 128/255) * 255/127)`, `subsurface = saturate((127/255 - a) * 255/127)`).
-  - **RT2 (`R16G16B16A16_FLOAT`, `s_NormalTexture`):** View-space octahedral-encoded unit normal in `.xy`, transformed to world space via `mul(float4(vn, 0), g_InvView)`.
+  - **RT2 (`R16G16B16A16_FLOAT`, `s_NormalTexture`):** World-space octahedral-encoded unit normal in `.xy` (decoded directly with zero view-matrix multiply, verified in Mojang DXIL Container #12).
   - **Depth (`R24G8_TYPELESS` / `D24_UNORM_S8_UINT`):** Standard non-reversed-Z `[0, 1]` (`1.0` = sky), copied by Mojang to a second `R24G8_TYPELESS` target (`translucentDepth`) before the translucent pass.
 
 ### B. Fused Unpack Shaders & 3-Point `ExecuteCommandLists` Splice (`w28`–`w35`)

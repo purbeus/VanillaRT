@@ -261,7 +261,8 @@ bool TryReadEnvironment(
             void* const* lvlVtbl = *reinterpret_cast<void* const* const*>(level);
             if (lvlVtbl != nullptr && lvlVtbl[st.ilevelGetTimeVidx] != nullptr) {
                 const int64_t ticks = reinterpret_cast<FnGetTime>(lvlVtbl[st.ilevelGetTimeVidx])(level);
-                const int64_t dayTick = ((ticks % 24000) + 24000) % 24000;
+                // Bedrock Dimension::getTimeOfDay() maps tick 6000 (noon) -> 0.0 and tick 0 (sunrise) -> 0.75
+                const int64_t dayTick = (((ticks - 6000) % 24000) + 24000) % 24000;
                 const int64_t phase   = (((ticks / 24000) % 8) + 8) % 8;
                 outTimeOfDay     = static_cast<float>(dayTick) / 24000.0f;
                 outMoonPhaseNorm = static_cast<float>(phase) / 8.0f;

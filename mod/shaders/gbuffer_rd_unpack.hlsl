@@ -143,14 +143,14 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float emissive        = float(u.x & 0xFFu) * (1.0 / 255.0);
     float linearRoughness = clamp(float((u.x >> 8u) & 0xFFu) * (1.0 / 255.0), 0.04, 1.0);
 
-    // 3. View-space octahedral normal -> world-space unit normal (R16G16B16A16_FLOAT)
-    float2 nRaw = g_RdNormal.Load(int3(srcPx, 0)).xy;
-    float3 vn   = float3(nRaw.x, nRaw.y, 1.0 - abs(nRaw.x) - abs(nRaw.y));
-    if (vn.z < 0.0) {
-        vn.xy = (1.0 - abs(vn.yx)) * float2((vn.x >= 0.0) ? 1.0 : -1.0, (vn.y >= 0.0) ? 1.0 : -1.0);
+    // 3. World-space octahedral normal (R16G16B16A16_FLOAT; verified in Mojang DXIL Container #12: already world-space)
+    float2 nRaw   = g_RdNormal.Load(int3(srcPx, 0)).xy;
+    float3 wn     = float3(nRaw.x, nRaw.y, 1.0 - abs(nRaw.x) - abs(nRaw.y));
+    if (wn.z < 0.0) {
+        wn.xy = (1.0 - abs(wn.yx)) * float2((wn.x >= 0.0) ? 1.0 : -1.0, (wn.y >= 0.0) ? 1.0 : -1.0);
     }
-    vn            = normalize(vn);
-    float3 worldN = normalize(mul(float4(vn, 0.0), g_InvView).xyz);
+    float  wnLen2 = dot(wn, wn);
+    float3 worldN = (wnLen2 > 1e-8) ? (wn * rsqrt(wnLen2)) : float3(0.0, 1.0, 0.0);
 
     // 4. Material flags (contract_abi.hlsli)
     uint matFlags = 0u;
