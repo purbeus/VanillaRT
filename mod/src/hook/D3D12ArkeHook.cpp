@@ -78,7 +78,9 @@ void WriteCalibrationLine(const char* line) noexcept {
     }
     const char crlf[] = "\r\n";
     WriteFile(hFile, crlf, 2u, &written, nullptr);
-    FlushFileBuffers(hFile);
+    if (line != nullptr && (std::strncmp(line, "[PRESENT_ERR]", 13) == 0 || std::strncmp(line, "[DRED_", 6) == 0)) {
+        FlushFileBuffers(hFile);
+    }
     CloseHandle(hFile);
 }
 
@@ -2686,7 +2688,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommittedResource(
                 RenderDragonDumper::Instance().TrackTexture2D(createdRes, *effectiveDesc, InitialResourceState);
                 if (isTex2D && isRtOrDs) {
                     hook.mTrackedResourceStates[createdRes] = InitialResourceState;
-                    if (hook.mCalibTextureCount < 256u) {
+                    if (!hook.mCameraUpdated && hook.mCalibTextureCount < 96u) {
                         ++hook.mCalibTextureCount;
                         shouldLogTex = true;
                     }
@@ -3830,8 +3832,11 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             hEmit = hook.mActiveEmissiveCount;
             hDev  = hook.mDevice;
         }
-        uint32_t hVramUsedMb = 0u, hVramBudgetMb = 0u;
-        QueryLocalVramMb(hDev, hVramUsedMb, hVramBudgetMb);
+        static uint32_t sCachedVramUsedMb = 0u, sCachedVramBudgetMb = 0u, sVramPollTick = 0u;
+        if ((sVramPollTick++ & 31u) == 0u) {
+            QueryLocalVramMb(hDev, sCachedVramUsedMb, sCachedVramBudgetMb);
+        }
+        const uint32_t hVramUsedMb = sCachedVramUsedMb, hVramBudgetMb = sCachedVramBudgetMb;
         const double cStream = g_LastCpuStreamerMs.exchange(0.0, std::memory_order_relaxed);
         const double gpuTotalMs = tlasMs + dsMs + rayqueryMs + dlssRrMs + c2TransMs + postMs + finalMs;
         const char* culprit = "HOST_SYNC/DWM";
@@ -3870,8 +3875,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                 cPre, cDxr, cPres, cStream, hTlas, hEmit, hVramUsedMb, hVramBudgetMb
             );
             sHitchLog << hBuf;
-            static uint32_t sHitchFlushCounter = 0u;
-            if ((++sHitchFlushCounter & 7u) == 0u || presentMs > 50.0) {
+            if (presentMs > 500.0) {
                 sHitchLog.flush();
             }
         }

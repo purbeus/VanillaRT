@@ -3,6 +3,9 @@
 
 #include <MinHook.h>
 #include <Windows.h>
+#include <atomic>
+
+extern "C" std::atomic<int> g_StandaloneSehProbeDepth;
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -293,11 +296,13 @@ int32_t DiscoverSerIdOffsetSafe(const void* blkPtr, int32_t& outFirstHitOff, uin
     outFirstHitOff  = -1;
     outBestMapCount = 0u;
     if (blkPtr == nullptr) return -1;
+    ::g_StandaloneSehProbeDepth.fetch_add(1, std::memory_order_relaxed);
     const auto* blk = static_cast<const uint8_t*>(blkPtr);
     for (uint32_t off = 120u; off <= 448u; off += 8u) {
         __try {
             const uint8_t* sv = nullptr;
             if (ProbeCompoundTagAtNoSeh(blk + off, 8u, sv)) {
+                ::g_StandaloneSehProbeDepth.fetch_sub(1, std::memory_order_relaxed);
                 return static_cast<int32_t>(off);
             }
             // Track any plausible MSVC std::map header for diagnostics if exact match fails
@@ -312,6 +317,7 @@ int32_t DiscoverSerIdOffsetSafe(const void* blkPtr, int32_t& outFirstHitOff, uin
         } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
     }
+    ::g_StandaloneSehProbeDepth.fetch_sub(1, std::memory_order_relaxed);
     return -1;
 }
 

@@ -33,7 +33,7 @@ The original LeviLamina (`26.60.12`) + Arke/Iris GLSL target (`vanillart-mod` + 
 ---
 
 ## 3. Codebase Map
-- `mod/src/standalone/` - `StandaloneEntry.cpp` (DllMain + VEH), `BedrockOffsets.*`, `PatternScanner.*`, `StandaloneWorldAdapter.*`, `StandaloneChunkStreamer.*`.
+- `mod/src/standalone/` - `StandaloneEntry.cpp` (DllMain + non-blocking VEH with SEH probe guard `g_StandaloneSehProbeDepth`), `BedrockOffsets.*`, `PatternScanner.*`, `StandaloneWorldAdapter.*`, `StandaloneChunkStreamer.*`.
 - `mod/src/hook/` - `D3D12ArkeHook.*`, `RenderDragonFrontend.*`, `RenderDragonDumper.*`, `ResourceStateTracker.*`.
 - `mod/src/dxr/` - `ChunkGeometryPool.*`, `AccelerationStructureManager.*`, `RenderDragonUnpackPass.*`, `GBufferDownsamplePass.*` (legacy Arke), `RayQueryLightingPass.*`, `TexelCache.*`, `FinalPostPass.*`.
 - `mod/src/dlss/` - `StreamlineManager.*` (`sl.interposer.dll` + `nvngx_dlssd.dll 310.9.16.0`, Presets D/E/F).

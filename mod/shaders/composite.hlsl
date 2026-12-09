@@ -519,6 +519,10 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     cellOverflow  = (rawCell0 > 191u);
                     uint nCell0   = min(rawCell0, 191u);
 
+                    bool isRdNative   = ((g_CacheFlags & TEXEL_CACHE_FLAG_D3D12_Y_DOWN) != 0u);
+                    int3 surfVoxel    = int3(floor(directWorld - geoN * 0.08));
+                    bool needSurfEmit = isRdNative && ((emissive.r + emissive.g + emissive.b) <= 1e-4);
+
                     // 1. Bounded sorted Bucket 0 scan (B0 already sorted Top-48 cell-AABB emitters to front)
                     uint directCap = cellOverflow ? min(nCell0, 32u) : ((distToCam > 24.0) ? min(nCell0, 48u) : min(nCell0, 64u));
                     [loop] for (uint k = 0u; k < directCap; ++k) {
@@ -526,6 +530,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         if (lSlot >= g_EmissiveLightCount) continue;
                         EmissiveLight cl = g_EmissiveLights[lSlot];
                         if (cl.radius <= 0.0) continue;
+                        if (needSurfEmit && all(int3(floor(cl.position)) == surfVoxel)) {
+                            float  peakC        = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
+                            float3 emitTint     = (peakC > 1e-4) ? (cl.radiance / peakC) : float3(1.0, 1.0, 1.0);
+                            float  emitStrength = clamp(peakC * 0.62, 1.6, 9.5);
+                            emissive            = albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength;
+                            needSurfEmit        = false;
+                        }
                         float3 toL   = cl.position - directWorld;
                         float  d2    = dot(toL, toL);
                         float  r2Max = cl.radius * cl.radius;

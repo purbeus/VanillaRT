@@ -3,11 +3,14 @@
 #include "standalone/StandaloneWorldAdapter.h"
 
 #include <Windows.h>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <string>
+
+extern "C" std::atomic<int> g_StandaloneSehProbeDepth{ 0 };
 
 namespace {
 
@@ -42,6 +45,10 @@ void EnsureLogPath() noexcept {
 
 LONG CALLBACK StandaloneVehHandler(PEXCEPTION_POINTERS info) noexcept {
     if (info == nullptr || info->ExceptionRecord == nullptr) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    // w39e: Never block on disk I/O when an intentional SEH struct probe is active.
+    if (g_StandaloneSehProbeDepth.load(std::memory_order_relaxed) > 0) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     const DWORD code = info->ExceptionRecord->ExceptionCode;
@@ -154,7 +161,6 @@ void WriteStandaloneLog(const char* level, const char* msg) noexcept {
     }
     const char crlf[] = "\r\n";
     WriteFile(hFile, crlf, 2u, &written, nullptr);
-    FlushFileBuffers(hFile);
     CloseHandle(hFile);
 }
 
