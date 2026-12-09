@@ -385,9 +385,10 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
     float2 srcTexel = rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
 
     float skyProbeLum = 0.0;
+    float skyProbeV   = ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? 0.12 : 0.88;
     [unroll]
     for (uint p = 0u; p < 4u; ++p) {
-        float2 puv = float2(0.20 + float(p) * 0.20, 0.88);
+        float2 puv = float2(0.20 + float(p) * 0.20, skyProbeV);
         skyProbeLum += Luminance(max(g_SrcColor5.SampleLevel(g_LinearClamp, puv, 0).rgb, 0.0));
     }
     skyProbeLum *= 0.25;

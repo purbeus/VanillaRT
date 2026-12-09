@@ -148,6 +148,13 @@ void CameraHistoryTracker::SetCurrentCamera(
     // Extract camera basis vectors from row-major cameraViewToWorld (invViewMat rows)
     DirectX::XMFLOAT4X4 invViewF{};
     DirectX::XMStoreFloat4x4(&invViewF, invViewMat);
+    // When mView carries full world translation (standalone RenderDragon), derive mCameraPos
+    // directly from invView row 3 so TLAS origin and depth-reconstructed relPos match to 0.000m.
+    if ((std::fabs(invViewF._41) + std::fabs(invViewF._42) + std::fabs(invViewF._43)) > 1e-3f) {
+        mCameraPos[0] = invViewF._41;
+        mCameraPos[1] = invViewF._42;
+        mCameraPos[2] = invViewF._43;
+    }
     mCameraRight[0] = invViewF._11;
     mCameraRight[1] = invViewF._12;
     mCameraRight[2] = invViewF._13;
