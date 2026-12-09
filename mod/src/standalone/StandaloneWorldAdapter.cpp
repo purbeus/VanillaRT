@@ -147,6 +147,14 @@ bool TryExtractCamera(
             return false;
         }
 
+        // w38: mWorldSpaceCamera stores OpenGL [-1, 1] NDC-Z (proj[14] = -2n = -0.050 for n = 0.025),
+        // while RenderDragon D3D12 opaqueDepth stores [0, 1] (verified in DeferredMixedResolutionSurfaceRadiance DXIL).
+        // Remap row-vector column 2 (z_clip_d3d = 0.5 * z_clip_gl + 0.5 * w_clip) so invViewProj, DLSS-RR, and nearP match [0, 1].
+        out.proj[2]  = 0.5f * out.proj[2]  + 0.5f * out.proj[3];
+        out.proj[6]  = 0.5f * out.proj[6]  + 0.5f * out.proj[7];
+        out.proj[10] = 0.5f * out.proj[10] + 0.5f * out.proj[11];
+        out.proj[14] = 0.5f * out.proj[14] + 0.5f * out.proj[15];
+
         const bool hasViewTrans =
             (std::abs(out.view[12]) > 1e-4f || std::abs(out.view[13]) > 1e-4f || std::abs(out.view[14]) > 1e-4f);
         if (hasViewTrans) {

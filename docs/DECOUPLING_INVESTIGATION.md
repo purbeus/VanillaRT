@@ -46,6 +46,7 @@ When Mojang shipped the **1.26.7003.0** Game Drop, LeviLamina was not yet update
 - **`StandaloneWorldAdapter` (`mod/src/standalone/StandaloneWorldAdapter.*`):**
   - Hooks `LevelRendererCamera::$preRenderUpdate` (`0x5CFE730`), `LevelRendererCamera::$render` (`0x5CFFC70`), and `MouseDevice::feed` (`0xF256C0`).
   - Reads `std::deque<Matrix>` stacks directly (`_Myproxy=+0, _Map=+8, _Mysize=+32`), deriving `fov`/`aspect`/`zNear`/`zFar` analytically from `proj[16]` when scalar fields are zeroed.
+  - Remaps `mWorldSpaceCamera` row-vector column 2 from OpenGL `[-1, 1]` -> D3D12 `[0, 1]` (`w38`) so depth reconstruction, SHaRC, and Streamline DLSS-RR match RenderDragon's `[0, 1]` `opaqueDepth` (`n = 0.025`).
   - Queries verified `Dimension::vtbl[3]` (2-arg `getDimensionId`), `Dimension::mLevel (+192)` -> `ILevel::vtbl[133]` (`getTime` -> live `timeOfDay` + `moonPhaseNorm`), `Dimension::mWeather (+488)`, and `Dimension::mChunkSource (+472)`.
   - Every raw Bedrock dereference is SEH-guarded (`__try / __except`), and no unverified vtable slot is ever invoked (protecting against Windows CFG `0xC0000409` fast-fail).
 - **`StandaloneChunkStreamer` (`mod/src/standalone/StandaloneChunkStreamer.*`):**
