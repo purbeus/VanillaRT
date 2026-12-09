@@ -1085,14 +1085,17 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     const uint32_t tsSlot = mTimestampWriteIdx % kTimestampRingSlots;
     const uint32_t tsBase = tsSlot * kQueriesPerSlot;
 
-    // 1. Pre-DXR BLAS/TLAS build (always on listA1 at opaqueIdx)
-    if (doTs) listA1->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 0u);
-    if (mPreDxrCb) {
-        mPreDxrCb(listA1, camSnap);
-        std::lock_guard<std::mutex> lock(mMutex);
-        tlas = mTlasResource;
+    // 1. Pre-DXR BLAS/TLAS build (when 2-point splice: runs on listA1; when 3-point: runs on listA2
+    //    so all 13 GPU timestamp queries live on one uninterrupted command list with zero Mojang passes in between).
+    if (!hasTranslucentSplice) {
+        if (doTs) listA1->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 0u);
+        if (mPreDxrCb) {
+            mPreDxrCb(listA1, camSnap);
+            std::lock_guard<std::mutex> lock(mMutex);
+            tlas = mTlasResource;
+        }
+        if (doTs) listA1->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 1u);
     }
-    if (doTs) listA1->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 1u);
 
     // 2. Unpack Mojang's 3 RenderDragon MRTs + opaqueDepth into ScaledColor1..4 + ScaledDepth
     if (hasTranslucentSplice) {
@@ -1110,7 +1113,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         copyOpq[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_DEPTH_WRITE;
         listA1->ResourceBarrier(1u, &copyOpq[1]);
     }
-    mStateTracker->TransitionPreRenderDragonUnpack(listA1, targets.opaqueDepth, tlas);
+    mStateTracker->TransitionPreRenderDragonUnpack(listA1, targets.opaqueDepth, hasTranslucentSplice ? nullptr : tlas);
 
     const auto liveTuning = GetLiveTuning();
     std::vector<abi::EntityMotionBox> entSnap;
@@ -1141,8 +1144,22 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             return false;
         }
 
-        // On listA2 (at translucentIdx). translucentDepth is ALREADY DEPTH_READ|NON_PIXEL_SHADER_RESOURCE|
-        // PIXEL_SHADER_RESOURCE (Mojang transitions it in cmds[50]); do NOT emit any barrier on it.
+        // On listA2 (at translucentIdx): run PreDXR + all 13 GPU timestamps contiguously.
+        if (doTs) mainList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 0u);
+        if (mPreDxrCb) {
+            mPreDxrCb(mainList, camSnap);
+            std::lock_guard<std::mutex> lock(mMutex);
+            tlas = mTlasResource;
+        }
+        if (tlas != nullptr) {
+            D3D12_RESOURCE_BARRIER tlasUav{};
+            tlasUav.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            tlasUav.UAV.pResource = tlas;
+            mainList->ResourceBarrier(1u, &tlasUav);
+        }
+        if (doTs) mainList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 1u);
+
+        // translucentDepth is ALREADY DEPTH_READ|NON_PIXEL_SHADER_RESOURCE|PIXEL_SHADER_RESOURCE (Mojang cmds[50]).
         D3D12_RESOURCE_BARRIER preTrans[2]{};
         preTrans[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         preTrans[0].Transition.pResource   = mRdOpaqueDepthCopy.Get();

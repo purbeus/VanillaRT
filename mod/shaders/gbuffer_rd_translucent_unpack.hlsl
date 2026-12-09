@@ -41,8 +41,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float transD = g_RdTransDepth.Load(int3(px, 0));
     float opqD   = g_OpaqueDepthCopy.Load(int3(px, 0));
     bool  isTrans = (g_DepthInverted == 0u)
-        ? (transD < opqD - 1e-6 && transD < 0.99999)
-        : (transD > opqD + 1e-6 && transD > 1e-5);
+        ? (transD < opqD - 2e-7 && transD < 0.99999)
+        : (transD > opqD + 2e-7 && transD > 1e-5);
 
     if (WaveActiveAllTrue(!isTrans)) {
         g_OutC6[px] = float4(0.0, 0.0, 0.0, 0.0);
@@ -70,12 +70,15 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     vn            = normalize(vn);
     float3 worldN = normalize(mul(float4(vn, 0.0), g_InvView).xyz);
 
-    float classId = 0.75; // Default: glass / ice
-    float alpha   = 0.45;
+    float metalness = saturate((c0.a - (128.0 / 255.0)) * (255.0 / 127.0));
+    float classId   = 0.75; // Default: glass / ice
+    float alpha     = 0.45;
     if (emissive > 0.35) {
         classId = 1.0; // Portal
         alpha   = 0.75;
-    } else if (linearRoughness < 0.15 && linearAlbedo.b >= linearAlbedo.r && linearAlbedo.b >= linearAlbedo.g * 0.85) {
+    } else if (linearRoughness <= 0.28 && metalness < 0.15 &&
+               ((worldN.y > 0.35 && linearAlbedo.b >= linearAlbedo.r * 0.72) ||
+                (linearAlbedo.b >= linearAlbedo.r * 0.85 && linearAlbedo.b >= linearAlbedo.g * 0.65))) {
         classId = 0.25; // Water
         alpha   = 0.25;
     }

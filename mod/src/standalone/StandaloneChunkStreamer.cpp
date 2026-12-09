@@ -253,25 +253,46 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         return info;
     }
 
-    if (has("water")) {
+    const bool isWaterBlk = has("water") && !has("waterlily") && !has("lily_pad");
+    const bool isSolidGround = has("grass_block") || has("grass_path") || has("dirt_path") ||
+                               has("podzol") || has("mycelium") || has("moss_block") ||
+                               has("farmland") || has("mud") || has("packed_ice") || has("blue_ice");
+    const bool isTinyNonOccluding =
+        has("short_grass") || has("tall_grass") || has("tallgrass") || has("fern") ||
+        has("flower") || has("dandelion") || has("poppy") || has("orchid") || has("allium") ||
+        has("bluet") || has("tulip") || has("daisy") || has("cornflower") || has("wither_rose") ||
+        has("pink_petals") || has("wildflowers") || has("leaf_litter") || has("bush") ||
+        has("mushroom") || has("fungus") || has("roots") || has("sprouts") || has("seagrass") ||
+        has("kelp") || has("coral_fan") || has("rail") || has("torch") || has("candle") ||
+        has("sea_pickle") || has("glow_lichen") || has("snow_layer") || has("carpet") ||
+        has("pressure_plate") || has("button") || has("lever") || has("redstone_wire") ||
+        has("tripwire") || has("glass") || has("sign") || has("banner") || has("waterlily") ||
+        has("lily_pad") || has("moss_carpet");
+
+    if (isWaterBlk) {
         info.voxelClass = 3u;
         info.matId      = 2u;
-    } else if (has("leaves") || has("grass") || has("fern") || has("vine") || has("flower") ||
-               has("sapling") || has("fence") || has("bars") || has("door") || has("trapdoor") ||
-               has("glass") || has("bamboo") || has("azalea") || has("lily") || has("carpet") ||
-               has("torch") || has("lantern") || has("candle") || has("bush") || has("mushroom") ||
-               has("crop") || has("wheat") || has("cane") || has("kelp") || has("seagrass") ||
-               has("coral") || has("rail") || has("chain") || has("web") || has("ladder")) {
+    } else if (isSolidGround) {
+        info.voxelClass = 1u;
+        info.matId      = (has("grass_block") || has("moss_block")) ? 3u : (has("ice") ? 15u : 7u);
+    } else if (isTinyNonOccluding) {
+        // Non-occluding ground flora/decals/glass: skip 1x1x1 shadow box; emissives still register below.
+        info.voxelClass = 0u;
+        info.matId      = 0u;
+    } else if (has("leaves") || has("vine") || has("sapling") || has("fence") || has("bars") ||
+               has("door") || has("trapdoor") || has("bamboo") || has("azalea") || has("lantern") ||
+               has("crop") || has("wheat") || has("cane") || has("reeds") || has("chain") ||
+               has("web") || has("ladder") || has("campfire") || has("cactus")) {
         info.voxelClass = 2u;
-        info.matId      = has("leaves") ? 1u : (has("grass") ? 3u : 0u);
+        info.matId      = (has("leaves") || has("vine") || has("azalea") || has("bamboo")) ? 1u : 0u;
     } else if (isOpaqueFull || isFull || has("stone") || has("dirt") || has("sand") || has("log") ||
                has("planks") || has("ore") || has("brick") || has("deepslate") || has("netherrack") ||
                has("obsidian") || has("wood") || has("terracotta") || has("concrete") || has("wool") ||
                has("ice") || has("snow") || has("clay") || has("gravel") || has("bedrock")) {
         info.voxelClass = 1u;
-        info.matId      = has("grass_block") ? 3u : (has("sand") ? 12u : (has("deepslate") ? 6u : 8u));
+        info.matId      = has("sand") ? 12u : (has("deepslate") ? 6u : (has("snow") ? 15u : (has("log") || has("planks") || has("wood") ? 4u : 8u)));
     } else {
-        info.voxelClass = 2u;
+        info.voxelClass = 0u;
         info.matId      = 0u;
     }
 

@@ -1,124 +1,92 @@
-# Architectural Investigation: Decoupling VanillaRT from LeviLamina & Arke
+# VanillaRT Standalone Port: Native RenderDragon & Zero-LeviLamina Architecture
 
-**Decision Status (Updated 2026-12-09):**
-- **Phase 1 — IMPLEMENTED (Complete on `polish`):**
-  1. Added `core/IBedrockWorldAdapter.h` and `core/IGBufferFrontend.h` boundaries isolating the ~80% DXR/SHaRC/ReSTIR/DLSS-RR/Post/Overlay core from LeviLamina & Arke.
-  2. Replaced `ll::memory::hook` inside `D3D12ArkeHook.cpp` with vendored **MinHook** (`third_party/minhook/`).
-  3. Ported Stage D post-processing (`final.fsh`) into internal HLSL **`mod/shaders/final_post.hlsl`** (`dxr/FinalPostPass.*`); Arke's `final.fsh` is now a 1-tap passthrough.
-  4. Added the **in-game `F8` D3D12 Dear ImGui overlay** (`overlay/ImGuiOverlay.*`, `third_party/imgui/`) backed by **`vanillart_settings.json`** (`core/SettingsStore.*`), decoupling all live settings & post-processing from Arke with zero shader reloads.
-- **Phase 2 (Standalone Pattern-Scanned / `offsets.json` World Adapter) — ACTIVE / THAWED (2026-12-09 — New Bedrock Game Drop; LeviLamina not yet updated):** Decouples VanillaRT from LeviLamina via `vanillart-standalone.dll` + `vanillart-inject.exe` and `IBedrockWorldAdapter`.
-- **Phase 3 (Native RenderDragon / Vibrant Visuals D3D12 Frontend) — ACTIVE / THAWED (2026-12-09 — New Bedrock Game Drop; LeviLamina not yet updated):** Replaces Arke G-buffer heuristics with `RenderDragonFrontend` targeting Mojang's native Vibrant Visuals D3D12 pipeline.
-- **Trigger Reminder for Future Sessions:** Whenever a Minecraft Bedrock, Arke, or LeviLamina update breaks VanillaRT, immediately remind the user of **Phase 2** (LeviLamina breakage) and **Phase 3** (Arke breakage) in this document so they can evaluate thawing them.
-
-**Purpose:** Evaluate how deeply VanillaRT currently depends on **LeviLamina** and **Arke**, where breaking changes occur across Minecraft Bedrock / Arke / LeviLamina updates, and what concrete architectures can insulate VanillaRT from those breakages.
+**Status:** **COMPLETE & LIVE** on branch `feat/renderdragon-native` (retail Minecraft Bedrock **`1.26.7003.0`**, PE key `6AFF85C6_149C6000`).
+VanillaRT now runs end-to-end — DXR 1.1 `RayQuery`, 2-bounce SHaRC GI, ReSTIR DI, NVIDIA Streamline DLSS-RR, native-res `C2 Translucent` water/glass, `CSFinalPost` AgX + 16x16 texel snap, and the `F8` Dear ImGui overlay — **directly inside retail `Minecraft.Windows.exe` with zero LeviLamina and zero Arke dependencies**.
 
 ---
 
-## 1. Exact Dependency Audit (What VanillaRT Actually Uses Today)
+## 1. Why We Decoupled
 
-Roughly **~80% of VanillaRT's codebase** (`mod/src/dxr/*`, `mod/src/dlss/*`, `mod/src/camera/*`, `mod/shaders/*.hlsl`) is pure **D3D12 + DXR 1.1 + NVIDIA Streamline** code with **zero** direct references to LeviLamina or Arke APIs. All external coupling is concentrated in two thin boundary layers:
+VanillaRT originally relied on two external companions:
+1. **LeviLamina** (mod loader, symbol provider, `<mc/...>` headers, and `ll::memory::hook`) for world voxel streaming, camera/environment hooks, and input capture.
+2. **Arke** (Iris-compatible OpenGL-on-D3D12 shaderpack layer) for rasterizing `colortex1..4` / `colortex6..7` / `depthtex0`, executing `final.fsh`, and hosting shader settings.
 
-### A. LeviLamina Dependency Surface (`mod/src/VanillaRTMod.cpp` only)
-1. **Mod Lifecycle & Allocator Export:** `LL_REGISTER_MOD`, `LL_MEMORY_OPERATORS` (`ll_mod_load`, `ll_memory_operator_overrided`).
-2. **Inline Function Hooking:** `ll::memory::hook` / `ll::memory::unhook` (used for **6 Bedrock client functions** + D3D12/DXGI vtable hooks in `D3D12ArkeHook.cpp`):
-   - `LevelRendererPlayer::setupCamera` — extracts world camera matrices, `partialTick`, weather/time, and triggers `SyncDynamicEntities`.
-   - `LevelRendererCamera::$preRenderUpdate` — reads `BlockSource` / `Dimension` / sky time & weather.
-   - `LevelRendererCamera::$render` — ticks `TickFullColumnWorldStreamer`.
-   - `RenderChunkBuilder::build` — marks dirty subchunks `(cx, cy, cz)` for voxel BLAS streaming.
-   - `RenderChunkGeometry::reset` — evicts unloaded subchunk BLAS slots.
-   - `Dimension::$onBlockChanged` — pushes dirty AABBs for instant SHaRC invalidation + subchunk rebuild.
-3. **Bedrock Engine Data Structures (`<mc/...>` headers from LeviLamina SDK):**
-   - `BlockSource` / `LevelChunk` / `SubChunk` / `Block` / `BlockType` — read-only voxel grid traversal to build DXR BLAS triangles & extract emissive light positions.
-   - `Actor` (`getInterpolatedPosition(partialTick)`, `getAABB()`) — dynamic entity shadow boxes and per-entity motion vectors.
-   - `Dimension` / `Weather` / `Camera` — sun angle, rain/thunder, view/projection matrices.
-
-**Why LeviLamina breaks:** Every Minecraft Bedrock minor/major patch changes MSVC mangled symbols and struct field offsets (`SubChunk`, `LevelRendererPlayer`, `Block`). VanillaRT cannot compile or load on a new Bedrock version until LeviLamina ships a matching SDK + `SymbolProvider` / `bedrock_runtime_api.lib`, and LeviLamina's own API occasionally changes header layouts or hook macros.
-
-### B. Arke Dependency Surface (`mod/src/hook/D3D12ArkeHook.cpp` + `shaderpack/`)
-VanillaRT does **not** link against any Arke library or call any Arke C++ API. Instead, it couples to Arke **implicitly at the D3D12 & filesystem boundary**:
-1. **G-Buffer Rasterization (Stage A):** Arke provides the Iris-compatible GLSL pipeline that rasterizes Minecraft's terrain, entities, block entities, sky, particles, and translucent water/glass into `colortex1..4`, `colortex6..7`, and `depthtex0` — including Iris uniforms (`mc_Entity`, `mc_midTexCoord`, `gbufferModelViewInverse`, `sunAngle`, etc.) and `block.properties` material IDs (`10002`, `10030`–`10039`).
-2. **D3D12 Render-Target Heuristic Identification (`D3D12ArkeHook.cpp`):** Intercepts `ID3D12Device::CreateCommittedResource` and `ID3D12GraphicsCommandList::OMSetRenderTargets` to recognize Arke's specific 4-RT G-buffer signature `(RGBA8, RGBA8, RGBA16F, RG16F)` + screen-sized `RGBA16F` burst (used to detect shaderpack reloads and find `colortex0..7` & `depthtex0`).
-3. **Post-Processing Pass (Stage D):** Arke executes `final.fsh` as a fullscreen pass reading `colortex5` (DLSS-RR output) + G-buffers.
-4. **Settings UI & Config File:** Arke renders the in-game shader options menu from `shaders.properties` / `lang/en_US.lang` and persists overrides to `mods/arke/shaderpacks/shaderpack.txt`, which `D3D12ArkeHook.cpp` polls every 45 frames.
-
-**Why Arke breaks:** If Arke changes its internal G-buffer texture formats, render-target bind order, `CreateCommittedResource` allocation sequence, shaderpack directory path, or GLSL uniform semantics (or breaks on a new Bedrock RenderDragon update), VanillaRT's `OMSetRenderTargets` heuristic or `shaderpack/` GLSL can silently mismatch or fail to trigger.
+When Mojang shipped the **1.26.7003.0** Game Drop, LeviLamina was not yet updated. Because **Phase 1** had already isolated ~80% of VanillaRT (`dxr/`, `dlss/`, `camera/`, `overlay/`, `core/`, vendored MinHook, and HLSL `final_post.hlsl`) behind `core::IBedrockWorldAdapter` and `core::IGBufferFrontend`, we thawed **Phase 2** (zero LeviLamina) and **Phase 3** (native RenderDragon / Vibrant Visuals) together across `w24`–`w35`.
 
 ---
 
-## 2. Architectural Options to Protect VanillaRT
+## 2. Phase 1 Foundation (Already In Place Before the Drop)
 
-### Option 1: Thin ABI Adapter + Standalone Hook/Offset Layer (Decouples from LeviLamina)
-Replace direct LeviLamina coupling with a **two-layer split**:
-- **`vanillart_core.lib` (100% engine-agnostic):** Contains all DXR 1.1, SHaRC, ReSTIR, Streamline DLSS-RR, and D3D12 hook code. Communicates with Minecraft exclusively through a tiny C++ interface (`IBedrockWorldAdapter`: camera snapshot, block lookup callback, dirty chunk/block notifications, entity positions).
-- **Swappable Loader/Hook Backend (2 options sharing the same core):**
-  1. **LeviLamina Shim (~250 lines):** Keeps working with LeviLauncher today for users who already run LeviLamina + Arke.
-  2. **Standalone Proxy Loader (`dxgi.dll` / `vcruntime` proxy or ModLoader-agnostic DLL):** Uses **SafetyHook / MinHook** instead of `ll::memory::hook` and resolves the 6 function RVAs + ~12 struct field offsets at runtime from a tiny per-version **`offsets.json` + byte-signature scanner** (or Bedrock PDB/BDS symbol map).
-
-- **Protection gained:** Complete immunity to LeviLamina API changes and release delays. Updating for a new Bedrock patch becomes updating ~15 signatures/offsets in a single JSON/header file rather than waiting for a full LeviLamina SDK release.
-- **Limitation:** Does not remove Arke by itself; Bedrock still changes internal struct layouts on major updates (though our tiny surface of 6 hooks + `BlockSource`/`SubChunk`/`Actor` changes slowly and can mostly be auto-scanned via patterns).
+- **`core::IBedrockWorldAdapter` & `core::IGBufferFrontend`:** Clean interfaces isolating the DXR/SHaRC/ReSTIR/DLSS-RR/Post/Overlay core from Bedrock world hooks and G-buffer providers (`mod/src/core/`).
+- **Vendored MinHook (`third_party/minhook/`):** Replaced `ll::memory::hook` for all DXGI/D3D12 vtable detours inside `D3D12ArkeHook.cpp`.
+- **Native HLSL Stage D (`mod/shaders/final_post.hlsl`, `FinalPostPass.*`):** Replaced Arke's `final.fsh` with an internal compute pass owning bloom, AgX, 16x16 demodulated texel snap, underwater FX, and debug views.
+- **In-Game `F8` D3D12 ImGui Overlay & JSON Stores:** `SettingsStore` (`vanillart_settings.json`), `BiomeArchetypeStore` (`vanillart_biomes.json`), and `CloudShapeStore` (`vanillart_clouds.json`) eliminated all Arke menu/config coupling.
 
 ---
 
-### Option 2: Hook Bedrock's Native RenderDragon / Vibrant Visuals (Deferred Technical Preview) Pipeline (Decouples from Arke)
-Minecraft Bedrock's official **Vibrant Visuals / Deferred Technical Preview** (now shipping natively inside RenderDragon on Windows D3D12!) already rasterizes a **native PBR G-buffer** (albedo, world/view normals, metalness/emissive/roughness MER, depth, motion vectors, and translucent passes) directly in D3D12!
+## 3. Phase 2 — Eliminating LeviLamina (Zero-SDK Standalone Runtime)
 
-How a **RenderDragon-Native** backend would work:
-- **G-Buffer Capture:** Intercept RenderDragon's native D3D12 G-buffer render targets (identified by pass order, viewport dimensions, and DXGI formats — or via a lightweight Bedrock PBR resource pack that encodes custom material/bevel channels in MER/normal maps).
-- **DXR + DLSS-RR Injection:** Inject VanillaRT's existing Stage A2–C2 compute dispatches + Streamline DLSS-RR right before RenderDragon's deferred lighting/tonemapping pass, overwriting its HDR lighting buffer.
-- **Stage D (`final.fsh`) Replacement:** Port `final.fsh` (~450 lines of straightforward GLSL) into a single **HLSL compute/pixel pass (`final_post.hlsl`)** compiled with `dxc.exe` and executed by VanillaRT itself!
-- **Settings UI Replacement:** Replace `shaders.properties` / `shaderpack.txt` with a lightweight **in-process D3D12 ImGui overlay** (toggled by a hotkey like `F8`) writing `vanillart_settings.json`.
+### A. Standalone DLL & One-Click Retail Launcher (`w25`–`w27`)
+- **`mod/src/standalone/StandaloneEntry.cpp`:** Minimal Win32 `DllMain` (`DisableThreadLibraryCalls` + worker thread, zero Loader-Lock work, `RtlDllShutdownInProgress()` detach safety) + `StandaloneVehHandler` crash logger (`%TEMP%\vanillart_crash.log`).
+- **`mod/xmake.lua` (`target("vanillart-standalone")`):** Compiles the full core with `VANILLART_STANDALONE=1`, zero `levilamina` package dependency, and zero `LeviLamina.dll` / `bedrock_runtime_api.dll` PE imports (verified via `dumpbin /DEPENDENTS`). The legacy `vanillart-mod` target remains intact for `1.26.60.05`.
+- **`tools/vanillart-inject.cpp` (`vanillart-inject.exe`):** Activates retail Minecraft for Windows (`--launch`) via COM `IApplicationActivationManager::ActivateApplication` (`Microsoft.MinecraftUWP_8wekyb3d8bbwe!App`), polls every `5 ms` for `Minecraft.Windows.exe`, and injects `build\standalone\vanillart-standalone.dll` (`LoadLibraryW`) before D3D12 device creation. `icacls` grants `*S-1-15-2-1:(OI)(CI)(RX)` (`ALL APPLICATION PACKAGES`) so AppContainer/GDK loads succeed cleanly.
 
-- **Protection gained:** **100% immune to Arke updates, Arke crashes, Iris GLSL translation quirks, and Arke shader cache corruption.** Also unlocks official Bedrock PBR resource packs (`*.texture_set.json`) and eliminates Arke's OpenGL-to-D3D12 translation overhead (potentially saving another **1–2 ms/frame** and hundreds of MB of VRAM!).
-- **Engineering challenges / Trade-offs:**
-  1. **No `mc_Entity` / `block.properties` in raw RenderDragon G-buffers:** IntegratedPBR+ and 16×16 texel-coherent generated normals currently rely on `gbuffers_terrain.fsh` having `mc_Entity` and `mc_midTexCoord`. Under RenderDragon, you must either:
-     - Ship a companion **Bedrock Vibrant Visuals Resource Pack** (`.texture_set.json` normal/height/MER maps — zero shader code, officially supported by Mojang, survives Bedrock updates!), **or**
-     - Infer world-aligned 16×16 texel coordinates and block IDs directly inside our HLSL compute shader by querying our **already-existing DXR voxel/subchunk metadata (`ChunkGeometryPool`)** at each G-buffer `worldPos`! *(Note: VanillaRT ALREADY streams every subchunk's block IDs and material IDs to the GPU!)*
-  2. **RenderDragon pass-signature maintenance:** Mojang occasionally tweaks RenderDragon's internal pass order or G-buffer formats on major engine updates, requiring an occasional D3D12 capture (RenderDoc / PIX) to refresh resource detection rules — though far less volatile than third-party mod internals.
-  3. **Custom UI work:** Requires maintaining an ImGui D3D12 overlay (~400–600 lines) instead of relying on Arke's menu.
+### B. Automated Cross-Version Porting & `.pdata` Body-Anchor Scanning (`w26`–`w30`)
+- **`tools/port_bedrock_offsets.py` + `PatternScanner` + `BedrockOffsets` (`build\standalone\offsets.json`):**
+  - Uses our local `1.26.60.5` binary (`6AD79EE4_13847000`) and LeviLamina `26.60.12` `offsetof` ground truth to generate relocation-masked AOB signatures and verify struct field shifts against `1.26.7003.0` (`6AFF85C6_149C6000`).
+  - **`PatternScanner::ResolveFunctionStartRva` (`RtlLookupFunctionEntry`):** Snaps unique mid-function body AOB hits back to the exact PE `.pdata` function entry point, making hooks resilient to compiler prologue stack-frame changes across Game Drops.
+  - Key `1.26.60.5` -> `1.26.7003.0` shifts caught and verified in disassembly:
+    - `LevelRendererCamera`: `mCameraPos` `1612 -> 1620`, `mWorldSpaceCamera` `1848 -> 1856`, `mDimension` `2440 -> 2448` (`+8 B` base shift).
+    - `ViewRenderData`: inline at `renderObj + 0` (`mIsShadowPass = +135`).
+    - `ILevel::getTime`: vtable slot shifted `132 (+0x420) -> 133 (+0x428)`.
+    - `BlockType::mNameInfo`: shifted `144 (+0x90) -> 152 (+0x98)` (`mFullName.mStr` at `+240`).
+    - `Block::mCachedComponentData`: `mLightEmission` byte unreliable raw -> gated strictly via `LookupRevoxEmitter(typeName)`.
 
----
-
-### Option 3: Hybrid "Stability Shield" Architecture (Recommended)
-Combine the lowest-risk parts of Option 1 and Option 2 into a **clean, incremental 3-phase architecture** where you never break the working mod while progressively eliminating external risk:
-
-1. **Core Isolation (Zero external deps in 80% of repo):**
-   - Extract `IBedrockWorldAdapter` (world/chunk/entity/camera bridge) and `IGBufferFrontend` (G-buffer resource handles + post-pass hook + settings source).
-   - Port `final.fsh` into an internal HLSL compute shader (`final_post.hlsl`) so VanillaRT controls post-processing directly regardless of frontend.
-   - Add an optional lightweight **D3D12 ImGui settings overlay** (`F8`) backed by `vanillart_settings.json` (can still mirror `shaderpack.txt` when running under Arke).
-2. **Backend A (Today's fast path):** Keep the thin **LeviLamina + Arke** adapter working seamlessly for existing LeviLauncher users.
-3. **Backend B (Future-proof fallback):** Add a **Standalone Pattern-Scanned World Adapter** (eliminating hard reliance on LeviLamina SDK releases) and a **Vibrant Visuals / RenderDragon D3D12 Frontend** (eliminating hard reliance on Arke).
-
-Because VanillaRT **already owns its own voxel world representation, BLAS/TLAS builder, emissive light tree, SHaRC cache, path tracer, translucent composite, and DLSS-RR pipeline**, switching frontends only changes *where the 4 G-buffer textures come from* — the entire lighting engine remains untouched.
+### C. Crash-Safe World Adapter & Chunk Streamer (`w28`–`w35`)
+- **`StandaloneWorldAdapter` (`mod/src/standalone/StandaloneWorldAdapter.*`):**
+  - Hooks `LevelRendererCamera::$preRenderUpdate` (`0x5CFE730`), `LevelRendererCamera::$render` (`0x5CFFC70`), and `MouseDevice::feed` (`0xF256C0`).
+  - Reads `std::deque<Matrix>` stacks directly (`_Myproxy=+0, _Map=+8, _Mysize=+32`), deriving `fov`/`aspect`/`zNear`/`zFar` analytically from `proj[16]` when scalar fields are zeroed.
+  - Queries verified `Dimension::vtbl[3]` (2-arg `getDimensionId`), `Dimension::mLevel (+192)` -> `ILevel::vtbl[133]` (`getTime` -> live `timeOfDay` + `moonPhaseNorm`), `Dimension::mWeather (+488)`, and `Dimension::mChunkSource (+472)`.
+  - Every raw Bedrock dereference is SEH-guarded (`__try / __except`), and no unverified vtable slot is ever invoked (protecting against Windows CFG `0xC0000409` fast-fail).
+- **`StandaloneChunkStreamer` (`mod/src/standalone/StandaloneChunkStreamer.*`):**
+  - Hooks `RenderChunkBuilder::build` (`0x77B5B10`, `mLocalSource=+40`, `RenderChunkGeometry::mPosition=+52`) with a frame-1 `Dimension::mChunkSource` fallback.
+  - Walks `LevelChunk::mSubChunks (+552, stride 104)` -> `SubChunk::mBlocksReadPtr[0]` (`+0x30`, primary blocks) and `mBlocksReadPtr[1]` (`+0x38`, waterlogged extra layer) via `SubChunkStorage::getElement` (`vtbl[3]`), performing 6-face neighbor culling, accurate opaque/cutout/water/flora classification, `LookupRevoxEmitter` extraction, and live `SampleEyeMedium` (`EYE_IN_WATER` / `EYE_IN_LAVA`).
 
 ---
 
-### Option 4: Fork / Bundle a Pinned Arke Subset
-Forking Arke (or compiling a minimal custom Iris-to-D3D12 shim) freezes Arke's behavior, **but** you inherit the entire maintenance burden of keeping an Iris GLSL translator & RenderDragon mesh-interception layer alive across every Mojang update. **Not recommended** unless Arke is open-source, small, and actively co-maintained.
+## 4. Phase 3 — Eliminating Arke (Native RenderDragon / Vibrant Visuals Frontend)
+
+### A. Built-In Frame-Graph Discovery & `.material.bin` DXIL Reverse-Engineering (`w23`–`w27`)
+- **`RenderDragonDumper` (`mod/src/hook/RenderDragonDumper.*`):** Hooked `CreateCommittedResource`, `OMSetRenderTargets`, `ResourceBarrier`, `Dispatch`, and `ID3D12CommandQueue::ExecuteCommandLists` (`vtable[10]`) plus zero-stall 4-frame deferred `CopyTextureRegion` pixel probes to map Mojang's entire 88–116 command-list frame graph without RenderDoc friction.
+- **`tools/inspect_vv_gbuffer.py`:** Extracted embedded `DXBC`/`DXIL` blobs from Mojang's `DeferredMixedResolutionSurfaceRadiance.material.bin` and `DeferredWater.material.bin` and ran `dxc.exe -dumpbin`, recovering the exact native Vibrant Visuals G-buffer contract:
+  - **RT0 (`R16G16B16A16_UINT`, `s_EmissiveAmbientLinearRoughnessTexture`):** `emissive = (u.x & 0xFF) / 255.0`, `linearRoughness = ((u.x >> 8) & 0xFF) / 255.0`, `ambient = (u.w & 0xFF) / 255.0`.
+  - **RT1 (`R8G8B8A8_UNORM`, `s_ColorMetalnessSubsurfaceTexture`):** sRGB albedo in `.rgb`; dual-packed PBR in `.a` (`metalness = saturate((a - 128/255) * 255/127)`, `subsurface = saturate((127/255 - a) * 255/127)`).
+  - **RT2 (`R16G16B16A16_FLOAT`, `s_NormalTexture`):** View-space octahedral-encoded unit normal in `.xy`, transformed to world space via `mul(float4(vn, 0), g_InvView)`.
+  - **Depth (`R24G8_TYPELESS` / `D24_UNORM_S8_UINT`):** Standard non-reversed-Z `[0, 1]` (`1.0` = sky), copied by Mojang to a second `R24G8_TYPELESS` target (`translucentDepth`) before the translucent pass.
+
+### B. Fused Unpack Shaders & 3-Point `ExecuteCommandLists` Splice (`w28`–`w35`)
+- **`RenderDragonFrontend` (`mod/src/hook/RenderDragonFrontend.*`):** Passively detects the 3-RT Vibrant Visuals signature, `opaqueDepth`, `translucentDepth`, and `preHudLdr` (`R8G8B8A8_UNORM` pre-HUD target), recording per-frame barrier splice markers (`opaqueGbufDoneCmdList`, `translucentGbufDoneCmdList`, `preHudDoneCmdList`) without mutating Mojang's command lists or resource flags.
+- **`gbuffer_rd_unpack.hlsl` & `gbuffer_rd_translucent_unpack.hlsl` (`RenderDragonUnpackPass.*`):**
+  - Unpacks Mojang's 3 MRTs + `opaqueDepth` straight into VanillaRT's internal-resolution `ScaledColor1..4` + `ScaledDepth`, generating exact analytical static camera + `EntityMotionBox` motion vectors (zero full-res MV RT needed from Mojang) and preserving native Bedrock **MERS** resource-pack metalness, roughness, emissives, and SSS natively!
+  - Unpacks Mojang's translucent pass (`transD < opqD`) into mod-owned `mRdC6` (`RGBA8`) + `mRdC7` (`RGBA16F`) for Stage `C2 Translucent` (`CSTranslucent`).
+- **3-Point Fenced Command-List Splice (`D3D12ArkeHook::HookExecuteCommandLists`):**
+  1. **`listA1` (after `opaqueIdx`):** Snapshots `opaqueDepth -> mRdOpaqueDepthCopy` and runs `RenderDragonUnpackPass::Dispatch` (`~0.13 ms`).
+  2. **`listA2` (after `transIdx`):** Runs all 13 GPU timestamps contiguously across `PreDXR` (BLAS/TLAS + UAV barrier) -> `DispatchTranslucent` -> `Stage B` (`B0`–`B4b`) -> `Stage C` (Streamline DLSS-RR into `hdrTarget`) -> `Stage C2` (`CSTranslucent` water/glass/portal) -> `Stage D` (`CSFinalPost` into mod-owned `mRdOutputLdr`).
+  3. **`listB` (after `preHudIdx`):** `CopyResource(targets.preHudLdr, mRdOutputLdr)` right before Mojang renders the native Bedrock HUD/hotbar cleanly on top.
+- **D3D12 Y-Down Coordinate Parity (`w32`):** Added zero-ABI-cost flag bits `TEXEL_CACHE_FLAG_D3D12_Y_DOWN` (`1 << 11`) and `POST_FLAG_D3D12_Y_DOWN` (`1 << 6`) so native top-down D3D12 coordinates (`ndc.y = 1.0 - uv.y * 2.0`, upright bottom-right badge) work seamlessly alongside Arke's OpenGL bottom-up convention (`flags = 0`).
+- **Native Shadow-Pass Skipping (`w33`–`w34`):** `RenderDragonFrontend` isolates Mojang's pure `2048x2048` `R16_TYPELESS` shadow-map worker command lists (zero barriers, zero dispatches) and omits **21 redundant shadow lists per frame** when `F8 -> Skip Native RenderDragon Shadows` is enabled.
+- **D3D12 DRED Diagnostics (`w34`):** Forced-on auto-breadcrumbs + page-fault reporting dump exact command-list names (`VanillaRT_listA1/A2/B`) on any `DXGI_ERROR_DEVICE_REMOVED`.
 
 ---
 
-## 3. Evaluation Matrix
+## 5. Future Game Drop Update Playbook
 
-| Criterion | Current (LL + Arke) | Option 1: Standalone World Adapter + Arke | Option 2: Standalone + RenderDragon / Vibrant Visuals | Option 3: Hybrid Stability Shield (Phased) |
-| --- | :---: | :---: | :---: | :---: |
-| **Immune to LeviLamina breaking updates** | No | **Yes** | **Yes** | **Yes (Phase 2)** |
-| **Immune to Arke breaking updates** | No | No | **Yes** | **Yes (Phase 3)** |
-| **Effort to update on new Bedrock patch** | Blocked on LL + Arke | Blocked on Arke only | Update ~15 offsets/RT sigs (1–2 days) | Flexible (use whichever is ready first) |
-| **Visual Parity (16×16 bevels, IPBR+)** | 100% | 100% | 95–100% (via VV pack or DXR voxel lookup) | **100%** |
-| **Performance & VRAM Overhead** | Baseline | Baseline | **Best** (removes Arke GLSL layer: ~1–2 ms & 200+ MB saved) | **Best once Phase 3 lands** |
-| **Initial Implementation Effort** | Done | Low–Medium (~1–2 weeks) | High (~4–6 weeks) | Incremental (ships value at every phase) |
-| **Risk to Current `polish` Stability** | None | Low | High if done all-at-once | **Very Low** |
+When Mojang ships the next Bedrock Game Drop:
+1. Run `python tools/port_bedrock_offsets.py` against the new `C:\XboxGames\Minecraft for Windows\Content\Minecraft.Windows.exe`.
+2. Verify the 4 hooked `.pdata` RVAs (`$preRenderUpdate`, `$render`, `MouseDevice::feed`, `RenderChunkBuilder::build`) and check struct field displacements (`LevelRendererCamera`, `Dimension`, `LevelChunk`, `Block`, `BlockType`, `ILevel::getTime`).
+3. Add the new `<TimeDateStamp>_<SizeOfImage>` block to `build\standalone\offsets.json`, rebuild `vanillart-standalone`, and launch via `vanillart-inject.exe --launch`.
 
----
-
-## 4. Recommended Next Steps (For Your Evaluation)
-
-1. **Immediate (Low Effort, High Value — Phase 1):**
-   - Introduce `IBedrockWorldAdapter` and `IGBufferFrontend` boundaries so `mod/src/dxr/*` and `mod/src/dlss/*` stay 100% decoupled.
-   - Replace `ll::memory::hook` inside `D3D12ArkeHook.cpp` with **SafetyHook/MinHook** (already zero Bedrock symbols needed for D3D12/DXGI!).
-   - Decide whether you want an **in-game ImGui overlay (`F8`)** + HLSL `final_post.hlsl` so VanillaRT stops depending on Arke for post-processing and settings UI.
-2. **Short-Term (Decouple from LeviLamina — Phase 2):**
-   - Build a tiny **pattern-scanner + `offsets.json`** backend for the 6 Bedrock hooks + `BlockSource`/`SubChunk`/`Actor` reads. Even if you keep LeviLauncher as a convenient loader, VanillaRT will no longer break on LeviLamina API refactors or wait on SDK bumps.
-3. **Medium-Term (Decouple from Arke — Phase 3):**
-   - Take a single **RenderDoc / PIX D3D12 frame capture** of Minecraft Bedrock with **Vibrant Visuals** enabled to inspect Mojang's native G-buffer formats (Albedo, Normal, MER, Depth, Motion Vectors).
-   - If the native G-buffer passes are clean and stable across two consecutive Bedrock patches, implement the `RenderDragonFrontend` + companion Vibrant Visuals texture-set pack (or GPU voxel-ID normal/PBR lookup) — eliminating Arke entirely and reclaiming both Arke's raster overhead and VRAM!
+## 6. Remaining Standalone Parity Polish
+- **Dynamic Entity Shadows & `EntityMotionBox` (`Dimension::mActorIDEntityIDMap` + `fetchEntity`):** Offsets prefetched in `w33`–`w34`, ready to wire cleanly once `fetchEntity` (`vtbl[14]`) and `Actor` offsets are verified on `1.26.7003.0`.
+- **Live Per-Biome Name Lookup (`BlockSource::getBiome`):** Currently pushes the Overworld/Nether/End archetype + ToD keyframes + custom clouds + End Light Flash; verifying the true 2-arg `BlockSource::getBiome` RVA will unlock automatic biome switching on walk-in.
+- **Additional Vibrant Visuals Pass-Skipping:** Beyond the 21 shadow-map worker lists, Mojang's redundant deferred shading, froxel fog, and bloom passes remain candidates for further frametime reclamation.
