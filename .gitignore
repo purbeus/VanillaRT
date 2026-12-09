@@ -27,3 +27,5 @@ mod/bin/
 *.exe
 *.log
 *.csv
+docs/*_audit.txt
+docs/*.txt
