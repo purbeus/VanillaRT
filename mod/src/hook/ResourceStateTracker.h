@@ -49,6 +49,22 @@ public:
     /// Transitions downsampled internal G-buffers from UAV -> NON_PIXEL_SHADER_RESOURCE before RayQuery.
     void TransitionPostDownsample(ID3D12GraphicsCommandList* cmdList);
 
+    /// RenderDragon native splice barrier helpers (w29):
+    void TransitionPreRenderDragonUnpack(
+        ID3D12GraphicsCommandList* cmdList,
+        ID3D12Resource*            opaqueDepth,
+        ID3D12Resource*            tlasResource
+    );
+    void TransitionPostRenderDragonUnpack(
+        ID3D12GraphicsCommandList* cmdList,
+        ID3D12Resource*            opaqueDepth
+    );
+    void TransitionRenderDragonPreDLSSRR(ID3D12GraphicsCommandList* cmdList);
+    void AdvanceRenderDragonPingPong() noexcept {
+        mCurrReservoirIdx = 1u - mCurrReservoirIdx;
+        mVolPingPong     ^= 1u;
+    }
+
     /// Defers releasing scaled internal G-buffer resources safely.
     void DeferReleaseScaledResources() noexcept;
 
@@ -75,6 +91,7 @@ public:
 
     [[nodiscard]] ID3D12Resource* RoughnessResource() const noexcept { return mRoughnessTex.Get(); }
     [[nodiscard]] ID3D12Resource* SpecHitDistResource() const noexcept { return mSpecHitDistTex.Get(); }
+    [[nodiscard]] ID3D12Resource* SpecAlbedoResource() const noexcept { return mSpecAlbedoTex.Get(); }
     [[nodiscard]] ID3D12Resource* CurrReservoirBuffer() const noexcept { return mReservoirs[mCurrReservoirIdx].Get(); }
     [[nodiscard]] ID3D12Resource* PrevReservoirBuffer() const noexcept { return mReservoirs[1u - mCurrReservoirIdx].Get(); }
     [[nodiscard]] ID3D12Resource* CurrVolumetricResource() const noexcept { return mVolumetricTex[mVolPingPong & 1u].Get(); }
@@ -98,6 +115,7 @@ public:
 private:
     Microsoft::WRL::ComPtr<ID3D12Resource> mRoughnessTex;
     Microsoft::WRL::ComPtr<ID3D12Resource> mSpecHitDistTex;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mSpecAlbedoTex;
     Microsoft::WRL::ComPtr<ID3D12Resource> mReservoirs[2];
     Microsoft::WRL::ComPtr<ID3D12Resource> mVolumetricTex[2];
 
@@ -114,6 +132,7 @@ private:
 
     D3D12_RESOURCE_STATES mRoughnessState   = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     D3D12_RESOURCE_STATES mSpecHitDistState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    D3D12_RESOURCE_STATES mSpecAlbedoState  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     D3D12_RESOURCE_STATES mReservoirState[2] = {
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE

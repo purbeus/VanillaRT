@@ -1,5 +1,7 @@
 #include "EmissivePalette.h"
 #include "VanillaRTMod.h"
+#include "core/BiomeAtmosphere.h"
+#include "core/CloudShapeStore.h"
 #include "core/IBedrockWorldAdapter.h"
 #include "core/SettingsStore.h"
 
@@ -7,12 +9,14 @@
 #include <ll/api/memory/Hook.h>
 #include <ll/api/memory/MemoryOperators.h>
 #include <ll/api/mod/RegisterHelper.h>
+#include <mc/client/player/LocalPlayer.h>
 #include <mc/client/renderer/Tessellator.h>
 #include <mc/client/renderer/chunks/BlockQueueEntry.h>
 #include <mc/client/renderer/chunks/RenderChunkBuilder.h>
 #include <mc/client/renderer/chunks/RenderChunkGeometry.h>
 #include <mc/client/renderer/game/LevelRendererCamera.h>
 #include <mc/client/renderer/game/LevelRendererPlayer.h>
+#include <mc/deps/input/MouseDevice.h>
 #include <mc/deps/minecraft_renderer/objects/ViewRenderObject.h>
 #include <mc/deps/minecraft_renderer/renderer/MeshData.h>
 #include <mc/deps/nbt/CompoundTagVariant.h>
@@ -20,9 +24,11 @@
 #include <mc/world/actor/Actor.h>
 #include <mc/world/level/BlockPos.h>
 #include <mc/world/level/BlockSource.h>
+#include <mc/world/level/ILevel.h>
 #include <mc/world/level/ChunkBlockPos.h>
 #include <mc/world/level/ChunkPos.h>
 #include <mc/world/level/Weather.h>
+#include <mc/world/level/biome/Biome.h>
 #include <mc/world/level/block/Block.h>
 #include <mc/world/level/block/BlockOcclusionType.h>
 #include <mc/world/level/block/BlockRenderLayer.h>
@@ -331,15 +337,41 @@ bool PushCameraToRuntime(
     return true;
 }
 
-void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialTick) noexcept {
+static int DetectEyeMedium(const BlockSource& bs, const BlockPos& eyeBp) {
+    const std::string_view layer0 = bs.getBlock(eyeBp).getTypeName();
+    const std::string_view liq    = bs.getLiquidBlock(eyeBp).getTypeName();
+    const std::string_view extra  = bs.getExtraBlock(eyeBp).getTypeName();
+
+    if (layer0.find("lava") != std::string_view::npos ||
+        liq.find("lava")    != std::string_view::npos ||
+        extra.find("lava")  != std::string_view::npos) {
+        return 2;
+    }
+    if (layer0.find("water") != std::string_view::npos ||
+        liq.find("water")    != std::string_view::npos ||
+        extra.find("water")  != std::string_view::npos) {
+        return 1;
+    }
+    // Inherently submerged Bedrock blocks (never dry-placed; coral/sea_pickle excluded since they can sit on land)
+    if (layer0.find("seagrass")      != std::string_view::npos ||
+        layer0.find("kelp")          != std::string_view::npos ||
+        layer0.find("bubble_column") != std::string_view::npos) {
+        return 1;
+    }
+    return 0;
+}
+
+void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialTick, const float* camPosOpt = nullptr) noexcept {
     if (inst == nullptr || inst->getRuntime() == nullptr || dim == nullptr) {
         return;
     }
 
     const float timeOfDay = dim->getTimeOfDay(partialTick);
     float       rain      = 0.0f;
+    float       thunder   = 0.0f;
     if (Weather* weather = dim->mWeather.get(); weather != nullptr) {
-        rain = std::clamp(static_cast<float>(weather->mRainLevel), 0.0f, 1.0f);
+        rain    = std::clamp(static_cast<float>(weather->mRainLevel), 0.0f, 1.0f);
+        thunder = std::clamp(static_cast<float>(weather->mLightningLevel), 0.0f, 1.0f);
     }
 
     constexpr float kPi      = 3.14159265359f;
@@ -411,9 +443,282 @@ void PushEnvironmentToRuntime(VanillaRTMod* inst, Dimension* dim, float partialT
         skyHor[i] = lerpf(skyHor[i], horLum * 0.95f, skyDesat) * skyDark;
     }
 
+    const int dimId = static_cast<int>(dim->getDimensionId());
+    float envSunEl = sy;
+    if (dimId == 1 || dimId == 2) {
+        // WO-021 / w23: Nether & The End have zero Overworld sun/moon directional light or shadows.
+        sunRad[0] = sunRad[1] = sunRad[2] = 0.0f;
+        envSunEl  = 0.0f;
+    }
+    if (dimId == 2) {
+        // w23: Dark, moody End sky irradiance constants so End terrain/pillars stay brooding between flashes.
+        skyZen[0] = 0.008f; skyZen[1] = 0.003f; skyZen[2] = 0.018f;
+        skyHor[0] = 0.028f; skyHor[1] = 0.010f; skyHor[2] = 0.055f;
+    }
+    std::string_view biomeName{};
+    if (camPosOpt != nullptr) {
+        const BlockSource& bs = dim->getBlockSourceFromMainChunkSource();
+        const BlockPos bp{
+            static_cast<int>(std::floor(camPosOpt[0])),
+            static_cast<int>(std::clamp(std::floor(camPosOpt[1]), -64.0f, 319.0f)),
+            static_cast<int>(std::floor(camPosOpt[2]))
+        };
+        const Biome& biome = bs.getBiome(bp);
+        biomeName = biome.mHash->getString();
+    }
+    auto& biomeStore = core::BiomeArchetypeStore::Instance();
+    auto& cloudStore = core::CloudShapeStore::Instance();
+    const core::VanillaRTSettings snapSettings = core::SettingsStore::Instance().Snapshot();
+    const int previewIdx      = snapSettings.biomePreviewOverride;
+    const int cloudPreviewIdx = snapSettings.cloudPreviewOverride;
+    const int profileCount    = biomeStore.Count();
+    core::BiomeAtmosphereProfile target = (previewIdx >= 0 && previewIdx < profileCount)
+        ? biomeStore.GetProfile(previewIdx)
+        : biomeStore.ResolveProfile(biomeName, dimId);
+    core::SettingsStore::Instance().SetBiomeTelemetry(biomeName, dimId, rain, thunder);
+
+    const bool usingCloudPreview = (cloudPreviewIdx >= 0);
+    const core::CloudShapePreset targetCloud = usingCloudPreview
+        ? cloudStore.GetClamped(cloudPreviewIdx)
+        : cloudStore.GetClamped(target.cloudNoiseType);
+    if (usingCloudPreview) {
+        target.cloudCoverage      = targetCloud.coverage;
+        target.cloudThickness     = targetCloud.thickness;
+        target.cloudAltitude      = targetCloud.altitude;
+        target.cloudUpperCoverage = targetCloud.upperCoverage;
+        target.cloudTint[0]       = targetCloud.cloudTint[0];
+        target.cloudTint[1]       = targetCloud.cloudTint[1];
+        target.cloudTint[2]       = targetCloud.cloudTint[2];
+    }
+
+    // Modulate by rain & thunder
+    const float storm = std::max(rain, thunder * 0.85f);
+    target.cloudCoverage      = std::clamp(lerpf(target.cloudCoverage, 0.90f, storm), 0.0f, 0.95f);
+    target.cloudUpperCoverage = std::clamp(lerpf(target.cloudUpperCoverage, 0.45f, storm), 0.0f, 0.65f);
+    const float skyWeatherMul = lerpf(1.0f, 0.70f, storm);
+    for (int i = 0; i < 3; ++i) {
+        target.skyZenithTint[i]  *= skyWeatherMul;
+        target.skyHorizonTint[i] *= skyWeatherMul;
+        target.cloudTint[i]      *= lerpf(1.0f, 0.62f, storm);
+    }
+    target.fogDensityScale   = std::clamp(target.fogDensityScale * lerpf(1.0f, 1.45f, rain), 0.4f, 3.0f);
+    target.groundMistDensity = std::clamp(target.groundMistDensity * lerpf(1.0f, 1.35f, rain), 0.0f, 2.5f);
+
+    float targetScaleXZ = 1.0f, targetWispy = 0.0f;
+    core::GetCloudNoiseScaleAndWispy(usingCloudPreview ? cloudPreviewIdx : target.cloudNoiseType, targetScaleXZ, targetWispy);
+
+    static core::BiomeAtmosphereProfile sBlended{};
+    static core::CloudShapePreset       sBlendedCloud{};
+    static float    sCloudScaleXZ    = 1.0f;
+    static float    sCloudWispy      = 0.0f;
+    static float    sCloudWindPhase  = 0.0f;
+    static bool     sAtmosInit       = false;
+    static int      sPrevDim         = -999;
+    static int      sPrevPreview     = -1;
+    static int      sPrevCloudPrev   = -1;
+    static uint64_t sPrevBiomeVer    = 0ull;
+    static uint64_t sPrevCloudVer    = 0ull;
+    static float    sPrevPos[3]{ 0.0f, 0.0f, 0.0f };
+    static LARGE_INTEGER sPrevQpc{}, sFreqQpc{};
+    LARGE_INTEGER nowQpc{};
+    QueryPerformanceCounter(&nowQpc);
+    if (sFreqQpc.QuadPart == 0) QueryPerformanceFrequency(&sFreqQpc);
+    float dt = 0.016f;
+    if (sPrevQpc.QuadPart > 0 && sFreqQpc.QuadPart > 0) {
+        dt = std::clamp(static_cast<float>(static_cast<double>(nowQpc.QuadPart - sPrevQpc.QuadPart) / static_cast<double>(sFreqQpc.QuadPart)), 0.001f, 0.25f);
+    }
+    sPrevQpc = nowQpc;
+
+    const uint64_t curBiomeVer = biomeStore.Version();
+    const uint64_t curCloudVer = cloudStore.Version();
+    bool snap = !sAtmosInit || (dimId != sPrevDim) || (previewIdx != sPrevPreview) || (curBiomeVer != sPrevBiomeVer);
+    bool snapCloud = snap || (cloudPreviewIdx != sPrevCloudPrev) || (curCloudVer != sPrevCloudVer);
+    sPrevPreview   = previewIdx;
+    sPrevCloudPrev = cloudPreviewIdx;
+    sPrevBiomeVer  = curBiomeVer;
+    sPrevCloudVer  = curCloudVer;
+    if (camPosOpt != nullptr && sAtmosInit) {
+        const float dx = camPosOpt[0] - sPrevPos[0];
+        const float dy = camPosOpt[1] - sPrevPos[1];
+        const float dz = camPosOpt[2] - sPrevPos[2];
+        if ((dx * dx + dy * dy + dz * dz) > (64.0f * 64.0f)) {
+            snap = true;
+            snapCloud = true;
+        }
+    }
+    sPrevDim = dimId;
+    if (camPosOpt != nullptr) {
+        sPrevPos[0] = camPosOpt[0]; sPrevPos[1] = camPosOpt[1]; sPrevPos[2] = camPosOpt[2];
+    }
+
+    const float alpha = snap ? 1.0f : (1.0f - std::exp(-dt / 2.5f));
+    const float alphaCloud = snapCloud ? 1.0f : (usingCloudPreview ? (1.0f - std::exp(-dt / 0.15f)) : alpha);
+    sAtmosInit = true;
+    for (int i = 0; i < 3; ++i) {
+        sBlended.skyZenithTint[i]  = lerpf(sBlended.skyZenithTint[i],  target.skyZenithTint[i],  alpha);
+        sBlended.skyHorizonTint[i] = lerpf(sBlended.skyHorizonTint[i], target.skyHorizonTint[i], alpha);
+        sBlended.cloudTint[i]      = lerpf(sBlended.cloudTint[i],      target.cloudTint[i],      alphaCloud);
+        sBlended.fogColor[i]       = lerpf(sBlended.fogColor[i],       target.fogColor[i],       alpha);
+        sBlended.waterTint[i]      = lerpf(sBlended.waterTint[i],      target.waterTint[i],      alpha);
+        sBlended.ambientTint[i]    = lerpf(sBlended.ambientTint[i],    target.ambientTint[i],    alpha);
+    }
+    sBlended.ambientFloor       = lerpf(sBlended.ambientFloor,       target.ambientFloor,       alpha);
+    for (int k = 0; k < 4; ++k) {
+        for (int i = 0; i < 3; ++i) {
+            sBlended.todKeyframes[k].skyTint[i] = lerpf(sBlended.todKeyframes[k].skyTint[i], target.todKeyframes[k].skyTint[i], alpha);
+            sBlended.todKeyframes[k].fogTint[i] = lerpf(sBlended.todKeyframes[k].fogTint[i], target.todKeyframes[k].fogTint[i], alpha);
+            sBlended.todKeyframes[k].sunTint[i] = lerpf(sBlended.todKeyframes[k].sunTint[i], target.todKeyframes[k].sunTint[i], alpha);
+        }
+        sBlended.todKeyframes[k].fogDensityMult   = lerpf(sBlended.todKeyframes[k].fogDensityMult,   target.todKeyframes[k].fogDensityMult,   alpha);
+        sBlended.todKeyframes[k].sunIntensityMult = lerpf(sBlended.todKeyframes[k].sunIntensityMult, target.todKeyframes[k].sunIntensityMult, alpha);
+    }
+    sBlended.cloudCoverage      = lerpf(sBlended.cloudCoverage,      target.cloudCoverage,      alphaCloud);
+    sBlended.cloudThickness     = lerpf(sBlended.cloudThickness,     target.cloudThickness,     alphaCloud);
+    sBlended.cloudAltitude      = lerpf(sBlended.cloudAltitude,      target.cloudAltitude,      alphaCloud);
+    sBlended.cloudUpperCoverage = lerpf(sBlended.cloudUpperCoverage, target.cloudUpperCoverage, alphaCloud);
+    sBlended.fogDensityScale    = lerpf(sBlended.fogDensityScale,    target.fogDensityScale,    alpha);
+    sBlended.groundMistDensity  = lerpf(sBlended.groundMistDensity,  target.groundMistDensity,  alpha);
+    sBlended.groundMistHeight   = lerpf(sBlended.groundMistHeight,   target.groundMistHeight,   alpha);
+    sBlended.waterClarityScale  = lerpf(sBlended.waterClarityScale,  target.waterClarityScale,  alpha);
+    sBlended.colorGradeTemp     = lerpf(sBlended.colorGradeTemp,     target.colorGradeTemp,     alpha);
+    sBlended.colorGradeSat      = lerpf(sBlended.colorGradeSat,      target.colorGradeSat,      alpha);
+    sCloudScaleXZ               = lerpf(sCloudScaleXZ,               targetScaleXZ,             alphaCloud);
+    sCloudWispy                 = lerpf(sCloudWispy,                 targetWispy,               alphaCloud);
+    inst->getRuntime()->SetCloudNoiseParams(sCloudScaleXZ, sCloudWispy);
+
+    sBlendedCloud.macroCumulusWeight  = lerpf(sBlendedCloud.macroCumulusWeight,  targetCloud.macroCumulusWeight,  alphaCloud);
+    sBlendedCloud.midClumpWeight      = lerpf(sBlendedCloud.midClumpWeight,      targetCloud.midClumpWeight,      alphaCloud);
+    sBlendedCloud.fineBreakupWeight   = lerpf(sBlendedCloud.fineBreakupWeight,   targetCloud.fineBreakupWeight,   alphaCloud);
+    sBlendedCloud.streakAnisotropy    = lerpf(sBlendedCloud.streakAnisotropy,    targetCloud.streakAnisotropy,    alphaCloud);
+    sBlendedCloud.verticalTaper       = lerpf(sBlendedCloud.verticalTaper,       targetCloud.verticalTaper,       alphaCloud);
+    sBlendedCloud.edgeBevel           = lerpf(sBlendedCloud.edgeBevel,           targetCloud.edgeBevel,           alphaCloud);
+    sBlendedCloud.selfShadowDepth     = lerpf(sBlendedCloud.selfShadowDepth,     targetCloud.selfShadowDepth,     alphaCloud);
+    sBlendedCloud.silverLiningSss     = lerpf(sBlendedCloud.silverLiningSss,     targetCloud.silverLiningSss,     alphaCloud);
+    sBlendedCloud.upperAltitudeOffset = lerpf(sBlendedCloud.upperAltitudeOffset, targetCloud.upperAltitudeOffset, alphaCloud);
+    sBlendedCloud.upperThickness      = lerpf(sBlendedCloud.upperThickness,      targetCloud.upperThickness,      alphaCloud);
+    sBlendedCloud.upperStreakWeight   = lerpf(sBlendedCloud.upperStreakWeight,   targetCloud.upperStreakWeight,   alphaCloud);
+    sBlendedCloud.upperOpacity        = lerpf(sBlendedCloud.upperOpacity,        targetCloud.upperOpacity,        alphaCloud);
+    sBlendedCloud.frontContrast       = lerpf(sBlendedCloud.frontContrast,       targetCloud.frontContrast,       alphaCloud);
+    sBlendedCloud.windSpeed           = lerpf(sBlendedCloud.windSpeed,           targetCloud.windSpeed,           alphaCloud);
+
+    const float dtWind = std::clamp(dt, 0.0f, 0.1f);
+    sCloudWindPhase = std::fmod(sCloudWindPhase + dtWind * sBlendedCloud.windSpeed * 0.45f, 4096.0f);
+    if (sCloudWindPhase < 0.0f) sCloudWindPhase += 4096.0f;
+
+    const float cloudShape16[16] = {
+        sBlendedCloud.macroCumulusWeight, sBlendedCloud.midClumpWeight, sBlendedCloud.fineBreakupWeight, sBlendedCloud.streakAnisotropy,
+        sBlendedCloud.verticalTaper,      sBlendedCloud.edgeBevel,      sBlendedCloud.selfShadowDepth,   sBlendedCloud.silverLiningSss,
+        sBlendedCloud.upperAltitudeOffset,sBlendedCloud.upperThickness, sBlendedCloud.upperStreakWeight, sBlendedCloud.upperOpacity,
+        sCloudWindPhase,                  sBlendedCloud.frontContrast,  snapSettings.cloudHorizonFade,   0.0f
+    };
+    inst->getRuntime()->SetCloudShape(cloudShape16);
+
+    // WO-021: Smooth 4-phase Time-of-Day Keyframe Interpolation (Overworld only)
+    float effZenithTint[3]{ sBlended.skyZenithTint[0], sBlended.skyZenithTint[1], sBlended.skyZenithTint[2] };
+    float effHorizonTint[3]{ sBlended.skyHorizonTint[0], sBlended.skyHorizonTint[1], sBlended.skyHorizonTint[2] };
+    float effFogColor[3]{ sBlended.fogColor[0], sBlended.fogColor[1], sBlended.fogColor[2] };
+    float effFogDens = sBlended.fogDensityScale;
+    if (dimId == 0 && snapSettings.enableTodBiomeKeyframes) {
+        const float wNoon     = smoothstepf(0.10f, 0.65f, sy);
+        const float wMidnight = smoothstepf(-0.10f, -0.65f, sy);
+        const float twiBand   = std::max(0.0f, 1.0f - wNoon - wMidnight);
+        const float dawnFrac  = smoothstepf(-0.20f, 0.20f, rawX);
+        const float w[4]      = { twiBand * dawnFrac, wNoon, twiBand * (1.0f - dawnFrac), wMidnight };
+        float skyM[3]{}, fogM[3]{}, sunM[3]{};
+        float fogDM = 0.0f, sunIM = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            const auto& kf = sBlended.todKeyframes[k];
+            for (int i = 0; i < 3; ++i) {
+                skyM[i] += kf.skyTint[i] * w[k];
+                fogM[i] += kf.fogTint[i] * w[k];
+                sunM[i] += kf.sunTint[i] * w[k];
+            }
+            fogDM += kf.fogDensityMult * w[k];
+            sunIM += kf.sunIntensityMult * w[k];
+        }
+        for (int i = 0; i < 3; ++i) {
+            effZenithTint[i]  *= skyM[i];
+            effHorizonTint[i] *= skyM[i];
+            effFogColor[i]    *= fogM[i];
+            sunRad[i]         *= sunM[i] * sunIM;
+        }
+        effFogDens = std::clamp(effFogDens * fogDM, 0.1f, 3.5f);
+    }
+
     inst->getRuntime()->SetEnvironment(
-        sunDir, 0.00465f, sunRad, sy, skyZen, rain, skyHor, timeOfDay
+        sunDir, 0.00465f, sunRad, envSunEl, skyZen, rain, skyHor, timeOfDay
     );
+
+    const float packed28[28] = {
+        effZenithTint[0],           effZenithTint[1],           effZenithTint[2],           rain,
+        effHorizonTint[0],          effHorizonTint[1],          effHorizonTint[2],          static_cast<float>(dimId),
+        sBlended.cloudCoverage,     sBlended.cloudThickness,    sBlended.cloudAltitude,     sBlended.cloudUpperCoverage,
+        sBlended.cloudTint[0],      sBlended.cloudTint[1],      sBlended.cloudTint[2],      thunder,
+        effFogColor[0],             effFogColor[1],             effFogColor[2],             effFogDens,
+        sBlended.waterTint[0],      sBlended.waterTint[1],      sBlended.waterTint[2],      sBlended.waterClarityScale,
+        sBlended.groundMistDensity, sBlended.groundMistHeight,  sBlended.colorGradeTemp,    sBlended.colorGradeSat
+    };
+    inst->getRuntime()->SetBiomeAtmosphere(packed28);
+
+    // WO-021: End Light Flash State Machine (dimId == 2 only)
+    static float    sFlashCooldownSec = 6.0f;
+    static float    sFlashElapsedSec  = 0.0f;
+    static bool     sFlashActive      = false;
+    static float    sFlashDir[3]      = { 0.0f, 1.0f, 0.0f };
+    static uint32_t sFlashRng         = 0x9E3779B9u;
+    auto nextFlashRand = [&]() noexcept -> float {
+        sFlashRng ^= sFlashRng << 13u;
+        sFlashRng ^= sFlashRng >> 17u;
+        sFlashRng ^= sFlashRng << 5u;
+        return static_cast<float>(sFlashRng & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+    };
+    const bool manualTrigger = core::SettingsStore::Instance().ConsumeEndFlashRequest() || snapSettings.triggerEndFlashNow;
+    float flashIntensity = 0.0f;
+    float skyBurstGlow   = 0.0f;
+    if (dimId == 2 && snapSettings.enableEndLightFlash) {
+        if (manualTrigger || (!sFlashActive && (sFlashCooldownSec -= dt) <= 0.0f)) {
+            sFlashActive     = true;
+            sFlashElapsedSec = 0.0f;
+            sFlashCooldownSec = 14.0f + nextFlashRand() * 14.0f;
+            const float az   = nextFlashRand() * (2.0f * kPi);
+            const float el   = (24.0f + nextFlashRand() * 38.0f) * (kPi / 180.0f);
+            const float cosE = std::cos(el);
+            sFlashDir[0] = std::cos(az) * cosE;
+            sFlashDir[1] = std::sin(el);
+            sFlashDir[2] = std::sin(az) * cosE;
+        }
+        if (sFlashActive) {
+            const float t = sFlashElapsedSec;
+            if (t < 0.10f) {
+                const float r = smoothstepf(0.0f, 0.10f, t);
+                flashIntensity = r;
+                skyBurstGlow   = r;
+            } else if (t < 0.42f) {
+                const float u = t - 0.10f;
+                const float p = 1.0f - 0.18f * std::sin(u * 28.0f) * std::exp(-u * 4.0f);
+                flashIntensity = p;
+                skyBurstGlow   = p;
+            } else if (t < 2.40f) {
+                const float u = t - 0.42f;
+                flashIntensity = std::exp(-u * 2.4f);
+                skyBurstGlow   = std::exp(-u * 1.5f);
+            } else {
+                sFlashActive = false;
+            }
+            sFlashElapsedSec += dt;
+        }
+    } else {
+        sFlashActive = false;
+    }
+    const float vvEnv12[12] = {
+        sFlashDir[0], sFlashDir[1], sFlashDir[2], flashIntensity * 2.40f,
+        0.72f, 0.16f, 1.00f, skyBurstGlow,
+        sBlended.ambientTint[0], sBlended.ambientTint[1], sBlended.ambientTint[2], sBlended.ambientFloor
+    };
+    const int64_t worldTicks = static_cast<int64_t>(dim->mLevel.getTime());
+    const int     moonPhase  = static_cast<int>(((worldTicks / 24000ll) % 8ll + 8ll) % 8ll);
+    inst->getRuntime()->SetMoonPhaseNorm(static_cast<float>(moonPhase) / 8.0f);
+    inst->getRuntime()->SetVibrantVisualsEnv(vvEnv12);
 }
 
 // -----------------------------------------------------------------------------
@@ -742,25 +1047,77 @@ const CachedBlockShape& GetOrBuildBlockShape(const Block& blk) {
     const CompoundTag*     states = GetBlockStatesTag(blk);
 
     if (name.find("fence_gate") != std::string_view::npos) {
-        shape.kind      = CachedShapeKind::SubBoxes;
-        const int dir   = GetStateInt(states, "direction", 0) & 3;
-        const bool open = GetStateInt(states, "open_bit", 0) != 0;
+        shape.kind = CachedShapeKind::SubBoxes;
+        int dir = -1;
+        const std::string_view card = GetStateStr(states, "minecraft:cardinal_direction");
+        if      (card == "south") dir = 0;
+        else if (card == "west")  dir = 1;
+        else if (card == "north") dir = 2;
+        else if (card == "east")  dir = 3;
+        else                      dir = GetStateInt(states, "direction", 0) & 3;
+
+        const bool  open   = GetStateInt(states, "open_bit", 0) != 0;
+        const bool  inWall = GetStateInt(states, "in_wall_bit", 0) != 0;
+        const float yOff   = inWall ? -0.1875f : 0.0f;
+        auto pushGateBox = [&](float x0, float y0, float z0, float x1, float y1, float z1) {
+            const float cy0 = std::clamp(y0 + yOff, 0.0f, 1.0f);
+            const float cy1 = std::clamp(y1 + yOff, 0.0f, 1.0f);
+            if (cy1 > cy0 + 1e-4f) {
+                shape.boxes.push_back(SubBox{ x0, cy0, z0, x1, cy1, z1 });
+            }
+        };
+
         const bool alongX = (dir == 0 || dir == 2);
         if (alongX) {
-            shape.boxes.push_back(SubBox{ 0.0f,    0.3125f, 0.4375f, 0.125f, 1.0f, 0.5625f });
-            shape.boxes.push_back(SubBox{ 0.875f,  0.3125f, 0.4375f, 1.0f,   1.0f, 0.5625f });
+            // Fixed side posts
+            pushGateBox(0.0f,   0.3125f, 0.4375f, 0.125f, 1.0f, 0.5625f);
+            pushGateBox(0.875f, 0.3125f, 0.4375f, 1.0f,   1.0f, 0.5625f);
             if (!open) {
-                shape.boxes.push_back(SubBox{ 0.125f, 0.375f, 0.4375f, 0.875f, 0.5625f, 0.5625f });
-                shape.boxes.push_back(SubBox{ 0.125f, 0.750f, 0.4375f, 0.875f, 0.9375f, 0.5625f });
-                shape.boxes.push_back(SubBox{ 0.375f, 0.5625f, 0.4375f, 0.625f, 0.750f, 0.5625f });
+                // Closed bars
+                pushGateBox(0.125f, 0.375f,  0.4375f, 0.875f, 0.5625f, 0.5625f);
+                pushGateBox(0.125f, 0.750f,  0.4375f, 0.875f, 0.9375f, 0.5625f);
+                pushGateBox(0.375f, 0.5625f, 0.4375f, 0.625f, 0.750f,  0.5625f);
+            } else if (dir == 0) {
+                // Swung open toward +Z (south), central passage [0.125..0.875] completely clear
+                pushGateBox(0.0f,   0.375f,  0.5625f, 0.125f, 0.5625f, 0.9375f);
+                pushGateBox(0.0f,   0.750f,  0.5625f, 0.125f, 0.9375f, 0.9375f);
+                pushGateBox(0.0f,   0.5625f, 0.8125f, 0.125f, 0.750f,  0.9375f);
+                pushGateBox(0.875f, 0.375f,  0.5625f, 1.0f,   0.5625f, 0.9375f);
+                pushGateBox(0.875f, 0.750f,  0.5625f, 1.0f,   0.9375f, 0.9375f);
+                pushGateBox(0.875f, 0.5625f, 0.8125f, 1.0f,   0.750f,  0.9375f);
+            } else {
+                // Swung open toward -Z (north)
+                pushGateBox(0.0f,   0.375f,  0.0625f, 0.125f, 0.5625f, 0.4375f);
+                pushGateBox(0.0f,   0.750f,  0.0625f, 0.125f, 0.9375f, 0.4375f);
+                pushGateBox(0.0f,   0.5625f, 0.0625f, 0.125f, 0.750f,  0.1875f);
+                pushGateBox(0.875f, 0.375f,  0.0625f, 1.0f,   0.5625f, 0.4375f);
+                pushGateBox(0.875f, 0.750f,  0.0625f, 1.0f,   0.9375f, 0.4375f);
+                pushGateBox(0.875f, 0.5625f, 0.0625f, 1.0f,   0.750f,  0.1875f);
             }
         } else {
-            shape.boxes.push_back(SubBox{ 0.4375f, 0.3125f, 0.0f,   0.5625f, 1.0f, 0.125f });
-            shape.boxes.push_back(SubBox{ 0.4375f, 0.3125f, 0.875f, 0.5625f, 1.0f, 1.0f });
+            // Fixed side posts (along Z)
+            pushGateBox(0.4375f, 0.3125f, 0.0f,   0.5625f, 1.0f, 0.125f);
+            pushGateBox(0.4375f, 0.3125f, 0.875f, 0.5625f, 1.0f, 1.0f);
             if (!open) {
-                shape.boxes.push_back(SubBox{ 0.4375f, 0.375f, 0.125f, 0.5625f, 0.5625f, 0.875f });
-                shape.boxes.push_back(SubBox{ 0.4375f, 0.750f, 0.125f, 0.5625f, 0.9375f, 0.875f });
-                shape.boxes.push_back(SubBox{ 0.4375f, 0.5625f, 0.375f, 0.5625f, 0.750f, 0.625f });
+                pushGateBox(0.4375f, 0.375f,  0.125f, 0.5625f, 0.5625f, 0.875f);
+                pushGateBox(0.4375f, 0.750f,  0.125f, 0.5625f, 0.9375f, 0.875f);
+                pushGateBox(0.4375f, 0.5625f, 0.375f, 0.5625f, 0.750f,  0.625f);
+            } else if (dir == 1) {
+                // Swung open toward -X (west)
+                pushGateBox(0.0625f, 0.375f,  0.0f,   0.4375f, 0.5625f, 0.125f);
+                pushGateBox(0.0625f, 0.750f,  0.0f,   0.4375f, 0.9375f, 0.125f);
+                pushGateBox(0.0625f, 0.5625f, 0.0f,   0.1875f, 0.750f,  0.125f);
+                pushGateBox(0.0625f, 0.375f,  0.875f, 0.4375f, 0.5625f, 1.0f);
+                pushGateBox(0.0625f, 0.750f,  0.875f, 0.4375f, 0.9375f, 1.0f);
+                pushGateBox(0.0625f, 0.5625f, 0.875f, 0.1875f, 0.750f,  1.0f);
+            } else {
+                // Swung open toward +X (east)
+                pushGateBox(0.5625f, 0.375f,  0.0f,   0.9375f, 0.5625f, 0.125f);
+                pushGateBox(0.5625f, 0.750f,  0.0f,   0.9375f, 0.9375f, 0.125f);
+                pushGateBox(0.8125f, 0.5625f, 0.0f,   0.9375f, 0.750f,  0.125f);
+                pushGateBox(0.5625f, 0.375f,  0.875f, 0.9375f, 0.5625f, 1.0f);
+                pushGateBox(0.5625f, 0.750f,  0.875f, 0.9375f, 0.9375f, 1.0f);
+                pushGateBox(0.8125f, 0.5625f, 0.875f, 0.9375f, 0.750f,  1.0f);
             }
         }
     } else if (name.find("fence") != std::string_view::npos) {
@@ -770,8 +1127,14 @@ const CachedBlockShape& GetOrBuildBlockShape(const Block& blk) {
         SubBox panel{};
         bool   gotPanel = ExtractLocalAABB(blk.getBlockType().getVisualShape(blk, buf), 0, 0, 0, panel);
         if (!gotPanel) {
-            constexpr float t        = 0.1875f;
-            const int       dir      = GetStateInt(states, "direction", 0) & 3;
+            constexpr float t = 0.1875f;
+            int dir = -1;
+            const std::string_view card = GetStateStr(states, "minecraft:cardinal_direction");
+            if      (card == "east")  dir = 0;
+            else if (card == "west")  dir = 1;
+            else if (card == "south") dir = 2;
+            else if (card == "north") dir = 3;
+            else                      dir = GetStateInt(states, "direction", 0) & 3;
             const bool      open     = GetStateInt(states, "open_bit", 0) != 0;
             const bool      upsideDn = GetStateInt(states, "upside_down_bit", 0) != 0;
             if (!open) {
@@ -2188,8 +2551,17 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    // 1. High-priority drain of dirty subchunks invalidated by block break/place (tight 1.2 ms budget, 1.8 ms hard cap)
-    uint32_t dirtyBudget = teleported ? 1u : 3u;
+    size_t streamedCount = 0u;
+    {
+        std::lock_guard<std::mutex> lk(g_StreamerMutex);
+        streamedCount = g_StreamedSubchunks.size();
+    }
+    const bool   isWarmingUp = (streamedCount < 160u) || teleported;
+    const double scanCapMs   = isWarmingUp ? 2.0 : 1.5;
+    const double hardCapMs   = isWarmingUp ? 2.5 : 1.8;
+
+    // 1. High-priority drain of dirty subchunks invalidated by block break/place
+    uint32_t dirtyBudget = isWarmingUp ? 4u : 3u;
     while (dirtyBudget > 0u && streamerElapsedMs() < 1.2) {
         SubchunkCoord coord{};
         {
@@ -2222,13 +2594,13 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
         }
     }
 
-    if (streamerElapsedMs() >= 1.5 || (sStreamerCaughtUp && (++sStreamerRecheck % 30u != 0u))) {
+    if (streamerElapsedMs() >= scanCapMs || (sStreamerCaughtUp && (++sStreamerRecheck % 30u != 0u))) {
         inst->getRuntime()->RecordStreamerMs(streamerElapsedMs());
         return;
     }
 
-    uint32_t budget    = teleported ? 8u : ((dirtyBudget < 3u) ? 6u : 16u);
-    uint32_t submitCap = teleported ? 1u : ((dirtyBudget < 3u) ? 2u : 3u);
+    uint32_t budget    = isWarmingUp ? 24u : ((dirtyBudget < 3u) ? 6u : 16u);
+    uint32_t submitCap = isWarmingUp ? 6u : ((dirtyBudget < 3u) ? 2u : 3u);
 
     // 2. Stream full vertical columns around player (radius 8 chunks = 128 blocks XZ)
     constexpr int32_t kRadiusXZ = 8;
@@ -2245,9 +2617,9 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     {
         std::lock_guard<std::mutex> lk(g_StreamerMutex);
         for (int32_t dz = -kRadiusXZ; dz <= kRadiusXZ; ++dz) {
-            if (streamerElapsedMs() >= 1.5) break;
+            if (streamerElapsedMs() >= scanCapMs) break;
             for (int32_t dx = -kRadiusXZ; dx <= kRadiusXZ; ++dx) {
-                if (streamerElapsedMs() >= 1.5) break;
+                if (streamerElapsedMs() >= scanCapMs) break;
                 const int32_t d2xz = dx * dx + dz * dz;
                 if (d2xz > kRadiusXZ * kRadiusXZ + 2) {
                     continue;
@@ -2289,7 +2661,7 @@ void TickFullColumnWorldStreamer(VanillaRTMod* inst, Dimension* dim, const float
     uint32_t submitted = 0u;
     bool     anyUnloaded = false;
     for (const Candidate& cand : sBest) {
-        if (submitted >= submitCap || streamerElapsedMs() >= 1.8) break;
+        if (submitted >= submitCap || streamerElapsedMs() >= hardCapMs) break;
         std::shared_ptr<LevelChunk> lc = chunkSrc->getAvailableChunk(ChunkPos{ cand.cx, cand.cz });
         if (lc == nullptr) {
             anyUnloaded = true;
@@ -2552,6 +2924,40 @@ void SyncDynamicEntities(VanillaRTMod* inst, Dimension* dim, const float camPos[
 }
 
 LL_TYPE_INSTANCE_HOOK(
+    LocalPlayerTurnHook,
+    ll::memory::HookPriority::Highest,
+    LocalPlayer,
+    &LocalPlayer::localPlayerTurn,
+    void,
+    Vec2 const& deltaRot
+) {
+    if (auto* inst = VanillaRTMod::tryGetInstance(); inst != nullptr && inst->getRuntime() != nullptr && inst->getRuntime()->IsOverlayMenuOpen()) {
+        return; // Lock camera rotation while F8 menu is open
+    }
+    origin(deltaRot);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    MouseDeviceFeedHook,
+    ll::memory::HookPriority::Highest,
+    MouseDevice,
+    &MouseDevice::feed,
+    void,
+    char  actionButtonId,
+    schar buttonData,
+    short x,
+    short y,
+    short dx,
+    short dy,
+    bool  forceMotionlessPointer
+) {
+    if (auto* inst = VanillaRTMod::tryGetInstance(); inst != nullptr && inst->getRuntime() != nullptr && inst->getRuntime()->IsOverlayMenuOpen()) {
+        return; // Suppress game mouse clicks/scroll/look while F8 menu is open
+    }
+    origin(actionButtonId, buttonData, x, y, dx, dy, forceMotionlessPointer);
+}
+
+LL_TYPE_INSTANCE_HOOK(
     LevelRendererPlayerSetupCameraHook,
     ll::memory::HookPriority::Low,
     LevelRendererPlayer,
@@ -2586,7 +2992,7 @@ LL_TYPE_INSTANCE_HOOK(
             ApplyCamEntry(inst, entry);
             SyncDynamicEntities(inst, this->mDimension, entry.pos, a, entry.seq);
         }
-        PushEnvironmentToRuntime(inst, this->mDimension, a);
+        PushEnvironmentToRuntime(inst, this->mDimension, a, entry.pos);
         // Feed exact eye medium (0=air, 1=water, 2=lava) for native HLSL Stage D underwater FX (decoupled from Arke!)
         if (this->mDimension != nullptr) {
             const BlockSource& bs = this->mDimension->getBlockSourceFromMainChunkSource();
@@ -2595,11 +3001,7 @@ LL_TYPE_INSTANCE_HOOK(
                 static_cast<int>(std::floor(entry.pos[1])),
                 static_cast<int>(std::floor(entry.pos[2]))
             };
-            const std::string_view eyeName = bs.getBlock(eyeBp).getTypeName();
-            int eyeMed = 0;
-            if (eyeName.find("water") != std::string_view::npos)      eyeMed = 1;
-            else if (eyeName.find("lava") != std::string_view::npos)  eyeMed = 2;
-            core::SettingsStore::Instance().SetEyeMedium(eyeMed);
+            core::SettingsStore::Instance().SetEyeMedium(DetectEyeMedium(bs, eyeBp));
         }
         TickFullColumnWorldStreamer(inst, this->mDimension, entry.pos);
 
@@ -2636,7 +3038,8 @@ LL_TYPE_INSTANCE_HOOK(
     if (!g_SetupCameraActive.load(std::memory_order_relaxed)) {
         const Vec3 pos = *this->mCameraPos;
         PushCameraToRuntime(inst, *this->mWorldSpaceCamera, &pos);
-        PushEnvironmentToRuntime(inst, this->mDimension, 0.0f);
+        const float pArr[3] = { pos.x, pos.y, pos.z };
+        PushEnvironmentToRuntime(inst, this->mDimension, 0.0f, pArr);
     }
 }
 
@@ -2861,13 +3264,15 @@ bool VanillaRTMod::enable() {
     const int buildHookRc    = RenderChunkBuilderBuildHook::hook(false);
     const int resetHookRc    = RenderChunkGeometryResetHook::hook(false);
     const int blkChgHookRc   = DimensionOnBlockChangedHook::hook(false);
+    const int turnHookRc     = LocalPlayerTurnHook::hook(false);
+    const int mouseFeedRc    = MouseDeviceFeedHook::hook(false);
     g_RenderHookInstalled.store(renderHookRc == 0, std::memory_order_relaxed);
     {
-        char buf[224]{};
+        char buf[256]{};
         std::snprintf(
             buf, sizeof(buf),
-            "[VanillaRT] Hooks cam=%d setupCam=%d renderCam=%d chunkBuild=%d chunkReset=%d blkChg=%d",
-            camHookRc, setupCamHookRc, renderHookRc, buildHookRc, resetHookRc, blkChgHookRc
+            "[VanillaRT] Hooks cam=%d setupCam=%d renderCam=%d chunkBuild=%d chunkReset=%d blkChg=%d turn=%d mouseFeed=%d",
+            camHookRc, setupCamHookRc, renderHookRc, buildHookRc, resetHookRc, blkChgHookRc, turnHookRc, mouseFeedRc
         );
         WriteBootTrace(buf);
     }
@@ -2898,6 +3303,8 @@ bool VanillaRTMod::disable() {
     auto& logger = getSelf().getLogger();
     logger.info("VanillaRT: disabling hooks and releasing D3D12/Streamline resources");
 
+    MouseDeviceFeedHook::unhook(false);
+    LocalPlayerTurnHook::unhook(false);
     DimensionOnBlockChangedHook::unhook(false);
     RenderChunkGeometryResetHook::unhook(false);
     RenderChunkBuilderBuildHook::unhook(false);

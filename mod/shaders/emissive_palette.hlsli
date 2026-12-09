@@ -53,7 +53,14 @@ float3 EvalEmissiveSurfaceRadiance(uint tier, float3 linearAlbedo) {
     float4 entry      = kRevoxEmissiveTintIntensity[t];
     float  tintWeight = kRevoxEmissiveTintWeight[t];
     float3 tint       = lerp(float3(1.0, 1.0, 1.0), entry.rgb, tintWeight);
-    return linearAlbedo * tint * entry.a;
+    float3 e = linearAlbedo * tint * entry.a;
+    if (t == 15u) {
+        float lumE = dot(e, float3(0.2126, 0.7152, 0.0722));
+        if (lumE > 1.4) {
+            e *= (1.4 + 0.8 * tanh((lumE - 1.4) * 0.40)) * rcp(lumE);
+        }
+    }
+    return e;
 }
 
 #endif // VANILLART_EMISSIVE_PALETTE_HLSLI

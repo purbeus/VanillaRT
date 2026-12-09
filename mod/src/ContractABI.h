@@ -44,7 +44,7 @@ inline constexpr uint32_t kTexelCacheCapacity         = 1u << 20; // 1,048,576 e
 inline constexpr uint32_t kTexelCacheMask             = kTexelCacheCapacity - 1u;
 inline constexpr uint32_t kTexelCacheMaxProbes        = 32u;
 inline constexpr uint32_t kTexelMaxSamplesPerFrame    = 4096u;
-inline constexpr float    kTexelMaxSampleRadiance     = 32.0f;
+inline constexpr float    kTexelMaxSampleRadiance     = 48.0f;
 inline constexpr float    kTexelAccumFixedScale       = 16384.0f;
 inline constexpr uint32_t kEmitterSortCapacity        = 16384u; // 2^14
 
@@ -57,6 +57,10 @@ constexpr uint32_t kTexelCacheFlagGroundFog  = 1u << 5u;
 constexpr uint32_t kTexelCacheFlagTintedShadows = 1u << 6u;
 constexpr uint32_t kTexelCacheFlagSteppedSky    = 1u << 7u;
 constexpr uint32_t kTexelCacheFlagResetVolumetric = 1u << 8u;
+constexpr uint32_t kTexelCacheFlagEyeInWater      = 1u << 9u;
+constexpr uint32_t kTexelCacheFlagPreDlssShadowSnap = 1u << 10u; // WO-020: opt-in pre-DLSS 16x16 shadow snap (default OFF)
+constexpr uint32_t kTexelCacheFlagD3D12YDown         = 1u << 11u; // w32: native RenderDragon D3D12 top-down UV convention
+constexpr uint32_t kFinalPostFlagD3D12YDown          = 1u << 6u;  // w32: native RenderDragon D3D12 top-down UV + badge flip
 
 enum class SrMode : uint32_t {
     Off      = 0u,
@@ -166,8 +170,29 @@ struct alignas(16) TexelCacheParams {
     float    fogParams[4]{ 96.0f, 1.25f, 32.0f, 0.15f };
     float    materialParams[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
     float    dirtyAabbs[32][4]{};
+    float    biomeSkyZenithTint[4]{ 1.0f, 1.0f, 1.0f, 0.0f };   // rgb = zenith tint, w = rainWetness
+    float    biomeSkyHorizonTint[4]{ 1.0f, 1.0f, 1.0f, 0.0f };  // rgb = horizon tint, w = dimensionId (0/1/2)
+    float    biomeCloudParams[4]{ 0.42f, 6.0f, 192.0f, 0.25f }; // x=coverage, y=thickness, z=altitude, w=upperCov
+    float    biomeCloudTint[4]{ 1.0f, 1.0f, 1.0f, 0.0f };       // rgb = cloud tint, w = thunderLevel
+    float    biomeFogParams[4]{ 1.0f, 1.0f, 1.0f, 1.0f };       // rgb = fog color tint, w = fogDensityScale
+    float    biomeWaterMistParams[4]{ 1.0f, 1.0f, 1.0f, 1.0f }; // rgb = water tint, w = waterClarityScale
+    float    biomeMistGradeParams[4]{ 1.0f, 12.0f, 0.0f, 1.0f };// x=groundMistDens, y=groundMistH, z=gradeTemp, w=gradeSat
+    // --- WO-019 Creative Freedom & Dynamic Cloud Shape Parameters (+128 B => 896 B total) ---
+    float    cloudShapeLowerA[4]{ 0.78f, 0.22f, 0.14f, 0.00f }; // x=macroCumulusW, y=midClumpW, z=fineBreakupW, w=streakAnisotropy
+    float    cloudShapeLowerB[4]{ 0.18f, 0.55f, 0.95f, 1.00f }; // x=verticalTaper, y=edgeBevel, z=selfShadowDepth, w=silverLiningSss
+    float    cloudShapeUpperA[4]{ 48.0f, 8.0f,  0.65f, 0.72f }; // x=upperAltOffset, y=upperThickness, z=upperStreakW, w=upperOpacity
+    float    cloudShapeMotion[4]{ 0.0f,  0.18f, 1.00f, 1.00f }; // x=cpuWindPhaseBlk, y=frontContrast, z=cloudHorizonFade, w=0.0f
+    float    lightingTuningA[4] { 1.00f, 0.00f, 1.00f, 1.00f }; // x=foliageSssStr, y=emissiveCoreDesat, z=volSunStr, w=volBlocklightMist
+    float    waterTuningA[4]    { 1.00f, 1.00f, 1.00f, 1.00f }; // x=causticInt, y=waveSpeed, z=waveHeight, w=snellsWindowStr
+    float    waterTuningB[4]    { 1.00f, 1.00f, 1.00f, 1.00f }; // x=waterScatterStr, y=uwCausticGain, z=rainWetnessStr, w=ambientFloorScale
+    float    skyTuningA[4]      { 1.00f, 1.00f, 1.00f, 0.00f }; // x=starBrightness, y=moonGlowScale, z=sunDiskScale, w=0.0f
+    // --- WO-021 Vibrant Visuals Parity (+64 B => 960 B total, <= 1024 B slot) ---
+    float    endFlashDirAndIntensity[4]{ 0.0f, 1.0f, 0.0f, 0.0f };  // xyz = unit flash dir, w = flash intensity [0..1]
+    float    endFlashColorAndPhase[4]  { 0.92f, 0.72f, 1.40f, 0.0f };// rgb = flash color,    w = sky burst glow [0..1]
+    float    vvParityParamsA[4]        { 0.65f, 1.00f, 1.15f, 1.00f };// x=cloudShadowStr, y=mersSssStr, z=uwShaftStr, w=aboveCausticBounce
+    float    biomeAmbientParams[4]     { 1.00f, 1.00f, 1.00f, 1.00f };// rgb = per-biome ambient tint, w = per-biome ambient floor mult
 };
-static_assert(sizeof(TexelCacheParams) == 656u, "TexelCacheParams ABI mismatch with CONTRACT.md");
+static_assert(sizeof(TexelCacheParams) == 960u, "TexelCacheParams ABI mismatch with CONTRACT.md");
 
 struct EmitterSortKey {
     uint32_t mortonKey   = 0xFFFFFFFFu;

@@ -20,6 +20,8 @@
 
 namespace vanillart::hook {
 
+struct RenderDragonFrameTargets;
+
 using DeviceReadyCallback = std::function<void(ID3D12Device* device)>;
 
 using PreDXRCallback = std::function<void(
@@ -88,6 +90,8 @@ public:
         float       timeOfDayNorm
     ) noexcept;
 
+    void SetBiomeAtmosphere(const float params28[28]) noexcept;
+
     void SetTlasStats(uint32_t instCount, uint32_t emissiveCount) noexcept {
         mActiveTlasInstances = instCount;
         mActiveEmissiveCount = emissiveCount;
@@ -106,7 +110,7 @@ public:
 
     struct LiveTuning {
         bool  enableDlssRr = true, bayerCrush = true, tintedShadows = true, distanceFog = true, groundFog = true;
-        bool  entityMotionVectors = true;
+        bool  entityMotionVectors = true, preDlssShadowSnap = false; int debugView = 0;
         int   directLightSamples = 1, volumetricQuality = 1, reflectionQuality = 1, sharcUpdateRate = 1, dlssRrPreset = 2;
         float bayerLevels = 31.0f, shadowSoftness = 1.0f, sunBrightness = 1.0f, moonBrightness = 0.35f, giBounceStrength = 1.0f;
         float blocklightBrightness = 1.0f, blocklightR = 1.0f, blocklightG = 1.0f, blocklightB = 1.0f;
@@ -116,6 +120,15 @@ public:
         float waterClarity = 1.0f, waterReflectivity = 1.0f, glassOpacity = 1.0f;
     };
     static LiveTuning GetLiveTuning() noexcept;
+    static void GetLiveBiomeAtmosphere(float out28[28]) noexcept;
+    static void SetLiveCloudNoiseParams(float scaleXZ, float wispyMix) noexcept;
+    static void GetLiveCloudNoiseParams(float& outScaleXZ, float& outWispyMix) noexcept;
+    static void SetLiveCloudShape(const float shape16[16]) noexcept;
+    static void GetLiveCloudShape(float out16[16]) noexcept;
+    static void SetLiveVibrantVisualsEnv(const float env12[12]) noexcept;
+    static void GetLiveVibrantVisualsEnv(float out12[12]) noexcept;
+    static void SetLiveMoonPhaseNorm(float moonPhaseNorm) noexcept;
+    static float GetLiveMoonPhaseNorm() noexcept;
     static void RecordStreamerMs(double ms) noexcept;
 
 private:
@@ -161,6 +174,7 @@ private:
     bool InstallSingleHook(void* target, void* detour, void** outOriginal);
     void LazyHookFactory(IUnknown* factoryUnknown);
     void LazyHookDevice(ID3D12Device* device);
+    void LazyHookCommandQueue(ID3D12CommandQueue* queue);
     void LazyHookCommandList(ID3D12GraphicsCommandList* cmdList);
     void LazyHookSwapChain(IDXGISwapChain* swapChain);
 
@@ -178,6 +192,15 @@ private:
     void RegisterDSV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resource* res);
     void RestoreCommandListState(ID3D12GraphicsCommandList* cmdList, const CommandListState& state);
     void ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList);
+    bool EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexcept;
+    void ReleaseRdSpliceResources() noexcept;
+    bool RecordRdSpliceLists(
+        ID3D12GraphicsCommandList4*     listA1,
+        ID3D12GraphicsCommandList4*     listA2,
+        ID3D12GraphicsCommandList4*     listB,
+        const RenderDragonFrameTargets& targets,
+        bool                            hasTranslucentSplice
+    );
     bool EnsureTimestampResources() noexcept;
     bool EnsureCaptureResources(
         const D3D12_RESOURCE_DESC& bbDesc,
@@ -293,6 +316,17 @@ private:
         UINT                       RootParameterIndex,
         D3D12_GPU_VIRTUAL_ADDRESS  BufferLocation
     );
+    static void STDMETHODCALLTYPE HookExecuteCommandLists(
+        ID3D12CommandQueue*       self,
+        UINT                      NumCommandLists,
+        ID3D12CommandList* const* ppCommandLists
+    );
+    static void STDMETHODCALLTYPE HookDispatch(
+        ID3D12GraphicsCommandList* self,
+        UINT                       ThreadGroupCountX,
+        UINT                       ThreadGroupCountY,
+        UINT                       ThreadGroupCountZ
+    );
     static void STDMETHODCALLTYPE HookOMSetRenderTargets(
         ID3D12GraphicsCommandList*         self,
         UINT                               NumRenderTargetDescriptors,
@@ -331,6 +365,8 @@ private:
     using FnSetGraphicsRootSignature         = decltype(&HookSetGraphicsRootSignature);
     using FnSetGraphicsRootDescriptorTable   = decltype(&HookSetGraphicsRootDescriptorTable);
     using FnSetGraphicsRootConstantBufferView = decltype(&HookSetGraphicsRootConstantBufferView);
+    using FnExecuteCommandLists                = decltype(&HookExecuteCommandLists);
+    using FnDispatch                         = decltype(&HookDispatch);
     using FnOMSetRenderTargets               = decltype(&HookOMSetRenderTargets);
     using FnPresent                          = decltype(&HookPresent);
     using FnResizeBuffers                    = decltype(&HookResizeBuffers);
@@ -351,12 +387,15 @@ private:
     FnSetGraphicsRootSignature          mOrigSetGraphicsRootSignature          = nullptr;
     FnSetGraphicsRootDescriptorTable    mOrigSetGraphicsRootDescriptorTable    = nullptr;
     FnSetGraphicsRootConstantBufferView mOrigSetGraphicsRootConstantBufferView = nullptr;
+    FnExecuteCommandLists               mOrigExecuteCommandLists               = nullptr;
+    FnDispatch                          mOrigDispatch                          = nullptr;
     FnOMSetRenderTargets                mOrigOMSetRenderTargets                = nullptr;
     FnPresent                           mOrigPresent                           = nullptr;
     FnResizeBuffers                     mOrigResizeBuffers                     = nullptr;
 
     std::atomic<bool> mFactoryHooksAttempted{ false };
     std::atomic<bool> mDeviceHooksAttempted{ false };
+    std::atomic<bool> mCmdQueueHooksAttempted{ false };
     std::atomic<bool> mCmdListHooksAttempted{ false };
     std::atomic<bool> mSwapChainHooksAttempted{ false };
 
@@ -398,6 +437,30 @@ private:
     ID3D12Resource* mLastRgba16fToSrv       = nullptr;
     bool            mGbufferSeenThisFrame   = false;
     bool            mDlssEvaluatedThisFrame = false;
+
+    // Mod-owned fenced 3-frame RenderDragon splice command-list ring (w29)
+    static constexpr uint32_t kRdSpliceSlots = 3u;
+    struct RdSpliceSlot {
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocA;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocA2;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocB;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listA;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listA2;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listB;
+        uint64_t                                           fenceValue = 0ull;
+    };
+    RdSpliceSlot                           mRdSpliceRing[kRdSpliceSlots]{};
+    Microsoft::WRL::ComPtr<ID3D12Fence>    mRdSpliceFence;
+    HANDLE                                 mRdSpliceFenceEvent = nullptr;
+    uint64_t                               mRdSpliceFenceVal   = 0ull;
+    uint32_t                               mRdSpliceCursor     = 0u;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mRdOutputLdr;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mRdC6;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mRdC7;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mRdOpaqueDepthCopy;
+    uint32_t                               mRdOutputW          = 0u;
+    uint32_t                               mRdOutputH          = 0u;
+    bool                                   mRdSpliceLogged     = false;
 
     // Ring-buffered GPU timestamp profiler (CONTRACT.md §3.2.6)
     // Per-slot indices: 0=PreTLAS, 1=PostTLAS, 2=PostDS, 3=PostB0, 4=PostB1, 5=PostB2,

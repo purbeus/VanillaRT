@@ -72,6 +72,7 @@ public:
         const abi::ArkeFrameResources&      arkeRes,
         ID3D12Resource*                     roughnessRes,
         ID3D12Resource*                     specHitDistRes,
+        ID3D12Resource*                     specAlbedoRes,
         const camera::CameraHistoryTracker& cam,
         const camera::JitterSample&         jitter,
         uint32_t                            frameIndex,

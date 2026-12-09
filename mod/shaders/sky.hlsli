@@ -68,6 +68,7 @@ struct CloudLayerParams {
     float2 cellAspect;
     int numSlices, shearX, maxSteps;
     float4 sliceBias;
+    float macroW, midW, fineW, streakW, vertTaper, edgeBevel, selfShadowDepth, frontContrast, windPhaseBlk, horizonFade;
 };
 
 bool IsCloudVoxelSolid(int2 fineCell, int ly, CloudLayerParams lp, float thresh) {
@@ -77,15 +78,21 @@ bool IsCloudVoxelSolid(int2 fineCell, int ly, CloudLayerParams lp, float thresh)
     float2 cp = float2(coarse) + 0.5;
     float2 fp = float2(sc) + 0.5;
     float front = CloudValueNoise(cp * lp.frontScale + float2(7.3, -11.4));
-    float frontBoost = (front - 0.50) * 0.18;
+    float frontBoost = (front - 0.50) * lp.frontContrast;
     float coreD = CloudValueNoise(cp * lp.macroScale);
     float rimD  = CloudValueNoise(fp * lp.detailScale + float2(19.3, 7.1));
     float wispD = CloudValueNoise(fp * (lp.detailScale * 1.45) + float2(-13.7, 27.4));
     float edgeBand = 1.0 - smoothstep(0.06, 0.22, abs(coreD - thresh));
-    float density = coreD * 0.78 + rimD * (0.14 + 0.16 * edgeBand) + wispD * (0.08 * edgeBand) + frontBoost;
+    // World-locked fixed-scale cumulus + stretched wispy stratus density blend (zero coordinate drift)
+    float wNorm = rcp(max(lp.macroW + lp.midW + lp.fineW, 0.25));
+    float cumulusField = (coreD * lp.macroW + rimD * (lp.midW * (0.65 + 0.65 * edgeBand)) + wispD * (lp.fineW * (0.45 + 0.85 * edgeBand))) * wNorm;
+    float stratusCore  = CloudValueNoise(float2(cp.x * 1.85, cp.y * 0.70) * lp.macroScale + float2(31.7, -17.3));
+    float stratusField = (stratusCore * (0.62 * lp.macroW + 0.20) + rimD * (0.28 * lp.midW + 0.14) + wispD * (0.35 * lp.fineW + 0.12))
+                         * rcp(max(0.62 * lp.macroW + 0.28 * lp.midW + 0.35 * lp.fineW + 0.46, 0.25));
+    float density      = lerp(cumulusField, stratusField, saturate(lp.streakW)) + frontBoost;
     float yNorm = ((float(ly) + 0.5) * rcp(float(lp.numSlices)) - 0.45) * 2.0;
-    float dome = Pow8(clamp(abs(yNorm), 0.001, 0.999)) * 0.18;
-    float sBias = (ly == 0) ? lp.sliceBias.x : ((ly == 1) ? lp.sliceBias.y : ((ly == 2) ? lp.sliceBias.z : lp.sliceBias.w));
+    float dome = Pow8(clamp(abs(yNorm), 0.001, 0.999)) * lp.vertTaper;
+    float sBias = ((ly == 0) ? lp.sliceBias.x : ((ly == 1) ? lp.sliceBias.y : ((ly == 2) ? lp.sliceBias.z : lp.sliceBias.w))) * lp.edgeBevel;
     return density > (thresh + sBias + dome);
 }
 
@@ -121,14 +128,15 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
         tEnd = (abs(dir.y) > 0.014) ? ((dir.y >= 0.0 ? (lp.topY - camY) : (lp.bottomY - camY)) * rcp(dir.y)) : lp.maxDist;
         entryNormal = float3(0, (dir.y >= 0.0) ? -1.0 : 1.0, 0);
     }
-    tEnd = min(tEnd, lp.maxDist);
-    if (tStart >= tEnd || tStart > lp.maxDist) return 0.0;
+    float maxD = lp.maxDist * lp.horizonFade;
+    float fadeD = lp.fadeDist * lp.horizonFade;
+    tEnd = min(tEnd, maxD);
+    if (tStart >= tEnd || tStart > maxD) return 0.0;
 
     float thresh = lerp(lp.baseThresh, lp.rainThresh, rainStrength);
     float slabH = max(lp.topY - lp.bottomY, 1.0);
     float sliceH = slabH * rcp(float(lp.numSlices));
-    float cloudTime = float(g_FrameIndex & 0xFFFFFFu) * 0.008;
-    float2 drift = float2(cloudTime * lp.driftSpeed, cloudTime * lp.driftSpeed * 0.14);
+    float2 drift = float2(lp.windPhaseBlk * lp.driftSpeed, lp.windPhaseBlk * lp.driftSpeed * 0.14);
     float2 gridScale = lp.cellAspect * rcp(lp.cellSize);
     float2 p0 = (g_CameraPos.xz + dir.xz * tStart + drift) * gridScale, dGrid = dir.xz * gridScale;
     int2 cell = int2(floor(p0)), stepI = int2(dGrid.x >= 0.0 ? 1 : -1, dGrid.y >= 0.0 ? 1 : -1);
@@ -150,13 +158,13 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
         else if (tMax.y <= tMaxY)                 { tCur = tMax.y; tMax.y += invD.y; cell.y += stepI.y; hitNorm = float3(0.0, 0.0, -float(stepI.y)); }
         else                                      { tCur = tMaxY;  tMaxY  += invDY;  ly     += stepY;   hitNorm = float3(0.0, -float(stepY), 0.0); }
     }
-    if (!hit || tCur > lp.maxDist) return 0.0;
+    if (!hit || tCur > maxD) return 0.0;
 
     float hitY = camY + dir.y * tCur;
     float heightFrac = saturate((hitY - lp.bottomY) / slabH);
     float2 hitWorldXZ = g_CameraPos.xz + dir.xz * tCur + drift;
     float2 hitGridXZ = hitWorldXZ * gridScale - hitNorm.xz * 0.04;
-    float trans = exp(-ComputeCloudOpticalDepth(hitGridXZ, hitY + hitNorm.y * 0.04, sunDir, lp, thresh) * 1.05);
+    float trans = exp(-ComputeCloudOpticalDepth(hitGridXZ, hitY + hitNorm.y * 0.04, sunDir, lp, thresh) * 1.05 * lp.selfShadowDepth);
     bool hasAbove = IsCloudVoxelSolid(cell, ly + 1, lp, thresh);
     bool hasBelow = IsCloudVoxelSolid(cell, ly - 1, lp, thresh);
     float creviceAo = 1.0;
@@ -193,18 +201,68 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
         else                           cB = int2(floor(float2(hitWorldXZ.x, hitY) * 1.25));
         cloudCol = ApplyPerceptualBayerCrushRGB(cloudCol, uint2(cB), crushLevels);
     }
-    float distFade = saturate((lp.maxDist - tCur) * rcp(max(lp.maxDist - lp.fadeDist * 0.55, 1.0)));
+    float distFade = exp(-max(tCur - fadeD * 0.55, 0.0) * 0.0020) * saturate((maxD - tCur) * rcp(max(maxD - fadeD * 0.72, 1.0)));
     outAlpha = saturate(lerp(lp.baseAlpha, lp.rainAlpha, rainStrength) * min(distFade, 0.88));
     outHitT  = tCur;
     return cloudCol;
 }
 
 float3 EvaluateBlockyCloudsEx(float3 rayDir, float3 sunDir, float rainStrength, float sssScale, float crushLevels, out float outAlpha) {
-    CloudLayerParams lower = { 192.0, 222.0, 10.0, 0.11, 0.21, 0.026, 0.55, 0.60, 0.43, 0.95, 1.00, 1850.0, 1100.0, float2(1.0, 1.0), 4, 0, 32, float4(0.03, -0.02, 0.02, 0.08) };
-    CloudLayerParams upper = { 318.0, 326.0, 6.0, 0.12, 0.24, 0.030, 0.95, 0.67, 0.54, 0.55, 0.72, 2200.0, 1350.0, float2(0.65, 1.45), 2, 1, 24, float4(0.00, 0.075, 1.0, 1.0) };
-    float aL, tL, aH, tH;
-    float3 cL = EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssScale, crushLevels, lower, aL, tL);
-    float3 cH = EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssScale, crushLevels, upper, aH, tH);
+#ifdef VANILLART_TEXEL_KEY_HLSLI
+    if (g_BiomeSkyHorizonTint.w > 0.5) { outAlpha = 0.0; return float3(0.0, 0.0, 0.0); }
+    float cov1   = saturate(g_BiomeCloudParams.x);
+    float thick1 = clamp(g_BiomeCloudParams.y, 1.0, 14.0);
+    float alt1   = clamp(g_BiomeCloudParams.z, 140.0, 250.0);
+    float cov2   = saturate(g_BiomeCloudParams.w);
+    float3 cTint = g_BiomeCloudTint.rgb;
+    float macroW = g_CloudShapeLowerA.x;
+    float midW   = g_CloudShapeLowerA.y;
+    float fineW  = g_CloudShapeLowerA.z;
+    float streakW = g_CloudShapeLowerA.w;
+    float vertTaper = g_CloudShapeLowerB.x;
+    float edgeBevel = g_CloudShapeLowerB.y;
+    float selfShadowDepth = g_CloudShapeLowerB.z;
+    float sssEff = sssScale * g_CloudShapeLowerB.w;
+    float upAltOff = g_CloudShapeUpperA.x;
+    float upThick  = g_CloudShapeUpperA.y;
+    float upStreak = g_CloudShapeUpperA.z;
+    float upOpac   = g_CloudShapeUpperA.w;
+    float windPhaseBlk = g_CloudShapeMotion.x;
+    float frontContrast = g_CloudShapeMotion.y;
+    float horizonFade = max(g_CloudShapeMotion.z, 0.25);
+#else
+    float cov1   = 0.42;
+    float thick1 = 6.0;
+    float alt1   = 192.0;
+    float cov2   = 0.25;
+    float3 cTint = float3(1.0, 1.0, 1.0);
+    float macroW = 0.78;
+    float midW   = 0.22;
+    float fineW  = 0.14;
+    float streakW = 0.00;
+    float vertTaper = 0.18;
+    float edgeBevel = 0.55;
+    float selfShadowDepth = 0.95;
+    float sssEff = sssScale;
+    float upAltOff = 48.0;
+    float upThick  = 8.0;
+    float upStreak = 0.65;
+    float upOpac   = 0.72;
+    float windPhaseBlk = 0.0;
+    float frontContrast = 0.18;
+    float horizonFade = 1.0;
+#endif
+    float th1 = lerp(0.74, 0.34, cov1);
+    float th2 = lerp(0.84, 0.44, cov2);
+    float top1 = alt1 + thick1 * 4.5;
+    float alt2 = top1 + upAltOff;
+    CloudLayerParams lower = { alt1, top1, 10.0, 0.11, 0.21, 0.026, 0.55, th1, min(th1, 0.43), 0.95, 1.00, 1850.0, 1100.0, float2(1.0, 1.0), 4, 0, 32, float4(0.03, -0.02, 0.02, 0.08), macroW, midW, fineW, streakW, vertTaper, edgeBevel, selfShadowDepth, frontContrast, windPhaseBlk, horizonFade };
+    CloudLayerParams upper = { alt2, alt2 + upThick, 6.0, 0.12, 0.24, 0.030, 0.95, th2, min(th2, 0.52), saturate(cov2 * 1.45) * upOpac, 0.72 * upOpac, 2200.0, 1350.0, float2(0.65, 1.45), 2, 1, 18, float4(0.00, 0.075, 1.0, 1.0), macroW, midW, fineW, upStreak, vertTaper * 0.5, edgeBevel, selfShadowDepth * 0.85, frontContrast, windPhaseBlk, horizonFade };
+    float aL, tL, aH = 0.0, tH = 1e9;
+    float3 cL = EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssEff, crushLevels, lower, aL, tL) * cTint;
+    float3 cH = (cov2 > 0.02 && upOpac > 0.01)
+        ? (EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssEff, crushLevels, upper, aH, tH) * cTint)
+        : float3(0.0, 0.0, 0.0);
     float3 nC = (tL <= tH) ? cL : cH, fC = (tL <= tH) ? cH : cL;
     float  nA = (tL <= tH) ? aL : aH, fA = (tL <= tH) ? aH : aL;
     outAlpha = nA + fA * (1.0 - nA);
@@ -215,11 +273,159 @@ float3 EvaluateBlockyClouds(float3 rayDir, float3 sunDir, float rainStrength, fl
     return EvaluateBlockyCloudsEx(rayDir, sunDir, rainStrength, sssScale, 0.0, outAlpha);
 }
 
-// Crisp grid-locked procedural sun, cratered moon, and 1x1 pixel-grid stars (zero vanilla sky leaks)
-float3 EvaluateCelestialAndStars(float3 d, float3 sunDir, float sunEl, float rain) {
+// WO-022: 3-depth starfield (far cosmic dust, mid-depth blackbody stars, bright foreground + cross halo)
+uint StarHash2D(int2 c, uint seed) {
+    uint h = uint(c.x * 374761393) ^ uint(c.y * 668265263) ^ seed;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return h ^ (h >> 16u);
+}
+
+float3 EvaluateMultiDepthStars(float3 d, float starVis, float starScale, float cosD, float timeS, float auroraLum = 0.0) {
+    if (starVis <= 0.01 || starScale <= 0.001) return float3(0.0, 0.0, 0.0);
+    float celMask  = 1.0 - saturate(Pow8(saturate(abs(cosD))) * 1.4);
+    float starMask = saturate(1.0 - max(auroraLum * 1.4, 0.0));
+    float baseRes  = max(SkyDitherGridRes(), 200.0);
+    float3 acc     = float3(0.0, 0.0, 0.0);
+
+    // Tier 1: Far faint cosmic dust (~0.44% spawn, crisp 1-texel pinpoint)
+    int2 c1 = SkySpherePixelCoords(d, baseRes * 3.0);
+    uint h1 = StarHash2D(c1, 0xA5A5A5A5u);
+    if ((h1 & 0x7FFu) < 9u) {
+        float m1 = float((h1 >> 11u) & 0xFFu) * (1.0 / 255.0);
+        acc += float3(0.76, 0.84, 1.00) * lerp(0.04, 0.11, m1);
+    }
+
+    // Tier 2: Mid-depth stars (~0.34% spawn, blackbody tint + slow twinkle)
+    int2 c2 = SkySpherePixelCoords(d, baseRes * 1.8);
+    uint h2 = StarHash2D(c2, 0x3C6EF372u);
+    if ((h2 & 0x7FFu) < 7u) {
+        float mag2   = float((h2 >> 11u) & 0xFFu) * (1.0 / 255.0);
+        float temp2  = float((h2 >> 19u) & 0xFFu) * (1.0 / 255.0);
+        float phase2 = float((h2 >> 27u) & 0x1Fu) * (1.0 / 31.0);
+        float twk2   = 0.82 + 0.18 * sin(timeS * 0.65 * (0.85 + phase2 * 0.5) + phase2 * 6.2831853);
+        float3 col2  = (temp2 < 0.35) ? float3(0.75, 0.85, 1.00)
+                     : (temp2 < 0.72) ? float3(0.98, 0.99, 1.00)
+                                      : float3(1.00, 0.89, 0.71);
+        acc += col2 * (lerp(0.14, 0.34, mag2 * mag2) * twk2);
+    }
+
+    // Tier 3: Bright pinpoint foreground stars (~0.17% spawn, crisp 1-texel point, zero cross halo)
+    float res3 = baseRes * 0.75;
+    int2  c3   = SkySpherePixelCoords(d, res3);
+    uint  h3   = StarHash2D(c3, 0x9E3779B9u);
+    if ((h3 & 0xFFFu) < 7u) {
+        float mag3  = float((h3 >> 12u) & 0xFFu) * (1.0 / 255.0);
+        float temp3 = float((h3 >> 20u) & 0xFFu) * (1.0 / 255.0);
+        float3 col3 = lerp(float3(0.75, 0.85, 1.00), float3(1.00, 0.89, 0.71), temp3);
+        acc += col3 * lerp(0.45, 0.85, mag3);
+    }
+    return acc * (starVis * celMask * starMask * starScale);
+}
+
+// w23: Seamless 360-degree blocky vertical-curtain aurora (zero plane-slice onion rings).
+// Both The End (dimId == 2) and Overworld Full Moon (dimId == 0) share the mellow purple/lavender palette.
+float3 EvaluateBlockyVerticalAurora(
+    float3 dir,
+    float  timeSec,
+    uint   dimId,
+    float  auroraStrength,
+    float  endFlashIntensity,
+    float  nightWeight
+) {
+    if (auroraStrength <= 0.001) return float3(0.0, 0.0, 0.0);
+
+    const bool isEnd = (dimId == 2u);
+    if (!isEnd && nightWeight <= 0.01) return float3(0.0, 0.0, 0.0);
+
+    // Glacial ethereal drift (~7x slower than WO-022)
+    float tSlow = timeSec * 0.014;
+
+    // Seamless periodic azimuth in [0, 1)
+    float azRad  = atan2(dir.z, dir.x);
+    float azNorm = frac(azRad * 0.159154943 + 1.0);
+
+    // Blocky vertical curtain column grids (integer harmonics on 2*PI => 0 seam at +-PI)
+    const float kColsA = 96.0;
+    const float kColsB = 48.0;
+    float colAngleA_snap = (floor(azNorm * kColsA) + 0.5) * (6.2831853 / kColsA);
+    float colAngleB_snap = (floor(azNorm * kColsB) + 0.5) * (6.2831853 / kColsB);
+    float smoothAngle    = azNorm * 6.2831853;
+
+    // The End: crisp blocky vertical pillars + chunky vertical pixel stepping (44 steps).
+    // Overworld: softer, less-defined vertical glow with zero visible contour lines.
+    float angA = isEnd ? colAngleA_snap : lerp(smoothAngle, colAngleB_snap, 0.30);
+    float angB = isEnd ? colAngleB_snap : lerp(smoothAngle, colAngleB_snap, 0.20);
+    float yQ   = (floor(dir.y * 44.0) + 0.5) * (1.0 / 44.0);
+    float yEval = isEnd ? lerp(dir.y, yQ, 0.85) : dir.y;
+
+    // Primary tall glowing vertical shafts separated by darker void pockets
+    float waveA = 0.50
+        + 0.24 * sin(angA * 3.0  + tSlow * 0.85)
+        + 0.18 * sin(angA * 7.0  - tSlow * 0.62 + 1.40)
+        + 0.14 * sin(angA * 13.0 + tSlow * 0.45 + 2.90)
+        + 0.10 * sin(angA * 23.0 - tSlow * 0.30 + 0.70);
+    float pillarA = smoothstep(isEnd ? 0.36 : 0.30, isEnd ? 0.88 : 0.92, waveA);
+    pillarA *= pillarA;
+
+    // Secondary broader atmospheric veil tying the shafts together along the horizon
+    float waveB = 0.50
+        + 0.28 * sin(angB * 2.0  - tSlow * 0.50 + 0.90)
+        + 0.20 * sin(angB * 5.0  + tSlow * 0.38 + 2.10)
+        + 0.12 * sin(angB * 11.0 - tSlow * 0.25 + 4.30);
+    float veilB = smoothstep(0.28, 0.86, waveB);
+
+    // Variable per-column peak height so shafts rise to organic staggered altitudes
+    float colHeight = lerp(
+        0.36, 0.86,
+        saturate(0.50 + 0.34 * sin(angA * 5.0 + tSlow * 0.35 + 1.10)
+                      + 0.24 * sin(angA * 11.0 - tSlow * 0.28 + 3.20))
+    );
+
+    float vBase = isEnd ? smoothstep(-0.14, 0.10, yEval) : smoothstep(0.02, 0.22, yEval);
+    float vTopA = 1.0 - smoothstep(0.14, colHeight, yEval);
+    float vTopB = 1.0 - smoothstep(0.06, 0.50, yEval);
+    float vBelly = exp(-pow((yEval - 0.16) * 3.2, 2.0));
+
+    float curtain = (pillarA * vTopA * (0.62 + 0.52 * vBelly) + veilB * vTopB * 0.40) * vBase;
+
+    // Subtle vertical pixel-column intensity variation in The End only (never horizontal bands)
+    if (isEnd) {
+        float colStreak = 0.84 + 0.16 * sin(colAngleA_snap * 37.0 + tSlow * 0.40);
+        curtain *= colStreak;
+    } else {
+        // Extra soft fade toward zenith in Overworld so it feels ethereal and understated
+        curtain *= (1.0 - smoothstep(0.45, 0.82, dir.y));
+    }
+
+    // Mellow End Violet / Orchid / Soft Lavender palette (shared by End & Overworld, zero cyan)
+    const float3 colDeep = float3(0.16, 0.03, 0.30);
+    const float3 colMid  = float3(0.42, 0.13, 0.64);
+    const float3 colCore = float3(0.72, 0.42, 0.90);
+
+    float3 col = lerp(colDeep, colMid, smoothstep(0.04, 0.52, curtain));
+    col = lerp(col, colCore, smoothstep(0.52, 1.02, curtain) * 0.68);
+
+    float flashBoost = isEnd ? (1.0 + saturate(endFlashIntensity) * 0.35) : 1.0;
+    float gain = (isEnd ? 0.32 : (0.14 * nightWeight)) * auroraStrength * flashBoost;
+    return col * (curtain * gain);
+}
+
+// Crisp grid-locked procedural sun, cratered moon, and 3-depth pixel-grid stars (zero vanilla sky leaks)
+float3 EvaluateCelestialAndStars(float3 d, float3 sunDir, float sunEl, float rain, float auroraLum = 0.0) {
     float3 outC = float3(0, 0, 0);
     float vis = (1.0 - 0.85 * rain) * smoothstep(-0.04, 0.04, d.y);
     if (vis <= 1e-4) return outC;
+#ifdef VANILLART_TEXEL_KEY_HLSLI
+    float starScale    = g_SkyTuningA.x;
+    float moonScale    = g_SkyTuningA.y;
+    float sunDiskScale = g_SkyTuningA.z;
+    float timeS        = float(g_FrameIndex & 0xFFFFu) * 0.016667;
+#else
+    float starScale    = 1.0;
+    float moonScale    = 1.0;
+    float sunDiskScale = 1.0;
+    float timeS        = 0.0;
+#endif
     float3 refAxis = (abs(sunDir.z) < 0.9) ? float3(0, 0, 1) : float3(1, 0, 0);
     float3 sR = normalize(cross(refAxis, sunDir)), sU = cross(sunDir, sR);
     float cosD = dot(d, sunDir);
@@ -228,8 +434,10 @@ float3 EvaluateCelestialAndStars(float3 d, float3 sunDir, float sunEl, float rai
         // Snap sun/moon disc onto crisp 16x16 angular pixel cells
         float box = max(abs(uv.x), abs(uv.y));
         if (sunEl >= -0.02) {
-            float sunMask = (box <= 0.046) ? 1.0 : 0.0;
-            float core    = (box <= 0.032) ? 1.0 : 0.0;
+            float rOuter  = 0.046 * sunDiskScale;
+            float rInner  = 0.032 * sunDiskScale;
+            float sunMask = (box <= rOuter) ? 1.0 : 0.0;
+            float core    = (box <= rInner) ? 1.0 : 0.0;
             float3 sCol   = lerp(float3(1.0, 0.56, 0.18), float3(1.0, 0.96, 0.86), saturate(sunEl * 3.0));
             outC += sCol * (sunMask * (10.0 + 6.0 * core)) * vis * smoothstep(-0.02, 0.04, sunEl);
         } else {
@@ -237,24 +445,12 @@ float3 EvaluateCelestialAndStars(float3 d, float3 sunDir, float sunEl, float rai
             int2 mPx = int2(floor((uv * rcp(0.036) * 0.5 + 0.5) * 8.0));
             uint mh = uint(mPx.x * 73 + mPx.y * 151) ^ 0x5Au; mh = (mh ^ (mh >> 4u)) * 0x27d4eb2du;
             float crater = lerp(0.72, 1.08, float(mh & 7u) * (1.0 / 7.0));
-            outC += float3(0.78, 0.88, 1.08) * (moonMask * 5.0 * crater) * vis * smoothstep(0.0, -0.07, sunEl);
+            outC += float3(0.78, 0.88, 1.08) * (moonMask * 5.0 * moonScale * crater) * vis * smoothstep(0.0, -0.07, sunEl);
         }
     }
-    // Fine 1x1 pixel stars locked to seamless equal-area spherical grid (fade softly into Revox misty night horizon)
+    // 3-depth starfield locked to seamless equal-area spherical grid (fade softly into Revox misty night horizon)
     float starVis = saturate((-sunEl + 0.04) / 0.18) * vis * smoothstep(0.06, 0.32, d.y);
-    if (starVis > 0.01) {
-        // Suppress stars right next to the moon/sun
-        float celMask = 1.0 - saturate(Pow8(saturate(abs(cosD))) * 1.4);
-        int2  sCell   = SkySpherePixelCoords(d, max(SkyDitherGridRes() * 2.0, 400.0));
-        uint  sh      = uint(sCell.x * 374761393) ^ uint(sCell.y * 668265263) ^ 0xA5A5A5A5u;
-        sh = (sh ^ (sh >> 13u)) * 1274126177u; sh ^= (sh >> 16u);
-        if ((sh & 0x1FFu) < 3u) {
-            float mag = float((sh >> 9u) & 0xFFu) * (1.0 / 255.0);
-            float br  = (0.30 + 1.05 * (mag * mag));
-            float3 stCol = lerp(float3(0.68, 0.84, 1.04), float3(1.00, 0.90, 0.74), float((sh >> 17u) & 0xFFu) * (1.0 / 255.0));
-            outC += stCol * (br * starVis * celMask * 1.05);
-        }
-    }
+    outC += EvaluateMultiDepthStars(d, starVis, starScale, cosD, timeS, auroraLum);
     return outC;
 }
 
@@ -262,6 +458,49 @@ float3 EvaluateCelestialAndStars(float3 d, float3 sunDir, float sunEl, float rai
 float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) {
     float3 d = normalize(rayDir), sunDir = normalize(g_SunDir.xyz);
     float up = saturate(d.y), sunEl = g_SunRadiance.w, rain = saturate(g_SkyZenith.w);
+#ifdef VANILLART_TEXEL_KEY_HLSLI
+    float3 bZenTint = g_BiomeSkyZenithTint.rgb;
+    float3 bHorTint = g_BiomeSkyHorizonTint.rgb;
+    float  dimId    = g_BiomeSkyHorizonTint.w;
+    if (dimId > 0.5 && dimId < 1.5) {
+        return g_BiomeFogParams.rgb * 0.19;
+    }
+    if (dimId >= 1.5) {
+        // w23: Deep moody End void + blocky vertical aurora + clean pinpoint stars + purple End Flash + ordered dither
+        float  timeS   = float(g_FrameIndex & 0xFFFFu) * 0.016667;
+        float3 endHor  = float3(0.022, 0.008, 0.046);
+        float3 endZen  = float3(0.005, 0.002, 0.014);
+        float3 endLow  = float3(0.003, 0.001, 0.008);
+        float3 endVoid = (d.y >= 0.0)
+            ? lerp(endHor, endZen, smoothstep(0.0, 0.65, d.y))
+            : lerp(endHor, endLow, smoothstep(0.0, -0.45, d.y));
+        float3 aurEnd  = EvaluateBlockyVerticalAurora(d, timeS, 2u, g_CloudShapeMotion.w, g_EndFlashDirAndIntensity.w, 1.0);
+        endVoid       += aurEnd;
+        float crushEnd = ResolveSkyCrushLevels(skySteps);
+        if (crushEnd >= 3.0) {
+            int2   endCell  = SkySpherePixelCoords(d, SkyDitherGridRes());
+            float3 endCrush = ApplyPerceptualBayerCrushRGB(endVoid, uint2(endCell), crushEnd);
+            float  endLum   = dot(endVoid, float3(0.2126, 0.7152, 0.0722));
+            endVoid         = lerp(endVoid, endCrush, smoothstep(0.012, 0.045, endLum));
+        }
+        float  aurLum  = dot(aurEnd, float3(0.2126, 0.7152, 0.0722));
+        endVoid       += EvaluateMultiDepthStars(d, 1.0, g_SkyTuningA.x, 0.0, timeS, aurLum) * 0.65;
+        if (g_EndFlashDirAndIntensity.w > 0.001 || g_EndFlashColorAndPhase.w > 0.001) {
+            float3 fDir        = normalize(g_EndFlashDirAndIntensity.xyz);
+            float  cosF        = saturate(dot(d, fDir));
+            float  ang         = atan2(d.z - fDir.z, d.x - fDir.x);
+            float  rays        = 0.82 + 0.18 * sin(ang * 7.0 + fDir.x * 12.0) * cos(ang * 11.0 - fDir.z * 9.0);
+            float  coreMask    = pow(cosF, 24.0);
+            float  burst       = (pow(cosF, 96.0) * 3.8 + pow(cosF, 10.0) * 0.85 * rays + pow(cosF, 2.5) * 0.18) * g_EndFlashColorAndPhase.w;
+            float3 flashSkyCol = lerp(float3(0.48, 0.08, 0.95), float3(0.88, 0.56, 1.00), coreMask);
+            endVoid           += flashSkyCol * burst;
+        }
+        return max(endVoid, 0.0);
+    }
+#else
+    float3 bZenTint = float3(1.0, 1.0, 1.0);
+    float3 bHorTint = float3(1.0, 1.0, 1.0);
+#endif
     float cosSun = dot(d, sunDir);
     float VdotSM1 = saturate(cosSun); VdotSM1 *= VdotSM1;
     float VdotSM2 = VdotSM1 * VdotSM1;
@@ -273,10 +512,20 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     float nightF = saturate((-sunEl - 0.02) / 0.14);
     float twilight = saturate(1.0 - abs(sunEl - 0.03) / 0.20) * smoothstep(-0.15, -0.02, sunEl) * (1.0 - 0.60 * rain);
 
-    // Richly saturated Revox day sky: deep cobalt-indigo zenith -> periwinkle mid -> bright sky/golden-peach horizon
-    float3 dayZen = g_SkyZenith.rgb * float3(0.92, 1.02, 1.18);
-    float3 dayMid = lerp(g_SkyZenith.rgb * float3(1.45, 1.65, 1.52), g_SkyHorizon.rgb * float3(0.88, 0.94, 1.10), 0.56);
-    float3 dayHor = lerp(g_SkyHorizon.rgb * float3(1.08, 1.04, 1.06), float3(1.38, 0.86, 0.50) * sunsetWarmth, invNoon * (0.45 + 0.35 * VdotSM1) * (1.0 - 0.70 * rain));
+    // Richly saturated Revox day sky modulated by biome zenith/horizon tints
+    float  dayFactor   = saturate(sunEl * 2.5 + 0.35);
+    float3 zenithCol   = g_SkyZenith.rgb * float3(0.92, 1.02, 1.18);
+    float3 horizCol    = lerp(g_SkyHorizon.rgb * float3(1.08, 1.04, 1.06), float3(1.38, 0.86, 0.50) * sunsetWarmth, invNoon * (0.45 + 0.35 * VdotSM1) * (1.0 - 0.70 * rain));
+    float  zLuma       = dot(zenithCol, float3(0.2126, 0.7152, 0.0722));
+    float  hLuma       = dot(horizCol,  float3(0.2126, 0.7152, 0.0722));
+    float3 blueTinge   = float3(0.32, 0.54, 1.00);
+    float3 biomeZenCol = lerp(bZenTint, blueTinge, 0.15) * max(zLuma * 1.45, 0.18);
+    float3 biomeHorCol = bHorTint * max(hLuma * 1.15, 0.12);
+    zenithCol          = lerp(zenithCol, biomeZenCol, 0.85 * dayFactor);
+    horizCol           = lerp(horizCol,  biomeHorCol, 0.85 * dayFactor);
+    float3 dayZen      = zenithCol;
+    float3 dayMid      = lerp(zenithCol * 1.18, horizCol * 0.98, 0.52);
+    float3 dayHor      = horizCol;
 
     float vGrad = pow(max(1.0 - up, 0.0), 1.85 - VdotSM2 * 0.45);
     float hGrad = pow(max(1.0 - up, 0.0), 3.4);
@@ -307,7 +556,11 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     float glareCos = saturate(cosSun);
     float glareP   = Pow8(glareCos);
     float glare    = (0.075 * rcp(1.0 - 0.925 * glareP) - 0.075) * (1.0 - 0.55 * rain);
+#ifdef VANILLART_TEXEL_KEY_HLSLI
+    float moonMistHalo = pow(glareCos, 5.0) * 0.026 * nightF * (1.0 - 0.45 * rain) * g_SkyTuningA.y;
+#else
     float moonMistHalo = pow(glareCos, 5.0) * 0.026 * nightF * (1.0 - 0.45 * rain);
+#endif
     float3 glareCol = lerp(float3(0.38, 0.50, 0.66), float3(1.15, 0.88, 0.62) * sunsetWarmth, dayT);
     skyCol += glareCol * (glare * lerp(0.28, 0.55, dayT) * (0.55 + 0.45 * hGrad) + moonMistHalo);
 
@@ -338,7 +591,27 @@ float3 EvaluateSkyNoClouds(float3 rayDir) { return EvaluateSkyNoCloudsEx(rayDir,
 float3 EvaluateSkyEx(float3 rayDir, bool includeSunDisk, float skySteps, float sunsetWarmth, float cloudSss) {
     float3 d = normalize(rayDir), sunDir = normalize(g_SunDir.xyz);
     float3 skyCol = EvaluateSkyNoCloudsEx(d, skySteps, sunsetWarmth);
-    if (includeSunDisk) skyCol += EvaluateCelestialAndStars(d, sunDir, g_SunRadiance.w, saturate(g_SkyZenith.w));
+#ifdef VANILLART_TEXEL_KEY_HLSLI
+    // WO-021: Nether (dimId==1) & The End (dimId==2) NEVER evaluate Overworld sun, moon, or clouds.
+    if (g_BiomeSkyHorizonTint.w > 0.5) {
+        return skyCol;
+    }
+#endif
+#ifdef VANILLART_TEXEL_KEY_HLSLI
+    // w23: Overworld Full Moon (moonPhase == 0) blocky vertical aurora behind clouds
+    uint   moonPhase = uint(round(g_SkyTuningA.w * 8.0)) & 7u;
+    float  nightAur  = saturate((-g_SunRadiance.w - 0.02) / 0.14) * (1.0 - 0.75 * saturate(g_SkyZenith.w));
+    float3 owAur     = float3(0.0, 0.0, 0.0);
+    if (moonPhase == 0u && nightAur > 0.02 && g_CloudShapeMotion.w > 0.01) {
+        float timeSA = float(g_FrameIndex & 0xFFFFu) * 0.016667;
+        owAur = EvaluateBlockyVerticalAurora(d, timeSA, 0u, g_CloudShapeMotion.w, 0.0, nightAur);
+    }
+    float owAurLum = dot(owAur, float3(0.2126, 0.7152, 0.0722));
+    if (includeSunDisk) skyCol += EvaluateCelestialAndStars(d, sunDir, g_SunRadiance.w, saturate(g_SkyZenith.w), owAurLum);
+    skyCol += owAur;
+#else
+    if (includeSunDisk) skyCol += EvaluateCelestialAndStars(d, sunDir, g_SunRadiance.w, saturate(g_SkyZenith.w), 0.0);
+#endif
     float crushLv = ResolveSkyCrushLevels(skySteps);
     float ca = 0.0; float3 cc = EvaluateBlockyCloudsEx(d, sunDir, g_SkyZenith.w, cloudSss, crushLv, ca);
     return lerp(skyCol, cc, ca);

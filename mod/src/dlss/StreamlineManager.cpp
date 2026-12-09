@@ -331,6 +331,7 @@ bool StreamlineManager::Evaluate(
     const abi::ArkeFrameResources&      arkeRes,
     ID3D12Resource*                     roughnessRes,
     ID3D12Resource*                     specHitDistRes,
+    ID3D12Resource*                     specAlbedoRes,
     const camera::CameraHistoryTracker& cam,
     const camera::JitterSample&         jitter,
     uint32_t                            frameIndex,
@@ -458,7 +459,8 @@ bool StreamlineManager::Evaluate(
         arkeRes.colortex1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM);
     sl::Resource resSpecAlbedo = MakeD3D12TextureResource(
-        arkeRes.colortex2, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        (specAlbedoRes != nullptr) ? specAlbedoRes : arkeRes.colortex2,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM);
     sl::Resource resNormals = MakeD3D12TextureResource(
         arkeRes.colortex3, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,

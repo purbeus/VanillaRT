@@ -1,0 +1,753 @@
+#include "standalone/StandaloneWorldAdapter.h"
+#include "standalone/StandaloneChunkStreamer.h"
+#include "core/BiomeAtmosphere.h"
+#include "core/CloudShapeStore.h"
+#include "core/SettingsStore.h"
+
+#include <MinHook.h>
+#include <Windows.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace vanillart::standalone {
+
+namespace {
+
+struct HookSlot {
+    void* target = nullptr;
+    void* detour = nullptr;
+};
+
+std::vector<HookSlot> g_Hooks;
+
+using FnSetupCamera     = void(__fastcall*)(void* self, void* camera, float partialTick);
+using FnPreRenderUpdate = void(__fastcall*)(void* self, void* screenContext, void* params);
+using FnRenderCamera    = void(__fastcall*)(void* self, void* actorCtx, const void* renderObj, void* ci);
+using FnLocalPlayerTurn = void(__fastcall*)(void* self, const float* deltaRot);
+using FnMouseFeed       = void(__fastcall*)(void* self, char actionId, signed char btnData, short x, short y, short dx, short dy, bool motionless);
+
+[[maybe_unused]] FnSetupCamera     g_OrigSetupCamera     = nullptr;
+FnPreRenderUpdate g_OrigPreRenderUpdate = nullptr;
+FnRenderCamera    g_OrigRenderCamera    = nullptr;
+FnLocalPlayerTurn g_OrigLocalPlayerTurn = nullptr;
+FnMouseFeed       g_OrigMouseFeed       = nullptr;
+
+RuntimeBridge*       g_Bridge  = nullptr;
+BedrockStructOffsets g_Structs{};
+void (*g_Log)(const char*) = nullptr;
+std::atomic<bool>    g_WorldActive{ false };
+std::atomic<bool>    g_SetupCameraActive{ false };
+uint32_t             g_CamFrameCount = 0u;
+uint32_t             g_CamFailCount  = 0u;
+bool                 g_WarnedCam     = false;
+
+struct CamDiag {
+    int        reason = 0;
+    const void* wsCam = nullptr;
+    uint64_t   viewQ[5]{};
+    uint64_t   projQ[5]{};
+    float      pos[3]{};
+    float      aspect = 0.0f;
+    float      fov    = 0.0f;
+    float      zNear  = 0.0f;
+    float      zFar   = 0.0f;
+    float      p0     = 0.0f;
+    float      p5     = 0.0f;
+    float      p10    = 0.0f;
+    float      p11    = 0.0f;
+    float      p14    = 0.0f;
+    float      p15    = 0.0f;
+};
+
+struct CamExtract {
+    float view[16]{};
+    float proj[16]{};
+    float pos[3]{};
+    float nearP         = 0.05f;
+    float farP          = 512.0f;
+    float fov           = 1.22173048f;
+    float aspect        = 16.0f / 9.0f;
+    bool  depthInverted = false;
+};
+
+bool IsFinite3(const float* p) noexcept {
+    return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+}
+
+bool TryReadMatrixStackTop(const uint8_t* stackBase, float out16[16]) noexcept {
+    if (stackBase == nullptr) return false;
+    __try {
+        // MatrixStack::stack is std::deque<Matrix> (40 bytes, sizeof(Matrix)==64 => _DEQUESIZ==1).
+        // MSVC _MD layout: _Myproxy (+0), _Map (+8), _Mapsize (+16), _Myoff (+24), _Mysize (+32).
+        const auto* const* map     = *reinterpret_cast<const uint8_t* const* const*>(stackBase + 8u);
+        const size_t       mapSize = *reinterpret_cast<const size_t*>(stackBase + 16u);
+        const size_t       myOff   = *reinterpret_cast<const size_t*>(stackBase + 24u);
+        const size_t       mySize  = *reinterpret_cast<const size_t*>(stackBase + 32u);
+        if (map == nullptr || mapSize == 0u || mySize == 0u || mySize > 4096u) return false;
+        const size_t idx = (myOff + mySize - 1u) % mapSize;
+        const uint8_t* topPtr = map[idx];
+        if (topPtr == nullptr) return false;
+        std::memcpy(out16, topPtr, 64u);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool TryExtractCamera(
+    const void*               fallbackPosPtr,
+    const void*               mceCam,
+    const BedrockStructOffsets& st,
+    CamExtract&               out,
+    CamDiag*                  diag = nullptr
+) noexcept {
+    if (diag != nullptr) {
+        *diag = {};
+        diag->wsCam = mceCam;
+    }
+    if (mceCam == nullptr) {
+        if (diag != nullptr) diag->reason = 1;
+        return false;
+    }
+    __try {
+        const auto* cam = static_cast<const uint8_t*>(mceCam);
+        if (diag != nullptr) {
+            std::memcpy(diag->viewQ, cam + st.camViewMatrixStack, 40u);
+            std::memcpy(diag->projQ, cam + st.camProjMatrixStack, 40u);
+            std::memcpy(diag->pos, cam + st.camPosition, 12u);
+            diag->aspect = *reinterpret_cast<const float*>(cam + st.camAspectRatio);
+            diag->fov    = *reinterpret_cast<const float*>(cam + st.camFov);
+            diag->zNear  = *reinterpret_cast<const float*>(cam + st.camZNear);
+            diag->zFar   = *reinterpret_cast<const float*>(cam + st.camZFar);
+        }
+
+        if (!TryReadMatrixStackTop(cam + st.camViewMatrixStack, out.view)) {
+            if (diag != nullptr) diag->reason = 2;
+            return false;
+        }
+        if (!TryReadMatrixStackTop(cam + st.camProjMatrixStack, out.proj)) {
+            if (diag != nullptr) diag->reason = 3;
+            return false;
+        }
+        if (diag != nullptr) {
+            diag->p0  = out.proj[0];
+            diag->p5  = out.proj[5];
+            diag->p10 = out.proj[10];
+            diag->p11 = out.proj[11];
+            diag->p14 = out.proj[14];
+            diag->p15 = out.proj[15];
+        }
+
+        if (std::abs(out.proj[15]) > 1e-4f || std::abs(out.proj[11]) < 0.5f ||
+            std::abs(out.proj[0]) < 1e-4f || std::abs(out.proj[5]) < 1e-4f) {
+            if (diag != nullptr) diag->reason = 4;
+            return false;
+        }
+
+        const bool hasViewTrans =
+            (std::abs(out.view[12]) > 1e-4f || std::abs(out.view[13]) > 1e-4f || std::abs(out.view[14]) > 1e-4f);
+        if (hasViewTrans) {
+            out.pos[0] = -(out.view[0] * out.view[12] + out.view[1] * out.view[13] + out.view[2] * out.view[14]);
+            out.pos[1] = -(out.view[4] * out.view[12] + out.view[5] * out.view[13] + out.view[6] * out.view[14]);
+            out.pos[2] = -(out.view[8] * out.view[12] + out.view[9] * out.view[13] + out.view[10] * out.view[14]);
+            if (!IsFinite3(out.pos)) {
+                if (diag != nullptr) diag->reason = 5;
+                return false;
+            }
+        } else {
+            const auto* cpos = reinterpret_cast<const float*>(cam + st.camPosition);
+            const auto* fpos = static_cast<const float*>(fallbackPosPtr);
+            if (IsFinite3(cpos) && (cpos[0] * cpos[0] + cpos[1] * cpos[1] + cpos[2] * cpos[2]) > 1e-4f) {
+                std::memcpy(out.pos, cpos, 12u);
+            } else if (fpos != nullptr && IsFinite3(fpos) && (fpos[0] * fpos[0] + fpos[1] * fpos[1] + fpos[2] * fpos[2]) > 1e-4f) {
+                std::memcpy(out.pos, fpos, 12u);
+            } else {
+                if (diag != nullptr) diag->reason = 6;
+                return false;
+            }
+            out.view[12] = -(out.pos[0] * out.view[0] + out.pos[1] * out.view[4] + out.pos[2] * out.view[8]);
+            out.view[13] = -(out.pos[0] * out.view[1] + out.pos[1] * out.view[5] + out.pos[2] * out.view[9]);
+            out.view[14] = -(out.pos[0] * out.view[2] + out.pos[1] * out.view[6] + out.pos[2] * out.view[10]);
+        }
+
+        out.aspect = *reinterpret_cast<const float*>(cam + st.camAspectRatio);
+        out.fov    = *reinterpret_cast<const float*>(cam + st.camFov);
+        out.nearP  = *reinterpret_cast<const float*>(cam + st.camZNear);
+        out.farP   = *reinterpret_cast<const float*>(cam + st.camZFar);
+
+        if (out.fov > 3.2f) out.fov *= 0.0174532925f;
+
+        // mWorldSpaceCamera often leaves scalar mFov/mAspectRatio/mZNear/mZFar zeroed;
+        // derive them directly from the validated perspective projection matrix (matching VanillaRTMod.cpp fallback).
+        if (!std::isfinite(out.fov) || out.fov <= 0.15f || out.fov >= 3.1f) {
+            const float derivedFov = 2.0f * std::atan(1.0f / std::max(std::abs(out.proj[5]), 1e-4f));
+            out.fov = (std::isfinite(derivedFov) && derivedFov > 0.15f && derivedFov < 3.1f) ? derivedFov : 1.22173048f;
+        }
+        if (!std::isfinite(out.aspect) || out.aspect <= 0.1f || out.aspect > 10.0f) {
+            const float derivedAsp = std::abs(out.proj[5] / out.proj[0]);
+            out.aspect = (std::isfinite(derivedAsp) && derivedAsp > 0.1f && derivedAsp < 10.0f) ? derivedAsp : (16.0f / 9.0f);
+        }
+        out.depthInverted = (out.proj[14] > 0.0f);
+        if (!std::isfinite(out.nearP) || !std::isfinite(out.farP) || out.nearP <= 0.001f || out.farP <= out.nearP) {
+            float n = 0.0f;
+            float f = 0.0f;
+            if (out.depthInverted) {
+                if (std::abs(out.proj[10]) > 1e-6f && std::abs(out.proj[10] + 1.0f) > 1e-6f) {
+                    n = out.proj[14] / (out.proj[10] + 1.0f);
+                    f = out.proj[14] / out.proj[10];
+                }
+            } else {
+                if (std::abs(out.proj[10]) > 1e-6f && std::abs(out.proj[10] + 1.0f) > 1e-6f) {
+                    n = out.proj[14] / out.proj[10];
+                    f = out.proj[14] / (out.proj[10] + 1.0f);
+                }
+            }
+            if (std::isfinite(n) && std::isfinite(f) && n > 0.001f && f > n) {
+                out.nearP = n;
+                out.farP  = f;
+            } else {
+                out.nearP = 0.05f;
+                out.farP  = 512.0f;
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (diag != nullptr) diag->reason = 9;
+        return false;
+    }
+}
+
+bool TryReadEnvironment(
+    const void*               lrcSelf,
+    const BedrockStructOffsets& st,
+    int&                      outDimId,
+    float&                    outRain,
+    float&                    outThunder,
+    float&                    outTimeOfDay,
+    float&                    outMoonPhaseNorm,
+    void*&                    outChunkSrc
+) noexcept {
+    outDimId         = 0;
+    outRain          = 0.0f;
+    outThunder       = 0.0f;
+    outTimeOfDay     = 0.25f;
+    outMoonPhaseNorm = 0.0f;
+    outChunkSrc      = nullptr;
+    if (lrcSelf == nullptr) return false;
+    __try {
+        const auto* dim = *reinterpret_cast<const uint8_t* const*>(static_cast<const uint8_t*>(lrcSelf) + st.lrcDimension);
+        if (dim == nullptr) return false;
+
+        outChunkSrc = *reinterpret_cast<void* const*>(dim + st.dimChunkSource);
+
+        // Verified 1.26.7003.0 Dimension::vtbl[3] (+0x18): void(__fastcall*)(const void* dim, int* outDimId)
+        using FnGetDimId = void(__fastcall*)(const void* dim, int* outDimId);
+        void* const* dimVtbl = *reinterpret_cast<void* const* const*>(dim);
+        if (dimVtbl != nullptr && dimVtbl[st.dimGetDimIdVidx] != nullptr) {
+            int dimTmp = 0;
+            reinterpret_cast<FnGetDimId>(dimVtbl[st.dimGetDimIdVidx])(dim, &dimTmp);
+            if (dimTmp >= 0 && dimTmp <= 2) {
+                outDimId = dimTmp;
+            }
+        }
+
+        // Verified 1.26.7003.0 Dimension::mLevel (+0xC0) & ILevel::vtbl[133] (+0x428): int64_t(__fastcall*)(const void* level)
+        const auto* level = *reinterpret_cast<const uint8_t* const*>(dim + st.dimLevel);
+        if (level != nullptr) {
+            using FnGetTime = int64_t(__fastcall*)(const void* level);
+            void* const* lvlVtbl = *reinterpret_cast<void* const* const*>(level);
+            if (lvlVtbl != nullptr && lvlVtbl[st.ilevelGetTimeVidx] != nullptr) {
+                const int64_t ticks = reinterpret_cast<FnGetTime>(lvlVtbl[st.ilevelGetTimeVidx])(level);
+                const int64_t dayTick = ((ticks % 24000) + 24000) % 24000;
+                const int64_t phase   = (((ticks / 24000) % 8) + 8) % 8;
+                outTimeOfDay     = static_cast<float>(dayTick) / 24000.0f;
+                outMoonPhaseNorm = static_cast<float>(phase) / 8.0f;
+            }
+        }
+
+        const auto* weather = *reinterpret_cast<const uint8_t* const*>(dim + st.dimWeather);
+        if (weather != nullptr) {
+            const float r = *reinterpret_cast<const float*>(weather + st.weatherRainLevel);
+            const float l = *reinterpret_cast<const float*>(weather + st.weatherLightningLevel);
+            if (std::isfinite(r)) outRain = std::clamp(r, 0.0f, 1.0f);
+            if (std::isfinite(l)) outThunder = std::clamp(l, 0.0f, 1.0f);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool TryReadIsShadowPass(const void* renderObj, const BedrockStructOffsets& st) noexcept {
+    if (renderObj == nullptr) return false;
+    __try {
+        // ViewRenderData is inline at renderObj + 0 (w29 verified); do NOT dereference renderObj as a pointer.
+        return (*reinterpret_cast<const uint8_t*>(static_cast<const uint8_t*>(renderObj) + st.vrdIsShadowPass)) != 0u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void __fastcall DetourLocalPlayerTurn(void* self, const float* deltaRot) {
+    if (g_Bridge != nullptr && g_Bridge->IsOverlayMenuOpen()) return;
+    g_OrigLocalPlayerTurn(self, deltaRot);
+}
+
+void __fastcall DetourMouseFeed(void* self, char actionId, signed char btnData, short x, short y, short dx, short dy, bool motionless) {
+    if (g_Bridge != nullptr && g_Bridge->IsOverlayMenuOpen()) return;
+    g_OrigMouseFeed(self, actionId, btnData, x, y, dx, dy, motionless);
+}
+
+void PushEnvironmentToBridge(int dimId, float rain, float timeOfDay, float moonPhaseNorm) noexcept {
+    if (g_Bridge == nullptr) return;
+    constexpr float kPi = 3.14159265359f;
+    const float celAngle = timeOfDay * 2.0f * kPi;
+    const float sx = -std::sin(celAngle);
+    const float sy = std::cos(celAngle);
+    const float sz = 0.0f;
+
+    auto lerpf = [](float a, float b, float t) noexcept { return a + (b - a) * t; };
+    auto smoothstepf = [](float e0, float e1, float x) noexcept {
+        const float u = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+        return u * u * (3.0f - 2.0f * u);
+    };
+
+    float sunDir[3]{ sx, sy, sz };
+    float sunRad[3]{};
+    float skyZen[3]{};
+    float skyHor[3]{};
+
+    const float dayT = smoothstepf(-0.04f, 0.32f, sy);
+    const float twiT = smoothstepf(-0.18f, 0.02f, sy) * (1.0f - smoothstepf(0.02f, 0.26f, sy));
+
+    constexpr float kNightZen[3]{ 0.0010f, 0.0028f, 0.0155f };
+    constexpr float kNightHor[3]{ 0.0085f, 0.0185f, 0.0480f };
+    constexpr float kTwiZen[3]{ 0.036f, 0.032f, 0.300f };
+    constexpr float kTwiHor[3]{ 1.420f, 0.440f, 0.140f };
+    constexpr float kDayZen[3]{ 0.012f, 0.068f, 0.540f };
+    constexpr float kDayHor[3]{ 0.220f, 0.500f, 0.960f };
+
+    for (int i = 0; i < 3; ++i) {
+        skyZen[i] = lerpf(lerpf(kNightZen[i], kDayZen[i], dayT), kTwiZen[i], twiT);
+        skyHor[i] = lerpf(lerpf(kNightHor[i], kDayHor[i], dayT), kTwiHor[i], twiT);
+    }
+
+    if (sy >= -0.06f) {
+        const float sunT = smoothstepf(-0.06f, 0.28f, sy);
+        const float riseFade = smoothstepf(-0.06f, 0.10f, sy);
+        sunRad[0] = lerpf(5.2f, 5.1f, sunT) * riseFade;
+        sunRad[1] = lerpf(2.4f, 4.25f, sunT) * riseFade;
+        sunRad[2] = lerpf(0.95f, 3.25f, sunT) * riseFade;
+    } else {
+        sunDir[0] = -sx;
+        sunDir[1] = -sy;
+        sunDir[2] = -sz;
+        const float moonFade = smoothstepf(-0.06f, -0.20f, sy);
+        sunRad[0] = 0.09f * moonFade;
+        sunRad[1] = 0.11f * moonFade;
+        sunRad[2] = 0.18f * moonFade;
+    }
+
+    const float rainAtten = lerpf(1.0f, 0.32f, rain);
+    for (int i = 0; i < 3; ++i) sunRad[i] *= rainAtten;
+
+    const float zenLum = 0.2126f * skyZen[0] + 0.7152f * skyZen[1] + 0.0722f * skyZen[2];
+    const float horLum = 0.2126f * skyHor[0] + 0.7152f * skyHor[1] + 0.0722f * skyHor[2];
+    const float skyDesat = rain * 0.65f;
+    const float skyDark = lerpf(1.0f, 0.58f, rain);
+    for (int i = 0; i < 3; ++i) {
+        skyZen[i] = lerpf(skyZen[i], zenLum * 1.05f, skyDesat) * skyDark;
+        skyHor[i] = lerpf(skyHor[i], horLum * 0.95f, skyDesat) * skyDark;
+    }
+
+    float envSunEl = sy;
+    if (dimId == 1 || dimId == 2) {
+        sunRad[0] = sunRad[1] = sunRad[2] = 0.0f;
+        envSunEl = 0.0f;
+    }
+    if (dimId == 2) {
+        skyZen[0] = 0.008f; skyZen[1] = 0.003f; skyZen[2] = 0.018f;
+        skyHor[0] = 0.028f; skyHor[1] = 0.010f; skyHor[2] = 0.055f;
+    }
+
+    constexpr float kSunAngularRadiusRad = 0.00465f;
+    g_Bridge->SetEnvironment(sunDir, kSunAngularRadiusRad, sunRad, envSunEl, skyZen, rain, skyHor, timeOfDay);
+    g_Bridge->SetMoonPhaseNorm(moonPhaseNorm);
+
+    // Push BiomeAtmosphereStore + CloudShapeStore + todKeyframes + End Light Flash
+    auto& biomeStore = core::BiomeArchetypeStore::Instance();
+    auto& cloudStore = core::CloudShapeStore::Instance();
+    const core::VanillaRTSettings snapSettings = core::SettingsStore::Instance().Snapshot();
+    const int previewIdx      = snapSettings.biomePreviewOverride;
+    const int cloudPreviewIdx = snapSettings.cloudPreviewOverride;
+    const int profileCount    = biomeStore.Count();
+    core::BiomeAtmosphereProfile target = (previewIdx >= 0 && previewIdx < profileCount)
+        ? biomeStore.GetProfile(previewIdx)
+        : biomeStore.ResolveProfile({}, dimId);
+    core::SettingsStore::Instance().SetBiomeTelemetry({}, dimId, rain, 0.0f);
+
+    const bool usingCloudPreview = (cloudPreviewIdx >= 0);
+    const core::CloudShapePreset targetCloud = usingCloudPreview
+        ? cloudStore.GetClamped(cloudPreviewIdx)
+        : cloudStore.GetClamped(target.cloudNoiseType);
+    if (usingCloudPreview) {
+        target.cloudCoverage      = targetCloud.coverage;
+        target.cloudThickness     = targetCloud.thickness;
+        target.cloudAltitude      = targetCloud.altitude;
+        target.cloudUpperCoverage = targetCloud.upperCoverage;
+        target.cloudTint[0]       = targetCloud.cloudTint[0];
+        target.cloudTint[1]       = targetCloud.cloudTint[1];
+        target.cloudTint[2]       = targetCloud.cloudTint[2];
+    }
+
+    target.cloudCoverage      = std::clamp(lerpf(target.cloudCoverage, 0.90f, rain), 0.0f, 0.95f);
+    target.cloudUpperCoverage = std::clamp(lerpf(target.cloudUpperCoverage, 0.45f, rain), 0.0f, 0.65f);
+    const float skyWeatherMul = lerpf(1.0f, 0.70f, rain);
+    for (int i = 0; i < 3; ++i) {
+        target.skyZenithTint[i]  *= skyWeatherMul;
+        target.skyHorizonTint[i] *= skyWeatherMul;
+        target.cloudTint[i]      *= lerpf(1.0f, 0.62f, rain);
+    }
+    target.fogDensityScale   = std::clamp(target.fogDensityScale * lerpf(1.0f, 1.45f, rain), 0.4f, 3.0f);
+    target.groundMistDensity = std::clamp(target.groundMistDensity * lerpf(1.0f, 1.35f, rain), 0.0f, 2.5f);
+
+    float targetScaleXZ = 1.0f, targetWispy = 0.0f;
+    core::GetCloudNoiseScaleAndWispy(usingCloudPreview ? cloudPreviewIdx : target.cloudNoiseType, targetScaleXZ, targetWispy);
+
+    static float sCloudWindPhase = 0.0f;
+    static LARGE_INTEGER sPrevQpc{}, sFreqQpc{};
+    LARGE_INTEGER nowQpc{};
+    QueryPerformanceCounter(&nowQpc);
+    if (sFreqQpc.QuadPart == 0) QueryPerformanceFrequency(&sFreqQpc);
+    float dt = 0.016f;
+    if (sPrevQpc.QuadPart > 0 && sFreqQpc.QuadPart > 0) {
+        dt = std::clamp(static_cast<float>(static_cast<double>(nowQpc.QuadPart - sPrevQpc.QuadPart) / static_cast<double>(sFreqQpc.QuadPart)), 0.001f, 0.25f);
+    }
+    sPrevQpc = nowQpc;
+    sCloudWindPhase = std::fmod(sCloudWindPhase + dt * targetCloud.windSpeed * 0.05f, 4096.0f);
+
+    g_Bridge->SetCloudNoiseParams(targetScaleXZ, targetWispy);
+    const float cloudShape16[16] = {
+        targetCloud.macroCumulusWeight, targetCloud.midClumpWeight, targetCloud.fineBreakupWeight, targetCloud.streakAnisotropy,
+        targetCloud.verticalTaper, targetCloud.edgeBevel, targetCloud.selfShadowDepth, targetCloud.silverLiningSss,
+        targetCloud.upperAltitudeOffset, targetCloud.upperThickness, targetCloud.upperStreakWeight, targetCloud.upperOpacity,
+        sCloudWindPhase, targetCloud.frontContrast, snapSettings.cloudHorizonFade, 0.0f
+    };
+    g_Bridge->SetCloudShape(cloudShape16);
+
+    float effZenithTint[3]{ target.skyZenithTint[0], target.skyZenithTint[1], target.skyZenithTint[2] };
+    float effHorizonTint[3]{ target.skyHorizonTint[0], target.skyHorizonTint[1], target.skyHorizonTint[2] };
+    float effFogColor[3]{ target.fogColor[0], target.fogColor[1], target.fogColor[2] };
+    float effFogDens = target.fogDensityScale;
+    if (dimId == 0 && snapSettings.enableTodBiomeKeyframes) {
+        const float wNoon     = smoothstepf(0.10f, 0.65f, sy);
+        const float wMidnight = smoothstepf(-0.10f, -0.65f, sy);
+        const float twiBand   = std::max(0.0f, 1.0f - wNoon - wMidnight);
+        const float dawnFrac  = smoothstepf(-0.20f, 0.20f, sx);
+        const float w[4]      = { twiBand * dawnFrac, wNoon, twiBand * (1.0f - dawnFrac), wMidnight };
+        float skyM[3]{}, fogM[3]{};
+        float fogDM = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            const auto& kf = target.todKeyframes[k];
+            for (int i = 0; i < 3; ++i) {
+                skyM[i] += kf.skyTint[i] * w[k];
+                fogM[i] += kf.fogTint[i] * w[k];
+            }
+            fogDM += kf.fogDensityMult * w[k];
+        }
+        for (int i = 0; i < 3; ++i) {
+            effZenithTint[i]  *= skyM[i];
+            effHorizonTint[i] *= skyM[i];
+            effFogColor[i]    *= fogM[i];
+        }
+        effFogDens = std::clamp(effFogDens * fogDM, 0.1f, 3.5f);
+    }
+
+    const float packed28[28] = {
+        effZenithTint[0], effZenithTint[1], effZenithTint[2], rain,
+        effHorizonTint[0], effHorizonTint[1], effHorizonTint[2], static_cast<float>(dimId),
+        target.cloudCoverage, target.cloudThickness, target.cloudAltitude, target.cloudUpperCoverage,
+        target.cloudTint[0], target.cloudTint[1], target.cloudTint[2], 0.0f,
+        effFogColor[0], effFogColor[1], effFogColor[2], effFogDens,
+        target.waterTint[0], target.waterTint[1], target.waterTint[2], target.waterClarityScale,
+        target.groundMistDensity, target.groundMistHeight, target.colorGradeTemp, target.colorGradeSat
+    };
+    g_Bridge->SetBiomeAtmosphere(packed28);
+
+    static float    sFlashCooldownSec = 6.0f;
+    static float    sFlashElapsedSec  = 0.0f;
+    static bool     sFlashActive      = false;
+    static float    sFlashDir[3]      = { 0.0f, 1.0f, 0.0f };
+    static uint32_t sFlashRng         = 0x9E3779B9u;
+    auto nextFlashRand = [&]() noexcept -> float {
+        sFlashRng ^= sFlashRng << 13u;
+        sFlashRng ^= sFlashRng >> 17u;
+        sFlashRng ^= sFlashRng << 5u;
+        return static_cast<float>(sFlashRng & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+    };
+    const bool manualTrigger = core::SettingsStore::Instance().ConsumeEndFlashRequest() || snapSettings.triggerEndFlashNow;
+    float flashIntensity = 0.0f, skyBurstGlow = 0.0f;
+    if (dimId == 2 && snapSettings.enableEndLightFlash) {
+        if (manualTrigger || (!sFlashActive && (sFlashCooldownSec -= dt) <= 0.0f)) {
+            sFlashActive      = true;
+            sFlashElapsedSec  = 0.0f;
+            sFlashCooldownSec = 14.0f + nextFlashRand() * 14.0f;
+            const float az    = nextFlashRand() * (2.0f * kPi);
+            const float el    = (24.0f + nextFlashRand() * 38.0f) * (kPi / 180.0f);
+            const float cosE  = std::cos(el);
+            sFlashDir[0] = std::cos(az) * cosE;
+            sFlashDir[1] = std::sin(el);
+            sFlashDir[2] = std::sin(az) * cosE;
+        }
+        if (sFlashActive) {
+            const float t = sFlashElapsedSec;
+            if (t < 0.10f) {
+                flashIntensity = skyBurstGlow = smoothstepf(0.0f, 0.10f, t);
+            } else if (t < 0.42f) {
+                const float u = t - 0.10f;
+                flashIntensity = skyBurstGlow = 1.0f - 0.18f * std::sin(u * 28.0f) * std::exp(-u * 4.0f);
+            } else if (t < 2.40f) {
+                const float u = t - 0.42f;
+                flashIntensity = std::exp(-u * 2.4f);
+                skyBurstGlow   = std::exp(-u * 1.5f);
+            } else {
+                sFlashActive = false;
+            }
+            sFlashElapsedSec += dt;
+        }
+    } else {
+        sFlashActive = false;
+    }
+    const float vvEnv12[12] = {
+        sFlashDir[0], sFlashDir[1], sFlashDir[2], flashIntensity * 2.40f,
+        0.72f, 0.16f, 1.00f, skyBurstGlow,
+        target.ambientTint[0], target.ambientTint[1], target.ambientTint[2], target.ambientFloor
+    };
+    g_Bridge->SetVibrantVisualsEnv(vvEnv12);
+}
+
+void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackPtr) noexcept {
+    if (g_Bridge == nullptr || lrcSelf == nullptr) return;
+    const auto* lrc = static_cast<const uint8_t*>(lrcSelf);
+    const void* worldCam = lrc + g_Structs.lrcWorldSpaceCamera;
+    CamExtract ce{};
+    CamDiag diag{};
+    if (TryExtractCamera(fallbackPtr, worldCam, g_Structs, ce, g_WarnedCam ? nullptr : &diag)) {
+        g_Bridge->UpdateCamera(ce.view, ce.proj, ce.pos, ce.nearP, ce.farP, ce.fov, ce.aspect, ce.depthInverted);
+        g_WorldActive.store(true, std::memory_order_release);
+
+        int dimId = 0;
+        float rain = 0.0f, thunder = 0.0f, tod = 0.25f, moon = 0.0f;
+        void* chunkSrc = nullptr;
+        TryReadEnvironment(lrcSelf, g_Structs, dimId, rain, thunder, tod, moon, chunkSrc);
+        if (chunkSrc != nullptr) {
+            StandaloneChunkStreamer::Instance().SetFallbackChunkSource(chunkSrc);
+        }
+        PushEnvironmentToBridge(dimId, rain, tod, moon);
+
+        if ((g_CamFrameCount % 600u) == 0u && g_Log != nullptr) {
+            char buf[320]{};
+            std::snprintf(
+                buf, sizeof(buf),
+                "[STANDALONE_CAM] src=%s frame=%u pos=(%.2f,%.2f,%.2f) fov=%.3f aspect=%.3f near=%.4f far=%.1f "
+                "proj0=%.3f proj5=%.3f proj10=%.4f proj14=%.4f depthInv=%d dim=%d tod=%.3f",
+                srcTag, g_CamFrameCount, ce.pos[0], ce.pos[1], ce.pos[2], ce.fov, ce.aspect, ce.nearP, ce.farP,
+                ce.proj[0], ce.proj[5], ce.proj[10], ce.proj[14], ce.depthInverted ? 1 : 0, dimId, tod
+            );
+            g_Log(buf);
+        }
+        const int eyeMed = StandaloneChunkStreamer::Instance().SampleEyeMedium(ce.pos);
+        core::SettingsStore::Instance().SetEyeMedium(eyeMed);
+        StandaloneWorldAdapter::Instance().SetEyeMedium(eyeMed);
+
+        ++g_CamFrameCount;
+        StandaloneChunkStreamer::Instance().Tick(ce.pos);
+    } else if (!g_WarnedCam) {
+        ++g_CamFailCount;
+        if (g_CamFailCount >= 5u && g_Log != nullptr) {
+            g_WarnedCam = true;
+            char dbuf[512]{};
+            std::snprintf(
+                dbuf, sizeof(dbuf),
+                "[STANDALONE_CAM_DIAG] (%s) reason=%d wsCam=%p "
+                "viewQ=[%llx,%llx,%llx,%llx,%llx] projQ=[%llx,%llx,%llx,%llx,%llx] "
+                "pos=(%.2f,%.2f,%.2f) p=[%.3f,%.3f,%.4f,%.1f,%.4f,%.1f] fov=%.3f aspect=%.3f near=%.4f far=%.1f",
+                srcTag, diag.reason, diag.wsCam,
+                static_cast<unsigned long long>(diag.viewQ[0]), static_cast<unsigned long long>(diag.viewQ[1]),
+                static_cast<unsigned long long>(diag.viewQ[2]), static_cast<unsigned long long>(diag.viewQ[3]),
+                static_cast<unsigned long long>(diag.viewQ[4]),
+                static_cast<unsigned long long>(diag.projQ[0]), static_cast<unsigned long long>(diag.projQ[1]),
+                static_cast<unsigned long long>(diag.projQ[2]), static_cast<unsigned long long>(diag.projQ[3]),
+                static_cast<unsigned long long>(diag.projQ[4]),
+                diag.pos[0], diag.pos[1], diag.pos[2],
+                diag.p0, diag.p5, diag.p10, diag.p11, diag.p14, diag.p15,
+                diag.fov, diag.aspect, diag.zNear, diag.zFar
+            );
+            g_Log(dbuf);
+        }
+    }
+}
+
+[[maybe_unused]] void __fastcall DetourSetupCamera(void* self, void* camera, float partialTick) {
+    g_OrigSetupCamera(self, camera, partialTick);
+    if (g_Bridge == nullptr) return;
+
+    const void* fallbackPtr = (self != nullptr) ? (static_cast<const uint8_t*>(self) + g_Structs.lrpCameraPos) : nullptr;
+    CamExtract ce{};
+    if (TryExtractCamera(fallbackPtr, camera, g_Structs, ce)) {
+        g_Bridge->UpdateCamera(ce.view, ce.proj, ce.pos, ce.nearP, ce.farP, ce.fov, ce.aspect, ce.depthInverted);
+        g_SetupCameraActive.store(true, std::memory_order_relaxed);
+        g_WorldActive.store(true, std::memory_order_release);
+
+        int dimId = 0;
+        float rain = 0.0f, thunder = 0.0f, tod = 0.25f, moon = 0.0f;
+        void* chunkSrc = nullptr;
+        TryReadEnvironment(self, g_Structs, dimId, rain, thunder, tod, moon, chunkSrc);
+        PushEnvironmentToBridge(dimId, rain, tod, moon);
+
+        if ((g_CamFrameCount % 600u) == 0u && g_Log != nullptr) {
+            char buf[224]{};
+            std::snprintf(
+                buf, sizeof(buf),
+                "[STANDALONE_CAM] (setupCam) frame=%u pos=(%.2f,%.2f,%.2f) fov=%.3f near=%.3f far=%.1f dim=%d rain=%.2f",
+                g_CamFrameCount, ce.pos[0], ce.pos[1], ce.pos[2], ce.fov, ce.nearP, ce.farP, dimId, rain
+            );
+            g_Log(buf);
+        }
+        ++g_CamFrameCount;
+    } else if (!g_WarnedCam && g_Log != nullptr) {
+        g_WarnedCam = true;
+        g_Log("[STANDALONE_CAM] Warning: camera struct offset sanity check failed; skipping UpdateCamera");
+    }
+}
+
+void __fastcall DetourPreRenderUpdate(void* self, void* screenContext, void* params) {
+    g_OrigPreRenderUpdate(self, screenContext, params);
+    if (g_Bridge == nullptr || self == nullptr) return;
+    if (!g_SetupCameraActive.load(std::memory_order_relaxed)) {
+        const auto* lrc = static_cast<const uint8_t*>(self);
+        HandleCameraUpdate("preRenderUpdate", self, lrc + g_Structs.lrcCameraPos);
+    }
+}
+
+void __fastcall DetourRenderCamera(void* self, void* actorCtx, const void* renderObj, void* ci) {
+    // Do NOT perform SEH-guarded reads on renderObj before calling g_OrigRenderCamera:
+    // an SEH unwind would clobber volatile rcx/rdx/r8/r9 before forwarding.
+    g_OrigRenderCamera(self, actorCtx, renderObj, ci);
+    if (g_Bridge == nullptr || self == nullptr) return;
+    if (!g_SetupCameraActive.load(std::memory_order_relaxed) && !TryReadIsShadowPass(renderObj, g_Structs)) {
+        const void* fallbackPtr = (renderObj != nullptr)
+            ? static_cast<const void*>(static_cast<const uint8_t*>(renderObj) + g_Structs.vrdCameraPos)
+            : static_cast<const void*>(static_cast<const uint8_t*>(self) + g_Structs.lrcCameraPos);
+        HandleCameraUpdate("render", self, fallbackPtr);
+    }
+}
+
+bool InstallDetour(void* target, void* detour, void** orig, const char* name, void (*logFn)(const char*)) {
+    if (target == nullptr) return false;
+    if (MH_CreateHook(target, detour, orig) != MH_OK || MH_EnableHook(target) != MH_OK) {
+        if (logFn) {
+            char buf[160]{};
+            std::snprintf(buf, sizeof(buf), "[StandaloneWorldAdapter] MH_CreateHook/EnableHook failed for %s", name);
+            logFn(buf);
+        }
+        return false;
+    }
+    g_Hooks.push_back(HookSlot{ target, detour });
+    if (logFn) {
+        char buf[160]{};
+        std::snprintf(buf, sizeof(buf), "[StandaloneWorldAdapter] Hooked %s at %p", name, target);
+        logFn(buf);
+    }
+    return true;
+}
+
+} // namespace
+
+StandaloneWorldAdapter& StandaloneWorldAdapter::Instance() noexcept {
+    static StandaloneWorldAdapter inst;
+    return inst;
+}
+
+bool StandaloneWorldAdapter::Install(
+    RuntimeBridge*        bridge,
+    const BedrockOffsets& offsets,
+    void (*logFn)(const char*)
+) noexcept {
+    if (mInstalled.exchange(true, std::memory_order_acq_rel)) return true;
+
+    mBridge          = bridge;
+    mStructs         = offsets.Structs();
+    mOffsetsVerified = offsets.AreOffsetsVerified();
+    mLogFn           = logFn;
+
+    g_Bridge  = bridge;
+    g_Structs = mStructs;
+    g_Log     = logFn;
+
+    if (!mOffsetsVerified) {
+        if (logFn) {
+            char buf[256]{};
+            std::snprintf(
+                buf, sizeof(buf),
+                "[StandaloneWorldAdapter] Host %s offsetsVerified=false; skipping Stage 1 hooks safely (sigscan logged to %%TEMP%%\\vanillart_sigscan.log)",
+                offsets.HostPeKey().c_str()
+            );
+            logFn(buf);
+        }
+        return false;
+    }
+
+    InstallDetour(
+        reinterpret_cast<void*>(offsets.ResolveVA("LocalPlayer::localPlayerTurn")),
+        reinterpret_cast<void*>(&DetourLocalPlayerTurn),
+        reinterpret_cast<void**>(&g_OrigLocalPlayerTurn),
+        "LocalPlayer::localPlayerTurn",
+        logFn
+    );
+    InstallDetour(
+        reinterpret_cast<void*>(offsets.ResolveVA("MouseDevice::feed")),
+        reinterpret_cast<void*>(&DetourMouseFeed),
+        reinterpret_cast<void**>(&g_OrigMouseFeed),
+        "MouseDevice::feed",
+        logFn
+    );
+    // Note: LevelRendererPlayer::setupCamera is intentionally disabled until its true 3-arg
+    // 1.26.7003.0 RVA is resolved (the w26 heuristic matched a 4-arg render function).
+    // LevelRendererCamera::$preRenderUpdate supplies mWorldSpaceCamera + mCameraPos cleanly.
+    InstallDetour(
+        reinterpret_cast<void*>(offsets.ResolveVA("LevelRendererCamera::$preRenderUpdate")),
+        reinterpret_cast<void*>(&DetourPreRenderUpdate),
+        reinterpret_cast<void**>(&g_OrigPreRenderUpdate),
+        "LevelRendererCamera::$preRenderUpdate",
+        logFn
+    );
+    InstallDetour(
+        reinterpret_cast<void*>(offsets.ResolveVA("LevelRendererCamera::$render")),
+        reinterpret_cast<void*>(&DetourRenderCamera),
+        reinterpret_cast<void**>(&g_OrigRenderCamera),
+        "LevelRendererCamera::$render",
+        logFn
+    );
+
+    StandaloneChunkStreamer::Instance().Install(bridge, offsets, logFn);
+
+    return !g_Hooks.empty();
+}
+
+void StandaloneWorldAdapter::Uninstall() noexcept {
+    if (!mInstalled.exchange(false, std::memory_order_acq_rel)) return;
+    StandaloneChunkStreamer::Instance().Uninstall();
+    for (auto it = g_Hooks.rbegin(); it != g_Hooks.rend(); ++it) {
+        MH_DisableHook(it->target);
+        MH_RemoveHook(it->target);
+    }
+    g_Hooks.clear();
+    g_Bridge = nullptr;
+    mBridge  = nullptr;
+}
+
+} // namespace vanillart::standalone

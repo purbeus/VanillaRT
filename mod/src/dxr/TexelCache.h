@@ -36,6 +36,7 @@ public:
         ID3D12Resource*                     dummyBuffer,
         ID3D12Resource*                     roughnessRes,
         ID3D12Resource*                     specHitDistRes,
+        ID3D12Resource*                     specAlbedoRes,
         ID3D12Resource*                     prevReservoirs,
         ID3D12Resource*                     currReservoirs,
         ID3D12Resource*                     prevVolumetric,
@@ -65,10 +66,11 @@ public:
 private:
     static constexpr uint32_t kFrameSlots          = 3u;
     static constexpr uint32_t kSrvCount            = 16u; // t1..t16
-    static constexpr uint32_t kUavCount            = 10u; // u0..u9
-    static constexpr uint32_t kDescriptorsPerFrame = 28u; // 16 SRVs + 10 UAVs + 2 pad
+    static constexpr uint32_t kUavCount            = 11u; // u0..u10
+    static constexpr uint32_t kDescriptorsPerFrame = 32u; // 16 SRVs + 11 UAVs + 5 pad
     static constexpr uint32_t kMaxSharcWorkItems   = 131072u;
-    static constexpr uint32_t kParamsSlotBytes     = 1024u; // >= sizeof(TexelCacheParams) (560B), 256B aligned
+    static constexpr uint32_t kParamsSlotBytes     = 1024u; // >= sizeof(TexelCacheParams) (896B), 256B aligned
+    static_assert(sizeof(abi::TexelCacheParams) <= kParamsSlotBytes, "TexelCacheParams exceeds kParamsSlotBytes");
 
     Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>  mRootSignature;

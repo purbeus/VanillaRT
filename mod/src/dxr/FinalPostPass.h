@@ -33,7 +33,10 @@ public:
         const camera::CameraHistoryTracker& camera,
         const core::VanillaRTSettings&      settings,
         int                                 eyeMedium,
-        float                               frameTimeSec
+        float                               frameTimeSec,
+        float                               biomeGradeTemp = 0.0f,
+        float                               biomeGradeSat  = 1.0f,
+        ID3D12Resource*                     specAlbedoRes  = nullptr
     );
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
@@ -41,9 +44,9 @@ public:
 private:
     static constexpr uint32_t kFrameSlots         = 4u;
     static constexpr uint32_t kSubTablesPerSlot   = 4u;  // Prefilter, Downsample, Upsample, FinalPost
-    static constexpr uint32_t kDescriptorsPerSub  = 11u; // 10 SRVs (t0..t9) + 1 UAV (u0)
+    static constexpr uint32_t kDescriptorsPerSub  = 12u; // 11 SRVs (t0..t10) + 1 UAV (u0)
     static constexpr uint32_t kDescriptorsPerSlot = kSubTablesPerSlot * kDescriptorsPerSub;
-    static constexpr uint64_t kCbSlotBytes        = 256ull;
+    static constexpr uint64_t kCbSlotBytes        = 512ull;
 
     bool EnsureSizedResources(uint32_t width, uint32_t height);
 

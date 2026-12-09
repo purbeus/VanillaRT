@@ -2,6 +2,15 @@
 #include "brdf.hlsli"
 #include "emissive_palette.hlsli"
 
+float3 EnvBRDFApproxDLSS(float3 F0, float linearRoughness, float NdotV) {
+    const float4 c0 = float4(-1.0, -0.0275, -0.572,  0.022);
+    const float4 c1 = float4( 1.0,  0.0425,  1.040, -0.040);
+    float4 r    = linearRoughness * c0 + c1;
+    float  a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
+    float2 AB   = float2(-1.04, 1.04) * a004 + r.zw;
+    return saturate(F0 * AB.x + AB.y * saturate(50.0 * F0.g));
+}
+
 float EvalProceduralTexelDetail(float3 worldPos, float3 N) {
     uint face = DominantFaceIndex(N); int3 bp; float2 uv;
     FacePlaneCoords(worldPos, face, bp, uv);
@@ -42,7 +51,7 @@ float TraceScreenSpaceSunVis(float3 relPos, float3 sunDir, float distToCam, inou
         float4 clip = mul(float4(pRel, 1.0), g_ViewProj);
         if (clip.w <= 1e-4) continue;
         float3 ndc = clip.xyz / clip.w;
-        float2 uv  = ndc.xy * 0.5 + 0.5;
+        float2 uv  = NdcToScreenUv(ndc.xy);
         if (any(uv < 0.002) || any(uv > 0.998)) continue;
         int2 spx = clamp(int2(uv * float2(g_RenderSize)), int2(0, 0), int2(g_RenderSize) - 1);
         float sceneZ = g_DepthTex0.Load(int3(spx, 0));
@@ -72,7 +81,7 @@ float TraceSunContactShadow(float3 relPos, float3 sunDir, float distToCam, inout
         float4 clip  = clip0 + dClip * fracT;
         if (clip.w <= 1e-4) continue;
         float2 ndc = clip.xy * rcp(clip.w);
-        float2 uv  = ndc * 0.5 + 0.5;
+        float2 uv  = NdcToScreenUv(ndc);
         if (any(uv < 0.002) || any(uv > 0.998)) continue;
         int2  spx    = clamp(int2(uv * float2(g_RenderSize)), int2(0, 0), int2(g_RenderSize) - 1);
         float sceneZ = g_DepthTex0.Load(int3(spx, 0));
@@ -158,7 +167,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));
         skyCol = skyCol * rcp(1.0 + volL * 0.40) + volCol;
         g_OutColor0[px] = float4((any(isnan(skyCol)) || any(isinf(skyCol))) ? 0.0 : clamp(skyCol, 0.0, 64.0), 0.0);
-        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_CurrReservoirs[pxIdx] = outRes;
+        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_OutSpecAlbedo[px] = float4(0.0, 0.0, 0.0, 1.0); g_CurrReservoirs[pxIdx] = outRes;
         return;
     }
     if (isSky) {
@@ -168,13 +177,18 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));
         skyCol = skyCol * rcp(1.0 + volL * 0.40) + volCol;
         g_OutColor0[px] = float4((any(isnan(skyCol)) || any(isinf(skyCol))) ? 0.0 : clamp(skyCol, 0.0, 64.0), 0.0);
-        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_CurrReservoirs[pxIdx] = outRes;
+        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_OutSpecAlbedo[px] = float4(0.0, 0.0, 0.0, 1.0); g_CurrReservoirs[pxIdx] = outRes;
         return;
     }
 
     float3 albedo = max(c1.rgb, 0.02), F0 = max(c2.rgb, 0.04);
     float  roughness = clamp(c2.a, 0.02, 1.0);
     float3 emissive = EvalEmissiveSurfaceRadiance(matFlags & MAT_EMISSIVE_TIER_MASK, albedo);
+    float  emDesat  = saturate(g_LightingTuningA.y);
+    if (emDesat > 1e-4) {
+        float emLum = dot(emissive, float3(0.2126, 0.7152, 0.0722));
+        emissive = lerp(emissive, float3(emLum, emLum, emLum) * 1.15, emDesat * saturate(emLum * 0.18));
+    }
     float3 N = (dot(c3.rgb, c3.rgb) > 1e-6) ? normalize(c3.rgb) : float3(0,1,0);
     float3 relPos = ReconstructRelPosTexel(px, depth), worldPos = g_CameraPos.xyz + relPos, V = normalize(-relPos);
     float  distToCam = length(relPos), outRough = 0.95, outHitDist = 0.0, skyVis = 0.0;
@@ -205,9 +219,10 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float3 T = refract(-V, wN, fromBelow ? 1.333 : (1.0 / 1.333)), transCol = reflCol;
         if (dot(T, T) > 1e-4) {
             T = normalize(T); HitInfo tHit;
-            float clarity = clamp(g_MaterialParams.x, 0.25, 2.5);
+            float clarity = clamp(g_MaterialParams.x * g_BiomeWaterMistParams.w, 0.25, 2.5);
             float daySun = saturate(g_SunRadiance.w * 3.5 + 0.15);
-            float3 sigmaT = float3(0.95, 0.44, 0.30) * rcp(clarity);
+            float3 waterTint = max(g_BiomeWaterMistParams.rgb, float3(0.15, 0.15, 0.15));
+            float3 sigmaT = (float3(0.95, 0.44, 0.30) / waterTint) * rcp(clarity);
             if (TraceClosestHit(relPos - wN * 0.04, T, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, tHit)) {
                 float3 tw = g_CameraPos.xyz + tHit.worldPos; float tSky;
                 float3 tAlb = hasAtlas ? tHit.albedo : (tHit.albedo * EvalProceduralTexelDetail(tw, tHit.worldNormal));
@@ -216,12 +231,19 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 skyVis = max(skyVis, max(tSky, pSky)); tDist = tHit.t;
                 float outdoorCtx = saturate(max(pSky, tSky));
                 float3 absorb = exp(-tHit.t * sigmaT * lerp(0.70, 1.15, outdoorCtx));
-                float3 deepTint = lerp(float3(0.012, 0.032, 0.046), float3(0.022, 0.072, 0.095), daySun);
+                float3 deepTint = lerp(float3(0.012, 0.032, 0.046), float3(0.022, 0.072, 0.095), daySun) * waterTint;
                 float3 bodyLight = (g_SkyHorizon.rgb * 0.35 + g_SkyZenith.rgb * 0.45 + g_SunRadiance.rgb * (0.28 * daySun)) * outdoorCtx + surfIrr * 0.22;
-                float3 inScatter = deepTint * max(bodyLight, float3(0.015, 0.020, 0.025));
-                transCol = (tAlb * tIrr + DecodeHitEmissive(tHit.instanceFlags)) * absorb + inScatter * (1.0 - absorb);
+                float3 inScatter = deepTint * max(bodyLight, float3(0.015, 0.020, 0.025)) * g_WaterTuningB.x;
+                float3 sDirW     = normalize(g_SunDir.xyz);
+                float  sunVisW   = saturate(g_SunRadiance.w * 4.0);
+                float3 causticRGB = EvalVibrantCaustic16RGB(tHit.worldPos, sDirW, tHit.t, float(g_FrameIndex & 0xFFFFu) * 0.025);
+                // WO-022: Voronoi cellular caustics modulating submerged seafloor radiance before Beer-Lambert absorption
+                float  aboveFres  = 1.0 - max(F.r, max(F.g, F.b));
+                float3 floorColor = (tAlb * tIrr) * (1.0 + causticRGB * (0.45 * g_WaterTuningA.x * sunVisW * outdoorCtx * saturate(aboveFres)));
+                float  shallowMask = smoothstep(0.15, 0.65, tHit.t);
+                transCol = (floorColor + DecodeHitEmissive(tHit.instanceFlags)) * absorb + inScatter * ((1.0 - absorb) * shallowMask);
             } else {
-                float3 deepTint = float3(0.018, 0.062, 0.088);
+                float3 deepTint = float3(0.018, 0.062, 0.088) * waterTint;
                 transCol = fromBelow ? EvaluateSkyEx(T, true, skySteps, sunsetW, cloudSss) : (deepTint * max(g_SkyHorizon.rgb * 0.4 + g_SkyZenith.rgb * 0.5, float3(0.03, 0.04, 0.05)));
                 skyVis = 1.0;
             }
@@ -235,7 +257,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));
         radiance = radiance * rcp(1.0 + volL * 0.40) + volCol;
         g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), 1.0);
-        g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = outHitDist; g_CurrReservoirs[pxIdx] = outRes;
+        g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = outHitDist;
+        g_OutSpecAlbedo[px] = float4(EnvBRDFApproxDLSS(float3(0.02, 0.02, 0.02), outRough, saturate(dot(wN, V))), 1.0);
+        g_CurrReservoirs[pxIdx] = outRes;
         return;
     } else if (isGlass) {
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
@@ -262,7 +286,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));
         radiance = radiance * rcp(1.0 + volL * 0.40) + volCol;
         g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), 1.0);
-        g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = outHitDist; g_CurrReservoirs[pxIdx] = outRes;
+        g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = outHitDist;
+        g_OutSpecAlbedo[px] = float4(EnvBRDFApproxDLSS(float3(0.04, 0.04, 0.04), outRough, saturate(dot(gN, V))), 1.0);
+        g_CurrReservoirs[pxIdx] = outRes;
         return;
     } else {
         outRough = roughness;
@@ -278,7 +304,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             }
             radiance = albedo * irrad + specRad + emissive;
             g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), 1.0);
-            g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = outHitDist; g_CurrReservoirs[pxIdx] = outRes;
+            g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = outHitDist;
+            g_OutSpecAlbedo[px] = float4(EnvBRDFApproxDLSS(F0, outRough, saturate(dot(N, V))), 1.0);
+            g_CurrReservoirs[pxIdx] = outRes;
             return;
         } else {
             bool isFoliage = (matFlags & MAT_FLAG_FOLIAGE_CUTOUT) != 0u;
@@ -306,7 +334,11 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             float3 shadeWorld = worldPos + geoN * 0.014;
             float3 directOrigin = rayOrigin;
             float3 directWorld  = shadeWorld;
-            if (!isFoliage && c3.a <= 0.5 && distToCam <= 72.0) {
+            // WO-020 (B4a): pre-DLSS 16x16 tangent-plane snap is OPT-IN. Default = exact continuous surface position
+            // (directWorld = worldPos + geoN * 0.014) with per-pixel penumbra jitter so DLSS-RR gets continuous, uncorrelated shadow + GI radiance.
+            bool isEntity   = (c3.a > 0.60 && c3.a < 0.88);
+            bool usePreSnap = ((g_CacheFlags & TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP) != 0u) && !isEntity;
+            if (usePreSnap && !isFoliage && c3.a <= 0.5 && distToCam <= 72.0) {
                 float3 snapW = SnapToTexelCenter(worldPos, DominantFaceIndex(geoN), 0u);
                 // Strictly tangent-plane snap! Never allow SnapToTexelCenter to jump along geoN on half-slabs or depth bands.
                 float3 snapDelta = snapW - worldPos;
@@ -336,10 +368,22 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             bool isDynEntity = (c3.a > 0.60 && c3.a < 0.88);
             uint entMask     = isDynEntity ? 0u : RAY_MASK_ENTITY;
             uint sunMask     = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask;
-            if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-                float3 sunDir = SampleSoftSunDirPT(rng);
+            uint   dimId        = uint(round(g_BiomeSkyHorizonTint.w));
+            bool   isEndFlash   = (dimId == 2u) && (g_EndFlashDirAndIntensity.w > 0.005);
+            bool   hasDirLight  = isEndFlash || ((dimId == 0u) && ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4));
+            float3 sunVis       = 0.0;
+            float3 sunDir       = normalize(g_SunDir.xyz);
+            float3 dirRad       = g_SunRadiance.rgb;
+            if (hasDirLight) {
+                if (isEndFlash) {
+                    sunDir = normalize(g_EndFlashDirAndIntensity.xyz);
+                    dirRad = g_EndFlashColorAndPhase.rgb * (g_EndFlashDirAndIntensity.w * 2.8);
+                } else {
+                    sunDir = SampleSoftSunDirPT(rng);
+                    dirRad = g_SunRadiance.rgb;
+                }
                 float  ndotl  = dot(N, sunDir);
-                float  cScale = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
+                float  cScale = isEndFlash ? 1.0 : ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z);
                 if (ndotl > 0.001 || isFoliage) {
                     // For foliage, offset tMin to 0.24 so a leaf face never self-acnes while neighboring leaves & canopies cast shadows
                     float sunTMin = isFoliage ? 0.24 : 0.002;
@@ -349,34 +393,111 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             ? TraceTintedShadowVisibility(directOrigin, sunDir, sunTMin, 512.0, sunMask, hasAtlas)
                             : TraceShadowVisibility(directOrigin, sunDir, sunTMin, 512.0, sunMask, hasAtlas).xxx;
                     }
-                    if (farLodW > 0.01) {
+                    if (farLodW > 0.01 && !isEndFlash) {
                         float ssVis = TraceScreenSpaceSunVis(relPos, sunDir, distToCam, rng);
                         vis = lerp(vis, ssVis.xxx, farLodW);
                     }
                     if (!isDynEntity && !isFoliage && geoN.y > 0.5 && ndotl > 0.14 && distToCam < 12.0 && max(vis.r, max(vis.g, vis.b)) > 0.05) {
                         vis *= TraceSunContactShadow(relPos, sunDir, distToCam, rng);
                     }
-                    if (max(vis.r, max(vis.g, vis.b)) > 0.05) skyExposed = true;
-                    if (ndotl > 0.001) irrad += g_SunRadiance.rgb * vis * (ndotl * cScale);
-                    if (isFoliage) {
-                        float backWrap = saturate(-ndotl * 0.65 + 0.35);
-                        float viewSun  = saturate(dot(-V, sunDir));
-                        float sssW     = 0.22 * backWrap + 0.38 * (viewSun * viewSun * viewSun);
-                        irrad += g_SunRadiance.rgb * vis * (sssW * cScale);
+                    sunVis = vis;
+                    float sunVisMax = max(vis.r, max(vis.g, vis.b));
+                    if (sunVisMax > 0.05) skyExposed = true;
+                    if (ndotl > 0.001) {
+                        float3 sunContrib = dirRad * vis * (ndotl * cScale);
+                        if (!isEndFlash && (g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) != 0u && g_SunRadiance.w > 0.02 && sunVisMax > 0.05) {
+                            float  approxDepth = max(g_CameraPos.y - directWorld.y + 1.5, 0.4);
+                            float3 caustRGB    = EvalVibrantCaustic16RGB(directWorld - g_CameraPos.xyz, sunDir, approxDepth, float(g_FrameIndex & 0xFFFFu) * 0.025);
+                            // WO-022: Voronoi underwater caustics (focused sunlight modulation + subtle scatter boost)
+                            float  cGain       = g_WaterTuningA.x * g_WaterTuningB.y * sunVisMax * max(dot(geoN, sunDir), 0.25);
+                            albedo            *= (1.0 + caustRGB * (0.42 * cGain));
+                        }
+                        irrad += sunContrib;
+                    }
+                    if (isFoliage && !isEndFlash && g_SunRadiance.w > 0.01) {
+                        // Wide cloud-style forward-scatter phase toward the sun
+                        float cosSun   = saturate(dot(-V, sunDir));
+                        float hgPhase  = pow(cosSun, 6.0) * 1.15 + pow(cosSun, 2.0) * 0.40 + 0.08;
+                        float backMask = 0.25 + 0.75 * (1.0 - saturate(dot(N, sunDir)));
+                        float sunLeak  = max(sunVis.r, max(sunVis.g, sunVis.b));
+                        float edgeMask = saturate(max(smoothstep(0.02, 0.55, sunLeak) * 1.15, smoothstep(0.12, 0.70, skyVis) * 0.65));
+                        float rimBoost = 0.75 + 0.65 * pow(1.0 - saturate(abs(dot(N, V))), 1.3);
+                        float3 sssTint = pow(max(albedo, float3(0.02, 0.02, 0.02)), 0.70);
+                        irrad += dirRad * sssTint * (hgPhase * backMask * edgeMask * rimBoost * 0.95 * g_LightingTuningA.x);
+                    }
+                }
+                // WO-021 Task 5A: Expanded MERS-style SSS (0 extra rays: entities, snow/ice, wax/honey/coral)
+                float f0MaxMers = max(F0.r, max(F0.g, F0.b));
+                if (!isFoliage && !isEndFlash && f0MaxMers < 0.15 && g_VvParityParamsA.y > 0.01 && g_SunRadiance.w > 0.01) {
+                    float  aLum = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+                    float  aMax = max(albedo.r, max(albedo.g, albedo.b));
+                    float  aMin = min(albedo.r, min(albedo.g, albedo.b));
+                    float  aSat = (aMax - aMin) / max(aMax, 1e-4);
+                    float  sssW = 0.0;
+                    float3 sssT = float3(1.0, 1.0, 1.0);
+                    if (isDynEntity) {
+                        sssW = 0.35;
+                        sssT = float3(1.15, 0.78, 0.62);
+                    } else if (aLum > 0.68 && aSat < 0.18 && roughness > 0.55) {
+                        sssW = 0.42;
+                        sssT = float3(0.76, 0.94, 1.12);
+                    } else if (aSat > 0.38 && roughness > 0.42) {
+                        sssW = 0.38;
+                        sssT = lerp(float3(1.0, 1.0, 1.0), albedo, 0.45);
+                    }
+                    if (sssW > 0.0) {
+                        float sVisM   = max(sunVis.r, max(sunVis.g, sunVis.b));
+                        float wrap    = saturate((dot(N, sunDir) + 0.45) / 1.45) * (1.0 - saturate(dot(N, sunDir)));
+                        float backLit = pow(saturate(dot(V, -sunDir) * 0.5 + 0.5), 3.0) * (0.35 + 0.65 * sVisM);
+                        irrad += sssT * dirRad * ((wrap * 0.22 + backLit * 0.16) * sssW * g_VvParityParamsA.y * (0.25 + 0.75 * sVisM));
+                    }
+                }
+            }
+            // WO-022: Reflected water caustics strictly on shaded shoreline walls, docks & undersides (never sunlit top sand)
+            if (dimId == 0u && (g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) == 0u && !isFoliage && !isDynEntity &&
+                skyExposed && distToCam < 32.0 && geoN.y < 0.35 && dot(geoN, sunDir) < 0.35 && g_SunRadiance.w > 0.08 &&
+                g_VvParityParamsA.w > 0.01 && g_WaterTuningA.x > 0.01) {
+                float3 waterProbeDir = normalize(float3(geoN.x * 0.45 - sunDir.x * 0.30, -0.82, geoN.z * 0.45 - sunDir.z * 0.30));
+                RayDesc wRay;
+                wRay.Origin    = rayOrigin;
+                wRay.Direction = waterProbeDir;
+                wRay.TMin      = 0.05;
+                wRay.TMax      = 4.5;
+                RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> wQ;
+                wQ.TraceRayInline(g_SceneTLAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, wRay);
+                if (wQ.Proceed() == false && wQ.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+                    uint wFlags = g_InstanceMetadata[wQ.CommittedInstanceID()].instanceFlags;
+                    if ((wFlags & 2u) != 0u) {
+                        float wHitT = wQ.CommittedRayT();
+                        if (TraceOpaqueShadowVisibility(rayOrigin, waterProbeDir, 0.05, max(wHitT - 0.04, 0.05), RAY_MASK_OPAQUE | RAY_MASK_ENTITY) > 0.5) {
+                            float3 caustRGB   = EvalVibrantCaustic16RGB(directWorld - g_CameraPos.xyz + float3(0.0, 0.5, 0.0), sunDir, 1.2, float(g_FrameIndex & 0xFFFFu) * 0.025);
+                            float  bounceFade = exp(-wHitT * 0.65) * saturate((0.35 - dot(geoN, sunDir)) * 2.5) * smoothstep(32.0, 18.0, distToCam);
+                            irrad += dirRad * caustRGB * (0.18 * bounceFade * g_VvParityParamsA.w * g_WaterTuningA.x);
+                        }
                     }
                 }
             }
             float3 blScale      = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
-            uint   dlQual       = GetDirectLightQuality(); // 0=Fast(0), 1=Bal(2 <=24m), 2=Ultra(4 <=32m, 2 >32m)
-            uint   kHeroCount   = GetHeroCount(dlQual, distToCam);
+            uint   dlQual       = GetDirectLightQuality(); // 0=Fast(2+1), 1=Bal(2+2), 2=Ultra(4+2)
+            uint   kTopCount    = (dlQual >= 2u) ? 4u : 2u;
+            uint   kNearCount   = (dlQual == 0u) ? 1u : 2u;
             bool   inGrid       = false;
             bool   cellOverflow = false;
-            uint   heroIds[4]   = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
-            uint   heroLim      = 0u;
+            uint   bestId[4]    = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            float  bestSc[4]    = { 0.0, 0.0, 0.0, 0.0 };
+            float  bestD2[4]    = { 1e20, 1e20, 1e20, 1e20 };
+            float3 bestC[4]     = { float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0), float3(0, 0, 0) };
+            uint   nearId[2]    = { 0xFFFFFFFFu, 0xFFFFFFFFu };
+            float  nearD2[2]    = { 1e20, 1e20 };
+            float  nearSc[2]    = { 0.0, 0.0 };
+            float3 nearC[2]     = { float3(0, 0, 0), float3(0, 0, 0) };
             uint   risSlot      = 0xFFFFFFFFu;
             float  risWSum      = 0.0;
             float  risTarget    = 0.0;
             float  risM         = 0.0;
+            uint   risSlotB     = 0xFFFFFFFFu;
+            float  risWSumB     = 0.0;
+            float  risTargetB   = 0.0;
             if (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u) {
                 int3 tc = int3(floor((directWorld - float3(g_LightGridOrigin)) * 0.125));
                 if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
@@ -385,25 +506,115 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     cBase = WaveActiveAllEqual(cBase) ? WaveReadLaneFirst(cBase) : cBase;
 
                     uint rawCell0 = g_LightGridIndices[cBase];
-                    if (rawCell0 > 191u) cellOverflow = true;
-                    uint nCell0 = min(rawCell0, 191u);
-                    heroLim     = min(nCell0, kHeroCount);
+                    cellOverflow  = (rawCell0 > 191u);
+                    uint nCell0   = min(rawCell0, 191u);
 
-                    // 1. Cell-invariant deterministic hero lights (slots 0..heroLim-1)
-                    [loop] for (uint k = 0u; k < heroLim; ++k) {
+                    // 1. Bounded sorted Bucket 0 scan (B0 already sorted Top-48 cell-AABB emitters to front)
+                    uint directCap = cellOverflow ? min(nCell0, 32u) : ((distToCam > 24.0) ? min(nCell0, 48u) : min(nCell0, 64u));
+                    [loop] for (uint k = 0u; k < directCap; ++k) {
                         uint lSlot = g_LightGridIndices[cBase + 1u + k];
-                        heroIds[k] = lSlot;
                         if (lSlot >= g_EmissiveLightCount) continue;
                         EmissiveLight cl = g_EmissiveLights[lSlot];
+                        if (cl.radius <= 0.0) continue;
+                        float3 toL   = cl.position - directWorld;
+                        float  d2    = dot(toL, toL);
+                        float  r2Max = cl.radius * cl.radius;
+                        if (d2 >= r2Max) continue;
+                        if (dot(N, toL) <= 0.0) continue;
                         float3 contrib = EvalLocalEmitterContrib(cl, directWorld, N, blScale);
-                        if (dot(contrib, float3(0.2126, 0.7152, 0.0722)) <= 1e-5) continue;
+                        float  sc      = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                        if (sc <= 1e-6) continue;
+
+                        uint  minIdx = 0u;
+                        float minSc  = bestSc[0];
+                        [unroll] for (uint b = 1u; b < 4u; ++b) {
+                            if (b < kTopCount && bestSc[b] < minSc) { minSc = bestSc[b]; minIdx = b; }
+                        }
+                        uint   evSlot = lSlot;
+                        float  evSc   = sc;
+                        float  evD2   = d2;
+                        float3 evC    = contrib;
+                        if (sc > minSc) {
+                            evSlot         = bestId[minIdx];
+                            evSc           = minSc;
+                            evD2           = bestD2[minIdx];
+                            evC            = bestC[minIdx];
+                            bestId[minIdx] = lSlot;
+                            bestSc[minIdx] = sc;
+                            bestD2[minIdx] = d2;
+                            bestC[minIdx]  = contrib;
+                        }
+                        if (evSlot != 0xFFFFFFFFu && evSc > 1e-6) {
+                            uint  maxNearIdx = 0u;
+                            float maxNearD2  = nearD2[0];
+                            if (kNearCount > 1u && nearD2[1] > maxNearD2) { maxNearD2 = nearD2[1]; maxNearIdx = 1u; }
+                            if (evD2 < maxNearD2) {
+                                uint   oldN = nearId[maxNearIdx];
+                                float  oldS = nearSc[maxNearIdx];
+                                nearId[maxNearIdx] = evSlot;
+                                nearD2[maxNearIdx] = evD2;
+                                nearSc[maxNearIdx] = evSc;
+                                nearC[maxNearIdx]  = evC;
+                                evSlot = oldN;
+                                evSc   = oldS;
+                            }
+                            if (!cellOverflow && evSlot != 0xFFFFFFFFu && evSc > 1e-6) {
+                                risWSum += evSc;
+                                if (NextFloat(rng) * risWSum < evSc) { risSlot = evSlot; risTarget = evSc; }
+                                if (dlQual >= 1u) {
+                                    risWSumB += evSc;
+                                    if (NextFloat(rng) * risWSumB < evSc) { risSlotB = evSlot; risTargetB = evSc; }
+                                }
+                            }
+                        }
+                    }
+
+                    // 1b. Stratified unbiased tail for nCell0 > directCap (only when !cellOverflow)
+                    if (!cellOverflow && nCell0 > directCap) {
+                        uint  tailCount = nCell0 - directCap;
+                        uint  S         = (dlQual >= 2u) ? 12u : 8u;
+                        uint  numSteps  = min(tailCount, S);
+                        float stride    = (tailCount <= S) ? 1.0 : (float(tailCount) * rcp(float(S)));
+                        [loop] for (uint s = 0u; s < numSteps; ++s) {
+                            uint k2 = (tailCount <= S)
+                                ? (directCap + s)
+                                : (directCap + min(uint((float(s) + NextFloat(rng)) * stride), tailCount - 1u));
+                            uint lSlot = g_LightGridIndices[cBase + 1u + k2];
+                            if (lSlot >= g_EmissiveLightCount) continue;
+                            EmissiveLight clT = g_EmissiveLights[lSlot];
+                            if (clT.radius <= 0.0) continue;
+                            float3 toLT = clT.position - directWorld;
+                            if (dot(toLT, toLT) >= clT.radius * clT.radius || dot(N, toLT) <= 0.0) continue;
+                            float3 contrib = EvalLocalEmitterContrib(clT, directWorld, N, blScale);
+                            float  sc      = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                            if (sc > 1e-6) {
+                                float w = sc * stride;
+                                risWSum += w;
+                                if (NextFloat(rng) * risWSum < w) { risSlot = lSlot; risTarget = sc; }
+                                if (dlQual >= 1u) {
+                                    risWSumB += w;
+                                    if (NextFloat(rng) * risWSumB < w) { risSlotB = lSlot; risTargetB = sc; }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Deterministic shading of winning Top-K + Nearest-K lights (zero arc seams)
+                    uint totalDet = kTopCount + kNearCount;
+                    [loop] for (uint tk = 0u; tk < totalDet; ++tk) {
+                        bool   isTop = (tk < kTopCount);
+                        uint   lSlot = isTop ? bestId[tk] : nearId[tk - kTopCount];
+                        if (lSlot == 0xFFFFFFFFu || lSlot >= g_EmissiveLightCount) continue;
+                        EmissiveLight cl = g_EmissiveLights[lSlot];
+                        float3 contrib = isTop ? bestC[tk] : nearC[tk - kTopCount];
                         float3 toL = cl.position - directWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                         float area = (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.14 : 0.09) * max(g_ShadowSoftness, 0.0) * saturate(dot(N, L) * 3.0);
                         float3 jOff = (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area;
                         jOff -= geoN * min(dot(jOff, geoN), 0.0);
                         float3 toS = (cl.position + jOff) - directWorld;
                         float sDist = length(toS);
-                        float3 vis = TraceEmitterVisPT(cl, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, (k == 0u && distToCam <= 24.0), entMask);
+                        bool isBrightest = isTop && (bestSc[tk] >= bestSc[0] && bestSc[tk] >= bestSc[1] && bestSc[tk] >= bestSc[2] && bestSc[tk] >= bestSc[3]);
+                        float3 vis = TraceEmitterVisPT(cl, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, (isBrightest && distToCam <= 24.0), entMask);
                         irrad += contrib * vis;
                         if (roughness < 0.82 && max(vis.r, max(vis.g, vis.b)) > 0.01) {
                             float3 H = normalize(V + L); float ndh = saturate(dot(N, H));
@@ -417,62 +628,25 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         }
                     }
 
-                    // 2. Top-16 sorted remainder (slots heroLim .. min(nCell0, 16) - 1)
-                    uint topEnd = min(nCell0, 16u);
-                    [loop] for (uint k1 = heroLim; k1 < topEnd; ++k1) {
-                        uint lSlot = g_LightGridIndices[cBase + 1u + k1];
-                        if (lSlot >= g_EmissiveLightCount) continue;
-                        float3 contrib = EvalLocalEmitterContrib(g_EmissiveLights[lSlot], directWorld, N, blScale);
-                        float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                        if (sc > 1e-5) {
-                            risWSum += sc;
-                            if (NextFloat(rng) * risWSum < sc) { risSlot = lSlot; risTarget = sc; }
-                        }
-                    }
-
-                    // 3. Stratified unbiased tail for nCell0 > 16
-                    if (nCell0 > 16u) {
-                        uint  tailCount = nCell0 - 16u;
-                        uint  S         = (dlQual >= 2u) ? 12u : 8u;
-                        uint  numSteps  = min(tailCount, S);
-                        float stride    = (tailCount <= S) ? 1.0 : (float(tailCount) * rcp(float(S)));
-                        [loop] for (uint s = 0u; s < numSteps; ++s) {
-                            uint k2 = (tailCount <= S)
-                                ? (16u + s)
-                                : (16u + min(uint((float(s) + NextFloat(rng)) * stride), tailCount - 1u));
-                            uint lSlot = g_LightGridIndices[cBase + 1u + k2];
-                            if (lSlot >= g_EmissiveLightCount) continue;
-                            float3 contrib = EvalLocalEmitterContrib(g_EmissiveLights[lSlot], directWorld, N, blScale);
-                            float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                            if (sc > 1e-5) {
-                                float w = sc * stride;
-                                risWSum += w;
-                                if (NextFloat(rng) * risWSum < w) { risSlot = lSlot; risTarget = sc; }
-                            }
-                        }
-                    }
-
-                    // 4. Bounded Bucket 1 (Subtle/Redstone, distToCam <= 24m)
-                    if (distToCam <= 24.0) {
+                    // 3. Direct Bucket 1 (Subtle/Redstone, distToCam <= 18m, never triggers cellOverflow)
+                    if (!cellOverflow && distToCam <= 18.0) {
                         uint rawCell1 = g_LightGridIndices[cBase + 192u];
-                        if (rawCell1 > 63u) cellOverflow = true;
                         uint nCell1 = min(rawCell1, 63u);
-                        if (nCell1 > 0u) {
-                            uint  S1        = 4u;
-                            uint  numSteps1 = (nCell1 <= 6u) ? nCell1 : S1;
-                            float stride1   = (nCell1 <= 6u) ? 1.0 : (float(nCell1) * rcp(float(S1)));
-                            [loop] for (uint s1 = 0u; s1 < numSteps1; ++s1) {
-                                uint k3 = (nCell1 <= 6u)
-                                    ? s1
-                                    : min(uint((float(s1) + NextFloat(rng)) * stride1), nCell1 - 1u);
-                                uint lSlot = g_LightGridIndices[cBase + 193u + k3];
-                                if (lSlot >= g_EmissiveLightCount) continue;
-                                float3 contrib = EvalLocalEmitterContrib(g_EmissiveLights[lSlot], directWorld, N, blScale);
-                                float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                                if (sc > 1e-5) {
-                                    float w = sc * stride1;
-                                    risWSum += w;
-                                    if (NextFloat(rng) * risWSum < w) { risSlot = lSlot; risTarget = sc; }
+                        [loop] for (uint k3 = 0u; k3 < nCell1; ++k3) {
+                            uint lSlot = g_LightGridIndices[cBase + 193u + k3];
+                            if (lSlot >= g_EmissiveLightCount) continue;
+                            EmissiveLight cl1 = g_EmissiveLights[lSlot];
+                            if (cl1.radius <= 0.0) continue;
+                            float3 toL1 = cl1.position - directWorld;
+                            if (dot(toL1, toL1) >= cl1.radius * cl1.radius || dot(N, toL1) <= 0.0) continue;
+                            float3 contrib = EvalLocalEmitterContrib(cl1, directWorld, N, blScale);
+                            float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                            if (sc > 1e-6) {
+                                risWSum += sc;
+                                if (NextFloat(rng) * risWSum < sc) { risSlot = lSlot; risTarget = sc; }
+                                if (dlQual >= 1u) {
+                                    risWSumB += sc;
+                                    if (NextFloat(rng) * risWSumB < sc) { risSlotB = lSlot; risTargetB = sc; }
                                 }
                             }
                         }
@@ -481,50 +655,100 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 }
             }
             if (!inGrid || cellOverflow) {
-                uint treeN = inGrid ? 4u : 6u;
+                // Light Tree spans 100% of world emitters outside bestId[0..3] and nearId[0..1].
+                // MUST replace (never add to) grid risWSum to avoid 2.0x double-counting on cellOverflow!
+                uint treeN = 4u;
                 float treeWSum = 0.0; uint tSlot = 0xFFFFFFFFu; float tTarget = 0.0;
+                float treeWSumB = 0.0; uint tSlotB = 0xFFFFFFFFu; float tTargetB = 0.0;
                 [loop] for (uint c = 0u; c < treeN; ++c) {
                     uint cSlot; float cPdf;
                     if (SampleLightTreePT(directWorld, N, rng, cSlot, cPdf)) {
-                        if (inGrid && (cSlot == heroIds[0] || cSlot == heroIds[1] || cSlot == heroIds[2] || cSlot == heroIds[3])) continue;
+                        if (inGrid && (cSlot == bestId[0] || cSlot == bestId[1] || cSlot == bestId[2] || cSlot == bestId[3] || cSlot == nearId[0] || cSlot == nearId[1])) continue;
                         float3 contrib = EvalLocalEmitterContrib(g_EmissiveLights[cSlot], directWorld, N, blScale);
                         float pHat = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                        if (pHat > 1e-5) {
+                        if (pHat > 1e-6) {
                             float w = pHat * rcp(max(cPdf, 1e-6));
                             treeWSum += w;
                             if (NextFloat(rng) * treeWSum < w) { tSlot = cSlot; tTarget = pHat; }
+                            if (dlQual >= 1u) {
+                                treeWSumB += w;
+                                if (NextFloat(rng) * treeWSumB < w) { tSlotB = cSlot; tTargetB = pHat; }
+                            }
                         }
                     }
                 }
-                if (tSlot != 0xFFFFFFFFu && tTarget > 1e-6) {
-                    float tw = treeWSum * rcp(float(treeN));
-                    risWSum += tw; risM += 1.0;
-                    if (NextFloat(rng) * risWSum < tw) { risSlot = tSlot; risTarget = tTarget; }
-                }
+                risSlot    = tSlot;
+                risTarget  = tTarget;
+                risWSum    = (tSlot != 0xFFFFFFFFu && tTarget > 1e-6) ? (treeWSum * rcp(float(treeN))) : 0.0;
+                risSlotB   = tSlotB;
+                risTargetB = tTargetB;
+                risWSumB   = (tSlotB != 0xFFFFFFFFu && tTargetB > 1e-6) ? (treeWSumB * rcp(float(treeN))) : 0.0;
+                risM       = 1.0; // Always count this frame's unbiased tree trial even if all 8 hit bestId/nearId/backface
             }
 
-            // 5. Temporal ReSTIR combine + single visibility check -> handoff to B4b spatial reuse
+            // 5. Unbiased Temporal ReSTIR combine: validate current candidate BEFORE temporal merge
+            float initVis = 0.0;
+            if (risSlot != 0xFFFFFFFFu && risWSum > 1e-6 && risTarget > 1e-6) {
+                EmissiveLight cInit = g_EmissiveLights[risSlot];
+                float3 toInit = cInit.position - directWorld;
+                float  dInit  = length(toInit);
+                if (dInit > 0.05) {
+                    float3 lInit  = toInit * rcp(dInit);
+                    float  areaI  = (((cInit.blockTypeId & 0x80000000u) != 0u) ? 0.14 : 0.09) * max(g_ShadowSoftness, 0.0) * saturate(dot(N, lInit) * 3.0);
+                    float3 jOffI  = (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * areaI;
+                    jOffI -= geoN * min(dot(jOffI, geoN), 0.0);
+                    float3 toSI   = (cInit.position + jOffI) - directWorld;
+                    float  sDistI = length(toSI);
+                    float3 vInit  = TraceEmitterVisPT(cInit, directOrigin, (sDistI > 1e-4) ? (toSI / sDistI) : lInit, sDistI, hasAtlas, false, entMask);
+                    initVis = max(vInit.r, max(vInit.g, vInit.b));
+                } else {
+                    initVis = 1.0;
+                }
+            }
+            float curW = (initVis > 0.01 && risTarget > 1e-6) ? (risWSum * rcp(risTarget)) : 0.0;
+            uint  curM = (risWSum > 1e-6 || risM > 0.5) ? 1u : 0u;
+
+            uint  winSlot         = (curW > 0.0) ? risSlot : 0xFFFFFFFFu;
+            float winTarget       = (curW > 0.0) ? risTarget : 0.0;
+            float combWSum        = (curW > 0.0) ? (risTarget * curW) : 0.0;
+            uint  combM           = curM;
+            bool  pickedFromReuse = false;
+
+            float distTaper   = smoothstep(20.0, 64.0, distToCam);
+            float maxW        = lerp(64.0, 6.0, distTaper);
+            float maxTailDiff = lerp(14.0, 2.0, distTaper);
+            uint  prevMCap    = 14u;
+            bool  prevValid   = false;
+
             if (g_EmissiveLightCount > 0u) {
-                float4 prevClip = mul(float4(worldPos - g_PrevCameraPos.xyz, 1.0), g_PrevViewProj);
-                if (prevClip.w > 1e-4) {
-                    float2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
-                    if (all(prevUv >= 0.0) && all(prevUv < 1.0)) {
-                        int2 qPx = clamp(int2(prevUv * float2(g_RenderSize)), int2(0, 0), int2(g_RenderSize) - 1);
-                        DIReservoir prevR = g_PrevReservoirs[uint(qPx.y) * g_RenderSize.x + uint(qPx.x)];
-                        bool inHero = (prevR.lightIndex == heroIds[0] || prevR.lightIndex == heroIds[1] || prevR.lightIndex == heroIds[2] || prevR.lightIndex == heroIds[3]);
-                        float3 dHit = prevR.hitPos - directWorld;
-                        float planeTol = max(0.06, distToCam * 0.010);
-                        float hitTolSq = max(0.25, distToCam * distToCam * 0.0014);
-                        if (!inHero && prevR.lightIndex < g_EmissiveLightCount && prevR.M > 0.0 && prevR.weightSum > 0.0 && prevR.targetPdf > 1e-6 && dot(dHit, dHit) < hitTolSq && abs(dot(dHit, geoN)) < planeTol) {
+                float2 currUv = (float2(px) + 0.5) / float2(g_RenderSize);
+                float2 mvec   = g_Colortex4.Load(int3(px, 0)).xy;
+                float2 prevUv = currUv + mvec;
+                if (all(prevUv >= 0.0) && all(prevUv < 1.0)) {
+                    int2 qPx = clamp(int2(prevUv * float2(g_RenderSize)), int2(0, 0), int2(g_RenderSize) - 1);
+                    float3 prevNRaw = g_Colortex3.Load(int3(qPx, 0)).rgb;
+                    float3 prevN    = (dot(prevNRaw, prevNRaw) > 1e-6) ? normalize(prevNRaw) : N;
+                    DIReservoir prevR = g_PrevReservoirs[uint(qPx.y) * g_RenderSize.x + uint(qPx.x)];
+                    float3 dHit = prevR.hitPos - directWorld;
+                    float planeTol = min(max(0.06, distToCam * 0.006), 0.22);
+                    float hitTolSq = min(max(0.25, distToCam * distToCam * 0.00045), 1.40);
+                    if (dot(prevN, N) >= 0.90 && prevR.M > 0.0 && dot(dHit, dHit) < hitTolSq && abs(dot(dHit, geoN)) < planeTol) {
+                        prevValid = true;
+                        bool inTopK = (prevR.lightIndex == bestId[0] || prevR.lightIndex == bestId[1] || prevR.lightIndex == bestId[2] || prevR.lightIndex == bestId[3] || prevR.lightIndex == nearId[0] || prevR.lightIndex == nearId[1]);
+                        if (!inTopK && prevR.lightIndex < g_EmissiveLightCount && prevR.weightSum > 0.0) {
                             float3 pContrib = EvalLocalEmitterContrib(g_EmissiveLights[prevR.lightIndex], directWorld, N, blScale);
                             float pHat = dot(pContrib, float3(0.2126, 0.7152, 0.0722));
-                            if (pHat > 0.0005) {
-                                float prevM = min(prevR.M, 7.0);
-                                float prevAvgW = min(prevR.weightSum * rcp(max(prevR.M * prevR.targetPdf, 1e-6)), 10.0);
-                                float prevW = pHat * prevAvgW * prevM;
-                                risWSum += prevW; risM += prevM;
-                                if (NextFloat(rng) * risWSum < prevW) {
-                                    risSlot = prevR.lightIndex; risTarget = pHat;
+                            bool pHatValid = (pHat > 1e-6) && !(prevR.targetPdf > 1e-6 && (pHat > prevR.targetPdf * 6.0 || prevR.targetPdf > pHat * 6.0));
+                            if (pHatValid) {
+                                uint  prevM    = min(uint(prevR.M), prevMCap);
+                                float prevAvgW = min(prevR.weightSum, maxW);
+                                float prevW    = pHat * prevAvgW * float(prevM);
+                                combWSum += prevW;
+                                combM    += prevM;
+                                if (prevW > 0.0 && NextFloat(rng) * combWSum < prevW) {
+                                    winSlot         = prevR.lightIndex;
+                                    winTarget       = pHat;
+                                    pickedFromReuse = true;
                                 }
                             }
                         }
@@ -532,23 +756,119 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 }
             }
 
-            if (risSlot != 0xFFFFFFFFu && risTarget > 1e-6 && risM > 0.0) {
-                EmissiveLight l = g_EmissiveLights[risSlot];
+            // Motion disocclusion 2-sample boost (!prevValid only): validate 2nd initial candidate so newly revealed pixels lock on frame 1
+            if (!prevValid && risSlotB != 0xFFFFFFFFu && risWSumB > 1e-6 && risTargetB > 1e-6 && risSlotB != risSlot) {
+                float initVisB = 0.0;
+                EmissiveLight cInitB = g_EmissiveLights[risSlotB];
+                float3 toInitB = cInitB.position - directWorld;
+                float  dInitB  = length(toInitB);
+                if (dInitB > 0.05) {
+                    float3 lInitB  = toInitB * rcp(dInitB);
+                    float  areaIB  = (((cInitB.blockTypeId & 0x80000000u) != 0u) ? 0.14 : 0.09) * max(g_ShadowSoftness, 0.0) * saturate(dot(N, lInitB) * 3.0);
+                    float3 jOffIB  = (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * areaIB;
+                    jOffIB -= geoN * min(dot(jOffIB, geoN), 0.0);
+                    float3 toSIB   = (cInitB.position + jOffIB) - directWorld;
+                    float  sDistIB = length(toSIB);
+                    float3 vInitB  = TraceEmitterVisPT(cInitB, directOrigin, (sDistIB > 1e-4) ? (toSIB / sDistIB) : lInitB, sDistIB, hasAtlas, false, entMask);
+                    initVisB = max(vInitB.r, max(vInitB.g, vInitB.b));
+                } else {
+                    initVisB = 1.0;
+                }
+                float curWB = (initVisB > 0.01) ? (risWSumB * rcp(risTargetB)) : 0.0;
+                if (curWB > 0.0) {
+                    float wB = risTargetB * curWB;
+                    combWSum += wB;
+                    combM    += 1u;
+                    if (NextFloat(rng) * combWSum < wB) {
+                        winSlot         = risSlotB;
+                        winTarget       = risTargetB;
+                        pickedFromReuse = false;
+                    }
+                } else {
+                    combM += 1u;
+                }
+            }
+
+            float finalW = (winSlot != 0xFFFFFFFFu && winTarget > 1e-6 && combM > 0u) ? min(combWSum * rcp(winTarget * float(combM)), maxW) : 0.0;
+            bool   hasTailB  = (risSlotB != 0xFFFFFFFFu && risTargetB > 1e-6) && (dlQual >= 2u || (dlQual == 1u && distToCam <= 28.0 && risWSumB > 0.02));
+            float  tailScale = (finalW > 0.0 && hasTailB) ? 0.5 : 1.0;
+            if (finalW > 0.0) {
+                EmissiveLight l = g_EmissiveLights[winSlot];
                 float3 toL = l.position - directWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
-                float area = (((l.blockTypeId & 0x80000000u) != 0u) ? 0.14 : 0.09) * max(g_ShadowSoftness, 0.0) * saturate(dot(N, L) * 3.0);
-                float3 jOff = (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area;
-                jOff -= geoN * min(dot(jOff, geoN), 0.0);
-                float3 toS = (l.position + jOff) - directWorld;
-                float sDist = length(toS);
-                float3 vis = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, false, entMask);
-                if (max(vis.r, max(vis.g, vis.b)) > 0.01) {
-                    outRes.lightIndex = risSlot;
-                    outRes.targetPdf  = risTarget;
-                    outRes.weightSum  = min(risWSum, risM * risTarget * 10.0);
-                    outRes.M          = min(risM, 8.0);
+                float finalVis = 1.0;
+                if (pickedFromReuse && winSlot != risSlot) {
+                    float area = (((l.blockTypeId & 0x80000000u) != 0u) ? 0.14 : 0.09) * max(g_ShadowSoftness, 0.0) * saturate(dot(N, L) * 3.0);
+                    float3 jOff = (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * area;
+                    jOff -= geoN * min(dot(jOff, geoN), 0.0);
+                    float3 toS = (l.position + jOff) - directWorld;
+                    float sDist = length(toS);
+                    float3 vReuse = TraceEmitterVisPT(l, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, false, entMask);
+                    finalVis = max(vReuse.r, max(vReuse.g, vReuse.b));
+                } else if (pickedFromReuse) {
+                    finalVis = initVis;
+                }
+                if (finalVis <= 0.01) {
+                    finalW  = 0.0;
+                    winSlot = 0xFFFFFFFFu;
+                } else {
+                    outRes.lightIndex = winSlot;
+                    outRes.targetPdf  = winTarget;
+                    outRes.weightSum  = finalW;
+                    outRes.M          = float(min(combM, 14u));
                     outRes.hitPos     = directWorld;
                     outRes.rngState   = rng;
+
+                    float3 tempContrib = EvalLocalEmitterContrib(l, directWorld, N, blScale);
+                    float3 tempDiff    = min(tempContrib * (finalVis * finalW), float3(maxTailDiff, maxTailDiff, maxTailDiff)) * tailScale;
+                    irrad += tempDiff;
+                    if (roughness < 0.82) {
+                        float3 H = normalize(V + L); float ndh = saturate(dot(N, H));
+                        bool isMatte = (roughness >= 0.46); float specR = isMatte ? (roughness * 0.50) : roughness;
+                        float a = max(specR * specR, 0.018); float a2 = a * a; float dn = ndh * ndh * (a2 - 1.0) + 1.0;
+                        float D = a2 * rcp(3.14159265 * dn * dn + 1e-5);
+                        float3 F = F_Schlick(saturate(dot(V, H)), isMatte ? float3(0.045, 0.045, 0.045) : F0);
+                        float albL = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+                        float matteGain = isMatte ? (0.38 * smoothstep(0.05, 0.32, albL) * (1.0 - smoothstep(0.66, 0.82, roughness))) : 0.36;
+                        specRad += min(F * (D * matteGain), float3(2.8, 2.8, 2.8)) * tempDiff;
+                    }
                 }
+            }
+            if (hasTailB) {
+                EmissiveLight lB = g_EmissiveLights[risSlotB];
+                float3 toLB = lB.position - directWorld; float distB = length(toLB); float3 LB = toLB * rcp(max(distB, 1e-5));
+                float areaB = (((lB.blockTypeId & 0x80000000u) != 0u) ? 0.14 : 0.09) * max(g_ShadowSoftness, 0.0) * saturate(dot(N, LB) * 3.0);
+                float3 jOffB = (float3(NextFloat(rng), NextFloat(rng), NextFloat(rng)) - 0.5) * areaB;
+                jOffB -= geoN * min(dot(jOffB, geoN), 0.0);
+                float3 toSB = (lB.position + jOffB) - directWorld;
+                float sDistB = length(toSB);
+                float3 vB = TraceEmitterVisPT(lB, directOrigin, (sDistB > 1e-4) ? (toSB / sDistB) : LB, sDistB, hasAtlas, false, entMask);
+                float visB = max(vB.r, max(vB.g, vB.b));
+                if (visB > 0.01) {
+                    float  tailWB    = min(risWSumB * rcp(risTargetB), maxW);
+                    float3 contribB  = EvalLocalEmitterContrib(lB, directWorld, N, blScale);
+                    float3 tempDiffB = min(contribB * (visB * tailWB), float3(maxTailDiff, maxTailDiff, maxTailDiff)) * ((finalW > 0.0) ? 0.5 : 1.0);
+                    irrad += tempDiffB;
+                    if (roughness < 0.82) {
+                        float3 H = normalize(V + LB); float ndh = saturate(dot(N, H));
+                        bool isMatte = (roughness >= 0.46); float specR = isMatte ? (roughness * 0.50) : roughness;
+                        float a = max(specR * specR, 0.018); float a2 = a * a; float dn = ndh * ndh * (a2 - 1.0) + 1.0;
+                        float D = a2 * rcp(3.14159265 * dn * dn + 1e-5);
+                        float3 F = F_Schlick(saturate(dot(V, H)), isMatte ? float3(0.045, 0.045, 0.045) : F0);
+                        float albL = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+                        float matteGain = isMatte ? (0.38 * smoothstep(0.05, 0.32, albL) * (1.0 - smoothstep(0.66, 0.82, roughness))) : 0.36;
+                        specRad += min(F * (D * matteGain), float3(2.8, 2.8, 2.8)) * tempDiffB;
+                    }
+                    if (outRes.lightIndex == 0xFFFFFFFFu) {
+                        outRes.lightIndex = risSlotB; outRes.targetPdf = risTargetB; outRes.weightSum = tailWB;
+                        outRes.M = 1.0; outRes.hitPos = directWorld; outRes.rngState = rng;
+                    }
+                }
+            }
+            if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed && N.y > 0.4) {
+                float rainWet = saturate(g_BiomeSkyZenithTint.w);
+                roughness = lerp(roughness, min(roughness, 0.14), rainWet * 0.85);
+                outRough  = roughness;
+                albedo   *= (1.0 - 0.12 * rainWet);
             }
             if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4 && skyExposed && roughness < 0.82) {
                 float3 snapRel  = directWorld - g_CameraPos.xyz;
@@ -572,13 +892,12 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     specRad += min(F * (D * matteGain * ndlS), float3(2.6, 2.6, 2.6)) * g_SunRadiance.rgb * cScale;
                 }
             }
-            if ((g_CacheFlags & TEXEL_CACHE_FLAG_BAYER_BLEND) != 0u) {
-                irrad = ApplyTexelLockedBayerLightingCrush(irrad, directWorld, geoN, 0u, px, distToCam);
-            }
+            // WO-020: pre-DLSS Bayer crush REMOVED (never stipple in front of DLSS-RR); runs post-DLSS in Stage D.
         }
         radiance = albedo * irrad + specRad + emissive;
         g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), skyExposed ? 1.0 : 0.0);
         g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = 0.0;
+        g_OutSpecAlbedo[px] = float4(EnvBRDFApproxDLSS(F0, outRough, saturate(dot(N, V))), 1.0);
         g_CurrReservoirs[pxIdx] = outRes;
     }
 }

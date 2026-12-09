@@ -65,8 +65,8 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
     float  cScale    = g_BlocklightGroupScale1.z;
     float  density   = lerp(0.0024, 0.0062, sunsetFac) * fogBoost * horizonW;
     float3 warmTint  = lerp(float3(1.0, 0.96, 0.88), float3(1.18, 0.82, 0.52), sunsetFac * saturate(g_SkyCloudParams.y));
-    float3 shaftCol  = g_SunRadiance.rgb * warmTint * (visAcc * phase * density * cScale);
-    return min(shaftCol, float3(1.15, 0.95, 0.78));
+    float3 shaftCol  = g_SunRadiance.rgb * warmTint * (visAcc * phase * density * cScale * g_LightingTuningA.z);
+    return min(shaftCol, float3(1.15, 0.95, 0.78) * max(g_LightingTuningA.z, 1.0));
 }
 
 float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, bool isSkyRay, inout uint rng) {
@@ -135,7 +135,7 @@ float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, boo
                 float skyElev  = isSkyRay ? pow(1.0 - saturate(max(viewDir.y, 0.0)), 2.2) : 1.0;
                 float farEnv   = saturate(1.0 - t * (1.0 / 108.0));
                 float dens     = lerp(0.0028, 0.0042, nightW);
-                volRaw += min(vRad * vMult, float3(2.8, 2.8, 2.8)) * (dt * dens * nearRamp * farEnv * skyElev * sceneMult);
+                volRaw += min(vRad * vMult, float3(2.8, 2.8, 2.8)) * (dt * dens * nearRamp * farEnv * skyElev * sceneMult * g_LightingTuningA.w);
             }
         }
     }
@@ -177,21 +177,67 @@ void CSVolumetrics(uint3 dtid : SV_DispatchThreadID) {
     uint   rng    = InitRng(dtid.xy, g_FrameIndex ^ 0x9E3779B9u);
     float3 curVol = EvalVolumetricBlocklight(viewDir, maxDist, skyVis, isSky, rng)
                   + EvalVolumetricSunScattering(viewDir, maxDist, skyVis, isSky, rng);
+    // WO-021 Task 5B: Underwater Volumetric Light Shafts (4-step jittered march + HG g=0.68 + caustic shimmer)
+    uint dimIdV = uint(round(g_BiomeSkyHorizonTint.w));
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) != 0u && dimIdV == 0u && g_SunRadiance.w > 0.06 && g_VvParityParamsA.z > 0.01) {
+        float tMaxW = min(maxDist, 26.0);
+        if (tMaxW > 0.85) {
+            float3 sunDirW = normalize(g_SunDir.xyz);
+            float  cosTW   = dot(viewDir, sunDirW);
+            float  gW      = 0.68;
+            float  dHgW    = max(1.0 + gW * gW - 2.0 * gW * cosTW, 0.04);
+            float  hgW     = (1.0 - gW * gW) * rcp(12.5663706 * dHgW * sqrt(dHgW));
+            float  xiW     = NextFloat(rng);
+            float  wtW     = float(g_FrameIndex & 0xFFFFu) * 0.025 * max(g_WaterTuningA.y, 0.01);
+            float2 camIntW = floor(g_CameraPos.xz);
+            float2 camFracW= g_CameraPos.xz - camIntW;
+            float  dtW     = (tMaxW - 0.8) * 0.25;
+            float  uwAcc   = 0.0;
+            [unroll] for (uint s = 0u; s < 4u; ++s) {
+                float  tW     = 0.8 + (float(s) + xiW) * dtW;
+                float3 pW     = viewDir * tW;
+                float  visW   = TraceOpaqueShadowVisibility(pW, sunDirW, 0.05, 48.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                float2 pSnapW = camIntW + (floor((camFracW + pW.xz) * 16.0) + 0.5) * (1.0 / 16.0);
+                float2 pWrapW = pSnapW - floor(pSnapW * (1.0 / 64.0)) * 64.0;
+                float  caustW = 0.35 + 0.65 * EvalCausticWebScalar16(pWrapW, wtW);
+                uwAcc        += visW * caustW * exp(-tW * 0.085) * dtW;
+            }
+            float3 uwTint = g_BiomeWaterMistParams.rgb * float3(0.65, 0.95, 1.05);
+            curVol += g_SunRadiance.rgb * uwTint * (uwAcc * hgW * g_VvParityParamsA.z * 0.28);
+        }
+    }
     curVol = min(max(curVol, 0.0), float3(4.0, 4.0, 4.0));
 
-    float3 worldPos = g_CameraPos.xyz + (isSky ? viewDir * 128.0 : relPos);
+    float2 currUv   = (float2(fullPx) + 0.5) / float2(g_RenderSize);
+    bool   histValid = false;
     float3 blended  = curVol;
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_RESET_VOLUMETRIC) == 0u) {
-        float4 prevClip = mul(float4(worldPos - g_PrevCameraPos.xyz, 1.0), g_PrevViewProj);
-        if (prevClip.w > 1e-4) {
-            float2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
-            if (all(prevUv >= 0.0) && all(prevUv <= 1.0)) {
-                float4 prev      = g_PrevVolumetric.SampleLevel(g_LinearClamp, prevUv, 0);
-                float  depthDiff = abs(prev.a - maxDist) / max(max(prev.a, maxDist), 2.0);
-                float  alpha     = (depthDiff < 0.18) ? 0.12 : 1.0;
-                blended          = lerp(min(max(prev.rgb, 0.0), float3(4.0, 4.0, 4.0)), curVol, alpha);
+        float2 prevUv = float2(-1.0, -1.0);
+        bool   hasUv  = false;
+        if (!isSky) {
+            float2 mvec = g_Colortex4.Load(int3(fullPx, 0)).xy;
+            prevUv = currUv + mvec;
+            hasUv  = all(prevUv >= 0.0) && all(prevUv < 1.0);
+        } else {
+            float3 worldPos = g_CameraPos.xyz + viewDir * 128.0;
+            float4 prevClip = mul(float4(worldPos - g_PrevCameraPos.xyz, 1.0), g_PrevViewProj);
+            if (prevClip.w > 1e-4) {
+                prevUv = NdcToScreenUv(prevClip.xy / prevClip.w);
+                hasUv  = all(prevUv >= 0.0) && all(prevUv < 1.0);
             }
         }
+        if (hasUv) {
+            float4 prev      = g_PrevVolumetric.SampleLevel(g_LinearClamp, prevUv, 0);
+            float  depthDiff = abs(prev.a - maxDist) / max(max(prev.a, maxDist), 2.0);
+            if (depthDiff < 0.08 || (isSky && prev.a > 100.0)) {
+                histValid = true;
+                blended   = lerp(min(max(prev.rgb, 0.0), float3(4.0, 4.0, 4.0)), curVol, 0.12);
+            }
+        }
+    }
+    if (!histValid) {
+        // Motion disocclusion guard: clamp single-sample inscatter so fast pans never inject fireflies
+        blended = min(curVol, float3(2.5, 2.5, 2.5));
     }
 
     if (any(or(isnan(blended), isinf(blended)))) blended = float3(0.0, 0.0, 0.0);

@@ -121,6 +121,17 @@ float3 ShadeReflHitT(float3 hitWorld, float3 hitN, float hitDist, bool hasAtlas,
     return irrad + sharc * 0.45 + float3(0.020, 0.018, 0.016);
 }
 float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
+    uint dimId = uint(round(g_BiomeSkyHorizonTint.w));
+    if (dimId == 1u) {
+        float distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);
+        float fogFrac   = clamp(1.0 - exp(-max(dist - 9.0, 0.0) * 0.013 * distScale), 0.0, 0.86);
+        return lerp(col, g_BiomeFogParams.rgb * 0.19, fogFrac);
+    }
+    if (dimId == 2u) {
+        float distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);
+        float fogFrac   = clamp(1.0 - exp(-max(dist - 14.0, 0.0) * 0.010 * distScale), 0.0, 0.88);
+        return lerp(col, g_BiomeFogParams.rgb * 0.16, fogFrac);
+    }
     float outdoor = smoothstep(0.06, 0.32, skyVis);
     if (outdoor <= 0.01) return col;
     float3 viewDir = normalize(wPos - g_CameraPos.xyz);
@@ -130,23 +141,25 @@ float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
         float mie  = pow(cosS, 4.0) * 0.45 + pow(cosS, 18.0) * 0.55;
         fogCol    += g_SunRadiance.rgb * (mie * 0.16 * smoothstep(-0.05, 0.08, g_SunRadiance.w));
     }
+    float fogLuma = dot(fogCol, float3(0.2126, 0.7152, 0.0722));
+    fogCol = lerp(fogCol, g_BiomeFogParams.rgb * max(fogLuma * 1.05, 0.10), 0.88);
     float fogF = 0.0;
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
         float df = smoothstep(max(g_FogParams.x, 24.0), max(g_FogParams.x, 24.0) + 185.0, dist);
-        fogF = max(fogF, df * df * saturate(g_FogParams.y) * outdoor);
+        fogF = max(fogF, df * df * saturate(g_FogParams.y * g_BiomeFogParams.w) * outdoor);
     }
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_GROUND_FOG) != 0u) {
-        float hm = 1.0 - smoothstep(56.0, 86.0, wPos.y);
+        float hm = 1.0 - smoothstep(56.0, 56.0 + max(g_BiomeMistGradeParams.y * 2.5, 16.0), wPos.y);
         float dm = smoothstep(max(g_FogParams.z, 8.0), max(g_FogParams.z, 8.0) + 96.0, dist);
-        fogF = max(fogF, saturate(hm * dm * saturate(g_FogParams.w) * outdoor));
+        fogF = max(fogF, saturate(hm * dm * saturate(g_FogParams.w * max(g_BiomeMistGradeParams.x, 0.0) * 1.45) * outdoor));
     }
     float nightMist = saturate((-g_SunRadiance.w - 0.01) / 0.14) * outdoor;
     if (nightMist > 0.01) {
         float altFrac = 1.0 - saturate((wPos.y - 63.0) / 60.0);
         float altW    = 0.24 + 0.76 * (altFrac * altFrac);
-        float expFog  = 1.0 - exp(-max(dist - 24.0, 0.0) * 0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y)));
+        float expFog  = 1.0 - exp(-max(dist - 24.0, 0.0) * 0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y * g_BiomeFogParams.w)));
         fogF = max(fogF, saturate(expFog * altW * 0.70) * nightMist);
-        fogCol = lerp(fogCol, float3(0.0150, 0.0275, 0.0425), 0.78 * nightMist);
+        fogCol = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.78 * nightMist);
     }
     return lerp(col, fogCol, saturate(fogF));
 }
@@ -282,7 +295,7 @@ float3 EvalVolumetricBlocklightT(float3 viewDir, float maxDist, float skyVis, fl
 }
 float3 ReconstructOutRelPos(uint2 px, float depth) {
     float2 uv = (float2(px) + 0.5) / float2(g_OutputSize);
-    float2 ndc = float2(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0);
+    float2 ndc = ScreenUvToNdc(uv);
     float4 h = mul(float4(ndc, depth, 1.0), g_InvViewProj);
     return h.xyz * ((abs(h.w) > 1e-6) ? rcp(h.w) : 1.0);
 }
@@ -293,9 +306,10 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
 ||
  px.y >= g_OutputSize.y) return;
     float4 c7 = g_Colortex2.Load(int3(px, 0));
-    if (WaveActiveAllTrue(c7.a < 0.12)) return;
-    if (c7.a < 0.12) return;
     float4 c6 = g_Colortex1.Load(int3(px, 0));
+    if (WaveActiveAllTrue(c7.a < 0.05 && c6.a <= 0.01)) return;
+    bool isRainOnly = (c7.a < 0.05 && c6.a > 0.01);
+    if (!isRainOnly && c7.a < 0.05) return;
     float3 albedo = c6.rgb; float alpha = c6.a;
     float3 rawN = c7.rgb * 2.0 - 1.0;
     float nLenSq = dot(rawN, rawN);
@@ -314,7 +328,14 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
     float sunsetW = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
     float3 radiance = behindCol;
     float  transSkyVis = 0.0;
-    if (c7.a > 0.88) {
+    if (isRainOnly) {
+        // Atmospheric rain/snow weather streaks over sky & terrain (0 DXR rays, preserves c7 water underneath)
+        float skyLuma = saturate(dot(g_SkyZenith.rgb + g_SkyHorizon.rgb, float3(0.2126, 0.7152, 0.0722)) * 0.5);
+        float3 rainCol = albedo * (0.30 + 0.58 * skyLuma);
+        radiance = lerp(behindCol, rainCol, saturate(alpha));
+        g_OutColor0[px] = float4((any(isnan(radiance)) || any(isinf(radiance))) ? behindCol : clamp(radiance, 0.0, 64.0), 1.0);
+        return;
+    } else if (c7.a > 0.88) {
         // 1.00: Emissive translucent portal (Nether portal swirl): vivid violet-magenta glow over dimmed backdrop
         float swirlLum = max(albedo.r, max(albedo.g, albedo.b));
         float3 portalCore = albedo * float3(1.45, 0.55, 1.65) * 4.4 + float3(0.32, 0.02, 0.62) * (0.45 + 0.85 * swirlLum);
@@ -376,16 +397,17 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.95; }
         if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-            float glint = pow(saturate(dot(wN, normalize(V + normalize(g_SunDir.xyz)))), 180.0) * ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z);
+            float3 sDirT = normalize(g_SunDir.xyz);
+            float glint = pow(saturate(dot(wN, normalize(V + sDirT))), 180.0) * ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z);
             reflCol += g_SunRadiance.rgb * (glint * 1.8);
         }
         float waterThick = opqIsSky ? 24.0 : max(opqDist - distToCam, 0.0);
-        int2 refrOff = int2(round(wN.xz * (14.0 * saturate(waterThick * 0.5) * rcp(max(distToCam * 0.35, 1.0)))));
+        int2 refrOff = int2(round(wN.xz * (4.2 * saturate(waterThick * 0.5) * rcp(max(distToCam * 0.35, 1.0)))));
         int2 refrPx = clamp(int2(px) + refrOff, int2(0, 0), int2(g_OutputSize) - 1);
         float refrOpqD = g_Colortex3.Load(int3(refrPx, 0)).r;
         bool refrBehind = (g_DepthInverted != 0u) ? (refrOpqD <= transDepth) : (refrOpqD >= transDepth);
         float3 bedCol = refrBehind ? max(g_OutColor0[refrPx].rgb, 0.0) : behindCol;
-        float clarity = clamp(g_MaterialParams.x, 0.25, 2.5);
+        float clarity = clamp(g_MaterialParams.x * g_BiomeWaterMistParams.w, 0.25, 2.5);
         float daySun = saturate(g_SunRadiance.w * 3.5 + 0.15);
         float pSky; float3 surfIrr = ProbeSharcT(worldPos, wN, pSky);
         // Far ocean water beyond TLAS/SHaRC range is always open-sky exposed
@@ -393,23 +415,54 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         transSkyVis = max(max(rSky, pSky), farOceanSky);
         float outdoorCtx = saturate(transSkyVis);
         // Physical clear water Beer-Lambert extinction so shallow pools & night fountains stay translucent and crisp
-        float3 sigmaT = float3(0.42, 0.18, 0.12) * rcp(clarity) * lerp(0.70, 1.05, outdoorCtx);
+        float3 waterTint = max(g_BiomeWaterMistParams.rgb, float3(0.15, 0.15, 0.15));
+        float3 sigmaT = (float3(0.42, 0.18, 0.12) / waterTint) * rcp(clarity) * lerp(0.70, 1.05, outdoorCtx);
         float3 absorb = exp(-waterThick * sigmaT);
-        float3 deepTint = lerp(float3(0.015, 0.042, 0.062), float3(0.025, 0.080, 0.108), daySun);
+        float3 deepTint = lerp(float3(0.015, 0.042, 0.062), float3(0.025, 0.080, 0.108), daySun) * waterTint;
         float3 bodyLight = (g_SkyHorizon.rgb * 0.35 + g_SkyZenith.rgb * 0.45 + g_SunRadiance.rgb * (0.28 * daySun)) * outdoorCtx + surfIrr * 0.32;
-        float3 inScatter = deepTint * max(bodyLight, float3(0.018, 0.026, 0.036));
-        float3 transCol = bedCol * absorb + inScatter * (1.0 - absorb);
+        float3 inScatter = deepTint * max(bodyLight, float3(0.018, 0.026, 0.036)) * g_WaterTuningB.x;
+        float3 relFloor   = relPos - V * min(waterThick, 16.0);
+        float3 sDirC      = normalize(g_SunDir.xyz);
+        float  sunVisC    = saturate(g_SunRadiance.w * 4.0);
+        float3 causticRGB = EvalVibrantCaustic16RGB(relFloor, sDirC, waterThick, float(g_FrameIndex & 0xFFFFu) * 0.025);
+        // WO-022: Voronoi cellular caustics modulating submerged seafloor radiance before Beer-Lambert absorption
+        float  aboveFres  = 1.0 - max(F.r, max(F.g, F.b));
+        float3 causticMul = 1.0 + causticRGB * (0.45 * g_WaterTuningA.x * sunVisC * outdoorCtx * saturate(aboveFres));
+        float  shallowMask = smoothstep(0.15, 0.65, waterThick);
+        float3 transCol = (bedCol * causticMul) * absorb + inScatter * ((1.0 - absorb) * shallowMask);
         float omv = 1.0 - ndotv; float omv2 = omv * omv;
         float reflW = saturate(F.r + (omv2 * omv2) * 0.22 * saturate(g_MaterialParams.y));
-        radiance = ApplyFogT(lerp(transCol, reflCol, reflW), worldPos, distToCam, transSkyVis);
+        if ((g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) != 0u) {
+            // Underwater looking UP: Snell's window + real downward TIR seafloor reflection (skip ApplyFogT!)
+            float3 surfN  = normalize(-N);
+            float  cosUp  = saturate(dot(V, surfN));
+            float  snellT = saturate(smoothstep(0.50, 0.74, cosUp) * g_WaterTuningA.w);
+            float3 skyThrough = bedCol * exp(-min(distToCam, 3.0) * 0.08);
+            float3 tirDir = reflect(-V, surfN);
+            float3 tirCol = float3(0.014, 0.068, 0.105) * waterTint * (0.35 + 0.65 * daySun);
+            HitInfo tirHit;
+            if (TraceClosestHitOpaque(relPos + surfN * 0.03, tirDir, 0.02, 32.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, tirHit)) {
+                float3 hw = g_CameraPos.xyz + tirHit.worldPos;
+                float  hSky;
+                float3 hAlb = hasAtlas ? tirHit.albedo : (tirHit.albedo * EvalProcTexelT(hw, tirHit.worldNormal));
+                float3 hLit = hAlb * ProbeSharcT(hw, tirHit.worldNormal, hSky) + DecodeHitEmitT(tirHit.instanceFlags);
+                float3 tirAbs = exp(-tirHit.t * (float3(0.26, 0.09, 0.055) / max(clarity, 0.35)));
+                tirCol = lerp(tirCol, hLit * tirAbs, 0.88);
+            }
+            float3 underOut = lerp(tirCol, skyThrough, snellT);
+            float3 waterAbs = exp(-distToCam * (float3(0.20, 0.075, 0.045) / max(clarity, 0.35)));
+            radiance = lerp(float3(0.014, 0.068, 0.105) * waterTint * (0.35 + 0.65 * daySun), underOut, waterAbs);
+        } else {
+            radiance = ApplyFogT(lerp(transCol, reflCol, reflW), worldPos, distToCam, transSkyVis);
+        }
     }
     // Composite foreground volumetric sun/moon mist & volumetric blocklights IN FRONT of water/glass/gel
     // so translucent surfaces sit inside the atmosphere instead of drawing over volumetrics!
     float volXi = frac(52.9829189 * frac(dot(float2(px), float2(0.06711056, 0.00583715))));
-    float3 volBlT = EvalVolumetricBlocklightT(-V, distToCam, transSkyVis, volXi);
+    float3 volBlT = EvalVolumetricBlocklightT(-V, distToCam, transSkyVis, volXi) * g_LightingTuningA.w;
     float  volBlL = dot(volBlT, float3(0.2126, 0.7152, 0.0722));
     radiance = radiance * rcp(1.0 + volBlL * 0.75) + volBlT;
-    radiance += EvalVolumetricSunScatteringT(-V, distToCam, volXi);
+    radiance += EvalVolumetricSunScatteringT(-V, distToCam, volXi) * g_LightingTuningA.z;
     g_OutColor0[px] = float4((any(isnan(radiance)) 
 ||
  any(isinf(radiance))) ? behindCol : clamp(radiance, 0.0, 64.0), 1.0);

@@ -1,0 +1,291 @@
+#include "RuntimeBridge.h"
+#include "standalone/BedrockOffsets.h"
+#include "standalone/StandaloneWorldAdapter.h"
+
+#include <Windows.h>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <string>
+
+namespace {
+
+HMODULE                        g_SelfModule = nullptr;
+PVOID                          g_VehHandle  = nullptr;
+std::mutex                     g_LogMutex;
+std::string                    g_LogPath;
+std::string                    g_CrashLogPath;
+vanillart::RuntimeBridge*      g_RuntimeBridge = nullptr;
+
+bool IsProcessTerminatingStandalone() noexcept {
+    using RtlDllShutdownInProgressFn = BOOLEAN(NTAPI*)();
+    static RtlDllShutdownInProgressFn sFn = []() noexcept -> RtlDllShutdownInProgressFn {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        return ntdll ? reinterpret_cast<RtlDllShutdownInProgressFn>(GetProcAddress(ntdll, "RtlDllShutdownInProgress")) : nullptr;
+    }();
+    return (sFn != nullptr) && (sFn() != 0);
+}
+
+void EnsureLogPath() noexcept {
+    if (!g_LogPath.empty()) return;
+    char tmp[MAX_PATH]{};
+    const DWORD n = GetTempPathA(MAX_PATH, tmp);
+    if (n > 0u && n < MAX_PATH - 32u) {
+        g_LogPath      = std::string(tmp) + "vanillart_standalone.log";
+        g_CrashLogPath = std::string(tmp) + "vanillart_crash.log";
+    } else {
+        g_LogPath      = "vanillart_standalone.log";
+        g_CrashLogPath = "vanillart_crash.log";
+    }
+}
+
+LONG CALLBACK StandaloneVehHandler(PEXCEPTION_POINTERS info) noexcept {
+    if (info == nullptr || info->ExceptionRecord == nullptr) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const DWORD code = info->ExceptionRecord->ExceptionCode;
+    if (code == 0xE06D7363u || code == 0x406D1388u || code == 0x80000003u) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (code != EXCEPTION_ACCESS_VIOLATION &&
+        code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
+        code != 0xC0000409u) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    const void* addr = info->ExceptionRecord->ExceptionAddress;
+    HMODULE     hMod = nullptr;
+    char        modNameA[MAX_PATH] = "<unknown>";
+    uintptr_t   rva                = 0u;
+    if (GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            static_cast<LPCSTR>(addr),
+            &hMod
+        ) && hMod != nullptr) {
+        rva = reinterpret_cast<uintptr_t>(addr) - reinterpret_cast<uintptr_t>(hMod);
+        GetModuleFileNameA(hMod, modNameA, MAX_PATH);
+    }
+
+    uintptr_t rip = 0u, rsp = 0u, rax = 0u, rcx = 0u, rdx = 0u, r8 = 0u, r9 = 0u;
+    if (info->ContextRecord != nullptr) {
+        rip = info->ContextRecord->Rip;
+        rsp = info->ContextRecord->Rsp;
+        rax = info->ContextRecord->Rax;
+        rcx = info->ContextRecord->Rcx;
+        rdx = info->ContextRecord->Rdx;
+        r8  = info->ContextRecord->R8;
+        r9  = info->ContextRecord->R9;
+    }
+    const ULONG_PTR info0 = (info->ExceptionRecord->NumberParameters > 0u) ? info->ExceptionRecord->ExceptionInformation[0] : 0u;
+    const ULONG_PTR info1 = (info->ExceptionRecord->NumberParameters > 1u) ? info->ExceptionRecord->ExceptionInformation[1] : 0u;
+
+    EnsureLogPath();
+    HANDLE hFile = CreateFileA(
+        g_CrashLogPath.c_str(),
+        FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+    );
+    if (hFile != INVALID_HANDLE_VALUE) {
+        char buf[1024]{};
+        const int len = std::snprintf(
+            buf, sizeof(buf),
+            "CRASH code=0x%08lX rip=0x%llX mod=\"%s\"+0x%llX "
+            "rcx=0x%llX rdx=0x%llX r8=0x%llX r9=0x%llX rax=0x%llX rsp=0x%llX "
+            "info0=0x%llX info1=0x%llX\r\n",
+            static_cast<unsigned long>(code),
+            static_cast<unsigned long long>(rip),
+            modNameA,
+            static_cast<unsigned long long>(rva),
+            static_cast<unsigned long long>(rcx),
+            static_cast<unsigned long long>(rdx),
+            static_cast<unsigned long long>(r8),
+            static_cast<unsigned long long>(r9),
+            static_cast<unsigned long long>(rax),
+            static_cast<unsigned long long>(rsp),
+            static_cast<unsigned long long>(info0),
+            static_cast<unsigned long long>(info1)
+        );
+        if (len > 0) {
+            DWORD written = 0u;
+            WriteFile(hFile, buf, static_cast<DWORD>(len), &written, nullptr);
+            FlushFileBuffers(hFile);
+        }
+        CloseHandle(hFile);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void WriteStandaloneLog(const char* level, const char* msg) noexcept {
+    std::lock_guard<std::mutex> lock(g_LogMutex);
+    EnsureLogPath();
+    HANDLE hFile = CreateFileA(
+        g_LogPath.c_str(),
+        FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+    );
+    if (hFile == INVALID_HANDLE_VALUE) return;
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char hdr[96]{};
+    const int hdrLen = std::snprintf(
+        hdr, sizeof(hdr),
+        "[%04u-%02u-%02u %02u:%02u:%02u.%03u] [%s] ",
+        st.wYear, st.wMonth, st.wDay,
+        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+        level ? level : "INFO"
+    );
+    DWORD written = 0u;
+    if (hdrLen > 0) {
+        WriteFile(hFile, hdr, static_cast<DWORD>(hdrLen), &written, nullptr);
+    }
+    if (msg != nullptr) {
+        WriteFile(hFile, msg, static_cast<DWORD>(std::strlen(msg)), &written, nullptr);
+    }
+    const char crlf[] = "\r\n";
+    WriteFile(hFile, crlf, 2u, &written, nullptr);
+    FlushFileBuffers(hFile);
+    CloseHandle(hFile);
+}
+
+void LogInfoCb(const char* msg) { WriteStandaloneLog("INFO", msg); }
+void LogWarnCb(const char* msg) { WriteStandaloneLog("WARN", msg); }
+void LogErrorCb(const char* msg) { WriteStandaloneLog("ERROR", msg); }
+
+void LogHostPeMetadata() noexcept {
+    HMODULE hostMod = GetModuleHandleW(nullptr);
+    if (hostMod == nullptr) {
+        WriteStandaloneLog("WARN", "Host GetModuleHandleW(nullptr) returned null");
+        return;
+    }
+
+    wchar_t exePathW[MAX_PATH]{};
+    GetModuleFileNameW(hostMod, exePathW, MAX_PATH);
+    char exePathA[MAX_PATH * 2]{};
+    WideCharToMultiByte(CP_UTF8, 0, exePathW, -1, exePathA, sizeof(exePathA), nullptr, nullptr);
+
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(hostMod);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+        WriteStandaloneLog("WARN", "Host executable missing MZ signature");
+        return;
+    }
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
+        reinterpret_cast<const uint8_t*>(hostMod) + dos->e_lfanew
+    );
+    if (nt->Signature != IMAGE_NT_SIGNATURE) {
+        WriteStandaloneLog("WARN", "Host executable missing PE signature");
+        return;
+    }
+
+    char buf[768]{};
+    std::snprintf(
+        buf, sizeof(buf),
+        "Host PE: path=\"%s\" base=0x%p TimeDateStamp=0x%08lX SizeOfImage=0x%08lX",
+        exePathA,
+        static_cast<const void*>(hostMod),
+        static_cast<unsigned long>(nt->FileHeader.TimeDateStamp),
+        static_cast<unsigned long>(nt->OptionalHeader.SizeOfImage)
+    );
+    WriteStandaloneLog("INFO", buf);
+}
+
+DWORD WINAPI StandaloneInitThread(LPVOID param) {
+    HMODULE hMod = static_cast<HMODULE>(param);
+
+    {
+        std::lock_guard<std::mutex> lock(g_LogMutex);
+        EnsureLogPath();
+        HANDLE hTrunc = CreateFileA(
+            g_LogPath.c_str(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr
+        );
+        if (hTrunc != INVALID_HANDLE_VALUE) CloseHandle(hTrunc);
+    }
+
+    WriteStandaloneLog("INFO", "VanillaRT StandaloneInitThread started");
+    LogHostPeMetadata();
+
+    wchar_t modPathW[MAX_PATH]{};
+    GetModuleFileNameW(hMod, modPathW, MAX_PATH);
+    std::filesystem::path modDir = std::filesystem::path(modPathW).parent_path();
+
+    char modDirA[MAX_PATH * 2]{};
+    WideCharToMultiByte(CP_UTF8, 0, modDir.c_str(), -1, modDirA, sizeof(modDirA), nullptr, nullptr);
+
+    vanillart::PlatformServices services{};
+    services.logInfo  = &LogInfoCb;
+    services.logWarn  = &LogWarnCb;
+    services.logError = &LogErrorCb;
+
+    g_RuntimeBridge = new vanillart::RuntimeBridge();
+    const vanillart::RuntimeDiagnostics diag = g_RuntimeBridge->Load(modDir.wstring(), services);
+    const bool enabled = g_RuntimeBridge->Enable();
+
+    vanillart::standalone::BedrockOffsets offsets;
+    offsets.LoadAndScan(modDir);
+    const bool worldHooked = vanillart::standalone::StandaloneWorldAdapter::Instance().Install(
+        g_RuntimeBridge, offsets, &LogInfoCb
+    );
+
+    char resBuf[768]{};
+    std::snprintf(
+        resBuf, sizeof(resBuf),
+        "RuntimeBridge init complete: modDir=\"%s\" loadHooks=%d streamlineInit=%d enableHooks=%d peKey=%s worldHooked=%d",
+        modDirA,
+        diag.hooksInstalled ? 1 : 0,
+        diag.streamlineInitialized ? 1 : 0,
+        enabled ? 1 : 0,
+        offsets.HostPeKey().c_str(),
+        worldHooked ? 1 : 0
+    );
+    WriteStandaloneLog("INFO", resBuf);
+    return 0u;
+}
+
+} // namespace
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReasonForCall, LPVOID lpReserved) {
+    switch (ulReasonForCall) {
+    case DLL_PROCESS_ATTACH: {
+        DisableThreadLibraryCalls(hModule);
+        g_SelfModule = hModule;
+        g_VehHandle  = AddVectoredExceptionHandler(1u, &StandaloneVehHandler);
+        HANDLE hThread = CreateThread(nullptr, 0u, &StandaloneInitThread, hModule, 0u, nullptr);
+        if (hThread != nullptr) {
+            CloseHandle(hThread);
+        }
+        break;
+    }
+    case DLL_PROCESS_DETACH: {
+        if (g_VehHandle != nullptr) {
+            RemoveVectoredExceptionHandler(g_VehHandle);
+            g_VehHandle = nullptr;
+        }
+        if (lpReserved == nullptr && !IsProcessTerminatingStandalone() && g_RuntimeBridge != nullptr) {
+            vanillart::standalone::StandaloneWorldAdapter::Instance().Uninstall();
+            g_RuntimeBridge->Disable();
+            delete g_RuntimeBridge;
+            g_RuntimeBridge = nullptr;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return TRUE;
+}

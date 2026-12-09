@@ -95,6 +95,13 @@ public:
         float       timeOfDayNorm
     ) noexcept;
 
+    void SetBiomeAtmosphere(const float params28[28]) noexcept;
+    void SetCloudNoiseParams(float scaleXZ, float wispyMix) noexcept;
+    void SetCloudShape(const float shape16[16]) noexcept;
+    void SetVibrantVisualsEnv(const float env12[12]) noexcept;
+    void SetMoonPhaseNorm(float moonPhaseNorm) noexcept;
+    [[nodiscard]] bool IsOverlayMenuOpen() const noexcept;
+
     void SubmitSubchunkMesh(BridgeSubchunkMesh&& mesh);
     void RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz);
     void UpdateDynamicEntity(uint64_t entityId, const float transform3x4[12], bool meshDirty);

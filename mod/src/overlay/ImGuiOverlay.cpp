@@ -1,6 +1,9 @@
 #include "overlay/ImGuiOverlay.h"
 
+#include "core/BiomeAtmosphere.h"
+#include "core/CloudShapeStore.h"
 #include "core/SettingsStore.h"
+#include "hook/RenderDragonFrontend.h"
 #include "imgui.h"
 #include "imgui_impl_dx12.h"
 #include "imgui_impl_win32.h"
@@ -8,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -344,6 +348,13 @@ void ImGuiOverlay::DrawSettingsWindow() {
 
                 changed |= ImGui::Checkbox("Distant Entity Motion Vectors", &s.entityMotionVectors);
 
+                if (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
+                    changed |= ImGui::Checkbox("Skip Native RenderDragon Shadows (Perf Boost)", &s.skipNativeShadows);
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Omits Mojang's redundant 2048x2048x6 shadow-map worker lists\nto reclaim ~1.5-2.5 ms (VanillaRT traces its own DXR shadows).");
+                    }
+                }
+
                 ImGui::Spacing();
                 if (ImGui::CollapsingHeader("Live GPU Per-Pass Timings (ms)", ImGuiTreeNodeFlags_DefaultOpen)) {
                     ImGui::Columns(2, "gpu_cols", false);
@@ -377,7 +388,8 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::SliderFloat("GI Bounce Strength", &s.giBounceStrength, 0.00f, 2.50f, "%.2fx");
                 changed |= ImGui::Checkbox("Tinted Stained-Glass / Water Shadows", &s.tintedShadows);
                 changed |= ImGui::SliderFloat("Sun Shadow Softness", &s.shadowSoftness, 0.00f, 2.50f, "%.2fx");
-                changed |= ImGui::Checkbox("16x16 Bayer Lighting Crush", &s.bayerCrush);
+                changed |= ImGui::Checkbox("Pre-DLSS Shadow Snap", &s.preDlssShadowSnap);
+        changed |= ImGui::Checkbox("16x16 Bayer Lighting Crush", &s.bayerCrush);
                 if (s.bayerCrush) {
                     int levels = static_cast<int>(std::round(s.bayerLevels)) + 1;
                     if (ImGui::SliderInt("Bayer Crush Levels", &levels, 3, 64)) {
@@ -385,6 +397,10 @@ void ImGuiOverlay::DrawSettingsWindow() {
                         changed = true;
                     }
                 }
+                ImGui::Separator();
+                changed |= ImGui::SliderFloat("Foliage Rim SSS", &s.foliageSssStrength, 0.00f, 2.50f, "%.2fx");
+                changed |= ImGui::SliderFloat("MERS SSS Strength", &s.mersSssStrength, 0.00f, 2.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Nether/End Ambient Floor", &s.ambientFloorScale, 0.00f, 2.50f, "%.2fx");
                 ImGui::EndTabItem();
             }
 
@@ -405,15 +421,60 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::SliderFloat("Lava / Magma / Blaze", &s.groupScale[3], 0.10f, 2.50f, "%.2fx");
                 changed |= ImGui::SliderFloat("Redstone Emitters", &s.groupScale[4], 0.10f, 2.50f, "%.2fx");
                 changed |= ImGui::SliderFloat("Firefly / Subtle Glows", &s.groupScale[5], 0.05f, 1.50f, "%.2fx");
+                ImGui::Separator();
+                changed |= ImGui::SliderFloat("Emissive Core Desaturation", &s.emissiveCoreDesat, 0.00f, 1.00f, "%.2f");
                 ImGui::EndTabItem();
             }
 
             // ---------------- SKY & FOG ----------------
             if (ImGui::BeginTabItem("Sky & Fog")) {
+                const auto profiles = core::BiomeArchetypeStore::Instance().Snapshot();
+                const char* dimLabel = (t.activeDimensionId == 1) ? "Nether" : ((t.activeDimensionId == 2) ? "The End" : "Overworld");
+                ImGui::Text("World Biome: %s | Dim: %s | Rain: %.0f%%",
+                    t.activeBiomeName, dimLabel, t.activeRainLevel * 100.0f);
+                if (s.biomePreviewOverride >= static_cast<int>(profiles.size())) {
+                    s.biomePreviewOverride = -1;
+                }
+                const char* previewName = (s.biomePreviewOverride >= 0 && s.biomePreviewOverride < static_cast<int>(profiles.size()))
+                    ? profiles[s.biomePreviewOverride].name.c_str()
+                    : "Auto (World)";
+                if (ImGui::BeginCombo("Biome Preview", previewName)) {
+                    if (ImGui::Selectable("Auto (World)", s.biomePreviewOverride == -1)) {
+                        s.biomePreviewOverride = -1;
+                        changed = true;
+                    }
+                    for (int pi = 0; pi < static_cast<int>(profiles.size()); ++pi) {
+                        const bool sel = (s.biomePreviewOverride == pi);
+                        ImGui::PushID(pi);
+                        if (ImGui::Selectable(profiles[pi].name.c_str(), sel)) {
+                            s.biomePreviewOverride = pi;
+                            changed = true;
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::Separator();
                 changed |= ImGui::SliderFloat("Sky Bit-Crush Steps (0=Off)", &s.skySteps, 0.0f, 64.0f, "%.0f");
                 changed |= ImGui::SliderFloat("Sky Dither Ring Density", &s.skyDitherSize, 64.0f, 640.0f, "%.0f");
                 changed |= ImGui::SliderFloat("Sunset Warmth", &s.sunsetWarmth, 0.50f, 2.00f, "%.2fx");
                 changed |= ImGui::SliderFloat("Cloud Subsurface Scattering", &s.cloudSss, 0.00f, 2.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Cloud Horizon Fade", &s.cloudHorizonFade, 0.25f, 2.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Star Brightness", &s.starBrightness, 0.00f, 3.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Moon Glow Scale", &s.moonGlowScale, 0.00f, 3.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Sun Disk Scale", &s.sunDiskScale, 0.25f, 2.50f, "%.2fx");
+                changed |= ImGui::SliderFloat("Aurora Strength", &s.auroraStrength, 0.00f, 2.50f, "%.2fx");
+                changed |= ImGui::Checkbox("Enable ToD Biome Keyframes", &s.enableTodBiomeKeyframes);
+                changed |= ImGui::Checkbox("Enable End Light Flash", &s.enableEndLightFlash);
+                if (s.enableEndLightFlash) {
+                    ImGui::SameLine();
+                    if (ImGui::Button("Trigger End Flash")) {
+                        core::SettingsStore::Instance().RequestEndFlash();
+                    }
+                }
+                ImGui::Separator();
+                changed |= ImGui::SliderFloat("Volumetric Sun Shafts", &s.volumetricSunStrength, 0.00f, 3.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Volumetric Blocklight Mist", &s.volumetricBlockMist, 0.00f, 2.50f, "%.2fx");
                 ImGui::Separator();
                 changed |= ImGui::Checkbox("Distance Aerial Fog", &s.distanceFog);
                 if (s.distanceFog) {
@@ -428,17 +489,361 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 ImGui::EndTabItem();
             }
 
+            // ---------------- CLOUDS ----------------
+            if (ImGui::BeginTabItem("Clouds")) {
+                auto& cloudStore = core::CloudShapeStore::Instance();
+                auto presets = cloudStore.Snapshot();
+                const int cCount = static_cast<int>(presets.size());
+                static int sCloudEditIdx = 0;
+                static int sLastCloudPreview = -999;
+
+                if (s.cloudPreviewOverride != sLastCloudPreview) {
+                    sLastCloudPreview = s.cloudPreviewOverride;
+                    if (s.cloudPreviewOverride >= 0 && s.cloudPreviewOverride < cCount) {
+                        sCloudEditIdx = s.cloudPreviewOverride;
+                    }
+                }
+                if (cCount > 0) sCloudEditIdx = std::clamp(sCloudEditIdx, 0, cCount - 1);
+                if (s.cloudPreviewOverride >= cCount) s.cloudPreviewOverride = -1;
+
+                const char* previewLbl = (s.cloudPreviewOverride >= 0 && s.cloudPreviewOverride < cCount)
+                    ? presets[s.cloudPreviewOverride].name.c_str()
+                    : "Auto (Current Biome)";
+                if (ImGui::BeginCombo("Cloud Preview Override", previewLbl)) {
+                    if (ImGui::Selectable("Auto (Current Biome)", s.cloudPreviewOverride == -1)) {
+                        s.cloudPreviewOverride = -1;
+                        changed = true;
+                    }
+                    for (int ci = 0; ci < cCount; ++ci) {
+                        ImGui::PushID(2000 + ci);
+                        if (ImGui::Selectable(presets[ci].name.c_str(), s.cloudPreviewOverride == ci)) {
+                            s.cloudPreviewOverride = ci;
+                            sCloudEditIdx = ci;
+                            changed = true;
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+
+                if (cCount > 0) {
+                    if (ImGui::BeginCombo("Edit Cloud Preset", presets[sCloudEditIdx].name.c_str())) {
+                        for (int ci = 0; ci < cCount; ++ci) {
+                            ImGui::PushID(3000 + ci);
+                            if (ImGui::Selectable(presets[ci].name.c_str(), sCloudEditIdx == ci)) {
+                                sCloudEditIdx = ci;
+                            }
+                            ImGui::PopID();
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    if (ImGui::Button("Add")) {
+                        core::CloudShapePreset np{};
+                        np.name = "Custom Cloud " + std::to_string(cCount + 1);
+                        sCloudEditIdx = cloudStore.AddPreset(np);
+                        presets = cloudStore.Snapshot();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Clone")) {
+                        sCloudEditIdx = cloudStore.ClonePreset(sCloudEditIdx);
+                        presets = cloudStore.Snapshot();
+                    }
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(cCount <= 1);
+                    if (ImGui::Button("Delete##cloud")) {
+                        if (cloudStore.DeletePreset(sCloudEditIdx)) {
+                            presets = cloudStore.Snapshot();
+                            sCloudEditIdx = std::clamp(sCloudEditIdx - 1, 0, std::max(0, static_cast<int>(presets.size()) - 1));
+                            if (s.cloudPreviewOverride >= static_cast<int>(presets.size())) {
+                                s.cloudPreviewOverride = -1;
+                                changed = true;
+                            }
+                        }
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if (ImGui::Button("Reset Defaults##cloud")) {
+                        cloudStore.ResetToDefaults(true);
+                        presets = cloudStore.Snapshot();
+                        sCloudEditIdx = 0;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Save##cloud")) {
+                        cloudStore.Save();
+                    }
+
+                    if (sCloudEditIdx >= 0 && sCloudEditIdx < static_cast<int>(presets.size())) {
+                        core::CloudShapePreset c = presets[sCloudEditIdx];
+                        bool cChanged = false;
+
+                        char cnameBuf[128]{};
+                        std::snprintf(cnameBuf, sizeof(cnameBuf), "%s", c.name.c_str());
+                        if (ImGui::InputText("Preset Name", cnameBuf, sizeof(cnameBuf))) {
+                            c.name = cnameBuf;
+                            cChanged = true;
+                        }
+
+                        if (ImGui::CollapsingHeader("Lower Volumetric Deck", ImGuiTreeNodeFlags_DefaultOpen)) {
+                            cChanged |= ImGui::SliderFloat("Macro Cumulus Weight", &c.macroCumulusWeight, 0.00f, 1.50f, "%.2f");
+                            cChanged |= ImGui::SliderFloat("Mid Clump Weight", &c.midClumpWeight, 0.00f, 1.50f, "%.2f");
+                            cChanged |= ImGui::SliderFloat("Fine Breakup Weight", &c.fineBreakupWeight, 0.00f, 1.50f, "%.2f");
+                            cChanged |= ImGui::SliderFloat("Streak Anisotropy", &c.streakAnisotropy, 0.00f, 1.00f, "%.2f");
+                            cChanged |= ImGui::SliderFloat("Vertical Taper", &c.verticalTaper, 0.00f, 0.60f, "%.2f");
+                            cChanged |= ImGui::SliderFloat("Edge Bevel", &c.edgeBevel, 0.00f, 1.50f, "%.2f");
+                            cChanged |= ImGui::SliderFloat("Self-Shadow Depth", &c.selfShadowDepth, 0.20f, 2.00f, "%.2fx");
+                            cChanged |= ImGui::SliderFloat("Silver Lining SSS", &c.silverLiningSss, 0.00f, 2.50f, "%.2fx");
+                            cChanged |= ImGui::SliderFloat("Front Contrast", &c.frontContrast, 0.00f, 0.45f, "%.2f");
+                        }
+                        if (ImGui::CollapsingHeader("Upper Volumetric Deck", ImGuiTreeNodeFlags_DefaultOpen)) {
+                            cChanged |= ImGui::SliderFloat("Upper Altitude Offset", &c.upperAltitudeOffset, 12.0f, 96.0f, "%.0f m");
+                            cChanged |= ImGui::SliderFloat("Upper Thickness", &c.upperThickness, 2.0f, 24.0f, "%.1f m");
+                            cChanged |= ImGui::SliderFloat("Upper Streak Weight", &c.upperStreakWeight, 0.00f, 1.00f, "%.2f");
+                            cChanged |= ImGui::SliderFloat("Upper Opacity", &c.upperOpacity, 0.00f, 1.00f, "%.2f");
+                        }
+                        if (ImGui::CollapsingHeader("Motion & Preview Deck Override", ImGuiTreeNodeFlags_DefaultOpen)) {
+                            cChanged |= ImGui::SliderFloat("Wind Speed (blk/s)", &c.windSpeed, 0.00f, 4.00f, "%.2f");
+                            cChanged |= ImGui::SliderFloat("Preview Coverage", &c.coverage, 0.00f, 1.00f, "%.2f");
+                            cChanged |= ImGui::SliderFloat("Preview Altitude", &c.altitude, 140.0f, 250.0f, "%.0f m");
+                            cChanged |= ImGui::SliderFloat("Preview Thickness", &c.thickness, 1.0f, 14.0f, "%.1f");
+                            cChanged |= ImGui::SliderFloat("Preview Upper Cov", &c.upperCoverage, 0.00f, 0.90f, "%.2f");
+                            cChanged |= ImGui::ColorEdit3("Preview Cloud Tint", c.cloudTint, ImGuiColorEditFlags_Float);
+                        }
+
+                        if (cChanged) {
+                            cloudStore.UpdatePreset(sCloudEditIdx, c);
+                        }
+                    }
+                }
+                ImGui::EndTabItem();
+            }
+
+            // ---------------- BIOMES ----------------
+            if (ImGui::BeginTabItem("Biomes")) {
+                auto& biomeStore = core::BiomeArchetypeStore::Instance();
+                auto profiles = biomeStore.Snapshot();
+                const int pCount = static_cast<int>(profiles.size());
+                static int sEditIdx = 0;
+                static int sLastPreviewForEdit = -999;
+                static std::string sExportStatus;
+
+                if (s.biomePreviewOverride != sLastPreviewForEdit) {
+                    sLastPreviewForEdit = s.biomePreviewOverride;
+                    if (s.biomePreviewOverride >= 0 && s.biomePreviewOverride < pCount) {
+                        sEditIdx = s.biomePreviewOverride;
+                    }
+                }
+                if (pCount > 0) sEditIdx = std::clamp(sEditIdx, 0, pCount - 1);
+
+                const char* dimLabel = (t.activeDimensionId == 1) ? "Nether" : ((t.activeDimensionId == 2) ? "The End" : "Overworld");
+                ImGui::Text("World Biome: %s | Dim: %s | Rain: %.0f%%",
+                    t.activeBiomeName, dimLabel, t.activeRainLevel * 100.0f);
+
+                const char* previewName = (s.biomePreviewOverride >= 0 && s.biomePreviewOverride < pCount)
+                    ? profiles[s.biomePreviewOverride].name.c_str()
+                    : "Auto (World)";
+                if (ImGui::BeginCombo("Biome Preview##b", previewName)) {
+                    if (ImGui::Selectable("Auto (World)", s.biomePreviewOverride == -1)) {
+                        s.biomePreviewOverride = -1;
+                        changed = true;
+                    }
+                    for (int pi = 0; pi < pCount; ++pi) {
+                        ImGui::PushID(pi);
+                        if (ImGui::Selectable(profiles[pi].name.c_str(), s.biomePreviewOverride == pi)) {
+                            s.biomePreviewOverride = pi;
+                            sEditIdx = pi;
+                            changed = true;
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+
+                if (pCount > 0) {
+                    if (ImGui::BeginCombo("Edit Archetype", profiles[sEditIdx].name.c_str())) {
+                        for (int pi = 0; pi < pCount; ++pi) {
+                            ImGui::PushID(1000 + pi);
+                            if (ImGui::Selectable(profiles[pi].name.c_str(), sEditIdx == pi)) {
+                                sEditIdx = pi;
+                            }
+                            ImGui::PopID();
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    if (ImGui::Button("+ Add")) {
+                        sEditIdx = biomeStore.AddArchetype(sEditIdx);
+                        profiles = biomeStore.Snapshot();
+                    }
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(sEditIdx == 0);
+                    if (ImGui::Button("Delete")) {
+                        if (biomeStore.RemoveArchetype(sEditIdx)) {
+                            profiles = biomeStore.Snapshot();
+                            sEditIdx = std::clamp(sEditIdx - 1, 0, std::max(0, static_cast<int>(profiles.size()) - 1));
+                            if (s.biomePreviewOverride >= static_cast<int>(profiles.size())) {
+                                s.biomePreviewOverride = -1;
+                                changed = true;
+                            }
+                        }
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    char assignLbl[96]{};
+                    std::snprintf(assignLbl, sizeof(assignLbl), "Assign '%s' Here", t.activeBiomeName);
+                    if (ImGui::Button(assignLbl)) {
+                        biomeStore.AssignBiomeToArchetype(t.activeBiomeName, sEditIdx);
+                        profiles = biomeStore.Snapshot();
+                    }
+
+                    if (sEditIdx >= 0 && sEditIdx < static_cast<int>(profiles.size())) {
+                        core::BiomeAtmosphereProfile p = profiles[sEditIdx];
+                        bool pChanged = false;
+
+                        char nameBuf[128]{};
+                        std::snprintf(nameBuf, sizeof(nameBuf), "%s", p.name.c_str());
+                        if (ImGui::InputText("Name", nameBuf, sizeof(nameBuf))) {
+                            p.name = nameBuf;
+                            pChanged = true;
+                        }
+                        char tokBuf[512]{};
+                        std::snprintf(tokBuf, sizeof(tokBuf), "%s", p.matchTokens.c_str());
+                        if (ImGui::InputText("Assigned Biomes", tokBuf, sizeof(tokBuf))) {
+                            p.matchTokens = tokBuf;
+                            pChanged = true;
+                        }
+                        static constexpr const char* kDimNames[4] = { "Any", "Overworld", "Nether", "End" };
+                        int dimUi = std::clamp(p.dimensionFilter + 1, 0, 3);
+                        if (ImGui::Combo("Dimension", &dimUi, kDimNames, 4)) {
+                            p.dimensionFilter = dimUi - 1;
+                            pChanged = true;
+                        }
+
+                        ImGui::SeparatorText("Sky");
+                        pChanged |= ImGui::ColorEdit3("Sky Zenith Tint", p.skyZenithTint, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+                        pChanged |= ImGui::ColorEdit3("Sky Horizon Tint", p.skyHorizonTint, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+
+                        ImGui::SeparatorText("Clouds");
+                        {
+                            const auto cloudPresets = core::CloudShapeStore::Instance().Snapshot();
+                            const int cpCount = static_cast<int>(cloudPresets.size());
+                            const int safeCt = (cpCount > 0) ? std::clamp(p.cloudNoiseType, 0, cpCount - 1) : 0;
+                            const char* curCloudName = (cpCount > 0) ? cloudPresets[safeCt].name.c_str() : "Classic Cumulus";
+                            if (ImGui::BeginCombo("Cloud Noise Type", curCloudName)) {
+                                for (int ci = 0; ci < cpCount; ++ci) {
+                                    ImGui::PushID(4000 + ci);
+                                    if (ImGui::Selectable(cloudPresets[ci].name.c_str(), safeCt == ci)) {
+                                        p.cloudNoiseType = ci;
+                                        pChanged = true;
+                                    }
+                                    ImGui::PopID();
+                                }
+                                ImGui::EndCombo();
+                            }
+                            if (cpCount > 0 && ImGui::Button("Copy Deck From Cloud Preset")) {
+                                const auto& cp = cloudPresets[safeCt];
+                                p.cloudCoverage      = cp.coverage;
+                                p.cloudAltitude      = cp.altitude;
+                                p.cloudThickness     = cp.thickness;
+                                p.cloudUpperCoverage = std::clamp(cp.upperCoverage, 0.0f, 0.8f);
+                                p.cloudTint[0]       = cp.cloudTint[0];
+                                p.cloudTint[1]       = cp.cloudTint[1];
+                                p.cloudTint[2]       = cp.cloudTint[2];
+                                pChanged = true;
+                            }
+                        }
+                        pChanged |= ImGui::SliderFloat("Coverage", &p.cloudCoverage, 0.0f, 1.0f, "%.2f");
+                        pChanged |= ImGui::SliderFloat("Thickness", &p.cloudThickness, 1.0f, 14.0f, "%.1f");
+                        pChanged |= ImGui::SliderFloat("Altitude", &p.cloudAltitude, 140.0f, 250.0f, "%.0f");
+                        pChanged |= ImGui::SliderFloat("Upper Deck", &p.cloudUpperCoverage, 0.0f, 0.8f, "%.2f");
+                        pChanged |= ImGui::ColorEdit3("Cloud Tint", p.cloudTint, ImGuiColorEditFlags_Float);
+
+                        ImGui::SeparatorText("Fog & Mist");
+                        pChanged |= ImGui::ColorEdit3("Fog Color", p.fogColor, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+                        pChanged |= ImGui::SliderFloat("Fog Density", &p.fogDensityScale, 0.0f, 3.0f, "%.2fx");
+                        pChanged |= ImGui::SliderFloat("Ground Mist Density", &p.groundMistDensity, 0.0f, 3.0f, "%.2fx");
+                        pChanged |= ImGui::SliderFloat("Ground Mist Height", &p.groundMistHeight, 2.0f, 40.0f, "%.0f m");
+
+                        ImGui::SeparatorText("Water & Grading");
+                        pChanged |= ImGui::ColorEdit3("Water Tint", p.waterTint, ImGuiColorEditFlags_Float);
+                        pChanged |= ImGui::SliderFloat("Water Clarity", &p.waterClarityScale, 0.2f, 2.0f, "%.2fx");
+                        pChanged |= ImGui::SliderFloat("Color Temp", &p.colorGradeTemp, -0.25f, 0.25f, "%.2f");
+                        pChanged |= ImGui::SliderFloat("Color Sat", &p.colorGradeSat, 0.60f, 1.25f, "%.2f");
+
+                        if (ImGui::TreeNode("Biome Ambient Fill")) {
+                            pChanged |= ImGui::ColorEdit3("Ambient Tint", p.ambientTint, ImGuiColorEditFlags_Float);
+                            pChanged |= ImGui::SliderFloat("Ambient Floor", &p.ambientFloor, 0.00f, 3.00f, "%.2fx");
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Time-of-Day Keyframes (Dawn / Noon / Dusk / Midnight)")) {
+                            static constexpr const char* kTodNames[4] = { "Dawn", "Noon", "Dusk", "Midnight" };
+                            for (int k = 0; k < 4; ++k) {
+                                ImGui::PushID(k);
+                                if (ImGui::TreeNode(kTodNames[k])) {
+                                    auto& kf = p.todKeyframes[k];
+                                    pChanged |= ImGui::ColorEdit3("Sky Tint", kf.skyTint, ImGuiColorEditFlags_Float);
+                                    pChanged |= ImGui::ColorEdit3("Fog Tint", kf.fogTint, ImGuiColorEditFlags_Float);
+                                    pChanged |= ImGui::ColorEdit3("Sun Tint", kf.sunTint, ImGuiColorEditFlags_Float);
+                                    pChanged |= ImGui::SliderFloat("Fog Density Mult", &kf.fogDensityMult, 0.10f, 3.00f, "%.2fx");
+                                    pChanged |= ImGui::SliderFloat("Sun Intensity Mult", &kf.sunIntensityMult, 0.00f, 3.00f, "%.2fx");
+                                    ImGui::TreePop();
+                                }
+                                ImGui::PopID();
+                            }
+                            ImGui::TreePop();
+                        }
+
+                        if (pChanged) {
+                            biomeStore.UpdateProfile(sEditIdx, p);
+                        }
+                    }
+                }
+
+                ImGui::Separator();
+                if (ImGui::Button("Save Biomes")) {
+                    biomeStore.Save();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Export C++ Defaults")) {
+                    std::string actualPath;
+                    if (biomeStore.ExportCppDefaults(std::filesystem::path(L"E:\\TMP\\vanillart_biome_defaults.h"), &actualPath)) {
+                        sExportStatus = "Exported: " + actualPath;
+                    } else {
+                        sExportStatus = "Export failed!";
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Reset Defaults")) {
+                    biomeStore.ResetDefaults(true);
+                }
+                if (!sExportStatus.empty()) {
+                    ImGui::TextColored(ImVec4(0.35f, 0.92f, 0.45f, 1.0f), "%s", sExportStatus.c_str());
+                }
+                ImGui::EndTabItem();
+            }
+
             // ---------------- WATER & GLASS ----------------
             if (ImGui::BeginTabItem("Water & Glass")) {
                 changed |= ImGui::SliderFloat("Water Clarity", &s.waterClarity, 0.25f, 2.25f, "%.2fx");
                 changed |= ImGui::SliderFloat("Water Reflectivity", &s.waterReflectivity, 0.10f, 1.75f, "%.2fx");
+                changed |= ImGui::SliderFloat("Water Scatter Strength", &s.waterScatterStrength, 0.00f, 2.50f, "%.2fx");
                 changed |= ImGui::SliderFloat("Glass Opacity", &s.glassOpacity, 0.20f, 1.60f, "%.2fx");
+                ImGui::Separator();
+                changed |= ImGui::SliderFloat("Wave Speed", &s.waveSpeed, 0.00f, 3.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Wave Height", &s.waveHeight, 0.00f, 2.50f, "%.2fx");
+                changed |= ImGui::SliderFloat("Caustic Intensity", &s.causticIntensity, 0.00f, 3.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Rain Wetness Strength", &s.rainWetnessStrength, 0.00f, 2.50f, "%.2fx");
                 ImGui::Separator();
                 changed |= ImGui::Checkbox("Underwater FX & Caustics", &s.enableUnderwaterFx);
                 if (s.enableUnderwaterFx) {
                     changed |= ImGui::SliderFloat("Underwater Fog Density", &s.underwaterFogDensity, 0.20f, 2.25f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Underwater Tint Strength", &s.underwaterTintStrength, 0.00f, 2.00f, "%.2fx");
                     changed |= ImGui::SliderFloat("Underwater Distortion", &s.underwaterDistortion, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Underwater Caustic Gain", &s.underwaterCausticGain, 0.00f, 3.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Underwater Light Shafts", &s.underwaterShaftStrength, 0.00f, 2.50f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Snell's Window Strength", &s.snellsWindowStrength, 0.00f, 2.00f, "%.2fx");
                 }
+                changed |= ImGui::SliderFloat("Above-Water Caustic Bounce", &s.aboveWaterCausticBounce, 0.00f, 2.00f, "%.2fx");
                 ImGui::EndTabItem();
             }
 
@@ -453,13 +858,22 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::Checkbox("Enable Bloom", &s.enableBloom);
                 if (s.enableBloom) {
                     changed |= ImGui::SliderFloat("Bloom Strength", &s.bloomStrength, 0.00f, 2.50f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Bloom Threshold", &s.bloomThreshold, 0.20f, 3.00f, "%.2fx");
                 }
                 changed |= ImGui::SliderFloat("Exposure", &s.exposurePct, 0.50f, 1.80f, "%.2fx");
                 changed |= ImGui::SliderFloat("Saturation / Vibrance", &s.saturationPct, 0.60f, 1.50f, "%.2fx");
+                changed |= ImGui::SliderFloat("Contrast", &s.contrastPct, 0.70f, 1.40f, "%.2fx");
+                changed |= ImGui::SliderFloat("AgX Punch", &s.agxPunch, 0.50f, 1.60f, "%.2fx");
+                changed |= ImGui::SliderFloat("Shadow Lift", &s.shadowLift, -0.08f, 0.08f, "%.3f");
+                changed |= ImGui::SliderFloat("Highlight Rolloff", &s.highlightRolloff, 0.50f, 2.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Vignette Strength", &s.vignetteStrength, 0.00f, 0.60f, "%.2f");
                 changed |= ImGui::Checkbox("Top-Right Build Badge", &s.showVersionBadge);
                 ImGui::Separator();
-                const char* dbgViews[] = { "0: Final Graded", "1: Raw HDR (No DLSS)", "2: No Texel Snap", "3: Motion Vectors", "4: World Normals", "5: Albedo" };
-                changed |= ImGui::Combo("Debug View", &s.debugView, dbgViews, 6);
+                const char* dbgViews[] = {
+                    "0: Final Graded", "1: Raw HDR (No DLSS)", "2: No Texel Snap", "3: Motion Vectors",
+                    "4: World Normals", "5: Albedo", "6: F0/Rough (c2)", "7: SpecAlbedo (EnvBRDF)"
+                };
+                changed |= ImGui::Combo("Debug View", &s.debugView, dbgViews, 8);
                 ImGui::TextDisabled("G-buffer PBR/Glowing Ore toggles stay in Arke menu until Phase 3.");
                 ImGui::EndTabItem();
             }
@@ -468,20 +882,59 @@ void ImGuiOverlay::DrawSettingsWindow() {
         }
 
         ImGui::Separator();
+        static std::string sFooterStatus;
+        if (ImGui::Button("Save All")) {
+            store.Save();
+            core::BiomeArchetypeStore::Instance().Save();
+            core::CloudShapeStore::Instance().Save();
+            sFooterStatus = "Saved settings, biomes & clouds JSON.";
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Export Shipping Defaults")) {
+            std::string actualPath;
+            if (core::ExportShippingDefaultsInl(
+                    std::filesystem::path(L"E:\\TMP\\ShippingDefaults.inl"),
+                    s,
+                    core::BiomeArchetypeStore::Instance().Snapshot(),
+                    core::CloudShapeStore::Instance().Snapshot(),
+                    &actualPath)) {
+                sFooterStatus = "Exported: " + actualPath;
+            } else {
+                sFooterStatus = "Export ShippingDefaults.inl failed!";
+            }
+        }
+        ImGui::SameLine();
+        const std::filesystem::path repoInlPath(L"C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\mod\\src\\core\\ShippingDefaults.inl");
+        std::error_code repoEc;
+        const bool repoExists = std::filesystem::exists(repoInlPath.parent_path(), repoEc);
+        ImGui::BeginDisabled(!repoExists);
+        if (ImGui::Button("Bake Into Repo Defaults")) {
+            std::string actualPath;
+            if (core::ExportShippingDefaultsInl(
+                    repoInlPath,
+                    s,
+                    core::BiomeArchetypeStore::Instance().Snapshot(),
+                    core::CloudShapeStore::Instance().Snapshot(),
+                    &actualPath)) {
+                sFooterStatus = "Baked: " + actualPath;
+            } else {
+                sFooterStatus = "Bake failed!";
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
         if (ImGui::Button("Reset Defaults")) {
             store.ResetDefaults(true);
             changed = false;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Save JSON")) {
-            store.Save();
+            sFooterStatus = "Reset settings to shipping defaults.";
         }
         ImGui::SameLine();
         if (ImGui::Button("Close (F8)")) {
             open = false;
         }
-        ImGui::SameLine();
-        ImGui::TextDisabled("Auto-saves to vanillart_settings.json");
+        if (!sFooterStatus.empty()) {
+            ImGui::TextColored(ImVec4(0.35f, 0.92f, 0.45f, 1.0f), "%s", sFooterStatus.c_str());
+        }
     }
     ImGui::End();
 

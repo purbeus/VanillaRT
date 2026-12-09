@@ -298,14 +298,13 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
             if (hAge >= 6u) {
                 hIrr = UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5);
             } else {
-                float3 coldIrr = EstimateColdHitIrradianceTexel(hWorld, hit.worldNormal, blScale, hasRealAtlas);
+                float3 coldIrr = min(EstimateColdHitIrradianceTexel(hWorld, hit.worldNormal, blScale, hasRealAtlas), float3(12.0, 12.0, 12.0)); // cold-hit firefly guard ONLY
                 hIrr = (hAge > 0u) ? lerp(coldIrr, UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5), float(hAge) * (1.0 / 6.0)) : coldIrr;
             }
             if (IsFoliageMaterial(hit.instanceFlags)) {
                 float3 backIrr = ProbeOrEstimateFoliageBackIrradianceTexel(hWorld, hit.worldNormal, blScale, hasRealAtlas);
                 hIrr = max(hIrr, hIrr * 0.65 + backIrr * 0.55);
             }
-            hIrr = min(hIrr, float3(6.5, 6.5, 6.5));
             uint hMat = (hit.instanceFlags >> 8u) & 0xFFu;
             float3 hEmit = (hMat == 15u) ? float3(2.4, 3.3, 3.4)
                          : (hMat == 16u) ? float3(3.4, 1.9, 0.85)
@@ -316,10 +315,10 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                                          : float3(0.0, 0.0, 0.0);
             float bLuma = dot(hit.albedo, float3(0.2126, 0.7152, 0.0722));
             float3 bounceAlb = clamp(lerp(bLuma.xxx, hit.albedo, 1.04), 0.02, 0.99);
-            irrad += min((bounceAlb * hIrr + hEmit * 0.30) * clamp(g_MaterialParams.w, 0.0, 2.5), float3(4.2, 4.2, 4.2));
+            irrad += min((bounceAlb * hIrr + hEmit * 0.30) * clamp(g_MaterialParams.w, 0.0, 2.5), float3(40.0, 40.0, 40.0));
         } else {
             skyExposed = true;
-            irrad += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0));
+            irrad += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(16.0, 16.0, 16.0));
         }
     } else {
         if (N.y > -0.15) skyExposed = true;

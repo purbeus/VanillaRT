@@ -404,6 +404,7 @@ void TexelCache::Dispatch(
     ID3D12Resource*                     dummyBuffer,
     ID3D12Resource*                     roughnessRes,
     ID3D12Resource*                     specHitDistRes,
+    ID3D12Resource*                     specAlbedoRes,
     ID3D12Resource*                     prevReservoirs,
     ID3D12Resource*                     currReservoirs,
     ID3D12Resource*                     prevVolumetric,
@@ -474,7 +475,7 @@ void TexelCache::Dispatch(
     CreateTex2DSRV(mDevice.Get(), prevVolSrv, prevVolSrv->GetDesc().Format, cpuAt(14));
     CreateTex2DSRV(mDevice.Get(), currVolSrv, currVolSrv->GetDesc().Format, cpuAt(15));
 
-    // UAVs u0..u9 -> slots 16..25
+    // UAVs u0..u10 -> slots 16..26
     CreateTex2DUAV(mDevice.Get(), arkeRes.colortex0, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(16));
     if (roughnessRes) CreateTex2DUAV(mDevice.Get(), roughnessRes, DXGI_FORMAT_R8_UNORM, cpuAt(17)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(17));
     if (specHitDistRes) CreateTex2DUAV(mDevice.Get(), specHitDistRes, DXGI_FORMAT_R16_FLOAT, cpuAt(18)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(18));
@@ -485,6 +486,7 @@ void TexelCache::Dispatch(
     CreateStructBufUAV(mDevice.Get(), mWorkListBuffer.Get(), 8u, cpuAt(23));
     CreateRawBufUAV(mDevice.Get(), mIndirectArgsBuffer.Get(), cpuAt(24));
     if (currVolumetric) CreateTex2DUAV(mDevice.Get(), currVolumetric, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(25)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(25));
+    if (specAlbedoRes) CreateTex2DUAV(mDevice.Get(), specAlbedoRes, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(26)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(26));
 
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() };
     cmdList->SetDescriptorHeaps(1, heaps);
@@ -680,8 +682,9 @@ void TexelCache::DispatchTranslucent(
     ID3D12Resource* instMeta   = asManager.InstanceMetadataResource() ? asManager.InstanceMetadataResource() : dummyBuffer;
     ID3D12Resource* emitters   = asManager.EmissiveLightsResource() ? asManager.EmissiveLightsResource() : dummyBuffer;
     ID3D12Resource* treeBuf    = lightTreeBuffer ? lightTreeBuffer : dummyBuffer;
-    CreateTex2DSRV(mDevice.Get(), arkeRes.colortex6, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0));
-    CreateTex2DSRV(mDevice.Get(), arkeRes.colortex7, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(1));
+    // SRV formats MUST match the underlying resource (mod-owned mRdC7 is R16G16B16A16_FLOAT; Arke's c7 is RGBA8).
+    CreateTex2DSRV(mDevice.Get(), arkeRes.colortex6, arkeRes.colortex6->GetDesc().Format, cpuAt(0));
+    CreateTex2DSRV(mDevice.Get(), arkeRes.colortex7, arkeRes.colortex7->GetDesc().Format, cpuAt(1));
     CreateTex2DSRV(mDevice.Get(), opqD, opqDepthFmt, cpuAt(2));
     CreateTex2DSRV(mDevice.Get(), arkeRes.colortex4, DXGI_FORMAT_R16G16_FLOAT, cpuAt(3));
     CreateTex2DSRV(mDevice.Get(), arkeRes.depthtex0, transDepthFmt, cpuAt(4));

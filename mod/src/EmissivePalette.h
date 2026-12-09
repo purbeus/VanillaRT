@@ -77,6 +77,8 @@ inline RevoxEmitterSpec LookupRevoxEmitter(
     if (has("sea_pickle"))                         return { { 0.65f, 1.00f, 1.00f }, 12.0f, true  };
     if (has("glow_lichen"))                        return { { 0.72f, 0.92f, 0.78f },  2.2f, true  };
     if (has("cave_vines") || has("glow_berries"))  return { { 0.95f, 0.55f, 0.15f }, 18.0f, true  };
+    if (has("sculk_shrieker"))                     return { { 0.05f, 1.00f, 1.00f },  5.0f, false };
+    if (has("sculk_vein"))                         return { { 0.05f, 1.00f, 1.00f },  2.5f, false };
     if (has("sculk"))                              return { { 0.05f, 1.00f, 1.00f }, 11.0f, false };
     if (has("spawner"))                            return { { 0.85f, 0.05f, 0.80f }, 11.0f, false };
     if (has("brewing_stand"))                      return { { 0.90f, 0.40f, 0.10f }, 14.0f, true  };

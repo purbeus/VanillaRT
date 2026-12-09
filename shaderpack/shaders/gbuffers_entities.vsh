@@ -4,6 +4,7 @@
 uniform mat4 gbufferModelViewInverse;
 
 out vec2 vTexCoord;
+out vec2 vLmCoord;
 out vec4 vColor;
 out vec3 vWorldNormal;
 out vec3 vFeetPos;
@@ -14,6 +15,7 @@ void main() {
 
     vFeetPos     = feetPos.xyz;
     vTexCoord    = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
+    vLmCoord     = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
     vColor       = gl_Color;
     vWorldNormal = normalize(mat3(gbufferModelViewInverse) * (gl_NormalMatrix * gl_Normal));
 

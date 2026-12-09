@@ -1,13 +1,13 @@
 # Architectural Investigation: Decoupling VanillaRT from LeviLamina & Arke
 
-**Decision Status (Updated 2026-12-07):**
+**Decision Status (Updated 2026-12-09):**
 - **Phase 1 — IMPLEMENTED (Complete on `polish`):**
   1. Added `core/IBedrockWorldAdapter.h` and `core/IGBufferFrontend.h` boundaries isolating the ~80% DXR/SHaRC/ReSTIR/DLSS-RR/Post/Overlay core from LeviLamina & Arke.
   2. Replaced `ll::memory::hook` inside `D3D12ArkeHook.cpp` with vendored **MinHook** (`third_party/minhook/`).
   3. Ported Stage D post-processing (`final.fsh`) into internal HLSL **`mod/shaders/final_post.hlsl`** (`dxr/FinalPostPass.*`); Arke's `final.fsh` is now a 1-tap passthrough.
   4. Added the **in-game `F8` D3D12 Dear ImGui overlay** (`overlay/ImGuiOverlay.*`, `third_party/imgui/`) backed by **`vanillart_settings.json`** (`core/SettingsStore.*`), decoupling all live settings & post-processing from Arke with zero shader reloads.
-- **Phase 2 (Standalone Pattern-Scanned / `offsets.json` World Adapter) — ON ICE:** Parked until a LeviLamina breaking change or Bedrock SDK lag makes decoupling worthwhile.
-- **Phase 3 (Native RenderDragon / Vibrant Visuals D3D12 Frontend) — ON ICE:** Parked until an Arke breaking change or discontinuation makes replacing Arke worthwhile.
+- **Phase 2 (Standalone Pattern-Scanned / `offsets.json` World Adapter) — ACTIVE / THAWED (2026-12-09 — New Bedrock Game Drop; LeviLamina not yet updated):** Decouples VanillaRT from LeviLamina via `vanillart-standalone.dll` + `vanillart-inject.exe` and `IBedrockWorldAdapter`.
+- **Phase 3 (Native RenderDragon / Vibrant Visuals D3D12 Frontend) — ACTIVE / THAWED (2026-12-09 — New Bedrock Game Drop; LeviLamina not yet updated):** Replaces Arke G-buffer heuristics with `RenderDragonFrontend` targeting Mojang's native Vibrant Visuals D3D12 pipeline.
 - **Trigger Reminder for Future Sessions:** Whenever a Minecraft Bedrock, Arke, or LeviLamina update breaks VanillaRT, immediately remind the user of **Phase 2** (LeviLamina breakage) and **Phase 3** (Arke breakage) in this document so they can evaluate thawing them.
 
 **Purpose:** Evaluate how deeply VanillaRT currently depends on **LeviLamina** and **Arke**, where breaking changes occur across Minecraft Bedrock / Arke / LeviLamina updates, and what concrete architectures can insulate VanillaRT from those breakages.

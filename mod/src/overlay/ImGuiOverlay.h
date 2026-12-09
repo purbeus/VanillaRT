@@ -32,6 +32,7 @@ public:
     void Shutdown(bool processTerminating) noexcept;
 
     [[nodiscard]] bool IsVisible() const noexcept { return mVisible.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool IsMenuOpen() const noexcept { return mVisible.load(std::memory_order_relaxed); }
 
 private:
     ImGuiOverlay() = default;

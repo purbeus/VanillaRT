@@ -178,6 +178,17 @@ float3 ApplyTexelLockedBayerLightingCrush(float3 irrad, float3 worldPos, float3 
 }
 
 float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float skyVis) {
+    uint dimId = uint(round(g_BiomeSkyHorizonTint.w));
+    if (dimId == 1u) {
+        float distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);
+        float fogFrac   = clamp(1.0 - exp(-max(distToCam - 9.0, 0.0) * 0.013 * distScale), 0.0, 0.86);
+        return lerp(radiance, g_BiomeFogParams.rgb * 0.19, fogFrac);
+    }
+    if (dimId == 2u) {
+        float distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);
+        float fogFrac   = clamp(1.0 - exp(-max(distToCam - 14.0, 0.0) * 0.010 * distScale), 0.0, 0.88);
+        return lerp(radiance, g_BiomeFogParams.rgb * 0.16, fogFrac);
+    }
     float outdoor = smoothstep(0.06, 0.32, skyVis);
     float3 viewDir = normalize(worldPos - g_CameraPos.xyz);
     float3 fogCol = EvaluateSkyNoCloudsEx(normalize(float3(viewDir.x, 0.04, viewDir.z)), 0.0, g_SkyCloudParams.y);
@@ -186,24 +197,27 @@ float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float 
         float mie  = pow(cosS, 4.0) * 0.45 + pow(cosS, 18.0) * 0.55;
         fogCol    += g_SunRadiance.rgb * (mie * 0.16 * smoothstep(-0.05, 0.08, g_SunRadiance.w));
     }
+    float fogLuma = dot(fogCol, float3(0.2126, 0.7152, 0.0722));
+    float3 biomeFogTarget = g_BiomeFogParams.rgb * max(fogLuma * 1.05, 0.10);
+    fogCol = lerp(fogCol, biomeFogTarget, 0.88);
     float fog = 0.0;
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
         float df = smoothstep(max(g_FogParams.x, 24.0), max(g_FogParams.x, 24.0) + 185.0, distToCam);
-        fog = max(fog, df * df * saturate(g_FogParams.y) * outdoor);
+        fog = max(fog, df * df * saturate(g_FogParams.y * g_BiomeFogParams.w) * outdoor);
     }
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_GROUND_FOG) != 0u) {
-        float hm = 1.0 - smoothstep(56.0, 86.0, worldPos.y);
+        float hm = 1.0 - smoothstep(56.0, 56.0 + max(g_BiomeMistGradeParams.y * 2.5, 16.0), worldPos.y);
         float dm = smoothstep(max(g_FogParams.z, 8.0), max(g_FogParams.z, 8.0) + 96.0, distToCam);
-        fog = max(fog, saturate(hm * dm * saturate(g_FogParams.w) * outdoor));
+        fog = max(fog, saturate(hm * dm * saturate(g_FogParams.w * max(g_BiomeMistGradeParams.x, 0.0) * 1.45) * outdoor));
     }
     float nightMist = saturate((-g_SunRadiance.w - 0.01) / 0.14) * outdoor;
     if (nightMist > 0.01) {
         float altFrac = 1.0 - saturate((worldPos.y - 63.0) / 60.0);
         float altW    = 0.24 + 0.76 * (altFrac * altFrac);
-        float expFog  = 1.0 - exp(-max(distToCam - 24.0, 0.0) * 0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y)));
+        float expFog  = 1.0 - exp(-max(distToCam - 24.0, 0.0) * 0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y * g_BiomeFogParams.w)));
         float nm      = saturate(expFog * altW * 0.70) * nightMist;
         fog = max(fog, nm);
-        float3 revoxNightMist = float3(0.0150, 0.0275, 0.0425);
+        float3 revoxNightMist = float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb;
         fogCol = lerp(fogCol, revoxNightMist, 0.78 * nightMist);
     }
     return lerp(radiance, fogCol, saturate(fog));

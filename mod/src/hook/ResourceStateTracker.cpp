@@ -124,7 +124,7 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
         return false;
     }
     if (mRenderWidth == renderWidth && mRenderHeight == renderHeight &&
-        mRoughnessTex && mSpecHitDistTex && mReservoirs[0] && mReservoirs[1] &&
+        mRoughnessTex && mSpecHitDistTex && mSpecAlbedoTex && mReservoirs[0] && mReservoirs[1] &&
         mVolumetricTex[0] && mVolumetricTex[1]) {
         return true;
     }
@@ -143,6 +143,10 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
         CreateCommittedTexture2D(
             device, renderWidth, renderHeight, DXGI_FORMAT_R16_FLOAT,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSpecHitDistTex
+        ) &&
+        CreateCommittedTexture2D(
+            device, renderWidth, renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mSpecAlbedoTex
         ) &&
         CreateCommittedBuffer(
             device, reservoirBytes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mReservoirs[0]
@@ -166,6 +170,7 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
 
     mRoughnessState    = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     mSpecHitDistState  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    mSpecAlbedoState   = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     mReservoirState[0] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     mReservoirState[1] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     mCurrReservoirIdx  = 0u;
@@ -278,6 +283,9 @@ void ResourceStateTracker::TransitionPreDXR(
     PushTransition(barriers, barrierCount, kMaxBarriers, mSpecHitDistTex.Get(), mSpecHitDistState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     mSpecHitDistState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
+    PushTransition(barriers, barrierCount, kMaxBarriers, mSpecAlbedoTex.Get(), mSpecAlbedoState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    mSpecAlbedoState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
     const uint32_t curr = mCurrReservoirIdx;
     const uint32_t prev = 1u - curr;
     PushTransition(barriers, barrierCount, kMaxBarriers, mReservoirs[curr].Get(), mReservoirState[curr], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -331,6 +339,9 @@ void ResourceStateTracker::TransitionPreDLSSRR(
     PushTransition(barriers, barrierCount, kMaxBarriers, mSpecHitDistTex.Get(), mSpecHitDistState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     mSpecHitDistState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
+    PushTransition(barriers, barrierCount, kMaxBarriers, mSpecAlbedoTex.Get(), mSpecAlbedoState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    mSpecAlbedoState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
     if (mScaledC0 && arkeRes.colortex0 == mScaledC0.Get()) {
         mScaledC0State = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     }
@@ -380,6 +391,80 @@ void ResourceStateTracker::TransitionPreFinal(
     mVolPingPong     ^= 1u;
 }
 
+void ResourceStateTracker::TransitionPreRenderDragonUnpack(
+    ID3D12GraphicsCommandList* cmdList,
+    ID3D12Resource*            opaqueDepth,
+    ID3D12Resource*            tlasResource
+) {
+    if (cmdList == nullptr) return;
+    constexpr uint32_t     kMaxBarriers = 16u;
+    D3D12_RESOURCE_BARRIER barriers[kMaxBarriers]{};
+    uint32_t               barrierCount = 0u;
+
+    PushTransition(barriers, barrierCount, kMaxBarriers, opaqueDepth, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC0.Get(),    mScaledC0State,   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC1.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC2.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC3.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC4.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledDepth.Get(), mScaledGbufState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    mScaledC0State   = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    mScaledGbufState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+    PushTransition(barriers, barrierCount, kMaxBarriers, mRoughnessTex.Get(),   mRoughnessState,   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mSpecHitDistTex.Get(), mSpecHitDistState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mSpecAlbedoTex.Get(),  mSpecAlbedoState,  D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    mRoughnessState   = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    mSpecHitDistState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    mSpecAlbedoState  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+    const uint32_t curr = mCurrReservoirIdx;
+    const uint32_t prev = 1u - curr;
+    PushTransition(barriers, barrierCount, kMaxBarriers, mReservoirs[curr].Get(), mReservoirState[curr], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mReservoirs[prev].Get(), mReservoirState[prev], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    mReservoirState[curr] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    mReservoirState[prev] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    PushUAV(barriers, barrierCount, kMaxBarriers, tlasResource);
+    if (barrierCount > 0u) cmdList->ResourceBarrier(barrierCount, barriers);
+}
+
+void ResourceStateTracker::TransitionPostRenderDragonUnpack(
+    ID3D12GraphicsCommandList* cmdList,
+    ID3D12Resource*            opaqueDepth
+) {
+    if (cmdList == nullptr) return;
+    constexpr uint32_t     kMaxBarriers = 8u;
+    D3D12_RESOURCE_BARRIER barriers[kMaxBarriers]{};
+    uint32_t               barrierCount = 0u;
+    PushTransition(barriers, barrierCount, kMaxBarriers, opaqueDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    if (mScaledGbufState != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC1.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC2.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC3.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC4.Get(),    mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        PushTransition(barriers, barrierCount, kMaxBarriers, mScaledDepth.Get(), mScaledGbufState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        mScaledGbufState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    }
+    if (barrierCount > 0u) cmdList->ResourceBarrier(barrierCount, barriers);
+}
+
+void ResourceStateTracker::TransitionRenderDragonPreDLSSRR(ID3D12GraphicsCommandList* cmdList) {
+    if (cmdList == nullptr) return;
+    constexpr uint32_t     kMaxBarriers = 8u;
+    D3D12_RESOURCE_BARRIER barriers[kMaxBarriers]{};
+    uint32_t               barrierCount = 0u;
+    PushTransition(barriers, barrierCount, kMaxBarriers, mScaledC0.Get(),       mScaledC0State,    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mRoughnessTex.Get(),   mRoughnessState,   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mSpecHitDistTex.Get(), mSpecHitDistState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    PushTransition(barriers, barrierCount, kMaxBarriers, mSpecAlbedoTex.Get(),  mSpecAlbedoState,  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    mScaledC0State    = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    mRoughnessState   = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    mSpecHitDistState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    mSpecAlbedoState  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    if (barrierCount > 0u) cmdList->ResourceBarrier(barrierCount, barriers);
+}
+
 void ResourceStateTracker::DeferReleaseResources() noexcept {
     constexpr uint32_t kDeferFrames = 4u;
     if (mRoughnessTex) {
@@ -387,6 +472,9 @@ void ResourceStateTracker::DeferReleaseResources() noexcept {
     }
     if (mSpecHitDistTex) {
         mDeferredReleases.push_back(DeferredAuxResource{ std::move(mSpecHitDistTex), kDeferFrames });
+    }
+    if (mSpecAlbedoTex) {
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mSpecAlbedoTex), kDeferFrames });
     }
     if (mReservoirs[0]) {
         mDeferredReleases.push_back(DeferredAuxResource{ std::move(mReservoirs[0]), kDeferFrames });
@@ -419,6 +507,7 @@ void ResourceStateTracker::TickDeferredReleases() noexcept {
 void ResourceStateTracker::ReleaseResources() noexcept {
     mRoughnessTex.Reset();
     mSpecHitDistTex.Reset();
+    mSpecAlbedoTex.Reset();
     mReservoirs[0].Reset();
     mReservoirs[1].Reset();
     mVolumetricTex[0].Reset();

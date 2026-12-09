@@ -5,6 +5,7 @@
 #include "dxr/RayQueryLightingPass.h"
 #include "hook/D3D12ArkeHook.h"
 #include "hook/ResourceStateTracker.h"
+#include "overlay/ImGuiOverlay.h"
 
 #include <Windows.h>
 #include <cstring>
@@ -158,6 +159,30 @@ void RuntimeBridge::SetEnvironment(
         sunDir, sunAngularRadiusRad, sunRadiance, sunElevationSin,
         skyZenith, rainStrength, skyHorizon, timeOfDayNorm
     );
+}
+
+void RuntimeBridge::SetBiomeAtmosphere(const float params28[28]) noexcept {
+    hook::D3D12ArkeHook::Instance().SetBiomeAtmosphere(params28);
+}
+
+void RuntimeBridge::SetCloudNoiseParams(float scaleXZ, float wispyMix) noexcept {
+    hook::D3D12ArkeHook::SetLiveCloudNoiseParams(scaleXZ, wispyMix);
+}
+
+void RuntimeBridge::SetCloudShape(const float shape16[16]) noexcept {
+    hook::D3D12ArkeHook::SetLiveCloudShape(shape16);
+}
+
+void RuntimeBridge::SetVibrantVisualsEnv(const float env12[12]) noexcept {
+    hook::D3D12ArkeHook::SetLiveVibrantVisualsEnv(env12);
+}
+
+void RuntimeBridge::SetMoonPhaseNorm(float moonPhaseNorm) noexcept {
+    hook::D3D12ArkeHook::SetLiveMoonPhaseNorm(moonPhaseNorm);
+}
+
+bool RuntimeBridge::IsOverlayMenuOpen() const noexcept {
+    return overlay::ImGuiOverlay::Instance().IsMenuOpen();
 }
 
 void RuntimeBridge::SubmitSubchunkMesh(BridgeSubchunkMesh&& mesh) {

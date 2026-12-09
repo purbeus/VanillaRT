@@ -13,6 +13,8 @@ static const uint POST_FLAG_GEN_NORMALS       = 1u << 1;
 static const uint POST_FLAG_BLOOM             = 1u << 2;
 static const uint POST_FLAG_UNDERWATER_FX     = 1u << 3;
 static const uint POST_FLAG_VERSION_BADGE     = 1u << 4;
+static const uint FINAL_POST_FLAG_BAYER_CRUSH = 1u << 5;
+static const uint POST_FLAG_D3D12_Y_DOWN        = 1u << 6;
 
 cbuffer FinalPostCB : register(b0) {
     row_major float4x4 g_ViewProj;
@@ -36,18 +38,22 @@ cbuffer FinalPostCB : register(b0) {
     float              g_UnderwaterDistort;
     uint2              g_BloomQtrSize;
     uint2              g_BloomEighthSize;
+    float4             g_BiomeGradeParams; // x=colorGradeTemp, y=colorGradeSat
+    float4             g_PostGradeA;       // x=contrast, y=agxPunch, z=bloomThreshold, w=vignetteStrength
+    float4             g_PostGradeB;       // x=shadowLift, y=highlightRolloff, z=underwaterTintStrength, w=bayerLevels
 };
 
-Texture2D<float4> g_SrcColor5 : register(t0);
-Texture2D<float4> g_Color0    : register(t1);
-Texture2D<float4> g_Color1    : register(t2);
-Texture2D<float4> g_Color2    : register(t3);
-Texture2D<float4> g_Color3    : register(t4);
-Texture2D<float2> g_Color4    : register(t5);
-Texture2D<float4> g_Color6    : register(t6);
-Texture2D<float4> g_Color7    : register(t7);
-Texture2D<float>  g_Depth0    : register(t8);
-Texture2D<float4> g_BloomTex  : register(t9);
+Texture2D<float4> g_SrcColor5      : register(t0);
+Texture2D<float4> g_Color0         : register(t1);
+Texture2D<float4> g_Color1         : register(t2);
+Texture2D<float4> g_Color2         : register(t3);
+Texture2D<float4> g_Color3         : register(t4);
+Texture2D<float2> g_Color4         : register(t5);
+Texture2D<float4> g_Color6         : register(t6);
+Texture2D<float4> g_Color7         : register(t7);
+Texture2D<float>  g_Depth0         : register(t8);
+Texture2D<float4> g_BloomTex       : register(t9);
+Texture2D<float4> g_DlssSpecAlbedo : register(t10);
 
 RWTexture2D<float4> g_OutColor5 : register(u0);
 
@@ -68,8 +74,9 @@ bool IsFarSkyDepth(float d) {
 }
 
 float3 ReconstructRelPos(float2 uv, float depth) {
-    float2 ndc  = uv * 2.0 - 1.0;
-    float4 relH = mul(float4(ndc, depth, 1.0), g_InvViewProj);
+    bool   yDown = (g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u;
+    float2 ndc   = float2(uv.x * 2.0 - 1.0, yDown ? (1.0 - uv.y * 2.0) : (uv.y * 2.0 - 1.0));
+    float4 relH  = mul(float4(ndc, depth, 1.0), g_InvViewProj);
     return relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
 }
 
@@ -150,7 +157,11 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
 
             float4 snapClip = mul(float4(snappedFeet, 1.0), g_ViewProj);
             if (snapClip.w > 1e-4) {
-                float2 snapUv = (snapClip.xy / snapClip.w) * 0.5 + 0.5;
+                float2 snapNdc = snapClip.xy / snapClip.w;
+                float2 snapUv  = float2(
+                    snapNdc.x * 0.5 + 0.5,
+                    ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? (0.5 - snapNdc.y * 0.5) : (snapNdc.y * 0.5 + 0.5)
+                );
                 if (all(snapUv > 0.001) && all(snapUv < 0.999)) {
                     int2   snapGbufPx = clamp(int2(floor(snapUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
                     float4 col1Snap   = g_Color1.Load(int3(snapGbufPx, 0));
@@ -236,7 +247,8 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             static const float2 kDirs[4] = {
                 float2(7.0, 0.0), float2(-7.0, 0.0), float2(0.0, 7.0), float2(0.0, -7.0)
             };
-            float3 kWorldDir[4] = { tanR, -tanR, tanU, -tanU };
+            bool yDown = (g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u;
+            float3 kWorldDir[4] = { tanR, -tanR, yDown ? -tanU : tanU, yDown ? tanU : -tanU };
 
             [unroll]
             for (uint i = 0u; i < 4u; ++i) {
@@ -267,8 +279,10 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                 ? float3(0.0, 1.0, 0.0)
                 : normalize(float3(V.x, 0.0, V.z) + float3(1e-4, 0.0, 0.0));
             float  gradStr     = length(lightTan);
+            // WO-020 noise-floor deadzone: sub-threshold DLSS-RR luminance gradients on flat concrete never steer the relight direction (no re-stipple)
+            float  reliefGate  = smoothstep(0.04, 0.12, gradStr);
             float3 tanDir      = (gradStr > 1e-4)
-                ? normalize((lightTan / gradStr) + fallbackTan * (0.22 / (1.0 + gradStr * 5.0)))
+                ? normalize(lerp(fallbackTan, lightTan / gradStr, reliefGate) + fallbackTan * (0.22 / (1.0 + gradStr * 5.0)))
                 : fallbackTan;
             float3 L_eff       = normalize(geoN * 0.46 + tanDir * 0.89);
 
@@ -297,6 +311,68 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
     }
 
     return baseHdr;
+}
+
+static const float kBayer4x4D[16] = {
+    0.0/16.0, 8.0/16.0, 2.0/16.0, 10.0/16.0, 12.0/16.0, 4.0/16.0, 14.0/16.0, 6.0/16.0,
+    3.0/16.0, 11.0/16.0, 1.0/16.0, 9.0/16.0, 15.0/16.0, 7.0/16.0, 13.0/16.0, 5.0/16.0
+};
+
+// WO-020 Stage D: world-locked 16x16 Bayer lighting crush on the DEMODULATED clean irradiance, applied AFTER DLSS-RR.
+// Skips sky, water/glass, emissives, entities/hand/foliage (and is never called for Debug View 2).
+float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
+    if (g_GbufSize.x <= 1u || g_GbufSize.y <= 1u) return hdrHere;
+    int2   gSize  = int2(g_GbufSize);
+    int2   herePx = clamp(int2(floor(uv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+    float4 col1   = g_Color1.Load(int3(herePx, 0));
+    float4 col3   = g_Color3.Load(int3(herePx, 0));
+    float  depth  = g_Depth0.Load(int3(herePx, 0));
+    uint packedFlags  = uint(round(col1.a * 255.0));
+    uint emissiveTier = packedFlags & MAT_EMISSIVE_TIER_MASK;
+    uint matFlags     = packedFlags & ~MAT_EMISSIVE_TIER_MASK;
+    const uint kSkip = MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND | MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE;
+    if (IsFarSkyDepth(depth) || emissiveTier > 0u || (matFlags & kSkip) != 0u || col3.a > 0.5 ||
+        (g_Color7.Load(int3(herePx, 0)).a > 0.1 && g_Color6.Load(int3(herePx, 0)).a > 0.0)) {
+        return hdrHere;
+    }
+    float nLenSq = dot(col3.rgb, col3.rgb);
+    if (nLenSq < 1e-5) return hdrHere;
+    float3 N    = col3.rgb * rsqrt(nLenSq);
+    float3 absN = abs(N);
+    if (max(absN.x, max(absN.y, absN.z)) <= 0.76) return hdrHere;
+    float3 feetPos  = ReconstructRelPos(uv, depth);
+    float  viewDist = length(feetPos);
+    if (viewDist <= 1e-4) return hdrHere;
+
+    uint   face = (absN.x >= absN.y && absN.x >= absN.z) ? ((N.x >= 0.0) ? 0u : 1u)
+                : (absN.y >= absN.z)                     ? ((N.y >= 0.0) ? 2u : 3u)
+                                                         : ((N.z >= 0.0) ? 4u : 5u);
+    float3 fN   = (face == 0u) ? float3(1, 0, 0) : (face == 1u) ? float3(-1, 0, 0) : (face == 2u) ? float3(0, 1, 0)
+                : (face == 3u) ? float3(0, -1, 0) : (face == 4u) ? float3(0, 0, 1) : float3(0, 0, -1);
+    float3 camInt  = floor(g_CamPos.xyz);
+    float3 pFrac   = (g_CamPos.xyz - camInt) + feetPos - fN * 1e-3;
+    int3   bp      = int3(camInt) + int3(floor(pFrac));
+    float3 fp      = pFrac - floor(pFrac);
+    float2 faceUv  = saturate((face <= 1u) ? fp.zy : ((face <= 3u) ? fp.xz : fp.xy));
+    int2   cell    = clamp(int2(floor(faceUv * 16.0)), int2(0, 0), int2(15, 15));
+    int2   bt      = (face <= 1u) ? int2(bp.z, bp.y) : ((face <= 3u) ? int2(bp.x, bp.z) : int2(bp.x, bp.y));
+    uint2  biWorld  = uint2(bt * 16 + cell) & 3u;
+    uint2  biScreen = uint2(herePx) & 3u;
+    float  bWorld   = kBayer4x4D[(biWorld.y << 2u) | biWorld.x];
+    float  bScreen  = kBayer4x4D[(biScreen.y << 2u) | biScreen.x];
+    float  bVal     = lerp(bWorld, bScreen, smoothstep(12.0, 24.0, viewDist));
+
+    float3 alb    = clamp(col1.rgb, 0.04, 0.99);
+    float3 irr    = max(hdrHere, 0.0) / alb;
+    float  luma   = Luminance(irr);
+    if (luma <= 1e-5) return hdrHere;
+    float  r  = luma * rcp(1.0 + luma);
+    float  lv = max(g_PostGradeB.w, 3.0);
+    float  p  = pow(r, 0.45);
+    float  d  = (bVal - 0.5) * rcp(lv);
+    float  q  = min(pow(floor(saturate(p + d) * lv + 0.5) * rcp(lv), 1.0 / 0.45), 0.995);
+    float  lq = q * rcp(max(1.0 - q, 0.005));
+    return hdrHere * (lq * rcp(luma));
 }
 
 [numthreads(8, 8, 1)]
@@ -333,18 +409,19 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
     float  tightW   = 0.0;
     float3 wideAcc  = 0.0;
     float  wideW    = 0.0;
+    float threshScale = max(g_PostGradeA.z, 0.20);
     [unroll]
     for (uint i = 0u; i < 4u; ++i) {
         float2 suv   = clamp(uv + kBox[i] * srcTexel, 0.001, 0.999);
         float3 s     = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
         float  lum   = Luminance(s);
         float  invL  = rcp(max(lum, 1e-4));
-        float3 tBr   = s * (max(lum - 0.95, 0.0) * invL);
+        float3 tBr   = s * (max(lum - 0.95 * threshScale, 0.0) * invL);
         float  tk    = rcp(1.0 + Luminance(tBr));
         tightAcc    += tBr * tk;
         tightW      += tk;
 
-        float  wSoft = max(lum - 0.44, 0.0) * invL;
+        float  wSoft = max(lum - 0.44 * threshScale, 0.0) * invL;
         float3 wBr   = s * (wSoft * 0.82 + distMist * (0.55 + 0.55 * smoothstep(0.02, 0.25, lum)));
         float  wk    = rcp(1.0 + Luminance(wBr) * 0.72);
         wideAcc     += wBr * wk;
@@ -479,8 +556,9 @@ float3 ApplyVersionBadge(float3 col, float2 fragCoord) {
         col = lerp(col, float3(0.03, 0.04, 0.06), 0.62);
     }
     if (local.x >= 0.0 && local.x < textW && local.y >= 0.0 && local.y < textH) {
+        bool yDown = (g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u;
         int gx   = int(floor(local.x / scale));
-        int gy   = 4 - int(floor(local.y / scale));
+        int gy   = yDown ? int(floor(local.y / scale)) : (4 - int(floor(local.y / scale)));
         int ch   = gx / 4;
         int colX = gx - ch * 4;
         if (ch >= 0 && ch < 12 && colX < 3) {
@@ -523,10 +601,23 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         g_OutColor5[px] = float4(alb, 1.0);
         return;
     }
+    if (g_DebugView == 6u) {
+        float4 c2  = g_Color2.SampleLevel(g_LinearClamp, uv, 0);
+        float3 dbg = (uv.y < 0.05) ? float3(c2.a, c2.a, c2.a) : LinearToSrgb(saturate(c2.rgb));
+        if ((g_Flags & POST_FLAG_VERSION_BADGE) != 0u) dbg = ApplyVersionBadge(dbg, fragCoord);
+        g_OutColor5[px] = float4(dbg, 1.0);
+        return;
+    }
+    if (g_DebugView == 7u) {
+        float3 sa = LinearToSrgb(saturate(g_DlssSpecAlbedo.SampleLevel(g_LinearClamp, uv, 0).rgb));
+        if ((g_Flags & POST_FLAG_VERSION_BADGE) != 0u) sa = ApplyVersionBadge(sa, fragCoord);
+        g_OutColor5[px] = float4(sa, 1.0);
+        return;
+    }
 
     float2 sampleUv = uv;
     if ((g_Flags & POST_FLAG_UNDERWATER_FX) != 0u && g_EyeMedium == 1u) {
-        float distAmt = g_UnderwaterDistort * 0.0022;
+        float distAmt = g_UnderwaterDistort * 0.00055;
         sampleUv.x   += sin(uv.y * 18.0 + g_CamUp.w * 2.4) * distAmt;
         sampleUv.y   += cos(uv.x * 15.0 - g_CamUp.w * 2.0) * distAmt;
         sampleUv      = clamp(sampleUv, 0.002, 0.998);
@@ -540,19 +631,21 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         if (g_DebugView != 2u) {
             hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
         }
+        // WO-020: Stage D Bayer lighting crush (post-DLSS only; Debug View 0 only so Debug View 2 stays pure DLSS-RR output)
+        if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
+            hdr = ApplyStageDBayerCrush(sampleUv, hdr);
+        }
     }
 
     if ((g_Flags & POST_FLAG_UNDERWATER_FX) != 0u) {
         if (g_EyeMedium == 1u) {
             float  rawD   = g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
             float  linD   = clamp(LinearizeDist(rawD), 0.0, 96.0);
-            float  dens   = max(g_UnderwaterFogDens, 0.05);
+            float  dens   = max(g_UnderwaterFogDens * g_PostGradeB.z, 0.05);
             float3 absorb = exp(-linD * dens * float3(0.055, 0.018, 0.009));
-            float  fogT   = 1.0 - exp(-linD * dens * 0.028);
-            float  caus   = 0.5 + 0.5 * sin(sampleUv.x * 42.0 + g_CamUp.w * 1.9 + cos(sampleUv.y * 36.0 - g_CamUp.w * 1.5));
+            float  fogT   = (1.0 - exp(-linD * dens * 0.028)) * saturate(g_PostGradeB.z);
             float  vigW   = 1.0 - smoothstep(0.38, 1.08, length(uv - 0.5)) * 0.32;
-            hdr           = hdr * absorb + float3(0.02, 0.08, 0.10) * (caus * 0.08 * exp(-linD * 0.06));
-            hdr           = lerp(hdr, float3(0.014, 0.085, 0.130), clamp(fogT, 0.0, 0.92)) * vigW;
+            hdr           = lerp(hdr * absorb, float3(0.014, 0.085, 0.130), clamp(fogT, 0.0, 0.88)) * vigW;
         } else if (g_EyeMedium == 2u) {
             float rawD = g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
             float linD = clamp(LinearizeDist(rawD), 0.0, 12.0);
@@ -565,12 +658,24 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     }
 
     hdr *= g_Exposure;
-    float3 srgb    = pow(max(ToneMapAgX(hdr), 0.0), 1.14);
+    if (abs(g_BiomeGradeParams.x) > 1e-4 || abs(g_BiomeGradeParams.y - 1.0) > 1e-4) {
+        float lumGrade = dot(hdr, float3(0.2126, 0.7152, 0.0722));
+        hdr = max(lerp(float3(lumGrade, lumGrade, lumGrade), hdr, g_BiomeGradeParams.y), 0.0);
+        float tGrade = g_BiomeGradeParams.x;
+        hdr *= float3(1.0 + tGrade * 0.25, 1.0 + tGrade * 0.03, 1.0 - tGrade * 0.28);
+    }
+    float  rOff    = max(g_PostGradeB.y, 0.50);
+    if (abs(rOff - 1.0) > 1e-4) {
+        float lHdr = Luminance(hdr);
+        hdr *= rcp(max(1.0 + lHdr * (rOff - 1.0) * 0.08, 0.25));
+    }
+    float3 srgb    = pow(max(ToneMapAgX(hdr), 0.0), 1.14 * max(g_PostGradeA.y, 0.50));
+    srgb           = saturate((srgb - 0.5) * g_PostGradeA.x + 0.5 + g_PostGradeB.x);
     float  postLum = Luminance(srgb);
     srgb          *= lerp(float3(1.0, 1.0, 1.0), float3(1.02, 1.005, 0.98), smoothstep(0.18, 0.72, postLum));
     float  vib     = g_Saturation * 1.02;
     srgb           = saturate(lerp(Luminance(srgb).xxx, srgb, vib));
-    float  vig     = 1.0 - smoothstep(0.48, 1.18, length(uv - 0.5)) * 0.14;
+    float  vig     = 1.0 - smoothstep(0.48, 1.18, length(uv - 0.5)) * saturate(0.14 + g_PostGradeA.w);
     srgb          *= vig;
 
     float  dither   = (InterleavedGradientNoise(fragCoord) - 0.5) / 255.0;

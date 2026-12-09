@@ -32,7 +32,7 @@ static const uint  TEXEL_CACHE_CAPACITY         = 1u << 20;
 static const uint  TEXEL_CACHE_MASK             = TEXEL_CACHE_CAPACITY - 1u;
 static const uint  TEXEL_CACHE_MAX_PROBES       = 32u;
 static const uint  TEXEL_MAX_SAMPLES_PER_FRAME  = 4096u;
-static const float TEXEL_MAX_SAMPLE_RADIANCE    = 32.0;
+static const float TEXEL_MAX_SAMPLE_RADIANCE    = 48.0;
 static const float TEXEL_ACCUM_FIXED_SCALE      = 16384.0;
 static const uint  TEXEL_SLOT_INVALID           = 0xFFFFFFFFu;
 
@@ -45,6 +45,9 @@ static const uint TEXEL_CACHE_FLAG_GROUND_FOG  = (1u << 5u);
 static const uint TEXEL_CACHE_FLAG_TINTED_SHADOWS = (1u << 6u);
 static const uint TEXEL_CACHE_FLAG_STEPPED_SKY    = (1u << 7u);
 static const uint TEXEL_CACHE_FLAG_RESET_VOLUMETRIC = (1u << 8u);
+static const uint TEXEL_CACHE_FLAG_EYE_IN_WATER     = (1u << 9u);
+static const uint TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP = (1u << 10u);
+static const uint TEXEL_CACHE_FLAG_D3D12_Y_DOWN         = (1u << 11u);
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)

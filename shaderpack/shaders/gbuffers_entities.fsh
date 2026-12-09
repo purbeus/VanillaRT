@@ -21,6 +21,7 @@ uniform vec3 entityVelocity;
 #endif
 
 in vec2 vTexCoord;
+in vec2 vLmCoord;
 in vec4 vColor;
 in vec3 vWorldNormal;
 in vec3 vFeetPos;
@@ -64,7 +65,12 @@ void main() {
     worldNormal = computeTexelLockedGeneratedNormal(gtexture, vTexCoord, worldNormal, vFeetPos, hasLabPbr ? 0.0 : 0.65);
 #endif
 
-    outColortex1 = vec4(linearAlbedo, packMaterialFlags(mat.extraEmissiveTier, 0u));
+    uint emissiveTier = mat.extraEmissiveTier;
+    if (emissiveTier == 0u && vLmCoord.x > 0.97 && max(linearAlbedo.r, max(linearAlbedo.g, linearAlbedo.b)) > 0.15) {
+        emissiveTier = 6u;
+    }
+
+    outColortex1 = vec4(linearAlbedo, packMaterialFlags(emissiveTier, 0u));
     outColortex2 = vec4(mat.specularF0, mat.linearRoughness);
     // alpha=0.75 signals dynamic moving entity (0.60..0.88 -> per-entity motion vector patching + no block-grid snap;
     // distinct from static block entities at alpha=1.0 in gbuffers_block.fsh)

@@ -112,16 +112,22 @@ vec3 computeGeneratedNormalTerrain(
     float l0     = length(textureLod(texSampler, cUv, 0.0).rgb);
     float gx     = 0.0;
     float gy     = 0.0;
-    if (cUv.x + bevOff.x < tileMax.x) gx += generatedNormalDif(l0, textureLod(texSampler, cUv + vec2(bevOff.x, 0.0), 0.0).rgb);
-    if (cUv.x - bevOff.x > tileMin.x) gx -= generatedNormalDif(l0, textureLod(texSampler, cUv - vec2(bevOff.x, 0.0), 0.0).rgb);
-    if (cUv.y + bevOff.y < tileMax.y) gy += generatedNormalDif(l0, textureLod(texSampler, cUv + vec2(0.0, bevOff.y), 0.0).rgb);
-    if (cUv.y - bevOff.y > tileMin.y) gy -= generatedNormalDif(l0, textureLod(texSampler, cUv - vec2(0.0, bevOff.y), 0.0).rgb);
+    float dLumX  = 0.0; // raw (un-thresholded) signed luminance differences for the noise-floor deadzone
+    float dLumY  = 0.0;
+    if (cUv.x + bevOff.x < tileMax.x) { vec3 n = textureLod(texSampler, cUv + vec2(bevOff.x, 0.0), 0.0).rgb; gx += generatedNormalDif(l0, n); dLumX = max(dLumX, abs(l0 - length(n))); }
+    if (cUv.x - bevOff.x > tileMin.x) { vec3 n = textureLod(texSampler, cUv - vec2(bevOff.x, 0.0), 0.0).rgb; gx -= generatedNormalDif(l0, n); dLumX = max(dLumX, abs(l0 - length(n))); }
+    if (cUv.y + bevOff.y < tileMax.y) { vec3 n = textureLod(texSampler, cUv + vec2(0.0, bevOff.y), 0.0).rgb; gy += generatedNormalDif(l0, n); dLumY = max(dLumY, abs(l0 - length(n))); }
+    if (cUv.y - bevOff.y > tileMin.y) { vec3 n = textureLod(texSampler, cUv - vec2(0.0, bevOff.y), 0.0).rgb; gy -= generatedNormalDif(l0, n); dLumY = max(dLumY, abs(l0 - length(n))); }
+    // Luminance-gradient noise-floor deadzone: low-contrast matte concrete/wool/snow stays perfectly flat (0 stipple),
+    // real high-contrast seams (bricks, planks, cobble) keep crisp bevels.
+    float gradMag    = length(vec2(dLumX, dLumY));
+    float reliefMask = smoothstep(0.038, 0.110, gradMag);
 
     // Smooth mip/footprint fade so distant bricks never shimmer once 1 screen pixel spans > 0.5 Minecraft texel
     vec2  pxFoot  = max(abs(duv1), abs(duv2)) / max(invTex, vec2(1e-6));
     float mipFade = 1.0 - smoothstep(0.32, 0.95, max(pxFoot.x, pxFoot.y));
 
-    float mult = (float(GENERATED_NORMAL_MULT) * 0.0175) * strengthScale * distFade * mipFade;
+    float mult = (float(GENERATED_NORMAL_MULT) * 0.0175) * strengthScale * distFade * mipFade * reliefMask;
     vec2  g    = vec2(gx, gy) * mult;
     float gLen = length(g);
     if (gLen <= 1e-4) {

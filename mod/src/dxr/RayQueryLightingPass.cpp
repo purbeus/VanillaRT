@@ -1,5 +1,7 @@
 #include "dxr/RayQueryLightingPass.h"
+#include "core/SettingsStore.h"
 #include "hook/D3D12ArkeHook.h"
+#include "hook/RenderDragonFrontend.h"
 #include "dxr/EmitterMortonDXIL.h"
 #include "dxr/EmitterSortDXIL.h"
 #include "dxr/EmitterSortLocalDXIL.h"
@@ -495,7 +497,10 @@ void RayQueryLightingPass::Dispatch(
                          (tuning.groundFog     ? abi::kTexelCacheFlagGroundFog     : 0u) |
                          (tuning.tintedShadows ? abi::kTexelCacheFlagTintedShadows : 0u) |
                          ((tuning.skySteps >= 2.0f) ? abi::kTexelCacheFlagSteppedSky : 0u) |
-                         (((fc.flags & abi::kFeatureFlagResetReservoirs) != 0u || stateTracker.ConsumeVolumetricReset()) ? abi::kTexelCacheFlagResetVolumetric : 0u);
+                         (((fc.flags & abi::kFeatureFlagResetReservoirs) != 0u || stateTracker.ConsumeVolumetricReset()) ? abi::kTexelCacheFlagResetVolumetric : 0u) |
+                         ((core::SettingsStore::Instance().EyeMedium() == 1) ? abi::kTexelCacheFlagEyeInWater : 0u) |
+                         ((tuning.preDlssShadowSnap && tuning.debugView != 2) ? abi::kTexelCacheFlagPreDlssShadowSnap : 0u) |
+                         (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kTexelCacheFlagD3D12YDown : 0u);
         tcParams.perfFlags =
             ((static_cast<uint32_t>(std::clamp(tuning.directLightSamples, 0, 2)) & 3u) << 0u) |
             ((static_cast<uint32_t>(std::clamp(tuning.volumetricQuality,  0, 2)) & 3u) << 2u) |
@@ -523,6 +528,54 @@ void RayQueryLightingPass::Dispatch(
         tcParams.materialParams[1] = tuning.waterReflectivity;
         tcParams.materialParams[2] = tuning.glassOpacity;
         tcParams.materialParams[3] = tuning.giBounceStrength;
+        {
+            float ba[28]{};
+            hook::D3D12ArkeHook::GetLiveBiomeAtmosphere(ba);
+            std::memcpy(tcParams.biomeSkyZenithTint,   ba + 0,  16);
+            std::memcpy(tcParams.biomeSkyHorizonTint,  ba + 4,  16);
+            std::memcpy(tcParams.biomeCloudParams,     ba + 8,  16);
+            std::memcpy(tcParams.biomeCloudTint,       ba + 12, 16);
+            std::memcpy(tcParams.biomeFogParams,       ba + 16, 16);
+            std::memcpy(tcParams.biomeWaterMistParams, ba + 20, 16);
+            std::memcpy(tcParams.biomeMistGradeParams, ba + 24, 16);
+            hook::D3D12ArkeHook::GetLiveCloudNoiseParams(tcParams.biomeMistGradeParams[2], tcParams.biomeMistGradeParams[3]);
+
+            float cs[16]{};
+            hook::D3D12ArkeHook::GetLiveCloudShape(cs);
+            std::memcpy(tcParams.cloudShapeLowerA, cs + 0,  16);
+            std::memcpy(tcParams.cloudShapeLowerB, cs + 4,  16);
+            std::memcpy(tcParams.cloudShapeUpperA, cs + 8,  16);
+            std::memcpy(tcParams.cloudShapeMotion, cs + 12, 16);
+
+            const core::VanillaRTSettings vs = core::SettingsStore::Instance().Snapshot();
+            tcParams.cloudShapeMotion[3] = vs.auroraStrength; // WO-022: auroraStrength
+            tcParams.lightingTuningA[0] = vs.foliageSssStrength;
+            tcParams.lightingTuningA[1] = vs.emissiveCoreDesat;
+            tcParams.lightingTuningA[2] = vs.volumetricSunStrength;
+            tcParams.lightingTuningA[3] = vs.volumetricBlockMist;
+            tcParams.waterTuningA[0]    = vs.causticIntensity;
+            tcParams.waterTuningA[1]    = vs.waveSpeed;
+            tcParams.waterTuningA[2]    = vs.waveHeight;
+            tcParams.waterTuningA[3]    = vs.snellsWindowStrength;
+            tcParams.waterTuningB[0]    = vs.waterScatterStrength;
+            tcParams.waterTuningB[1]    = vs.underwaterCausticGain;
+            tcParams.waterTuningB[2]    = vs.rainWetnessStrength;
+            tcParams.waterTuningB[3]    = vs.ambientFloorScale;
+            tcParams.skyTuningA[0]      = vs.starBrightness;
+            tcParams.skyTuningA[1]      = vs.moonGlowScale;
+            tcParams.skyTuningA[2]      = vs.sunDiskScale;
+            tcParams.skyTuningA[3]      = hook::D3D12ArkeHook::GetLiveMoonPhaseNorm(); // WO-022: float(moonPhase)/8.0f
+
+            float vvEnv[12]{};
+            hook::D3D12ArkeHook::GetLiveVibrantVisualsEnv(vvEnv);
+            std::memcpy(tcParams.endFlashDirAndIntensity, vvEnv + 0, 16);
+            std::memcpy(tcParams.endFlashColorAndPhase,   vvEnv + 4, 16);
+            std::memcpy(tcParams.biomeAmbientParams,      vvEnv + 8, 16);
+            tcParams.vvParityParamsA[0] = 0.0f; // reserved (cloud shadows removed in w23)
+            tcParams.vvParityParamsA[1] = vs.mersSssStrength;
+            tcParams.vvParityParamsA[2] = vs.underwaterShaftStrength;
+            tcParams.vvParityParamsA[3] = vs.aboveWaterCausticBounce;
+        }
         tcParams.srMode            = static_cast<uint32_t>(abi::SrMode::Dlaa);
 
         const float* curSun = fc.sunDir;
@@ -561,7 +614,7 @@ void RayQueryLightingPass::Dispatch(
         mTexelCache.Dispatch(
             cmdList, arkeRes, asManager,
             mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(),
-            stateTracker.RoughnessResource(), stateTracker.SpecHitDistResource(),
+            stateTracker.RoughnessResource(), stateTracker.SpecHitDistResource(), stateTracker.SpecAlbedoResource(),
             prevRes, currRes,
             stateTracker.PrevVolumetricResource(), stateTracker.CurrVolumetricResource(),
             mFrameConstantsUpload->GetGPUVirtualAddress() + cbOffset,

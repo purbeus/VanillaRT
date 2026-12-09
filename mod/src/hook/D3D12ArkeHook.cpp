@@ -1,10 +1,16 @@
 #include "hook/D3D12ArkeHook.h"
+#include "hook/RenderDragonDumper.h"
+#include "hook/RenderDragonFrontend.h"
+#include "core/BiomeAtmosphere.h"
+#include "core/CloudShapeStore.h"
 #include "core/SettingsStore.h"
 #include "dxr/FinalPostPass.h"
 #include "dxr/GBufferDownsamplePass.h"
+#include "dxr/RenderDragonUnpackPass.h"
 #include "overlay/ImGuiOverlay.h"
 
 #include <MinHook.h>
+#include <d3d12sdklayers.h>
 #include <dxgi1_4.h>
 #include <algorithm>
 #include <cstdio>
@@ -27,6 +33,9 @@ constexpr size_t kIdxDeviceCreateRTV                   = 20;
 constexpr size_t kIdxDeviceCreateDSV                   = 21;
 constexpr size_t kIdxDeviceCreateCommitted             = 27;
 
+constexpr size_t kIdxCmdQueueExecuteCommandLists       = 10;
+
+constexpr size_t kIdxCmdListDispatch                   = 14;
 constexpr size_t kIdxCmdListSetPipelineState            = 25;
 constexpr size_t kIdxCmdListResourceBarrier            = 26;
 constexpr size_t kIdxCmdListSetDescriptorHeaps         = 28;
@@ -104,6 +113,7 @@ int                            g_CamPopLogCount          = 0;
 // Heap-allocated so D3D12 COM destructors NEVER run inside DLL_PROCESS_DETACH under the Windows Loader Lock
 // on Alt-F4; both are still explicitly freed in D3D12ArkeHook::Uninstall() during live mod unload.
 dxr::GBufferDownsamplePass&    g_DownsamplePass          = *(new dxr::GBufferDownsamplePass());
+dxr::RenderDragonUnpackPass&   g_RdUnpackPass            = *(new dxr::RenderDragonUnpackPass());
 dxr::FinalPostPass&            g_FinalPostPass           = *(new dxr::FinalPostPass());
 std::atomic<bool>              g_MinHookInitialized{ false };
 uint64_t                       g_LastAppliedSettingsRev  = 0ull;
@@ -269,6 +279,90 @@ void D3D12ArkeHook::SetEntityMotionBoxes(const abi::EntityMotionBox* boxes, uint
 
 std::atomic<double> g_LastCpuStreamerMs{ 0.0 };
 
+std::mutex g_BiomeAtmosMutex;
+float      g_BiomeAtmos[28] = {
+    1.0f, 1.0f, 1.0f, 0.0f,
+    1.0f, 1.0f, 1.0f, 0.0f,
+    0.42f, 6.0f, 192.0f, 0.25f,
+    1.0f, 1.0f, 1.0f, 0.0f,
+    1.0f, 1.0f, 1.0f, 1.0f,
+    1.0f, 1.0f, 1.0f, 1.0f,
+    1.0f, 12.0f, 0.0f, 1.0f
+};
+
+std::atomic<float> g_CloudScaleXZ{ 1.0f };
+std::atomic<float> g_CloudWispyMix{ 0.0f };
+std::mutex         g_CloudShapeMutex;
+float              g_CloudShape[16] = {
+    0.78f, 0.22f, 0.14f, 0.00f,
+    0.18f, 0.55f, 0.95f, 1.00f,
+    48.0f, 8.0f,  0.65f, 0.72f,
+    0.0f,  0.18f, 1.00f, 0.00f
+};
+
+void D3D12ArkeHook::SetBiomeAtmosphere(const float params28[28]) noexcept {
+    if (params28 == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_BiomeAtmosMutex);
+    std::memcpy(g_BiomeAtmos, params28, sizeof(g_BiomeAtmos));
+}
+
+void D3D12ArkeHook::GetLiveBiomeAtmosphere(float out28[28]) noexcept {
+    if (out28 == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_BiomeAtmosMutex);
+    std::memcpy(out28, g_BiomeAtmos, sizeof(g_BiomeAtmos));
+}
+
+void D3D12ArkeHook::SetLiveCloudNoiseParams(float scaleXZ, float wispyMix) noexcept {
+    g_CloudScaleXZ.store(scaleXZ, std::memory_order_relaxed);
+    g_CloudWispyMix.store(wispyMix, std::memory_order_relaxed);
+}
+
+void D3D12ArkeHook::GetLiveCloudNoiseParams(float& outScaleXZ, float& outWispyMix) noexcept {
+    outScaleXZ  = g_CloudScaleXZ.load(std::memory_order_relaxed);
+    outWispyMix = g_CloudWispyMix.load(std::memory_order_relaxed);
+}
+
+void D3D12ArkeHook::SetLiveCloudShape(const float shape16[16]) noexcept {
+    if (shape16 == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_CloudShapeMutex);
+    std::memcpy(g_CloudShape, shape16, sizeof(g_CloudShape));
+}
+
+void D3D12ArkeHook::GetLiveCloudShape(float out16[16]) noexcept {
+    if (out16 == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_CloudShapeMutex);
+    std::memcpy(out16, g_CloudShape, sizeof(g_CloudShape));
+}
+
+std::mutex         g_VvEnvMutex;
+float              g_VvEnv[12] = {
+    0.0f, 1.0f, 0.0f, 0.0f,
+    0.92f, 0.72f, 1.40f, 0.0f,
+    1.00f, 1.00f, 1.00f, 1.00f
+};
+
+void D3D12ArkeHook::SetLiveVibrantVisualsEnv(const float env12[12]) noexcept {
+    if (env12 == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_VvEnvMutex);
+    std::memcpy(g_VvEnv, env12, sizeof(g_VvEnv));
+}
+
+void D3D12ArkeHook::GetLiveVibrantVisualsEnv(float out12[12]) noexcept {
+    if (out12 == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_VvEnvMutex);
+    std::memcpy(out12, g_VvEnv, sizeof(g_VvEnv));
+}
+
+std::atomic<float> g_MoonPhaseNorm{ 0.0f };
+
+void D3D12ArkeHook::SetLiveMoonPhaseNorm(float moonPhaseNorm) noexcept {
+    g_MoonPhaseNorm.store(moonPhaseNorm, std::memory_order_relaxed);
+}
+
+float D3D12ArkeHook::GetLiveMoonPhaseNorm() noexcept {
+    return g_MoonPhaseNorm.load(std::memory_order_relaxed);
+}
+
 void D3D12ArkeHook::RecordStreamerMs(double ms) noexcept {
     double prev = g_LastCpuStreamerMs.load(std::memory_order_relaxed);
     if (ms > prev) g_LastCpuStreamerMs.store(ms, std::memory_order_relaxed);
@@ -279,6 +373,8 @@ D3D12ArkeHook::LiveTuning D3D12ArkeHook::GetLiveTuning() noexcept {
     LiveTuning out{};
     out.enableDlssRr        = s.enableDlssRr;
     out.bayerCrush          = s.bayerCrush;
+    out.preDlssShadowSnap   = s.preDlssShadowSnap && s.debugView != 2;
+    out.debugView           = s.debugView;
     out.tintedShadows       = s.tintedShadows;
     out.distanceFog         = s.distanceFog;
     out.groundFog           = s.groundFog;
@@ -383,6 +479,8 @@ bool D3D12ArkeHook::Install(
     }
     if (!modDir.empty()) {
         core::SettingsStore::Instance().Initialize(modDir);
+        core::BiomeArchetypeStore::Instance().Initialize(modDir);
+        core::CloudShapeStore::Instance().Initialize(modDir);
     }
     if (g_PostStartQpc.QuadPart == 0) {
         QueryPerformanceCounter(&g_PostStartQpc);
@@ -442,6 +540,7 @@ void D3D12ArkeHook::Uninstall() {
     g_FinalPostPass.Shutdown();
     ReleaseCachedVramAdapter();
     ReleaseProfilerAndCaptureResources();
+    ReleaseRdSpliceResources();
 
     std::vector<InstalledHook> toRemove;
     {
@@ -471,6 +570,7 @@ void D3D12ArkeHook::Uninstall() {
         g_HasArkeRgba16fBurst       = false;
         g_LastArkeRgba16fBurstFrame = 0ull;
         g_DownsamplePass.Shutdown();
+        g_RdUnpackPass.Shutdown();
         g_LastAppliedSettingsRev = 0ull;
         g_LoggedDlssMode  = sl::DLSSMode::eCount;
         mRtvDescriptorSize      = 0u;
@@ -499,8 +599,11 @@ void D3D12ArkeHook::Uninstall() {
 
     mFactoryHooksAttempted.store(false);
     mDeviceHooksAttempted.store(false);
+    mCmdQueueHooksAttempted.store(false);
     mCmdListHooksAttempted.store(false);
     mSwapChainHooksAttempted.store(false);
+    RenderDragonDumper::Instance().Shutdown();
+    RenderDragonFrontend::Instance().OnBeforeResize();
 }
 
 void D3D12ArkeHook::LazyHookFactory(IUnknown* factoryUnknown) {
@@ -540,12 +643,28 @@ void D3D12ArkeHook::LazyHookDevice(ID3D12Device* device) {
     }
 }
 
+void D3D12ArkeHook::LazyHookCommandQueue(ID3D12CommandQueue* queue) {
+    if (queue == nullptr || mCmdQueueHooksAttempted.exchange(true)) {
+        return;
+    }
+    void** vtbl = *reinterpret_cast<void***>(queue);
+    InstallSingleHook(
+        vtbl[kIdxCmdQueueExecuteCommandLists],
+        reinterpret_cast<void*>(&HookExecuteCommandLists),
+        reinterpret_cast<void**>(&mOrigExecuteCommandLists)
+    );
+    if (mServices.logInfo != nullptr) {
+        mServices.logInfo("VanillaRT: ID3D12CommandQueue ExecuteCommandLists hook installed");
+    }
+}
+
 void D3D12ArkeHook::LazyHookCommandList(ID3D12GraphicsCommandList* cmdList) {
     if (cmdList == nullptr || mCmdListHooksAttempted.exchange(true)) {
         return;
     }
 
     void** vtbl = *reinterpret_cast<void***>(cmdList);
+    InstallSingleHook(vtbl[kIdxCmdListDispatch], reinterpret_cast<void*>(&HookDispatch), reinterpret_cast<void**>(&mOrigDispatch));
     InstallSingleHook(vtbl[kIdxCmdListSetPipelineState], reinterpret_cast<void*>(&HookSetPipelineState), reinterpret_cast<void**>(&mOrigSetPipelineState));
     InstallSingleHook(vtbl[kIdxCmdListResourceBarrier], reinterpret_cast<void*>(&HookResourceBarrier), reinterpret_cast<void**>(&mOrigResourceBarrier));
     InstallSingleHook(vtbl[kIdxCmdListSetDescriptorHeaps], reinterpret_cast<void*>(&HookSetDescriptorHeaps), reinterpret_cast<void**>(&mOrigSetDescriptorHeaps));
@@ -789,6 +908,472 @@ void D3D12ArkeHook::RestoreCommandListState(ID3D12GraphicsCommandList* cmdList, 
             }
         }
     }
+}
+
+void D3D12ArkeHook::ReleaseRdSpliceResources() noexcept {
+    for (uint32_t i = 0u; i < kRdSpliceSlots; ++i) {
+        mRdSpliceRing[i].listA.Reset();
+        mRdSpliceRing[i].listB.Reset();
+        mRdSpliceRing[i].listA2.Reset();
+        mRdSpliceRing[i].allocA.Reset();
+        mRdSpliceRing[i].allocA2.Reset();
+        mRdSpliceRing[i].allocB.Reset();
+        mRdSpliceRing[i].fenceValue = 0ull;
+    }
+    mRdSpliceFence.Reset();
+    if (mRdSpliceFenceEvent != nullptr) {
+        CloseHandle(mRdSpliceFenceEvent);
+        mRdSpliceFenceEvent = nullptr;
+    }
+    mRdSpliceFenceVal = 0ull;
+    mRdSpliceCursor   = 0u;
+    mRdOutputLdr.Reset();
+    mRdC6.Reset();
+    mRdC7.Reset();
+    mRdOpaqueDepthCopy.Reset();
+    mRdOutputW = 0u;
+    mRdOutputH = 0u;
+}
+
+bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexcept {
+    if (mDevice == nullptr || outW == 0u || outH == 0u) return false;
+
+    if (!mRdSpliceFence) {
+        if (FAILED(mDevice->CreateFence(0ull, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&mRdSpliceFence)))) {
+            return false;
+        }
+    }
+    if (mRdSpliceFenceEvent == nullptr) {
+        mRdSpliceFenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (mRdSpliceFenceEvent == nullptr) return false;
+    }
+
+    for (uint32_t i = 0u; i < kRdSpliceSlots; ++i) {
+        auto& s = mRdSpliceRing[i];
+        if (!s.allocA && FAILED(mDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.allocA)))) {
+            return false;
+        }
+        if (!s.allocA2 && FAILED(mDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.allocA2)))) {
+            return false;
+        }
+        if (!s.allocB && FAILED(mDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.allocB)))) {
+            return false;
+        }
+        if (!s.listA) {
+            if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocA.Get(), nullptr, IID_PPV_ARGS(&s.listA)))) {
+                return false;
+            }
+            s.listA->SetName(L"VanillaRT_listA1");
+            s.listA->Close();
+        }
+        if (!s.listA2) {
+            if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocA2.Get(), nullptr, IID_PPV_ARGS(&s.listA2)))) {
+                return false;
+            }
+            s.listA2->SetName(L"VanillaRT_listA2");
+            s.listA2->Close();
+        }
+        if (!s.listB) {
+            if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocB.Get(), nullptr, IID_PPV_ARGS(&s.listB)))) {
+                return false;
+            }
+            s.listB->SetName(L"VanillaRT_listB");
+            s.listB->Close();
+        }
+    }
+
+    if (!mRdOutputLdr || !mRdC6 || !mRdC7 || !mRdOpaqueDepthCopy || mRdOutputW != outW || mRdOutputH != outH) {
+        mRdOutputLdr.Reset();
+        mRdC6.Reset();
+        mRdC7.Reset();
+        mRdOpaqueDepthCopy.Reset();
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width            = outW;
+        desc.Height           = outH;
+        desc.DepthOrArraySize = 1u;
+        desc.MipLevels        = 1u;
+        desc.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1u;
+        desc.Flags            = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (FAILED(mDevice->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &desc,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&mRdOutputLdr)))) {
+            return false;
+        }
+        if (FAILED(mDevice->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &desc,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&mRdC6)))) {
+            return false;
+        }
+        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        if (FAILED(mDevice->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &desc,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&mRdC7)))) {
+            return false;
+        }
+        desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
+        desc.Flags  = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        if (FAILED(mDevice->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&mRdOpaqueDepthCopy)))) {
+            return false;
+        }
+        mRdOutputW = outW;
+        mRdOutputH = outH;
+    }
+    return true;
+}
+
+bool D3D12ArkeHook::RecordRdSpliceLists(
+    ID3D12GraphicsCommandList4*     listA1,
+    ID3D12GraphicsCommandList4*     listA2,
+    ID3D12GraphicsCommandList4*     listB,
+    const RenderDragonFrameTargets& targets,
+    bool                            hasTranslucentSplice
+) {
+    if (listA1 == nullptr || (hasTranslucentSplice && listA2 == nullptr) || listB == nullptr ||
+        mDevice == nullptr || mStateTracker == nullptr || mStreamline == nullptr ||
+        !targets.HasOpaqueGBuffer() || targets.preHudLdr == nullptr) {
+        return false;
+    }
+    ID3D12GraphicsCommandList4* mainList = hasTranslucentSplice ? listA2 : listA1;
+
+    camera::CameraHistoryTracker camSnap{};
+    ID3D12Resource*              tlas      = nullptr;
+    camera::JitterSample         jitter{};
+    uint32_t                     frameIdx  = 0u;
+    bool                         resetHist = false;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!g_PendingCamQueue.empty()) {
+            const PendingCameraFrame f = g_PendingCamQueue.front();
+            g_PendingCamQueue.pop_front();
+            mCamera.SetCurrentCamera(
+                f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
+            );
+        }
+        camSnap   = mCamera;
+        tlas      = mTlasResource;
+        jitter    = mCurrJitter;
+        frameIdx  = mFrameIndex;
+        resetHist = mResetDlssHistory;
+    }
+
+    uint32_t scaledW = targets.width;
+    uint32_t scaledH = targets.height;
+    const sl::DLSSMode activeMode = mStreamline->QualityMode();
+    if (mStreamline->IsDLSSRRSupported() && activeMode != sl::DLSSMode::eDLAA && activeMode != sl::DLSSMode::eOff) {
+        uint32_t qW = targets.width, qH = targets.height;
+        mStreamline->QueryOptimalSettings(targets.width, targets.height, qW, qH);
+        scaledW = std::clamp(qW & ~1u, 16u, targets.width);
+        scaledH = std::clamp(qH & ~1u, 16u, targets.height);
+    }
+    const bool srOff = !GetLiveTuning().enableDlssRr || (activeMode == sl::DLSSMode::eOff);
+
+    if (!mStateTracker->EnsureScaledResources(mDevice, scaledW, scaledH) ||
+        !mStateTracker->EnsureAuxiliaryResources(mDevice, scaledW, scaledH) ||
+        !g_RdUnpackPass.Initialize(mDevice)) {
+        WriteCalibrationLine("[RD_SPLICE_ERR] EnsureScaledResources/EnsureAuxiliaryResources/g_RdUnpackPass.Initialize failed");
+        return false;
+    }
+
+    EnsureTimestampResources();
+    const bool     doTs   = (mTimestampHeap != nullptr && mTimestampReadback != nullptr && mGpuTimestampFreq > 0ull);
+    const uint32_t tsSlot = mTimestampWriteIdx % kTimestampRingSlots;
+    const uint32_t tsBase = tsSlot * kQueriesPerSlot;
+
+    // 1. Pre-DXR BLAS/TLAS build (always on listA1 at opaqueIdx)
+    if (doTs) listA1->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 0u);
+    if (mPreDxrCb) {
+        mPreDxrCb(listA1, camSnap);
+        std::lock_guard<std::mutex> lock(mMutex);
+        tlas = mTlasResource;
+    }
+    if (doTs) listA1->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 1u);
+
+    // 2. Unpack Mojang's 3 RenderDragon MRTs + opaqueDepth into ScaledColor1..4 + ScaledDepth
+    if (hasTranslucentSplice) {
+        // Snapshot opaqueDepth (DEPTH_WRITE at opaqueIdx) into the mod-owned copy BEFORE the unpack transitions it.
+        D3D12_RESOURCE_BARRIER copyOpq[2]{};
+        copyOpq[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        copyOpq[0].Transition.pResource   = targets.opaqueDepth;
+        copyOpq[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        copyOpq[0].Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        copyOpq[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        listA1->ResourceBarrier(1u, copyOpq);
+        listA1->CopyResource(mRdOpaqueDepthCopy.Get(), targets.opaqueDepth);
+        copyOpq[1]                         = copyOpq[0];
+        copyOpq[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        copyOpq[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        listA1->ResourceBarrier(1u, &copyOpq[1]);
+    }
+    mStateTracker->TransitionPreRenderDragonUnpack(listA1, targets.opaqueDepth, tlas);
+
+    const auto liveTuning = GetLiveTuning();
+    std::vector<abi::EntityMotionBox> entSnap;
+    if (liveTuning.entityMotionVectors) {
+        std::lock_guard<std::mutex> elk(g_EntityMotionMutex);
+        entSnap = g_EntityMotionBoxes;
+    }
+    g_RdUnpackPass.Dispatch(
+        listA1,
+        targets.gbuf1Unorm8,
+        targets.gbuf0Uint16,
+        targets.gbuf2Fp16,
+        targets.opaqueDepth,
+        *mStateTracker,
+        camSnap,
+        entSnap.empty() ? nullptr : entSnap.data(),
+        static_cast<uint32_t>(entSnap.size()),
+        liveTuning.entityMotionVectors,
+        targets.width, targets.height,
+        scaledW, scaledH
+    );
+
+    mStateTracker->TransitionPostRenderDragonUnpack(listA1, targets.opaqueDepth);
+
+    if (hasTranslucentSplice) {
+        if (FAILED(listA1->Close())) {
+            WriteCalibrationLine("[RD_SPLICE_ERR] listA1->Close() failed");
+            return false;
+        }
+
+        // On listA2 (at translucentIdx). translucentDepth is ALREADY DEPTH_READ|NON_PIXEL_SHADER_RESOURCE|
+        // PIXEL_SHADER_RESOURCE (Mojang transitions it in cmds[50]); do NOT emit any barrier on it.
+        D3D12_RESOURCE_BARRIER preTrans[2]{};
+        preTrans[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        preTrans[0].Transition.pResource   = mRdOpaqueDepthCopy.Get();
+        preTrans[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        preTrans[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        preTrans[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        mainList->ResourceBarrier(1u, preTrans);
+
+        g_RdUnpackPass.DispatchTranslucent(
+            mainList,
+            targets.gbuf1Unorm8,
+            targets.gbuf0Uint16,
+            targets.gbuf2Fp16,
+            targets.translucentDepth,
+            mRdOpaqueDepthCopy.Get(),
+            mRdC6.Get(),
+            mRdC7.Get(),
+            camSnap,
+            targets.width,
+            targets.height
+        );
+
+        D3D12_RESOURCE_BARRIER postTrans[2]{};
+        postTrans[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        postTrans[0].Transition.pResource   = mRdC6.Get();
+        postTrans[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        postTrans[0].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        postTrans[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        postTrans[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        postTrans[1].Transition.pResource   = mRdC7.Get();
+        postTrans[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        postTrans[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        postTrans[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        mainList->ResourceBarrier(2u, postTrans);
+    }
+    if (doTs) mainList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 2u);
+
+    // 3. Stage B: RayQuery cs_6_5 compute pass
+    abi::ArkeFrameResources execRes{};
+    execRes.colortex0    = mStateTracker->ScaledColor0();
+    execRes.colortex1    = mStateTracker->ScaledColor1();
+    execRes.colortex2    = mStateTracker->ScaledColor2();
+    execRes.colortex3    = mStateTracker->ScaledColor3();
+    execRes.colortex4    = mStateTracker->ScaledColor4();
+    execRes.depthtex0    = mStateTracker->ScaledDepth();
+    execRes.renderWidth  = scaledW;
+    execRes.renderHeight = scaledH;
+    execRes.outputWidth  = targets.width;
+    execRes.outputHeight = targets.height;
+
+    ID3D12Resource* hdrTarget = g_FinalPostPass.PrepareHdrTarget(mDevice, targets.width, targets.height);
+    if (hdrTarget == nullptr) {
+        WriteCalibrationLine("[RD_SPLICE_ERR] PrepareHdrTarget returned null");
+        return false;
+    }
+    execRes.colortex5 = hdrTarget;
+
+    if (mRayQueryCb) {
+        mRayQueryCb(
+            mainList, execRes, *mStateTracker, camSnap, jitter, frameIdx,
+            doTs ? mTimestampHeap.Get() : nullptr, tsBase
+        );
+    }
+
+    // 4. Stage C: DLSS-RR into hdrTarget (or CopyResource fallback if srOff / !dlssOk and 1:1)
+    mStateTracker->TransitionRenderDragonPreDLSSRR(mainList);
+    const bool dlssOk = srOff ? false : mStreamline->Evaluate(
+        mainList,
+        execRes,
+        mStateTracker->RoughnessResource(),
+        mStateTracker->SpecHitDistResource(),
+        mStateTracker->SpecAlbedoResource(),
+        camSnap,
+        jitter,
+        frameIdx,
+        resetHist
+    );
+    if (!dlssOk && scaledW == targets.width && scaledH == targets.height) {
+        D3D12_RESOURCE_BARRIER toCopy[2]{};
+        toCopy[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        toCopy[0].Transition.pResource   = execRes.colortex0;
+        toCopy[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        toCopy[0].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        toCopy[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        toCopy[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        toCopy[1].Transition.pResource   = hdrTarget;
+        toCopy[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        toCopy[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        toCopy[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+        mainList->ResourceBarrier(2u, toCopy);
+        mainList->CopyResource(hdrTarget, execRes.colortex0);
+        std::swap(toCopy[0].Transition.StateBefore, toCopy[0].Transition.StateAfter);
+        std::swap(toCopy[1].Transition.StateBefore, toCopy[1].Transition.StateAfter);
+        mainList->ResourceBarrier(2u, toCopy);
+    }
+    if (doTs) mainList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 10u);
+
+    // 4.5. Stage C2: Translucent Water / Glass / Portal composite onto hdrTarget
+    if (hasTranslucentSplice) {
+        D3D12_RESOURCE_BARRIER uavHdr{};
+        uavHdr.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uavHdr.UAV.pResource = hdrTarget;
+        if (mTranslucentCb) {
+            mainList->ResourceBarrier(1u, &uavHdr);
+            abi::ArkeFrameResources transRes = execRes;
+            transRes.colortex6 = mRdC6.Get();
+            transRes.colortex7 = mRdC7.Get();
+            transRes.depthtex0 = targets.translucentDepth;
+            mTranslucentCb(mainList, transRes, mRdOpaqueDepthCopy.Get());
+            mainList->ResourceBarrier(1u, &uavHdr);
+        }
+
+        // Always restore mod-owned translucent buffers to their frame-start states (translucentDepth untouched).
+        D3D12_RESOURCE_BARRIER restoreTrans[3]{};
+        restoreTrans[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        restoreTrans[0].Transition.pResource   = mRdOpaqueDepthCopy.Get();
+        restoreTrans[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        restoreTrans[0].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        restoreTrans[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+        restoreTrans[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        restoreTrans[1].Transition.pResource   = mRdC6.Get();
+        restoreTrans[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        restoreTrans[1].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        restoreTrans[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        restoreTrans[2].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        restoreTrans[2].Transition.pResource   = mRdC7.Get();
+        restoreTrans[2].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        restoreTrans[2].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        restoreTrans[2].Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        mainList->ResourceBarrier(3u, restoreTrans);
+    }
+    if (doTs) mainList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 11u);
+
+    // 5. Stage D: FinalPost -> mRdOutputLdr (R8G8B8A8_UNORM UAV)
+    if (g_FinalPostPass.Initialize(mDevice)) {
+        abi::ArkeFrameResources postRes = execRes;
+        postRes.colortex5 = mRdOutputLdr.Get();
+
+        LARGE_INTEGER nowQpc{};
+        QueryPerformanceCounter(&nowQpc);
+        const float frameTimeSec = (mQpcFreq.QuadPart > 0)
+            ? static_cast<float>(static_cast<double>(nowQpc.QuadPart - g_PostStartQpc.QuadPart) / static_cast<double>(mQpcFreq.QuadPart))
+            : 0.0f;
+        const core::VanillaRTSettings postSettings = core::SettingsStore::Instance().Snapshot();
+        const int eyeMedium = core::SettingsStore::Instance().EyeMedium();
+        float ba[28]{};
+        GetLiveBiomeAtmosphere(ba);
+
+        g_FinalPostPass.Dispatch(
+            mainList, postRes, execRes.colortex0, true, camSnap, postSettings, eyeMedium, frameTimeSec,
+            ba[26], ba[27], mStateTracker->SpecAlbedoResource()
+        );
+    }
+
+    mStateTracker->AdvanceRenderDragonPingPong();
+    if (doTs) {
+        mainList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 12u);
+        mainList->ResolveQueryData(
+            mTimestampHeap.Get(),
+            D3D12_QUERY_TYPE_TIMESTAMP,
+            tsBase,
+            kQueriesPerSlot,
+            mTimestampReadback.Get(),
+            static_cast<UINT64>(tsBase) * sizeof(uint64_t)
+        );
+    }
+    if (FAILED(mainList->Close())) {
+        WriteCalibrationLine("[RD_SPLICE] ERROR: mainList->Close() failed");
+        return false;
+    }
+
+    // 6. listB: Copy mRdOutputLdr -> Mojang preHudLdr before HUD pass
+    const D3D12_RESOURCE_STATES preHudSrvState =
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+        D3D12_RESOURCE_STATE_COPY_SOURCE;
+    D3D12_RESOURCE_BARRIER preCopy[2]{};
+    preCopy[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    preCopy[0].Transition.pResource   = targets.preHudLdr;
+    preCopy[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    preCopy[0].Transition.StateBefore = preHudSrvState;
+    preCopy[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+    preCopy[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    preCopy[1].Transition.pResource   = mRdOutputLdr.Get();
+    preCopy[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    preCopy[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    preCopy[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    listB->ResourceBarrier(2u, preCopy);
+
+    listB->CopyResource(targets.preHudLdr, mRdOutputLdr.Get());
+
+    std::swap(preCopy[0].Transition.StateBefore, preCopy[0].Transition.StateAfter);
+    std::swap(preCopy[1].Transition.StateBefore, preCopy[1].Transition.StateAfter);
+    listB->ResourceBarrier(2u, preCopy);
+
+    if (FAILED(listB->Close())) {
+        WriteCalibrationLine("[RD_SPLICE] ERROR: listB->Close() failed");
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mFrameRes.renderWidth  = scaledW;
+        mFrameRes.renderHeight = scaledH;
+        mFrameRes.outputWidth  = targets.width;
+        mFrameRes.outputHeight = targets.height;
+        g_LoggedRenderW        = scaledW;
+        g_LoggedRenderH        = scaledH;
+        mLastDlssOk            = dlssOk;
+        mCamera.CommitExecutedFrame();
+        mResetDlssHistory      = false;
+        if (doTs) {
+            mTsSlotExecuted[tsSlot] = true;
+            mTsSlotHasFinal[tsSlot] = false;
+            mTsSlotFrameIdx[tsSlot] = frameIdx;
+            mActiveTsSlot           = tsSlot;
+            mActiveTsCmdList        = mainList;
+            mActiveTsFrameValid     = true;
+        }
+        if (!mRdSpliceLogged) {
+            mRdSpliceLogged = true;
+            char sb[224]{};
+            std::snprintf(
+                sb, sizeof(sb),
+                "[RD_SPLICE] Active! render=%ux%u out=%ux%u dlssOk=%d",
+                scaledW, scaledH, targets.width, targets.height, dlssOk ? 1 : 0
+            );
+            WriteCalibrationLine(sb);
+        }
+    }
+    return true;
 }
 
 void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList) {
@@ -1095,6 +1680,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         dlssExecRes,
         mStateTracker->RoughnessResource(),
         mStateTracker->SpecHitDistResource(),
+        mStateTracker->SpecAlbedoResource(),
         camSnap,
         jitter,
         frameIdx,
@@ -1158,7 +1744,12 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
 
         const core::VanillaRTSettings postSettings = core::SettingsStore::Instance().Snapshot();
         const int eyeMedium = core::SettingsStore::Instance().EyeMedium();
-        g_FinalPostPass.Dispatch(cmdList, res, execRes.colortex0, useZeroCopyHdr, camSnap, postSettings, eyeMedium, frameTimeSec);
+        float ba[28]{};
+        GetLiveBiomeAtmosphere(ba);
+        g_FinalPostPass.Dispatch(
+            cmdList, res, execRes.colortex0, useZeroCopyHdr, camSnap, postSettings, eyeMedium, frameTimeSec,
+            ba[26], ba[27], mStateTracker->SpecAlbedoResource()
+        );
     }
 
     // Barrier Set 3: colortex5 -> PIXEL_SHADER_RESOURCE (or saved SRV state) and restore Arke G-buffers
@@ -1730,6 +2321,19 @@ HRESULT WINAPI D3D12ArkeHook::HookD3D12CreateDevice(
     void**            ppDevice
 ) {
     auto& hook = Instance();
+#if defined(VANILLART_STANDALONE) || defined(VANILLART_DRED)
+    {
+        static bool sDredArmed = false;
+        if (!sDredArmed) {
+            Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dredSettings;
+            if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dredSettings))) && dredSettings) {
+                dredSettings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                dredSettings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                sDredArmed = true;
+            }
+        }
+    }
+#endif
     const HRESULT hr = hook.mOrigD3D12CreateDevice(pAdapter, MinimumFeatureLevel, riid, ppDevice);
     if (SUCCEEDED(hr) && ppDevice != nullptr && *ppDevice != nullptr && g_InternalCallDepth == 0) {
         if (pAdapter != nullptr) {
@@ -1782,8 +2386,11 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChain(
         Microsoft::WRL::ComPtr<ID3D12CommandQueue> cq;
         if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&cq))) &&
             cq->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-            std::lock_guard<std::mutex> lock(hook.mMutex);
-            hook.mCommandQueue = cq.Get();
+            {
+                std::lock_guard<std::mutex> lock(hook.mMutex);
+                hook.mCommandQueue = cq.Get();
+            }
+            hook.LazyHookCommandQueue(cq.Get());
         }
     }
     const HRESULT hr = hook.mOrigCreateSwapChain(self, pDevice, pDesc, ppSwapChain);
@@ -1807,8 +2414,11 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChainForHwnd(
         Microsoft::WRL::ComPtr<ID3D12CommandQueue> cq;
         if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&cq))) &&
             cq->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-            std::lock_guard<std::mutex> lock(hook.mMutex);
-            hook.mCommandQueue = cq.Get();
+            {
+                std::lock_guard<std::mutex> lock(hook.mMutex);
+                hook.mCommandQueue = cq.Get();
+            }
+            hook.LazyHookCommandQueue(cq.Get());
         }
     }
     const HRESULT hr = hook.mOrigCreateSwapChainForHwnd(
@@ -1833,8 +2443,11 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChainForCoreWindow(
         Microsoft::WRL::ComPtr<ID3D12CommandQueue> cq;
         if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&cq))) &&
             cq->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-            std::lock_guard<std::mutex> lock(hook.mMutex);
-            hook.mCommandQueue = cq.Get();
+            {
+                std::lock_guard<std::mutex> lock(hook.mMutex);
+                hook.mCommandQueue = cq.Get();
+            }
+            hook.LazyHookCommandQueue(cq.Get());
         }
     }
     const HRESULT hr = hook.mOrigCreateSwapChainForCoreWnd(
@@ -1895,7 +2508,10 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommittedResource(
     const D3D12_RESOURCE_DESC* effectiveDesc = pDesc;
     bool                       triedAddUav   = false;
 
-    if (pHeapProperties != nullptr && pHeapProperties->Type == D3D12_HEAP_TYPE_DEFAULT &&
+    RenderDragonDumper::Instance().InitializeOnce();
+    RenderDragonFrontend::Instance().InitializeOnce();
+    if (!RenderDragonDumper::Instance().IsArkeBypassed() &&
+        pHeapProperties != nullptr && pHeapProperties->Type == D3D12_HEAP_TYPE_DEFAULT &&
         pDesc != nullptr &&
         pDesc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
         pDesc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
@@ -2028,6 +2644,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateCommittedResource(
                     }
                 }
                 hook.ClassifyAndTrackResource(createdRes, *effectiveDesc, InitialResourceState);
+                RenderDragonDumper::Instance().TrackTexture2D(createdRes, *effectiveDesc, InitialResourceState);
                 if (isTex2D && isRtOrDs) {
                     hook.mTrackedResourceStates[createdRes] = InitialResourceState;
                     if (hook.mCalibTextureCount < 256u) {
@@ -2069,6 +2686,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookCreateRenderTargetView(
     hook.mOrigCreateRenderTargetView(self, pResource, pDesc, DestDescriptor);
 
     if (g_InternalCallDepth == 0 && pResource != nullptr) {
+        RenderDragonDumper::Instance().TrackRTV(DestDescriptor, pResource, pDesc ? pDesc->Format : DXGI_FORMAT_UNKNOWN);
         std::lock_guard<std::mutex> lock(hook.mMutex);
         hook.RegisterRTV(DestDescriptor, pResource);
     }
@@ -2084,6 +2702,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookCreateDepthStencilView(
     hook.mOrigCreateDepthStencilView(self, pResource, pDesc, DestDescriptor);
 
     if (g_InternalCallDepth == 0 && pResource != nullptr) {
+        RenderDragonDumper::Instance().TrackDSV(DestDescriptor, pResource, pDesc ? pDesc->Format : DXGI_FORMAT_UNKNOWN);
         std::lock_guard<std::mutex> lock(hook.mMutex);
         hook.RegisterDSV(DestDescriptor, pResource);
     }
@@ -2095,7 +2714,24 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookResourceBarrier(
     const D3D12_RESOURCE_BARRIER* pBarriers
 ) {
     auto& hook = Instance();
+    if (g_InternalCallDepth == 0 && RenderDragonDumper::Instance().IsRecording()) {
+        RenderDragonDumper::Instance().RecordResourceBarrier(self, NumBarriers, pBarriers);
+    }
     if (g_InternalCallDepth == 0 && pBarriers != nullptr && NumBarriers > 0u) {
+        if (RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
+            auto& rd = RenderDragonFrontend::Instance();
+            for (UINT i = 0; i < NumBarriers; ++i) {
+                if (pBarriers[i].Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION &&
+                    pBarriers[i].Transition.pResource != nullptr) {
+                    rd.OnResourceBarrier(
+                        self,
+                        pBarriers[i].Transition.pResource,
+                        pBarriers[i].Transition.StateBefore,
+                        pBarriers[i].Transition.StateAfter
+                    );
+                }
+            }
+        }
         std::lock_guard<std::mutex> lock(hook.mMutex);
         for (UINT i = 0; i < NumBarriers; ++i) {
             if (pBarriers[i].Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
@@ -2139,6 +2775,10 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookResourceBarrier(
     if (hook.mOrigResourceBarrier != nullptr) {
         hook.mOrigResourceBarrier(self, NumBarriers, pBarriers);
     }
+    if (g_InternalCallDepth == 0 && RenderDragonDumper::Instance().IsRecording()) {
+        ScopedInternalGuard guard;
+        RenderDragonDumper::Instance().OnPostResourceBarrier(self, NumBarriers, pBarriers);
+    }
 }
 
 void STDMETHODCALLTYPE D3D12ArkeHook::HookSetPipelineState(
@@ -2147,10 +2787,190 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetPipelineState(
 ) {
     auto& hook = Instance();
     if (g_InternalCallDepth == 0) {
+        if (RenderDragonDumper::Instance().IsRecording()) {
+            RenderDragonDumper::Instance().RecordSetPipelineState(self);
+        }
         std::lock_guard<std::mutex> lock(hook.mMutex);
         hook.mCmdListStates[self].pipelineState = pPipelineState;
     }
     hook.mOrigSetPipelineState(self, pPipelineState);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
+    ID3D12CommandQueue*       self,
+    UINT                      NumCommandLists,
+    ID3D12CommandList* const* ppCommandLists
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0 && RenderDragonDumper::Instance().IsRecording()) {
+        RenderDragonDumper::Instance().OnExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+    }
+
+    if (g_InternalCallDepth == 0 &&
+        NumCommandLists >= 8u &&
+        ppCommandLists != nullptr &&
+        RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
+        static const bool sRdSpliceDisabled = []() noexcept {
+            char buf[16]{};
+            const DWORD n = GetEnvironmentVariableA("VANILLART_RD_SPLICE", buf, sizeof(buf));
+            return (n > 0u && buf[0] == '0');
+        }();
+        bool camReady = false;
+        {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            camReady = hook.mCameraUpdated;
+        }
+        if (!sRdSpliceDisabled) {
+            const RenderDragonFrameTargets targets = RenderDragonFrontend::Instance().Targets();
+            const bool hasGbuf   = targets.HasOpaqueGBuffer();
+            const bool hasPreHud = (targets.preHudLdr != nullptr);
+            int opaqueIdx = -1;
+            int transIdx  = -1;
+            int preHudIdx = -1;
+            if (camReady && hasGbuf && hasPreHud &&
+                targets.opaqueGbufDoneCmdList != nullptr &&
+                targets.preHudDoneCmdList != nullptr) {
+                for (UINT i = 0u; i < NumCommandLists; ++i) {
+                    if (ppCommandLists[i] == targets.opaqueGbufDoneCmdList && opaqueIdx < 0) {
+                        opaqueIdx = static_cast<int>(i);
+                    }
+                    if (targets.translucentGbufDoneCmdList != nullptr &&
+                        ppCommandLists[i] == targets.translucentGbufDoneCmdList && transIdx < 0) {
+                        transIdx = static_cast<int>(i);
+                    }
+                    if (ppCommandLists[i] == targets.preHudDoneCmdList && preHudIdx < 0) {
+                        preHudIdx = static_cast<int>(i);
+                    }
+                }
+                static const bool sRdTransDisabled = []() noexcept {
+                    char b[16]{};
+                    const DWORD n = GetEnvironmentVariableA("VANILLART_RD_TRANSLUCENT", b, sizeof(b));
+                    return (n > 0u && b[0] == '0');
+                }();
+                const bool hasTranslucentSplice =
+                    !sRdTransDisabled && (transIdx > opaqueIdx) && (transIdx < preHudIdx) &&
+                    (targets.translucentDepth != nullptr) && (targets.opaqueDepth != nullptr);
+                if (hasTranslucentSplice) {
+                    static bool sLoggedTrans = false;
+                    if (!sLoggedTrans) {
+                        sLoggedTrans = true;
+                        char tb[192]{};
+                        std::snprintf(tb, sizeof(tb),
+                            "[RD_TRANS_SPLICE] Active! opaqueIdx=%d transIdx=%d preHudIdx=%d transDepth=%p",
+                            opaqueIdx, transIdx, preHudIdx, static_cast<void*>(targets.translucentDepth));
+                        WriteCalibrationLine(tb);
+                    }
+                }
+                if (opaqueIdx >= 0 && preHudIdx > opaqueIdx) {
+                    ScopedInternalGuard guard;
+                    if (hook.EnsureRdSpliceResources(targets.width, targets.height)) {
+                        const uint32_t slotIdx = hook.mRdSpliceCursor % kRdSpliceSlots;
+                        hook.mRdSpliceCursor   = (hook.mRdSpliceCursor + 1u) % kRdSpliceSlots;
+                        auto& slot = hook.mRdSpliceRing[slotIdx];
+
+                        if (slot.fenceValue > hook.mRdSpliceFence->GetCompletedValue()) {
+                            hook.mRdSpliceFence->SetEventOnCompletion(slot.fenceValue, hook.mRdSpliceFenceEvent);
+                            WaitForSingleObject(hook.mRdSpliceFenceEvent, 2000u);
+                        }
+
+                        const bool resetOk =
+                            SUCCEEDED(slot.allocA->Reset()) &&
+                            SUCCEEDED(slot.listA->Reset(slot.allocA.Get(), nullptr)) &&
+                            (!hasTranslucentSplice || (SUCCEEDED(slot.allocA2->Reset()) && SUCCEEDED(slot.listA2->Reset(slot.allocA2.Get(), nullptr)))) &&
+                            SUCCEEDED(slot.allocB->Reset()) &&
+                            SUCCEEDED(slot.listB->Reset(slot.allocB.Get(), nullptr));
+
+                        if (resetOk &&
+                            hook.RecordRdSpliceLists(slot.listA.Get(), slot.listA2.Get(), slot.listB.Get(), targets, hasTranslucentSplice)) {
+                            static const bool sSkipShadowsEnv = []() noexcept {
+                                char buf[16]{};
+                                const DWORD n = GetEnvironmentVariableA("VANILLART_RD_SKIP_SHADOWS", buf, sizeof(buf));
+                                return (n > 0u && buf[0] == '1');
+                            }();
+                            const bool sSkipShadows = sSkipShadowsEnv || core::SettingsStore::Instance().Snapshot().skipNativeShadows;
+                            static bool sLoggedSkip = false;
+                            uint32_t skippedCount = 0u;
+                            std::vector<ID3D12CommandList*> spliced;
+                            spliced.reserve(NumCommandLists + 3u);
+                            auto& rdFe = RenderDragonFrontend::Instance();
+                            for (UINT i = 0u; i < NumCommandLists; ++i) {
+                                if (sSkipShadows &&
+                                    static_cast<int>(i) != opaqueIdx &&
+                                    static_cast<int>(i) != transIdx &&
+                                    static_cast<int>(i) != preHudIdx &&
+                                    rdFe.IsShadowOnlyCmdList(static_cast<ID3D12GraphicsCommandList*>(ppCommandLists[i]))) {
+                                    ++skippedCount;
+                                    continue;
+                                }
+                                spliced.push_back(ppCommandLists[i]);
+                                if (static_cast<int>(i) == opaqueIdx) {
+                                    spliced.push_back(slot.listA.Get());
+                                } else if (hasTranslucentSplice && static_cast<int>(i) == transIdx) {
+                                    spliced.push_back(slot.listA2.Get());
+                                } else if (static_cast<int>(i) == preHudIdx) {
+                                    spliced.push_back(slot.listB.Get());
+                                }
+                            }
+                            if (sSkipShadows && skippedCount > 0u && !sLoggedSkip) {
+                                sLoggedSkip = true;
+                                char skBuf[96]{};
+                                std::snprintf(skBuf, sizeof(skBuf), "[RD_PASS_SKIP] skippedShadowLists=%u", skippedCount);
+                                WriteCalibrationLine(skBuf);
+                            }
+                            hook.mOrigExecuteCommandLists(self, static_cast<UINT>(spliced.size()), spliced.data());
+                            self->Signal(hook.mRdSpliceFence.Get(), ++hook.mRdSpliceFenceVal);
+                            slot.fenceValue = hook.mRdSpliceFenceVal;
+                            return;
+                        } else {
+                            WriteCalibrationLine("[RD_SPLICE_ERR] Alloc/List Reset or RecordRdSpliceLists failed");
+                        }
+                    } else {
+                        WriteCalibrationLine("[RD_SPLICE_ERR] EnsureRdSpliceResources failed");
+                    }
+                }
+            }
+
+            static uint32_t sLastDiagFrame = 0u;
+            const uint32_t f = hook.mFrameIndex;
+            if (f >= 60u && (sLastDiagFrame == 0u || (f - sLastDiagFrame) >= 300u)) {
+                sLastDiagFrame = f;
+                char diagBuf[256]{};
+                std::snprintf(
+                    diagBuf, sizeof(diagBuf),
+                    "[RD_SPLICE_DIAG] hasGbuf=%d hasPreHud=%d hasCam=%d opaqueCmd=%p preHudCmd=%p opaqueIdx=%d preHudIdx=%d numCmds=%u",
+                    hasGbuf ? 1 : 0,
+                    hasPreHud ? 1 : 0,
+                    camReady ? 1 : 0,
+                    static_cast<void*>(targets.opaqueGbufDoneCmdList),
+                    static_cast<void*>(targets.preHudDoneCmdList),
+                    opaqueIdx,
+                    preHudIdx,
+                    NumCommandLists
+                );
+                WriteCalibrationLine(diagBuf);
+            }
+        }
+    }
+
+    hook.mOrigExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookDispatch(
+    ID3D12GraphicsCommandList* self,
+    UINT                       ThreadGroupCountX,
+    UINT                       ThreadGroupCountY,
+    UINT                       ThreadGroupCountZ
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0) {
+        if (RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
+            RenderDragonFrontend::Instance().OnDispatch(self);
+        }
+        if (RenderDragonDumper::Instance().IsRecording()) {
+            RenderDragonDumper::Instance().RecordDispatch(self, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
+        }
+    }
+    hook.mOrigDispatch(self, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
 }
 
 void STDMETHODCALLTYPE D3D12ArkeHook::HookSetDescriptorHeaps(
@@ -2220,6 +3040,55 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
 ) {
     auto& hook = Instance();
     if (g_InternalCallDepth > 0) {
+        hook.mOrigOMSetRenderTargets(
+            self, NumRenderTargetDescriptors, pRenderTargetDescriptors,
+            RTsSingleHandleToDescriptorRange, pDepthStencilDescriptor
+        );
+        return;
+    }
+
+    if (RenderDragonDumper::Instance().IsRecording()) {
+        UINT rtvInc = hook.mRtvDescriptorSize;
+        if (rtvInc == 0u && hook.mDevice != nullptr) {
+            rtvInc = hook.mDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        }
+        RenderDragonDumper::Instance().RecordOMSetRenderTargets(
+            self, NumRenderTargetDescriptors, pRenderTargetDescriptors,
+            RTsSingleHandleToDescriptorRange, rtvInc, pDepthStencilDescriptor
+        );
+    }
+    if (RenderDragonFrontend::Instance().IsEnabled()) {
+        ID3D12Resource* rts[8]{};
+        ID3D12Resource* dsvRes          = nullptr;
+        uint32_t        swapW           = 0u;
+        uint32_t        swapH           = 0u;
+        bool            firstIsBackbuf  = false;
+        const UINT      nRtvs           = std::min<UINT>(NumRenderTargetDescriptors, 8u);
+        {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            swapW = hook.mFrameRes.outputWidth;
+            swapH = hook.mFrameRes.outputHeight;
+            if (pRenderTargetDescriptors != nullptr) {
+                for (UINT i = 0u; i < nRtvs; ++i) {
+                    const D3D12_CPU_DESCRIPTOR_HANDLE h =
+                        hook.ResolveRtvHandle(pRenderTargetDescriptors, i, RTsSingleHandleToDescriptorRange);
+                    auto it = hook.mRtvToResource.find(h.ptr);
+                    rts[i]  = (it != hook.mRtvToResource.end()) ? it->second : nullptr;
+                }
+                if (rts[0] != nullptr) {
+                    firstIsBackbuf = IsSwapchainBuffer(hook.mSwapchainBackbuffers, rts[0]);
+                }
+            }
+            if (pDepthStencilDescriptor != nullptr) {
+                auto dit = hook.mDsvToResource.find(pDepthStencilDescriptor->ptr);
+                dsvRes   = (dit != hook.mDsvToResource.end()) ? dit->second : nullptr;
+            }
+        }
+        RenderDragonFrontend::Instance().OnOMSetRenderTargets(
+            self, nRtvs, rts, dsvRes, swapW, swapH, firstIsBackbuf
+        );
+    }
+    if (RenderDragonDumper::Instance().IsArkeBypassed()) {
         hook.mOrigOMSetRenderTargets(
             self, NumRenderTargetDescriptors, pRenderTargetDescriptors,
             RTsSingleHandleToDescriptorRange, pDepthStencilDescriptor
@@ -2586,6 +3455,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     bool                shouldPoll           = false;
     double              presentMs            = 0.0;
     uint32_t            curFrameIdx          = 0u;
+    DXGI_FORMAT         swapFmt              = DXGI_FORMAT_UNKNOWN;
     bool                tsReadyToRead        = false;
     uint32_t            tsReadSlot           = 0u;
     bool                tsHasFinal           = false;
@@ -2626,6 +3496,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                                           hook.mFrameRes.outputHeight != scDesc.Height);
                 hook.mFrameRes.outputWidth  = scDesc.Width;
                 hook.mFrameRes.outputHeight = scDesc.Height;
+                swapFmt                     = scDesc.Format;
 
                 if (sizeChanged || hook.mSwapchainBackbuffers.empty()) {
                     hook.mSwapchainBackbuffers.clear();
@@ -2730,7 +3601,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         shouldCapture = hook.mCaptureActive;
         shouldPoll    = (!hook.mCaptureActive && !hook.mBenchActive && (hook.mFrameIndex % 15u == 0u));
 
-        if (!hook.mGbufferSeenThisFrame) {
+        if (!hook.mGbufferSeenThisFrame && !RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
             g_PendingCamQueue.clear();
         }
         g_HasLatchedGbufferCamera    = false;
@@ -2747,6 +3618,13 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             }
         }
     }
+
+    RenderDragonFrontend::Instance().InitializeOnce();
+    RenderDragonFrontend::Instance().SetDevice(hook.mDevice);
+    RenderDragonFrontend::Instance().OnPresent(curFrameIdx);
+    RenderDragonDumper::Instance().OnPresent(
+        hook.mDevice, curFrameIdx, hook.mFrameRes.outputWidth, hook.mFrameRes.outputHeight, swapFmt
+    );
 
     if (SyncSettingsStoreToStreamline(hook.mStreamline)) {
         ID3D12Device*       dev = nullptr;
@@ -2827,7 +3705,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             const uint64_t* q    = tsPtr + qBase;
             const double    toMs = 1000.0 / static_cast<double>(tsFreq);
             auto dt = [&](uint32_t a, uint32_t b) noexcept {
-                return (q[b] >= q[a]) ? static_cast<double>(q[b] - q[a]) * toMs : 0.0;
+                return (q[a] > 0ull && q[b] > q[a]) ? static_cast<double>(q[b] - q[a]) * toMs : 0.0;
             };
             tlasMs     = dt(0u, 1u);
             dsMs       = dt(1u, 2u);
@@ -3134,6 +4012,45 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                 emitCnt
             );
             WriteCalibrationLine(errBuf);
+            if (hook.mDevice != nullptr) {
+                Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedData> dred;
+                if (SUCCEEDED(hook.mDevice->QueryInterface(IID_PPV_ARGS(&dred))) && dred) {
+                    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT bo{};
+                    if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput(&bo))) {
+                        uint32_t listCount = 0u;
+                        for (const D3D12_AUTO_BREADCRUMB_NODE* n = bo.pHeadAutoBreadcrumbNode; n != nullptr && listCount < 64u; n = n->pNext, ++listCount) {
+                            const uint32_t last  = (n->pLastBreadcrumbValue != nullptr) ? *n->pLastBreadcrumbValue : 0u;
+                            if (last >= n->BreadcrumbCount) continue; // fully completed list
+                            char nb[512]{};
+                            char nameA[96]{};
+                            if (n->pCommandListDebugNameW != nullptr) {
+                                WideCharToMultiByte(CP_UTF8, 0, n->pCommandListDebugNameW, -1, nameA, sizeof(nameA) - 1, nullptr, nullptr);
+                            }
+                            std::snprintf(nb, sizeof(nb),
+                                "[DRED_BREADCRUMB] list=%s lastBreadcrumb=%u count=%u",
+                                nameA[0] ? nameA : "(unnamed)", last, n->BreadcrumbCount);
+                            WriteCalibrationLine(nb);
+                            if (n->pCommandHistory != nullptr) {
+                                const uint32_t lo = (last > 3u) ? last - 3u : 0u;
+                                const uint32_t hi = std::min<uint32_t>(n->BreadcrumbCount, last + 4u);
+                                for (uint32_t i = lo; i < hi; ++i) {
+                                    char ob[128]{};
+                                    std::snprintf(ob, sizeof(ob), "[DRED_OP] idx=%u op=%d%s",
+                                        i, static_cast<int>(n->pCommandHistory[i]), (i == last) ? " <-- next/hung" : "");
+                                    WriteCalibrationLine(ob);
+                                }
+                            }
+                        }
+                    }
+                    D3D12_DRED_PAGE_FAULT_OUTPUT pf{};
+                    if (SUCCEEDED(dred->GetPageFaultAllocationOutput(&pf)) && pf.PageFaultVA != 0ull) {
+                        char pb[128]{};
+                        std::snprintf(pb, sizeof(pb), "[DRED_PAGEFAULT] VA=0x%llX",
+                            static_cast<unsigned long long>(pf.PageFaultVA));
+                        WriteCalibrationLine(pb);
+                    }
+                }
+            }
             if (hook.mServices.logError != nullptr) {
                 hook.mServices.logError(errBuf);
             }
@@ -3164,9 +4081,11 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
     }
     if (!IsProcessTerminating()) {
         overlay::ImGuiOverlay::Instance().OnBeforeResize();
+        RenderDragonFrontend::Instance().OnBeforeResize();
     }
     if (Width > 0u && Height > 0u && !IsProcessTerminating()) {
         FlushCommandQueueIdle(preDev, preQ);
+        hook.ReleaseRdSpliceResources();
         g_FinalPostPass.DeferReleaseSizedResources();
         if (hook.mStreamline != nullptr) {
             hook.mStreamline->FreeViewportResources();

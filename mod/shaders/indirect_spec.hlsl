@@ -2,26 +2,17 @@
 #include "composite_shared.hlsli"
 #include "brdf.hlsli"
 
-groupshared float4 gs_Gi[8][8];
-
 [numthreads(8, 8, 1)]
-void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID) {
-    uint2 px       = dtid.xy;
-    bool  inBounds = (px.x < g_RenderSize.x && px.y < g_RenderSize.y);
+void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
+    uint2 px = dtid.xy;
+    if (px.x >= g_RenderSize.x || px.y >= g_RenderSize.y) return;
 
-    float4 c1       = 0.0;
-    float  depth    = 0.0;
-    uint   matFlags = 0u;
-    bool   active   = false;
-    if (inBounds) {
-        c1       = g_Colortex1.Load(int3(px, 0));
-        depth    = g_DepthTex0.Load(int3(px, 0));
-        matFlags = uint(round(c1.a * 255.0));
-        active   = !IsSkyPixel(matFlags, depth) &&
-                   ((matFlags & (MAT_FLAG_WATER_TRANSMISSIVE | MAT_FLAG_FIRST_PERSON_HAND)) == 0u);
-    }
-
-    gs_Gi[gtid.y][gtid.x] = float4(0.0, 0.0, 0.0, -1.0);
+    float4 c1       = g_Colortex1.Load(int3(px, 0));
+    float  depth    = g_DepthTex0.Load(int3(px, 0));
+    uint   matFlags = uint(round(c1.a * 255.0));
+    bool   active   = !IsSkyPixel(matFlags, depth) &&
+                      ((matFlags & (MAT_FLAG_WATER_TRANSMISSIVE | MAT_FLAG_FIRST_PERSON_HAND)) == 0u);
+    if (!active) return;
 
     float4 c2 = 0.0, c3 = 0.0, c0 = 0.0;
     float3 directCol = 0.0, albedo = 0.0, F0 = 0.0, N = float3(0.0, 1.0, 0.0), geoN = float3(0.0, 1.0, 0.0);
@@ -31,12 +22,9 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
     bool   skyExposed = false, isFoliage = false, hasAtlas = false;
     uint   rng = 0u, entMask = RAY_MASK_ENTITY;
     float3 stochIrr = 0.0, blScale = 0.0;
+    bool   coldGi = false; // WO-020: firefly guard applies ONLY to cold-hit (uncached) fallback rays
 
-    const uint leadSubX = g_FrameIndex & 1u;
-    const uint leadSubY = (g_FrameIndex >> 1u) & 1u;
-    const bool isQuadLeader = ((gtid.x & 1u) == leadSubX) && ((gtid.y & 1u) == leadSubY);
-
-    if (active) {
+    {
         c2 = g_Colortex2.Load(int3(px, 0));
         c3 = g_Colortex3.Load(int3(px, 0));
         c0 = g_OutColor0[px];
@@ -73,7 +61,9 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
         rayOrigin         = relPos + geoN * bias + camPull;
         directWorld       = worldPos + geoN * 0.014;
         directOrigin      = rayOrigin;
-        if (!isFoliage && c3.a <= 0.5 && distToCam <= 72.0) {
+        // WO-020: unsnapped (continuous) by default so DLSS-RR sees one continuous reflection origin; snap is opt-in.
+        bool usePreSnap = ((g_CacheFlags & TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP) != 0u);
+        if (usePreSnap && !isFoliage && c3.a <= 0.5 && distToCam <= 72.0) {
             float3 snapW     = SnapToTexelCenter(worldPos, DominantFaceIndex(geoN), 0u);
             float3 snapDelta = snapW - worldPos;
             snapDelta -= geoN * dot(snapDelta, geoN);
@@ -90,55 +80,38 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
         entMask          = isDynEntity ? 0u : RAY_MASK_ENTITY;
         blScale          = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
 
-        // 1. 1-Bounce Diffuse GI: full-res <= 22m, 2x2 shared > 22m (zero double-counting)
+        // 1. Uncorrelated per-pixel 1-Bounce Diffuse GI (zero 2x2 DLSS-RR correlation); tighten TMax with distance
         farGiW = smoothstep(104.0, 144.0, distToCam);
-        bool traceOwnGi = (farGiW < 0.99) && (distToCam <= 22.0 || isQuadLeader);
-        if (traceOwnGi) {
+        if (farGiW < 0.99) {
             float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
             if (dot(bDir, geoN) < 0.04) bDir = SampleCosineHemisphere(NextFloat2(rng), geoN);
             HitInfo giHit;
-            float giMaxT = (distToCam <= 22.0) ? 32.0 : 28.0;
-            if (TraceClosestHitOpaque(rayOrigin, bDir, 0.002, giMaxT, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, giHit)) {
+            float giTMax = (distToCam <= 24.0) ? 28.0 :
+                           (distToCam <= 56.0) ? 16.0 : 10.0;
+            if (TraceClosestHitOpaque(rayOrigin, bDir, 0.002, giTMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, giHit)) {
                 float3 hWorld = g_CameraPos.xyz + giHit.worldPos;
                 float3 jWorld = hWorld + TangentJitter(giHit.worldNormal, rng, 0.035);
                 uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jWorld, giHit.worldNormal, 2u), g_TableMask, 12u);
                 uint hAge  = (hSlot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[hSlot].age16_lastFrame16) : 0u;
                 float3 hIrr;
                 if (hAge >= 6u) {
-                    hIrr = UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5);
+                    hIrr = UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5); // converged SHaRC: physical, NEVER clamped here
                 } else {
-                    float3 coldIrr = EstimateColdHitIrradiance(hWorld, giHit.worldNormal, blScale, hasAtlas);
+                    float3 coldIrr = min(EstimateColdHitIrradiance(hWorld, giHit.worldNormal, blScale, hasAtlas), float3(12.0, 12.0, 12.0));
                     hIrr = (hAge > 0u) ? lerp(coldIrr, UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5), float(hAge) * (1.0 / 6.0)) : coldIrr;
+                    if (hAge == 0u) coldGi = true;
                 }
                 if (IsFoliageMaterial(giHit.instanceFlags)) {
                     float3 backIrr = ProbeFoliageBackIrradianceCacheOnly(hWorld, giHit.worldNormal);
                     hIrr = max(hIrr, hIrr * 0.65 + backIrr * 0.55);
                 }
-                hIrr = min(hIrr, float3(5.5, 5.5, 5.5));
                 float  bLuma     = dot(giHit.albedo, float3(0.2126, 0.7152, 0.0722));
                 float3 bounceAlb = clamp(lerp(bLuma.xxx, giHit.albedo, 1.04), 0.02, 0.99);
-                stochIrr += min((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * clamp(g_MaterialParams.w, 0.0, 2.5), float3(3.6, 3.6, 3.6)) * (1.0 - farGiW);
+                stochIrr += min((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * (1.25 * clamp(g_MaterialParams.w, 0.0, 2.5)), float3(24.0, 24.0, 24.0)) * (1.0 - farGiW);
             } else {
                 skyExposed = true;
-                stochIrr += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(4.5, 4.5, 4.5)) * (1.0 - farGiW);
+                stochIrr += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0)) * (1.0 - farGiW);
             }
-            if (distToCam > 22.0) {
-                gs_Gi[gtid.y][gtid.x] = float4(stochIrr, distToCam);
-            }
-        }
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-    if (!active) return;
-
-    if (farGiW < 0.99 && distToCam > 22.0 && !isQuadLeader) {
-        uint2 leadLocal = uint2((gtid.x & ~1u) | leadSubX, (gtid.y & ~1u) | leadSubY);
-        float4 nbGi = gs_Gi[leadLocal.y][leadLocal.x];
-        if (nbGi.a > 0.0 && abs(distToCam - nbGi.a) * rcp(max(distToCam, 1.0)) < 0.15) {
-            stochIrr = nbGi.rgb;
-        } else {
-            float hemiUp = saturate(N.y * 0.5 + 0.5);
-            stochIrr = lerp(g_SkyHorizon.rgb * 0.25, g_SkyZenith.rgb * 0.45 + g_SkyHorizon.rgb * 0.25, hemiUp) * (1.0 - farGiW);
         }
     }
 
@@ -157,14 +130,32 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
     float skyVis     = (slotAge > 0u) ? UnpackSkyVis(g_TexelCache[slot].age16_lastFrame16) : (skyExposed ? 1.0 : 0.0);
     if (farGiW > 0.01) skyVis = max(skyVis, farGiW * saturate(N.y * 0.5 + 0.65));
 
-    if (slotAge >= 4u) {
+    if (coldGi && slotAge >= 4u) {
         float cLum    = dot(UnpackRGB9E5(g_TexelCache[slot].historyRGB9E5), float3(0.2126, 0.7152, 0.0722));
         float sLum    = dot(stochIrr, float3(0.2126, 0.7152, 0.0722));
         float boilCap = max(cLum * 1.8 + 0.65, 2.0);
         if (sLum > boilCap) stochIrr *= (boilCap + (sLum - boilCap) * 0.20) * rcp(max(sLum, 1e-4));
     }
-    if ((g_CacheFlags & TEXEL_CACHE_FLAG_BAYER_BLEND) != 0u) {
-        stochIrr = ApplyTexelLockedBayerLightingCrush(stochIrr, directWorld, geoN, 0u, px, distToCam);
+    // WO-020: Bayer crush REMOVED from B4b. Never inject Bayer stipple in front of DLSS-RR; it runs post-DLSS in Stage D (final_post.hlsl).
+    uint dimId = uint(round(g_BiomeSkyHorizonTint.w));
+    float3 biomeAmb = g_BiomeAmbientParams.rgb * g_BiomeAmbientParams.w;
+    if (dimId == 1u) {
+        float3 netherBaseFill = float3(0.42, 0.34, 0.32); // preserves red netherrack & soul soil alike
+        float3 netherAmbient  = lerp(netherBaseFill, g_BiomeFogParams.rgb, 0.45) * (0.085 * g_WaterTuningB.w) * biomeAmb;
+        stochIrr += netherAmbient;
+    } else if (dimId == 2u) {
+        stochIrr += g_BiomeFogParams.rgb * (0.035 * g_WaterTuningB.w) * biomeAmb;
+    } else {
+        // Subtle per-biome cave/overhang ambient floor modulation (1.0 = neutral)
+        stochIrr += float3(0.004, 0.005, 0.006) * g_WaterTuningB.w * biomeAmb;
+    }
+    float maxGiLuma = lerp(24.0, 3.5, smoothstep(24.0, 64.0, distToCam));
+    stochIrr = min(stochIrr, float3(maxGiLuma, maxGiLuma, maxGiLuma));
+
+    if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed && N.y > 0.4) {
+        float rainWet = saturate(g_BiomeSkyZenithTint.w * g_WaterTuningB.z);
+        roughness = lerp(roughness, min(roughness, 0.14), rainWet * 0.85);
+        albedo   *= (1.0 - 0.12 * rainWet);
     }
 
     // 2. Glossy GGX Reflection Ray (Perf: roughMax=0.34, maxDist=40m; Opaque-only for rough/mid-range)
@@ -201,108 +192,13 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
         }
     }
 
-    // 3. 3-Neighbor Same-Cell Spatial ReSTIR DI Reuse (reads B4a g_CurrReservoirs read-only)
-    float3 restirDiffRad = 0.0;
-    float3 restirSpecRad = 0.0;
-    if (g_EmissiveLightCount > 0u) {
-        uint dlQual      = GetDirectLightQuality();
-        int3 myCell      = int3(floor((directWorld - float3(g_LightGridOrigin)) * 0.125));
-        uint myHeroCount = GetHeroCount(dlQual, distToCam);
-
-        DIReservoir centerRes = g_CurrReservoirs[px.y * g_RenderSize.x + px.x];
-        uint   winSlot        = centerRes.lightIndex;
-        float  winTarget      = 0.0;
-        float3 winContrib     = 0.0;
-        float  wSum           = 0.0;
-        float  mSum           = 0.0;
-        if (winSlot != 0xFFFFFFFFu && winSlot < g_EmissiveLightCount && centerRes.M > 0.0 && centerRes.weightSum > 0.0 && centerRes.targetPdf > 1e-6) {
-            winContrib    = EvalLocalEmitterContrib(g_EmissiveLights[winSlot], directWorld, N, blScale);
-            winTarget     = dot(winContrib, float3(0.2126, 0.7152, 0.0722));
-            float centerW = min(centerRes.weightSum * rcp(max(centerRes.M * centerRes.targetPdf, 1e-6)), 10.0);
-            wSum = winTarget * centerW * centerRes.M;
-            mSum = centerRes.M;
-        }
-
-        bool pickedFromNeighbor = false;
-        uint kSpatialNeighbors  = (dlQual >= 1u) ? 3u : 2u;
-        float baseAng = NextFloat(rng) * 6.2831853;
-        [loop] for (uint sn = 0u; sn < kSpatialNeighbors; ++sn) {
-            float ang = baseAng + float(sn) * (6.2831853 / float(kSpatialNeighbors));
-            float rad = 2.0 + 8.0 * sqrt(NextFloat(rng));
-            int2 nbPx = clamp(int2(px) + int2(round(float2(cos(ang), sin(ang)) * rad)), int2(0, 0), int2(g_RenderSize) - 1);
-            float  nbDepth = g_DepthTex0.Load(int3(nbPx, 0));
-            float4 nbC1    = g_Colortex1.Load(int3(nbPx, 0));
-            uint   nbFlags = uint(round(nbC1.a * 255.0));
-            if (IsSkyPixel(nbFlags, nbDepth) || ((nbFlags & (MAT_FLAG_WATER_TRANSMISSIVE | MAT_FLAG_FIRST_PERSON_HAND)) != 0u)) continue;
-
-            float3 nbRel  = ReconstructRelPosTexel(uint2(nbPx), nbDepth);
-            float  nbDist = length(nbRel);
-            if (abs(nbDist - distToCam) * rcp(max(distToCam, 1.0)) > 0.08) continue;
-
-            float4 nbC3 = g_Colortex3.Load(int3(nbPx, 0));
-            float3 nbN  = (dot(nbC3.rgb, nbC3.rgb) > 1e-6) ? normalize(nbC3.rgb) : float3(0.0, 1.0, 0.0);
-            if (dot(nbN, N) < 0.90) continue;
-
-            float3 nbWorld     = g_CameraPos.xyz + nbRel;
-            int3   nbCell      = int3(floor((nbWorld - float3(g_LightGridOrigin)) * 0.125));
-            uint   nbHeroCount = GetHeroCount(dlQual, nbDist);
-            if (any(nbCell != myCell) || (nbHeroCount != myHeroCount)) continue;
-
-            DIReservoir nbRes = g_CurrReservoirs[uint(nbPx.y) * g_RenderSize.x + uint(nbPx.x)];
-            if (nbRes.lightIndex == 0xFFFFFFFFu || nbRes.lightIndex >= g_EmissiveLightCount || nbRes.M <= 0.0 || nbRes.weightSum <= 0.0 || nbRes.targetPdf <= 1e-6) continue;
-
-            float3 nbContrib = EvalLocalEmitterContrib(g_EmissiveLights[nbRes.lightIndex], directWorld, N, blScale);
-            float  nbTarget  = dot(nbContrib, float3(0.2126, 0.7152, 0.0722));
-            if (nbTarget <= 1e-6) continue;
-
-            float nbM = min(nbRes.M, 8.0);
-            float nbW = min(nbRes.weightSum * rcp(max(nbRes.M * nbRes.targetPdf, 1e-6)), 10.0);
-            float w   = nbTarget * nbW * nbM;
-            wSum += w;
-            mSum += nbM;
-            if (w > 0.0 && NextFloat(rng) * wSum < w) {
-                winSlot            = nbRes.lightIndex;
-                winTarget          = nbTarget;
-                winContrib         = nbContrib;
-                pickedFromNeighbor = true;
-            }
-        }
-
-        float finalW = (winTarget > 1e-6 && mSum > 0.0) ? min(wSum * rcp(winTarget * mSum), 16.0) : 0.0;
-        if (finalW > 0.0 && winSlot != 0xFFFFFFFFu) {
-            EmissiveLight l = g_EmissiveLights[winSlot];
-            float3 toL  = l.position - directWorld;
-            float  dist = length(toL);
-            float3 L    = toL * rcp(max(dist, 1e-5));
-            float  vis  = 1.0;
-            if (pickedFromNeighbor && dist > 0.19) {
-                float tMax = max(dist - (((l.blockTypeId & 0x80000000u) != 0u) ? 0.502 : 0.14), 0.02);
-                vis = TraceOpaqueShadowVisibility(directOrigin, L, 0.01, tMax, RAY_MASK_OPAQUE | entMask);
-            }
-            if (vis > 0.01) {
-                float tailFade = saturate(1.0 - max(distToCam - 220.0, 0.0) * 0.012);
-                restirDiffRad = min(winContrib * (finalW * vis * tailFade), float3(12.0, 12.0, 12.0));
-                if (roughness < 0.82) {
-                    float3 H = normalize(V + L); float ndh = saturate(dot(N, H));
-                    bool isMatte = (roughness >= 0.46); float specR = isMatte ? (roughness * 0.50) : roughness;
-                    float a = max(specR * specR, 0.018); float a2 = a * a; float dn = ndh * ndh * (a2 - 1.0) + 1.0;
-                    float D = a2 * rcp(3.14159265 * dn * dn + 1e-5);
-                    float3 F = F_Schlick(saturate(dot(V, H)), isMatte ? float3(0.045, 0.045, 0.045) : F0);
-                    float albL = dot(albedo, float3(0.2126, 0.7152, 0.0722));
-                    float matteGain = isMatte ? (0.38 * smoothstep(0.05, 0.32, albL) * (1.0 - smoothstep(0.66, 0.82, roughness))) : 0.36;
-                    restirSpecRad = min(F * (D * matteGain), float3(2.8, 2.8, 2.8)) * restirDiffRad;
-                }
-            }
-        }
-    }
-
     float  f0Peak = max(F0.r, max(F0.g, F0.b));
     float  metalW = smoothstep(0.18, 0.30, f0Peak);
     float3 kD     = lerp(float3(1.0, 1.0, 1.0) - F0 * (0.45 * reflActive),
                          lerp(float3(1.0, 1.0, 1.0), float3(0.26, 0.26, 0.26), reflActive),
                          metalW);
 
-    float3 radiance = directCol + albedo * ((stochIrr + restirDiffRad) * kD) + specReflRad + restirSpecRad;
+    float3 radiance = directCol + albedo * (stochIrr * kD) + specReflRad;
     radiance = ApplyOutdoorFog(radiance, worldPos, distToCam, skyVis);
     float3 volCol = SampleVolumetricBilateral(px, distToCam);
     float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));

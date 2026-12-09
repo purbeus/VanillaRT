@@ -21,3 +21,9 @@ third_party/*
 # Verification captures & raw benchmark CSVs
 .agents/captures/
 .agents/perf/*.csv
+
+mod/build/
+mod/bin/
+*.exe
+*.log
+*.csv

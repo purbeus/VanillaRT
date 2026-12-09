@@ -36,7 +36,7 @@ vec3 perturbWaterNormal(vec3 worldPos, vec3 baseNormal, float time, float dist) 
     float hPhase  = waterTexelHash(mod(texelCell, 256.0)) * 6.28318;
     float texelFx = sin(hPhase + time * 1.6) * 0.22;
     float texelFz = cos(hPhase - time * 1.4) * 0.22;
-    vec3 ripple = vec3(-(stepDx + texelFx) * (0.068 * distFade), 0.0, -(stepDz + texelFz) * (0.068 * distFade));
+    vec3 ripple = vec3(-(stepDx + texelFx) * (0.0238 * distFade), 0.0, -(stepDz + texelFz) * (0.0238 * distFade));
     return normalize(baseNormal + ripple);
 }
 

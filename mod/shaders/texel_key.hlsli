@@ -22,6 +22,25 @@ cbuffer TexelCacheParamsCB : register(b1, space0) {
     float4 g_FogParams;             // x=distStart, y=distDens, z=gndStart, w=gndDens
     float4 g_MaterialParams;        // x=waterClarity, y=waterRefl, z=glassOpac, w=giBounce
     float4 g_DirtyAabbs[32];
+    float4 g_BiomeSkyZenithTint;    // rgb = zenith tint, w = rainWetness
+    float4 g_BiomeSkyHorizonTint;   // rgb = horizon tint, w = dimensionId (0/1/2)
+    float4 g_BiomeCloudParams;      // x=coverage, y=thickness, z=altitude, w=upperCoverage
+    float4 g_BiomeCloudTint;        // rgb = cloud tint, w = thunderLevel
+    float4 g_BiomeFogParams;        // rgb = fog color tint, w = fogDensityScale
+    float4 g_BiomeWaterMistParams;  // rgb = water tint, w = waterClarityScale
+    float4 g_BiomeMistGradeParams;  // x=groundMistDens, y=groundMistH, z=gradeTemp, w=gradeSat
+    float4 g_CloudShapeLowerA;
+    float4 g_CloudShapeLowerB;
+    float4 g_CloudShapeUpperA;
+    float4 g_CloudShapeMotion;
+    float4 g_LightingTuningA;
+    float4 g_WaterTuningA;
+    float4 g_WaterTuningB;
+    float4 g_SkyTuningA;
+    float4 g_EndFlashDirAndIntensity;
+    float4 g_EndFlashColorAndPhase;
+    float4 g_VvParityParamsA;
+    float4 g_BiomeAmbientParams;
 };
 
 static const uint SHARC_MAX_WORK_ITEMS = 131072u;
@@ -34,6 +53,7 @@ RWTexture2D<uint>                   g_OutTexelSlot      : register(u5, space0);
 RWStructuredBuffer<TexelCacheEntry> g_TexelCache        : register(u6, space0);
 RWStructuredBuffer<uint2>           g_SharcWorkList     : register(u7, space0);
 RWTexture2D<float4>                 g_OutVolumetric     : register(u9, space0);
+RWTexture2D<unorm float4>           g_OutSpecAlbedo     : register(u10, space0);
 
 uint GetDirectLightQuality() { return (g_PerfFlags >> 0u) & 3u; } // 0=Fast(2+2), 1=Bal(4+2), 2=Ultra(8+4)
 uint GetVolumetricQuality()  { return (g_PerfFlags >> 2u) & 3u; } // 0=Off, 1=Perf(2-step), 2=High(4-step)
@@ -64,6 +84,72 @@ float3 SampleVolumetricBilateral(uint2 px, float curDist) {
     return (wSum > 1e-5) ? (sum * rcp(wSum)) : float3(0.0, 0.0, 0.0);
 }
 
+// w23: Calm, pixel-stylized 8x8 world-texel-locked single-octave Voronoi caustic network.
+float2 CausticCellHash2(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.xx + p3.yz) * p3.zy);
+}
+
+// Single-octave sparse Voronoi ridge for calm, pixel-stylized water caustics (9 taps total)
+float EvalVoronoiCausticSparse(float2 uv, float t) {
+    float2 i = floor(uv);
+    float2 f = frac(uv);
+    float d1 = 8.0;
+    float d2 = 8.0;
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            float2 g = float2(float(x), float(y));
+            float2 o = CausticCellHash2(i + g);
+            o = 0.5 + 0.38 * sin(t * float2(0.85, 0.72) + 6.2831853 * o);
+            float2 r = g + o - f;
+            float d  = dot(r, r);
+            if (d < d1) { d2 = d1; d1 = d; }
+            else if (d < d2) { d2 = d; }
+        }
+    }
+    // Tight sparse ridge so ~65-70% of seafloor stays calm untouched sand
+    float edge = saturate(1.0 - (sqrt(d2) - sqrt(d1)) * 3.15);
+    return pow(edge, 3.1);
+}
+
+float EvalCausticWebScalar16(float2 pWorldXZ, float t) {
+    // Wrap world coords cleanly to avoid float precision drift far from origin
+    float2 pWrap = pWorldXZ - floor(pWorldXZ * (1.0 / 64.0)) * 64.0;
+    // Gentle slow wave warp synced to water surface drift
+    float2 warp = float2(
+        sin(pWrap.y * 1.15 - t * 0.42) * 0.18,
+        sin(pWrap.x * 1.15 + t * 0.36) * 0.18
+    );
+    float2 uv = (pWrap + warp) * 0.85;
+    float raw = EvalVoronoiCausticSparse(uv, t);
+    // Crisp 3-step pixel-art luminance banding (0.0 = untouched, 0.45 = soft shimmer, 1.0 = glint)
+    return (raw >= 0.56) ? 1.00 : ((raw >= 0.24) ? 0.45 : 0.00);
+}
+
+float3 EvalVibrantCaustic16RGB(float3 relPos, float3 sunDir, float waterDepth, float timeSec) {
+    // Chunky 8x8 world-grid quantization (each caustic pixel == exact 2x2 vanilla 16x16 block texels)
+    // so caustics read unmistakably as cohesive pixel art rather than a smooth vector overlay.
+    float2 camInt   = floor(g_CameraPos.xz);
+    float2 camFrac  = g_CameraPos.xz - camInt;
+    float  camIntY  = floor(g_CameraPos.y);
+    float  camFracY = g_CameraPos.y - camIntY;
+    float3 qWorld;
+    qWorld.xz = camInt + (floor((camFrac + relPos.xz) * 8.0) + 0.5) * (1.0 / 8.0);
+    qWorld.y  = camIntY + (floor((camFracY + relPos.y) * 8.0) + 0.5) * (1.0 / 8.0);
+
+    float  effDepth  = clamp(max(waterDepth, 0.0), 0.0, 14.0);
+    float2 projXZ    = qWorld.xz + sunDir.xz * (effDepth * rcp(max(sunDir.y, 0.32)) * 0.42) + float2(0.0, qWorld.y * 0.22);
+    float2 pSnap     = (floor(projXZ * 8.0) + 0.5) * (1.0 / 8.0);
+    float  wt        = timeSec * 0.55 * max(g_WaterTuningA.y, 0.01);
+
+    float  cWeb      = EvalCausticWebScalar16(pSnap, wt);
+    // Calm shoreline fade-in (no bleached chalk-white ankle-deep beaches) + gentle depth decay
+    float  depthFade = smoothstep(0.22, 1.05, effDepth) * exp(-max(effDepth - 1.2, 0.0) * 0.13);
+    // Subtle sunlit warm-aqua tint (natural sunlight, never neon mint)
+    return float3(0.92, 0.99, 1.00) * (cWeb * depthFade);
+}
+
 float GetBlocklightGroupScale(uint blockTypeId) {
     uint g = (blockTypeId >> 24u) & 7u;
     if (g == 0u) return g_BlocklightGroupScale0.x;
@@ -79,9 +165,19 @@ uint PackSlotLod(uint slot, uint lod)   { return (slot == TEXEL_SLOT_INVALID) ? 
 uint UnpackSlotIndex(uint packed)       { return (packed == TEXEL_SLOT_INVALID) ? TEXEL_SLOT_INVALID : (packed & 0x1FFFFFFFu); }
 uint UnpackSlotLod(uint packed)         { return (packed == TEXEL_SLOT_INVALID) ? 0u : ((packed >> 29u) & 7u); }
 
+float2 ScreenUvToNdc(float2 uv) {
+    bool yDown = (g_CacheFlags & TEXEL_CACHE_FLAG_D3D12_Y_DOWN) != 0u;
+    return float2(uv.x * 2.0 - 1.0, yDown ? (1.0 - uv.y * 2.0) : (uv.y * 2.0 - 1.0));
+}
+
+float2 NdcToScreenUv(float2 ndc) {
+    bool yDown = (g_CacheFlags & TEXEL_CACHE_FLAG_D3D12_Y_DOWN) != 0u;
+    return float2(ndc.x * 0.5 + 0.5, yDown ? (0.5 - ndc.y * 0.5) : (ndc.y * 0.5 + 0.5));
+}
+
 float3 ReconstructRelPosTexel(uint2 px, float depth) {
     float2 uv   = (float2(px) + 0.5 - g_JitterPx) / float2(g_RenderSize);
-    float2 ndc  = float2(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0);
+    float2 ndc  = ScreenUvToNdc(uv);
     float4 relH = mul(float4(ndc, depth, 1.0), g_InvViewProj);
     return relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
 }

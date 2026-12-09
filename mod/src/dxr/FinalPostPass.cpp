@@ -1,4 +1,5 @@
 #include "dxr/FinalPostPass.h"
+#include "hook/RenderDragonFrontend.h"
 #include "dxr/FinalPostDXIL.h"
 #include "dxr/BloomPrefilterDXIL.h"
 #include "dxr/BloomDownsampleDXIL.h"
@@ -33,8 +34,13 @@ struct alignas(16) FinalPostCBData {
     float    underwaterDistort;
     uint32_t bloomQtrSize[2];
     uint32_t bloomEighthSize[2];
+    float    biomeGradeParams[4]; // x=colorGradeTemp (-0.2..+0.2), y=colorGradeSat (~0.85..1.15), z/w=0
+    float    postGradeA[4]{ 1.00f, 1.00f, 1.00f, 0.00f }; // x=contrast, y=agxPunch, z=bloomThreshold, w=vignetteStrength
+    float    postGradeB[4]{ 0.00f, 1.00f, 1.00f, 0.00f }; // x=shadowLift, y=highlightRolloff, z=underwaterTintStrength, w=bayerLevels
 };
-static_assert(sizeof(FinalPostCBData) <= 256u, "FinalPostCBData must fit within 256-byte CB slice");
+static_assert(sizeof(FinalPostCBData) == 304u, "FinalPostCBData ABI mismatch");
+static_assert(sizeof(FinalPostCBData) <= 512u, "FinalPostCBData must fit within 512-byte CB slice");
+static_assert(sizeof(FinalPostCBData) % 16u == 0u, "FinalPostCBData must be 16-byte aligned");
 
 DXGI_FORMAT ResolveDepthSrvFmt(DXGI_FORMAT fmt) noexcept {
     switch (fmt) {
@@ -129,7 +135,7 @@ bool FinalPostPass::Initialize(ID3D12Device* device) {
 
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvRange.NumDescriptors                    = 10u; // t0..t9
+    srvRange.NumDescriptors                    = 11u; // t0..t10
     srvRange.BaseShaderRegister                = 0u;
     srvRange.RegisterSpace                     = 0u;
     srvRange.OffsetInDescriptorsFromTableStart = 0u;
@@ -346,7 +352,10 @@ void FinalPostPass::Dispatch(
     const camera::CameraHistoryTracker& camera,
     const core::VanillaRTSettings&      settings,
     int                                 eyeMedium,
-    float                               frameTimeSec
+    float                               frameTimeSec,
+    float                               biomeGradeTemp,
+    float                               biomeGradeSat,
+    ID3D12Resource*                     specAlbedoRes
 ) {
     if (!mInitialized || cmdList == nullptr || !nativeRes.IsComplete()) {
         return;
@@ -400,19 +409,22 @@ void FinalPostPass::Dispatch(
     cb.camUp[1]     = camera.CameraUp()[1];
     cb.camUp[2]     = camera.CameraUp()[2];
     cb.camUp[3]     = frameTimeSec;
+    const D3D12_RESOURCE_DESC gbufDesc = nativeRes.colortex1->GetDesc();
     cb.outSize[0]   = outW;
     cb.outSize[1]   = outH;
-    cb.gbufSize[0]  = nativeRes.renderWidth;
-    cb.gbufSize[1]  = nativeRes.renderHeight;
+    cb.gbufSize[0]  = static_cast<uint32_t>(gbufDesc.Width);
+    cb.gbufSize[1]  = gbufDesc.Height;
     cb.depthInverted = fc.depthInverted;
     cb.flags =
         (settings.enablePostDlssSnap     ? (1u << 0) : 0u) |
         (settings.enableGeneratedNormals ? (1u << 1) : 0u) |
         (settings.enableBloom            ? (1u << 2) : 0u) |
         (settings.enableUnderwaterFx     ? (1u << 3) : 0u) |
-        (settings.showVersionBadge       ? (1u << 4) : 0u);
+        (settings.showVersionBadge       ? (1u << 4) : 0u) |
+        (settings.bayerCrush             ? (1u << 5) : 0u) |
+        (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kFinalPostFlagD3D12YDown : 0u);
     cb.bloomQuality       = static_cast<uint32_t>(std::clamp(settings.bloomQuality, 0, 2));
-    cb.debugView          = static_cast<uint32_t>(std::clamp(settings.debugView, 0, 5));
+    cb.debugView          = static_cast<uint32_t>(std::clamp(settings.debugView, 0, 7));
     cb.eyeMedium          = static_cast<uint32_t>(std::clamp(eyeMedium, 0, 2));
     cb.dlssMode           = static_cast<uint32_t>(std::clamp(settings.dlssMode, 0, 4));
     cb.genNormalMult      = settings.generatedNormalMult;
@@ -423,8 +435,20 @@ void FinalPostPass::Dispatch(
     cb.underwaterDistort  = settings.underwaterDistortion;
     cb.bloomQtrSize[0]    = mBloomQtrW;
     cb.bloomQtrSize[1]    = mBloomQtrH;
-    cb.bloomEighthSize[0] = mBloomEighthW;
-    cb.bloomEighthSize[1] = mBloomEighthH;
+    cb.bloomEighthSize[0]  = mBloomEighthW;
+    cb.bloomEighthSize[1]  = mBloomEighthH;
+    cb.biomeGradeParams[0] = biomeGradeTemp;
+    cb.biomeGradeParams[1] = biomeGradeSat;
+    cb.biomeGradeParams[2] = 0.0f;
+    cb.biomeGradeParams[3] = 0.0f;
+    cb.postGradeA[0] = settings.contrastPct;
+    cb.postGradeA[1] = settings.agxPunch;
+    cb.postGradeA[2] = settings.bloomThreshold;
+    cb.postGradeA[3] = settings.vignetteStrength;
+    cb.postGradeB[0] = settings.shadowLift;
+    cb.postGradeB[1] = settings.highlightRolloff;
+    cb.postGradeB[2] = settings.underwaterTintStrength;
+    cb.postGradeB[3] = settings.bayerLevels; // WO-020: Stage D Bayer crush levels (N-1)
 
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kCbSlotBytes;
     std::memcpy(mMappedCb + cbOffset, &cb, sizeof(cb));
@@ -461,19 +485,20 @@ void FinalPostPass::Dispatch(
         for (uint32_t k = 1u; k <= 7u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0u, k));
         CreateTexSRV(mDevice.Get(), nativeRes.depthtex0, depthFmt,                       cpuAt(0u, 8u));
         CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 9u));
-        CreateTexUAV(mDevice.Get(), mBloomQtrA.Get(),    DXGI_FORMAT_R11G11B10_FLOAT,    cpuAt(0u, 10u));
+        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 10u));
+        CreateTexUAV(mDevice.Get(), mBloomQtrA.Get(),    DXGI_FORMAT_R11G11B10_FLOAT,    cpuAt(0u, 11u));
 
         D3D12_RESOURCE_BARRIER bPre = MakeTransition(mBloomQtrA.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cmdList->ResourceBarrier(1u, &bPre);
         cmdList->SetPipelineState(mBloomPrefilterPSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(0u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u, 10u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u, 11u));
         cmdList->Dispatch((mBloomQtrW + 7u) / 8u, (mBloomQtrH + 7u) / 8u, 1u);
 
         // Sub-table 1: CSBloomDownsample (mBloomQtrA -> mBloomEighth)
         CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(1u, 0u));
-        for (uint32_t k = 1u; k <= 9u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(1u, k));
-        CreateTexUAV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(1u, 10u));
+        for (uint32_t k = 1u; k <= 10u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(1u, k));
+        CreateTexUAV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(1u, 11u));
 
         D3D12_RESOURCE_BARRIER bDown[2] = {
             MakeTransition(mBloomQtrA.Get(),   D3D12_RESOURCE_STATE_UNORDERED_ACCESS,         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -482,14 +507,15 @@ void FinalPostPass::Dispatch(
         cmdList->ResourceBarrier(2u, bDown);
         cmdList->SetPipelineState(mBloomDownsamplePSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(1u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(1u, 10u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(1u, 11u));
         cmdList->Dispatch((mBloomEighthW + 7u) / 8u, (mBloomEighthH + 7u) / 8u, 1u);
 
         // Sub-table 2: CSBloomUpsample (mBloomEighth + mBloomQtrA -> mBloomQtrB)
         CreateTexSRV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 0u));
         for (uint32_t k = 1u; k <= 8u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(2u, k));
         CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 9u));
-        CreateTexUAV(mDevice.Get(), mBloomQtrB.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 10u));
+        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,  cpuAt(2u, 10u));
+        CreateTexUAV(mDevice.Get(), mBloomQtrB.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 11u));
 
         D3D12_RESOURCE_BARRIER bUp[2] = {
             MakeTransition(mBloomEighth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -498,7 +524,7 @@ void FinalPostPass::Dispatch(
         cmdList->ResourceBarrier(2u, bUp);
         cmdList->SetPipelineState(mBloomUpsamplePSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(2u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(2u, 10u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(2u, 11u));
         cmdList->Dispatch((mBloomQtrW + 7u) / 8u, (mBloomQtrH + 7u) / 8u, 1u);
 
         D3D12_RESOURCE_BARRIER bDone = MakeTransition(mBloomQtrB.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -506,6 +532,7 @@ void FinalPostPass::Dispatch(
     }
 
     // 4. Sub-table 3: CSFinalPost (mHdrTarget + mBloomQtrB + G-buffers -> nativeRes.colortex5)
+    ID3D12Resource* specAlbRes = specAlbedoRes ? specAlbedoRes : nativeRes.colortex2;
     CreateTexSRV(mDevice.Get(), mHdrTarget.Get(),    DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(3u, 0u));
     CreateTexSRV(mDevice.Get(), c0Res,               DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(3u, 1u));
     CreateTexSRV(mDevice.Get(), nativeRes.colortex1, DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(3u, 2u));
@@ -517,11 +544,12 @@ void FinalPostPass::Dispatch(
     CreateTexSRV(mDevice.Get(), nativeRes.depthtex0, depthFmt,                       cpuAt(3u, 8u));
     CreateTexSRV(mDevice.Get(), runBloom ? mBloomQtrB.Get() : mDummyTex.Get(),
                  runBloom ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 9u));
-    CreateTexUAV(mDevice.Get(), nativeRes.colortex5, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(3u, 10u));
+    CreateTexSRV(mDevice.Get(), specAlbRes,          DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(3u, 10u));
+    CreateTexUAV(mDevice.Get(), nativeRes.colortex5, nativeRes.colortex5->GetDesc().Format, cpuAt(3u, 11u));
 
     cmdList->SetPipelineState(mPipelineState.Get());
     cmdList->SetComputeRootDescriptorTable(1u, gpuAt(3u, 0u));
-    cmdList->SetComputeRootDescriptorTable(2u, gpuAt(3u, 10u));
+    cmdList->SetComputeRootDescriptorTable(2u, gpuAt(3u, 11u));
     cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);
 
     // 5. Restore mHdrTarget -> UNORDERED_ACCESS for next frame's DLSS-RR + CSTranslucent

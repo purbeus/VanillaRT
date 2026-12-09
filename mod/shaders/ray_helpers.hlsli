@@ -155,7 +155,7 @@ float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas
         int3 t3 = int3(floor(hitWorldPos * 16.0));
         uint h  = uint(t3.x * 374761393 + t3.y * 668265263 + t3.z * 1442695041);
         h       = (h ^ (h >> 13u)) * 1274126177u;
-        return (((h ^ (h >> 16u)) & 0xFFu) >= 56u) ? 1.0 : 0.0;
+        return (((h ^ (h >> 16u)) & 0xFFu) >= 36u) ? 1.0 : 0.0;
     }
     if (hasRealAtlas && uv.x >= 0.0 && uv.y >= 0.0) {
         return g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).a;
@@ -210,7 +210,7 @@ float TraceShadowVisibility(
 // Milestone 4: Two-query sequential first-hit tinted shadow traversal (CONTRACT.md �4.7: single live RayQuery)
 float3 DecodeTransmissiveTint(uint tintId) {
     static const float3 kTintPalette[20] = {
-        float3(0.46, 0.82, 0.96), // 0: Water (crystal aqua light transmission)
+        float3(0.68, 0.90, 0.98), // 0: Water (crystal aqua light transmission >= 0.85 luma)
         float3(0.92, 0.93, 0.95), // 1: White stained glass
         float3(0.98, 0.34, 0.04), // 2: Orange
         float3(0.92, 0.06, 0.84), // 3: Magenta
