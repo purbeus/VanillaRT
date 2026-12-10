@@ -104,7 +104,7 @@ void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
         uint cx = cellIdx & 31u;
         float3 cellMin = float3(float(g_GridMinX), float(g_GridMinY), float(g_GridMinZ)) + float3(float(cx), float(cy), float(cz)) * 8.0;
         float3 cellMax = cellMin + 8.0;
-        uint kSort = min(nCell0, 64u);
+        uint kSort = min(nCell0, 96u);
         [loop] for (uint s = 0u; s < kSort; ++s) {
             uint   bestJ     = s;
             uint   bestSlot  = g_Top4Grid[cBase + 1u + s];
@@ -115,7 +115,8 @@ void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
                 float3 clamped = clamp(cl.position, cellMin, cellMax);
                 float3 delta   = cl.position - clamped;
                 float  d2Box   = dot(delta, delta);
-                float  score   = dot(max(cl.radiance, 0.0), float3(0.2126, 0.7152, 0.0722)) * rcp(d2Box + 2.0);
+                float  inCellB = (d2Box <= 0.0001) ? 4.0 : 1.0;
+                float  score   = dot(max(cl.radiance, 0.0), float3(0.2126, 0.7152, 0.0722)) * inCellB * rcp(d2Box + 2.0);
                 if (score > bestScore || (score == bestScore && lSlot < bestSlot)) {
                     bestScore = score;
                     bestJ     = j;

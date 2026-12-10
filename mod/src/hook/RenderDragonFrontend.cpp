@@ -80,25 +80,29 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             const bool isGbufMrt = (numRTVs == 3u && rtvs[0] != nullptr &&
                                     rtvs[0]->GetDesc().Format == DXGI_FORMAT_R16G16B16A16_UINT);
             if (!isGbufMrt) {
-                const bool isPostDeferredPair = (numRTVs >= 2u && rtvs[0] == mTargets.deferredHdr);
-                bool allDeadVv = true;
-                for (uint32_t ri = 0u; ri < numRTVs; ++ri) {
+                const bool fwdActive = mForwardSpliceActive.load(std::memory_order_relaxed);
+                const bool isForwardGeomPass = fwdActive && (dsv != nullptr) && (rtvs[0] == mTargets.deferredHdr);
+                const bool isPostDeferredPair = !fwdActive && (numRTVs >= 2u && rtvs[0] == mTargets.deferredHdr);
+                bool allDeadVv = !isForwardGeomPass;
+                for (uint32_t ri = 0u; allDeadVv && ri < numRTVs; ++ri) {
                     ID3D12Resource* r = rtvs[ri];
                     if (r == nullptr || r == mTargets.gbuf0Uint16 || r == mTargets.gbuf1Unorm8 ||
-                        (r == mTargets.gbuf2Fp16 && !isPostDeferredPair)) {
+                        (r == mTargets.gbuf2Fp16 && !isPostDeferredPair) ||
+                        (fwdActive && r == mTargets.linearDepthR32)) {
                         allDeadVv = false;
                         break;
                     }
                     const D3D12_RESOURCE_DESC rd = r->GetDesc();
                     const bool isDeadTarget =
-                        (r == mTargets.deferredHdr) ||
-                        (r == mTargets.linearDepthR32) ||
-                        (r == mTargets.preHudLdr) ||
-                        (rd.Format == DXGI_FORMAT_R11G11B10_FLOAT) ||
+                        (r == mTargets.deferredHdr && dsv == nullptr) ||
+                        (!fwdActive && r == mTargets.deferredHdr) ||
+                        (!fwdActive && r == mTargets.linearDepthR32) ||
+                        (r == mTargets.preHudLdr && dsv == nullptr) ||
+                        (rd.Format == DXGI_FORMAT_R11G11B10_FLOAT && r != mTargets.deferredHdr) ||
                         (rd.Format == DXGI_FORMAT_R16_FLOAT) ||
                         (rd.Format == DXGI_FORMAT_R16G16_FLOAT) ||
                         (rd.Format == DXGI_FORMAT_R16G16B16A16_UNORM) ||
-                        (rd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+                        (rd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && dsv == nullptr);
                     if (!isDeadTarget) {
                         allDeadVv = false;
                         break;
@@ -122,7 +126,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
 
     if (cmdList != nullptr && mLocked) {
         // w39h: Identify barrier-free worker lists that only draw Vibrant Visuals dead HDR/bloom/linearZ passes.
-        bool allDeadVvTargets = (numRTVs >= 1u && rtvs != nullptr && !firstRtvIsBackbuffer);
+        bool allDeadVvTargets = (numRTVs >= 1u && rtvs != nullptr && !firstRtvIsBackbuffer && dsv == nullptr);
         if (allDeadVvTargets) {
             for (uint32_t ri = 0u; ri < numRTVs; ++ri) {
                 ID3D12Resource* r = rtvs[ri];
@@ -329,10 +333,11 @@ bool RenderDragonFrontend::IsDeadVvOnlyCmdList(ID3D12GraphicsCommandList* cmdLis
            mDisqualifiedDeadVvCmdLists.find(cmdList) == mDisqualifiedDeadVvCmdLists.end();
 }
 
-void RenderDragonFrontend::SetLastFrameSpliced(bool spliced, bool skipShadows, bool skipVv) noexcept {
+void RenderDragonFrontend::SetLastFrameSpliced(bool spliced, bool skipShadows, bool skipVv, bool forwardSplice) noexcept {
     mLastFrameSpliced.store(spliced, std::memory_order_relaxed);
     mSkipShadowsActive.store(spliced && skipShadows, std::memory_order_relaxed);
     mSkipVvActive.store(spliced && skipVv, std::memory_order_relaxed);
+    mForwardSpliceActive.store(spliced && forwardSplice, std::memory_order_relaxed);
 }
 
 bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept {
@@ -356,6 +361,10 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
     if (!mEnabled || !mSkipVvComputeEnabled || cmdList == nullptr ||
         !mLastFrameSpliced.load(std::memory_order_relaxed) ||
         !mSkipVvActive.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    // w39j2: Only suppress heavy screen/froxel VV compute passes (gx>=16 && gy>=8); spare tiny 1x1x1 / 2x1x4 helper dispatches.
+    if (gx < 16u || gy < 8u) {
         return false;
     }
     if (mLoggedDispatchShapeCount.load(std::memory_order_relaxed) < 32u) {
@@ -466,6 +475,7 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mLastFrameSpliced.store(false, std::memory_order_relaxed);
     mSkipShadowsActive.store(false, std::memory_order_relaxed);
     mSkipVvActive.store(false, std::memory_order_relaxed);
+    mForwardSpliceActive.store(false, std::memory_order_relaxed);
     {
         std::unique_lock<std::shared_mutex> slk(mSkipDrawMutex);
         mSkipDrawCmdState.clear();

@@ -566,6 +566,29 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     // 1. Bounded sorted Bucket 0 scan (w39i: uniform directCap removes 8x8 cellOverflow brightness cliff;
                     //    surface-voxel & beacon-beam emission folded directly into this loop to cut b4a_ms).
                     uint directCap = (distToCam > 24.0) ? min(nCell0, 40u) : min(nCell0, 56u);
+                    if (needSurfEmit && albPeak > 0.28 && nCell0 > directCap) {
+                        [loop] for (uint ek = directCap; ek < nCell0; ++ek) {
+                            uint eSlot = g_LightGridIndices[cBase + 1u + ek];
+                            if (eSlot >= g_EmissiveLightCount) continue;
+                            EmissiveLight ecl = g_EmissiveLights[eSlot];
+                            int3 cVox        = int3(floor(ecl.position));
+                            bool isSolidSrc  = ((ecl.blockTypeId & 0x80000000u) != 0u);
+                            bool isBeaconSrc = ((ecl.blockTypeId & 0x08000000u) != 0u);
+                            bool isBeamCol   = isBeaconSrc &&
+                                               (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
+                                                surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
+                            if (all(cVox == surfVoxel) || isBeamCol) {
+                                if (isSolidSrc || isBeamCol || (albLuma > 0.44)) {
+                                    float  peakC        = max(ecl.radiance.r, max(ecl.radiance.g, ecl.radiance.b));
+                                    float3 emitTint     = (peakC > 1e-4) ? (ecl.radiance / peakC) : float3(1.0, 1.0, 1.0);
+                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
+                                    emissive            = albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength;
+                                    needSurfEmit        = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     [loop] for (uint k = 0u; k < directCap; ++k) {
                         uint lSlot = g_LightGridIndices[cBase + 1u + k];
                         if (lSlot >= g_EmissiveLightCount) continue;

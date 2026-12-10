@@ -185,13 +185,13 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    // w39d: Native MERS + IntegratedPBR+ polish (bounded metallic F0 <= 0.92, glossy dielectric sheen, crisp matte terrain)
-    float  glossMask   = smoothstep(0.58, 0.18, linearRoughness);
-    float3 dielecF0    = lerp(float3(0.04, 0.04, 0.04), float3(0.088, 0.088, 0.088), glossMask);
-    float3 metalF0     = clamp(lerp(float3(0.22, 0.22, 0.22), linearAlbedo * 0.95, 0.88), float3(0.22, 0.22, 0.22), float3(0.92, 0.92, 0.92));
+    // w39j2: Native MERS + IntegratedPBR+ polish calibrated for Bedrock Vibrant Visuals roughness ranges
+    float  glossMask   = smoothstep(0.64, 0.22, linearRoughness);
+    float3 dielecF0    = lerp(float3(0.04, 0.04, 0.04), float3(0.095, 0.095, 0.095), glossMask);
+    float3 metalF0     = clamp(lerp(float3(0.28, 0.28, 0.28), linearAlbedo * 0.96, 0.90), float3(0.28, 0.28, 0.28), float3(0.92, 0.92, 0.92));
     float3 f0          = lerp(dielecF0, metalF0, metalness);
-    float  metalRough  = clamp(linearRoughness * 0.78, 0.08, 0.42);
-    float  dielecRough = lerp(linearRoughness, clamp(linearRoughness * 0.84, 0.06, 0.52), glossMask);
+    float  metalRough  = clamp(linearRoughness * 0.62, 0.05, 0.32);
+    float  dielecRough = lerp(linearRoughness, clamp(linearRoughness * 0.72, 0.06, 0.44), glossMask);
     float  outRough    = lerp(dielecRough, metalRough, metalness);
     if (emissive > 0.02) {
         outRough = max(outRough, 0.30);

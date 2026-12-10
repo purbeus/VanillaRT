@@ -862,8 +862,12 @@ bool BuildSubchunkMesh(
         else if (nz < 0)  { targetStor = storNZ; lz = 15; }
         else if (nz >= 16){ targetStor = storPZ; lz = 0; }
         if (targetStor == nullptr) {
-            // w39i: Never emit phantom 16-block vertical chunk-seam walls when a horizontal neighbor chunk is unloaded.
-            if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16) {
+            // w39j2: Treat horizontal boundary as solid ONLY when the neighbor LevelChunk is actually unloaded.
+            // Loaded all-air neighbor subchunks (lc* != nullptr, stor* == nullptr) return air so chunk-border walls stay intact.
+            const bool nbChunkUnloaded =
+                (nx < 0 && !lcNX) || (nx >= 16 && !lcPX) ||
+                (nz < 0 && !lcNZ) || (nz >= 16 && !lcPZ);
+            if (nbChunkUnloaded) {
                 CachedBlockInfo solidBorder{};
                 solidBorder.voxelClass = 1u;
                 return solidBorder;

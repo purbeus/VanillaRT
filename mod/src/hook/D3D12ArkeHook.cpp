@@ -3029,12 +3029,12 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             WaitForSingleObject(hook.mRdSpliceFenceEvent, 2000u);
                         }
 
-                        // w39h: Opt-in forward PBR splice (disabled by default so Vibrant Visuals SSR water
-                        // never overwrites VanillaRT CSTranslucent ray-traced water). Set VANILLART_RD_FORWARD=1 to test.
+                        // w39j2: Forward PBR splice ON by default (restores Nether portals, stained glass, and held items;
+                        // final_post.hlsl preserves VanillaRT 16x16 ray-traced water on mRdC7 water pixels). Set VANILLART_RD_FORWARD=0 to disable.
                         static const bool sRdForwardEnabled = []() noexcept {
                             char fb[16]{};
                             const DWORD n = GetEnvironmentVariableA("VANILLART_RD_FORWARD", fb, sizeof(fb));
-                            return (n > 0u && fb[0] == '1');
+                            return !(n > 0u && fb[0] == '0');
                         }();
                         const bool deferredHdrSizeOk = (targets.deferredHdr != nullptr) &&
                             (targets.deferredHdr->GetDesc().Width == targets.width) &&
@@ -3095,7 +3095,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                     ++skippedCount;
                                     continue;
                                 }
-                                if (!isAnchorIdx && !hasForwardSplice && sSkipDeadVv && rdFe.IsDeadVvOnlyCmdList(gclSkip)) {
+                                if (!isAnchorIdx && sSkipDeadVv && rdFe.IsDeadVvOnlyCmdList(gclSkip)) {
                                     ++skippedVvCount;
                                     continue;
                                 }
@@ -3119,7 +3119,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                 std::snprintf(skBuf, sizeof(skBuf), "[RD_PASS_SKIP] skippedShadowLists=%u skippedVvLists=%u", skippedCount, skippedVvCount);
                                 WriteCalibrationLine(skBuf);
                             }
-                            rdFe.SetLastFrameSpliced(true, sSkipShadows, sSkipDeadVv && !hasForwardSplice);
+                            rdFe.SetLastFrameSpliced(true, sSkipShadows, sSkipDeadVv, hasForwardSplice);
                             hook.mOrigExecuteCommandLists(self, static_cast<UINT>(spliced.size()), spliced.data());
                             self->Signal(hook.mRdSpliceFence.Get(), ++hook.mRdSpliceFenceVal);
                             slot.fenceValue = hook.mRdSpliceFenceVal;

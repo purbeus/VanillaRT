@@ -640,6 +640,13 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
     } else {
         hdr = max(g_SrcColor5.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+        if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+            float c7a = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
+            if (c7a > 0.10 && c7a < 0.37) {
+                // w39j2: Preserve VanillaRT 16x16 ray-traced water over Mojang forward water while keeping portals/glass/hand.
+                hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+            }
+        }
         if (g_DebugView != 2u) {
             hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
         }

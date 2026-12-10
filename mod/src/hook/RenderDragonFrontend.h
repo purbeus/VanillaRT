@@ -70,7 +70,7 @@ public:
     void OnDispatch(ID3D12GraphicsCommandList* cmdList) noexcept;
     [[nodiscard]] bool IsShadowOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool IsDeadVvOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
-    void SetLastFrameSpliced(bool spliced, bool skipShadows, bool skipVv) noexcept;
+    void SetLastFrameSpliced(bool spliced, bool skipShadows, bool skipVv, bool forwardSplice = false) noexcept;
     [[nodiscard]] bool ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
@@ -117,6 +117,7 @@ private:
     std::atomic<bool>                              mLastFrameSpliced{ false };
     std::atomic<bool>                              mSkipShadowsActive{ false };
     std::atomic<bool>                              mSkipVvActive{ false };
+    std::atomic<bool>                              mForwardSpliceActive{ false };
     std::atomic<uint32_t>                          mActiveSkipCmdCount{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };
