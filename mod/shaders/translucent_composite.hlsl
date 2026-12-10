@@ -345,7 +345,12 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         // 0.75: Crisp reflective glass & ice
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
         float ndotv = max(dot(gN, V), 0.001);
-        float3 F = F_SchlickT(ndotv, float3(0.055, 0.055, 0.055));
+        float3 glassF0 = float3(0.055, 0.055, 0.055);
+        if (g_WaterOpticsA.w > 0.01) {
+            float3 iridG = 0.5 + 0.5 * cos(6.2831853 * (ndotv * 2.1 + float3(0.0, 0.33, 0.67)));
+            glassF0 = lerp(glassF0, iridG * 0.20 + 0.04, saturate(g_WaterOpticsA.w * 0.45));
+        }
+        float3 F = F_SchlickT(ndotv, glassF0);
         float3 R = reflect(-V, gN), reflCol = 0.0; float rSky = 0.0;
         HitInfo rHit;
         if (TraceClosestHit(relPos + gN * 0.03, R, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
@@ -455,6 +460,14 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float refrOpqD = g_Colortex3.Load(int3(refrPx, 0)).r;
         bool  refrBehind = (g_DepthInverted != 0u) ? (refrOpqD <= transDepth) : (refrOpqD >= transDepth);
         float3 bedCol  = refrBehind ? max(g_OutColor0[refrPx].rgb, 0.0) : behindCol;
+        if (refrBehind && g_WaterOpticsA.z > 0.01 && (abs(refrOff.x) + abs(refrOff.y)) > 0) {
+            int2   dStep = int2(clamp(refrOff, int2(-1, -1), int2(1, 1)));
+            int2   rPx   = clamp(refrPx + dStep, int2(0, 0), int2(g_OutputSize) - 1);
+            int2   bPx   = clamp(refrPx - dStep, int2(0, 0), int2(g_OutputSize) - 1);
+            float  dispW = saturate(g_WaterOpticsA.z * 0.45);
+            bedCol.r     = lerp(bedCol.r, max(g_OutColor0[rPx].r, 0.0), dispW);
+            bedCol.b     = lerp(bedCol.b, max(g_OutColor0[bPx].b, 0.0), dispW);
+        }
         float  clarity = clamp(g_MaterialParams.x * g_BiomeWaterMistParams.w, 0.25, 2.5);
         float  daySun  = saturate(g_SunRadiance.w * 3.5 + 0.15);
         float  pSky    = 0.0;
@@ -504,7 +517,16 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             radiance = lerp(float3(0.014, 0.068, 0.105) * waterTint * (0.35 + 0.65 * daySun), underOut, waterAbs);
         } else {
             volMissFrac = saturate(reflW + (1.0 - reflW) * (1.0 - dot(absorb, float3(0.333, 0.333, 0.334))));
-            radiance = ApplyFogT(lerp(transCol, reflCol, reflW), snapWorld, distToCam, transSkyVis);
+            float3 waterOut = lerp(transCol, reflCol, reflW);
+            if (isTopWater && g_WaterOpticsA.x > 0.01 && waterThick < max(g_WaterOpticsA.y * 1.4, 0.08)) {
+                float fBand = smoothstep(max(g_WaterOpticsA.y, 0.05), 0.025, waterThick);
+                float tFoam = float(g_FrameIndex & 0xFFFFu) * (0.03 * max(g_WaterTuningA.y, 0.1));
+                float fN    = CloudValueNoise(float2(texId) * 0.35 + float2(tFoam, -tFoam * 0.6));
+                float foamW = step(0.42, fN * 0.65 + fBand * 0.72) * fBand * saturate(g_WaterOpticsA.x * 0.65);
+                float3 foamCol = max(bodyLight * 0.85, float3(0.06, 0.08, 0.10)) * float3(0.92, 0.97, 1.00);
+                waterOut = lerp(waterOut, foamCol, foamW);
+            }
+            radiance = ApplyFogT(waterOut, snapWorld, distToCam, transSkyVis);
         }
     }
     // w39j: Reuse temporally filtered half-res B4v volumetrics (zero native-4K volumetric rays, zero double-add)

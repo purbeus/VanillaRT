@@ -8,7 +8,7 @@ The original LeviLamina (`26.60.12`) + Arke/Iris GLSL target (`vanillart-mod` + 
 
 ## 1. Operating Protocol & Living Documentation (`docs/`)
 - `docs/WORKFLOW.md` - Dual-mode operating protocol (**Direct Mode** vs. **Executor Mode**), startup `/mode` prompt, J.A.R.V.I.S. communication style, mandatory `docs/ARCHITECTURE.md` sync rule, and GitHub push gate.
-- `docs/CONTRACT.md` - Authoritative C++/HLSL/GLSL ABI (`TexelCacheParams = 960 B`, `FinalPostCBData = 304 B`, `u0..u10`, bit-31 solid-emitter packing, `0` GLSL `shadow*`).
+- `docs/CONTRACT.md` - Authoritative C++/HLSL/GLSL ABI (`TexelCacheParams = 1024 B`, `FinalPostCBData = 336 B`, `u0..u10`, bit-31 solid-emitter packing, `0` GLSL `shadow*`).
 - `docs/VIBRANT_VISUALS_PARITY.md` - Feature parity matrix against Bedrock Vibrant Visuals.
 - `docs/DECOUPLING_INVESTIGATION.md` - Complete post-mortem and porting playbook for zero-LeviLamina + native RenderDragon execution.
 

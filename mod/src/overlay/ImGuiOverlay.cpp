@@ -401,6 +401,14 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::SliderFloat("Foliage Rim SSS", &s.foliageSssStrength, 0.00f, 2.50f, "%.2fx");
                 changed |= ImGui::SliderFloat("MERS SSS Strength", &s.mersSssStrength, 0.00f, 2.00f, "%.2fx");
                 changed |= ImGui::SliderFloat("Nether/End Ambient Floor", &s.ambientFloorScale, 0.00f, 2.50f, "%.2fx");
+                if (ImGui::CollapsingHeader("IntegratedPBR+ & Surface Optics")) {
+                    changed |= ImGui::SliderFloat("Pack PBR/Normal Blend (0=VRT)", &s.packPbrBlend, 0.00f, 1.00f, "%.2f");
+                    changed |= ImGui::SliderFloat("Metal Reflectivity Boost", &s.metalReflectivityBoost, 0.50f, 1.50f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Dielectric Gloss Boost", &s.dielectricGlossBoost, 0.50f, 1.50f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Thin-Film Iridescence", &s.iridescenceStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Snow/Sand Crystal Sparkle", &s.snowSandSparkleStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Sparkle Density", &s.sparkleDensity, 0.25f, 2.00f, "%.2fx");
+                }
                 ImGui::EndTabItem();
             }
 
@@ -464,6 +472,12 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::SliderFloat("Moon Glow Scale", &s.moonGlowScale, 0.00f, 3.00f, "%.2fx");
                 changed |= ImGui::SliderFloat("Sun Disk Scale", &s.sunDiskScale, 0.25f, 2.50f, "%.2fx");
                 changed |= ImGui::SliderFloat("Aurora Strength", &s.auroraStrength, 0.00f, 2.50f, "%.2fx");
+                if (ImGui::CollapsingHeader("Atmospheric Sky Optics")) {
+                    changed |= ImGui::SliderFloat("Stepped Rainbow Strength", &s.rainbowStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Belt of Venus & Earth Shadow", &s.beltOfVenusStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("22-Deg Ice Halo & Lunar Corona", &s.iceHaloStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Storm Cloud Sheet Lightning", &s.cloudLightningStrength, 0.00f, 2.00f, "%.2fx");
+                }
                 changed |= ImGui::Checkbox("Enable ToD Biome Keyframes", &s.enableTodBiomeKeyframes);
                 changed |= ImGui::Checkbox("Enable End Light Flash", &s.enableEndLightFlash);
                 if (s.enableEndLightFlash) {
@@ -833,6 +847,14 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::SliderFloat("Wave Height", &s.waveHeight, 0.00f, 2.50f, "%.2fx");
                 changed |= ImGui::SliderFloat("Caustic Intensity", &s.causticIntensity, 0.00f, 3.00f, "%.2fx");
                 changed |= ImGui::SliderFloat("Rain Wetness Strength", &s.rainWetnessStrength, 0.00f, 2.50f, "%.2fx");
+                if (ImGui::CollapsingHeader("Puddles, Foam & Dispersion")) {
+                    changed |= ImGui::SliderFloat("Rain Puddle Coverage", &s.rainPuddleCoverage, 0.00f, 1.00f, "%.2f");
+                    changed |= ImGui::SliderFloat("Rain Ripple Strength", &s.rainRippleStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Rain Ripple Speed", &s.rainRippleSpeed, 0.00f, 3.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Shoreline Foam Strength", &s.shorelineFoamStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Shoreline Foam Width", &s.shorelineFoamWidth, 0.05f, 0.80f, "%.2f m");
+                    changed |= ImGui::SliderFloat("Water Chromatic Dispersion", &s.waterDispersionStrength, 0.00f, 2.00f, "%.2fx");
+                }
                 ImGui::Separator();
                 changed |= ImGui::Checkbox("Underwater FX & Caustics", &s.enableUnderwaterFx);
                 if (s.enableUnderwaterFx) {
@@ -853,6 +875,8 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::Checkbox("Native 1/8-Texel Normal Relief", &s.enableGeneratedNormals);
                 if (s.enableGeneratedNormals) {
                     changed |= ImGui::SliderFloat("Normal Relief Strength", &s.generatedNormalMult, 0.25f, 2.50f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Bevel Sharpness (Tiny Blocks)", &s.generatedNormalSharpness, 0.00f, 1.00f, "%.2f");
+                    changed |= ImGui::SliderFloat("Bevel Crevice Depth", &s.generatedNormalCrevice, 0.00f, 1.00f, "%.2f");
                 }
                 ImGui::Separator();
                 changed |= ImGui::Checkbox("Enable Bloom", &s.enableBloom);
@@ -867,6 +891,14 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::SliderFloat("Shadow Lift", &s.shadowLift, -0.08f, 0.08f, "%.3f");
                 changed |= ImGui::SliderFloat("Highlight Rolloff", &s.highlightRolloff, 0.50f, 2.00f, "%.2fx");
                 changed |= ImGui::SliderFloat("Vignette Strength", &s.vignetteStrength, 0.00f, 0.60f, "%.2f");
+                if (ImGui::CollapsingHeader("Perceptual & Camera Optics")) {
+                    changed |= ImGui::SliderFloat("Purkinje Night Shift", &s.purkinjeStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Purkinje Luminance Onset", &s.purkinjeThreshold, 0.01f, 0.25f, "%.3f");
+                    changed |= ImGui::SliderFloat("Heat Shimmer Strength", &s.heatShimmerStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Heat Shimmer Speed", &s.heatShimmerSpeed, 0.00f, 3.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Cross-Star Glare Strength", &s.starGlareStrength, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::SliderFloat("Cross-Star Glare Threshold", &s.starGlareThreshold, 1.00f, 12.00f, "%.1f");
+                }
                 changed |= ImGui::Checkbox("Top-Right Build Badge", &s.showVersionBadge);
                 ImGui::Separator();
                 const char* dbgViews[] = {

@@ -7,6 +7,36 @@
 
 namespace vanillart::hook {
 
+namespace {
+
+uint32_t HashPtr(uintptr_t p) noexcept {
+    uint64_t x = static_cast<uint64_t>(p);
+    x ^= x >> 33u;
+    x *= 0xFF51AFD7ED558CCDull;
+    x ^= x >> 33u;
+    return static_cast<uint32_t>(x);
+}
+
+bool IsDeadVvFormat(DXGI_FORMAT fmt) noexcept {
+    switch (fmt) {
+    case DXGI_FORMAT_R11G11B10_FLOAT:
+    case DXGI_FORMAT_R16_FLOAT:
+    case DXGI_FORMAT_R16G16_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_UNORM:
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R32_FLOAT:
+        return true;
+    default:
+        return false;
+    }
+}
+
+thread_local ID3D12GraphicsCommandList* tl_LastCmd = nullptr;
+thread_local uint8_t                    tl_OmSkip  = 0u;
+thread_local uint8_t                    tl_PsoSkip = 0u;
+
+} // namespace
+
 RenderDragonFrontend& RenderDragonFrontend::Instance() noexcept {
     static RenderDragonFrontend inst;
     return inst;
@@ -32,6 +62,118 @@ void RenderDragonFrontend::InitializeOnce() noexcept {
     }
 }
 
+RenderDragonFrontend::CmdSkipEntry* RenderDragonFrontend::FindOrInsertCmdEntry(ID3D12GraphicsCommandList* cmdList) noexcept {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(cmdList);
+    if (key == 0u) return nullptr;
+    const uint32_t base = HashPtr(key) & kCmdSkipTableMask;
+    for (uint32_t probe = 0u; probe < 16u; ++probe) {
+        auto& slot = mCmdSkipTable[(base + probe) & kCmdSkipTableMask];
+        uintptr_t cur = slot.cmdPtr.load(std::memory_order_acquire);
+        if (cur == key) return &slot;
+        if (cur == 0u) {
+            uintptr_t expected = 0u;
+            if (slot.cmdPtr.compare_exchange_strong(expected, key, std::memory_order_acq_rel, std::memory_order_acquire) ||
+                expected == key) {
+                return &slot;
+            }
+        }
+    }
+    return nullptr;
+}
+
+const RenderDragonFrontend::CmdSkipEntry* RenderDragonFrontend::FindCmdEntry(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(cmdList);
+    if (key == 0u) return nullptr;
+    const uint32_t base = HashPtr(key) & kCmdSkipTableMask;
+    for (uint32_t probe = 0u; probe < 16u; ++probe) {
+        const auto& slot = mCmdSkipTable[(base + probe) & kCmdSkipTableMask];
+        const uintptr_t cur = slot.cmdPtr.load(std::memory_order_acquire);
+        if (cur == key) return &slot;
+        if (cur == 0u) return nullptr;
+    }
+    return nullptr;
+}
+
+void RenderDragonFrontend::ClearCmdSkipTable() noexcept {
+    for (auto& slot : mCmdSkipTable) {
+        slot.omSkip.store(0u, std::memory_order_relaxed);
+        slot.psoSkip.store(0u, std::memory_order_relaxed);
+        slot.cmdPtr.store(0u, std::memory_order_release);
+    }
+}
+
+void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
+    if (!mEnabled || desc == nullptr || pso == nullptr) return;
+    PsoClass cls = PsoClass::Unknown;
+    if (desc->NumRenderTargets == 0u &&
+        (desc->DSVFormat == DXGI_FORMAT_D16_UNORM || desc->DSVFormat == DXGI_FORMAT_R16_TYPELESS)) {
+        cls = PsoClass::ShadowMap;
+    } else if (desc->NumRenderTargets == 3u &&
+               desc->RTVFormats[0] == DXGI_FORMAT_R16G16B16A16_UINT &&
+               desc->RTVFormats[1] == DXGI_FORMAT_R8G8B8A8_UNORM &&
+               desc->RTVFormats[2] == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+        cls = PsoClass::AllowGeom;
+    } else if ((desc->NumRenderTargets == 1u || desc->NumRenderTargets == 2u) &&
+               desc->RTVFormats[0] == DXGI_FORMAT_R11G11B10_FLOAT &&
+               desc->DSVFormat != DXGI_FORMAT_UNKNOWN) {
+        // RenderChunkForwardPBR (portals/stained glass) & ItemInHandForwardPBR (held/offhand item)
+        cls = PsoClass::AllowGeom;
+    } else if (desc->DSVFormat == DXGI_FORMAT_UNKNOWN && desc->NumRenderTargets >= 1u && desc->NumRenderTargets <= 4u) {
+        bool allDead = true;
+        for (UINT i = 0u; i < desc->NumRenderTargets; ++i) {
+            if (!IsDeadVvFormat(desc->RTVFormats[i])) {
+                allDead = false;
+                break;
+            }
+        }
+        if (allDead) {
+            cls = PsoClass::DeadVvPost;
+        }
+    }
+    if (cls != PsoClass::Unknown) {
+        std::unique_lock<std::shared_mutex> lk(mPsoMutex);
+        mPsoClasses[pso] = cls;
+        mClassifiedGfxPsos.fetch_add(1u, std::memory_order_relaxed);
+    }
+}
+
+void RenderDragonFrontend::OnCreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
+    if (!mEnabled || desc == nullptr || pso == nullptr) return;
+    std::unique_lock<std::shared_mutex> lk(mPsoMutex);
+    mPsoClasses[pso] = PsoClass::VvCompute;
+    mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void RenderDragonFrontend::OnCommandListReset(ID3D12GraphicsCommandList* cmdList) noexcept {
+    if (!mEnabled || cmdList == nullptr) return;
+    if (tl_LastCmd == cmdList) {
+        tl_OmSkip  = 0u;
+        tl_PsoSkip = 0u;
+    }
+    if (auto* e = FindOrInsertCmdEntry(cmdList)) {
+        e->omSkip.store(0u, std::memory_order_relaxed);
+        e->psoSkip.store(0u, std::memory_order_relaxed);
+    }
+}
+
+void RenderDragonFrontend::OnSetPipelineState(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso) noexcept {
+    if (!mEnabled || cmdList == nullptr) return;
+    uint8_t pSkip = 0u;
+    if (pso != nullptr && (mClassifiedGfxPsos.load(std::memory_order_relaxed) > 0u || mClassifiedCsPsos.load(std::memory_order_relaxed) > 0u)) {
+        std::shared_lock<std::shared_mutex> lk(mPsoMutex);
+        auto it = mPsoClasses.find(pso);
+        if (it != mPsoClasses.end()) {
+            pSkip = static_cast<uint8_t>(it->second);
+        }
+    }
+    if (tl_LastCmd == cmdList) {
+        tl_PsoSkip = pSkip;
+    }
+    if (auto* e = FindOrInsertCmdEntry(cmdList)) {
+        e->psoSkip.store(pSkip, std::memory_order_relaxed);
+    }
+}
+
 void RenderDragonFrontend::OnOMSetRenderTargets(
     ID3D12GraphicsCommandList* cmdList,
     uint32_t                   numRTVs,
@@ -41,7 +183,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
     uint32_t                   swapH,
     bool                       firstRtvIsBackbuffer
 ) noexcept {
-    if (!mEnabled || swapW == 0u || swapH == 0u) {
+    if (!mEnabled) {
         return;
     }
 
@@ -50,7 +192,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
     if (cmdList != nullptr) {
         if (numRTVs == 0u && dsv != nullptr) {
             const D3D12_RESOURCE_DESC dd = dsv->GetDesc();
-            if (dd.Width == 2048u && dd.Height == 2048u &&
+            if (dd.Width >= 1024u && dd.Height >= 1024u &&
                 (dd.Format == DXGI_FORMAT_R16_TYPELESS || dd.Format == DXGI_FORMAT_D16_UNORM)) {
                 if (mDisqualifiedShadowCmdLists.find(cmdList) == mDisqualifiedShadowCmdLists.end()) {
                     mShadowCandidateCmdLists.insert(cmdList);
@@ -66,7 +208,6 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
     }
 
     if (cmdList != nullptr && mLocked && mLastFrameSpliced.load(std::memory_order_relaxed)) {
-        // w39i: Barrier-safe per-cmdList draw suppression for dead Vibrant Visuals shadow, lighting, SSR, bloom, and tonemap passes.
         uint8_t skipKind = 0u;
         if (numRTVs == 0u && dsv != nullptr) {
             if (mSkipShadowsActive.load(std::memory_order_relaxed)) {
@@ -113,19 +254,15 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 }
             }
         }
-        {
-            std::unique_lock<std::shared_mutex> slk(mSkipDrawMutex);
-            if (skipKind != 0u) {
-                mSkipDrawCmdState[cmdList] = skipKind;
-            } else {
-                mSkipDrawCmdState.erase(cmdList);
-            }
-            mActiveSkipCmdCount.store(static_cast<uint32_t>(mSkipDrawCmdState.size()), std::memory_order_relaxed);
+        if (auto* e = FindOrInsertCmdEntry(cmdList)) {
+            e->omSkip.store(skipKind, std::memory_order_relaxed);
+            tl_LastCmd = cmdList;
+            tl_OmSkip  = skipKind;
+            tl_PsoSkip = e->psoSkip.load(std::memory_order_relaxed);
         }
     }
 
     if (cmdList != nullptr && mLocked) {
-        // w39h: Identify barrier-free worker lists that only draw Vibrant Visuals dead HDR/bloom/linearZ passes.
         bool allDeadVvTargets = (numRTVs >= 1u && rtvs != nullptr && !firstRtvIsBackbuffer && dsv == nullptr);
         if (allDeadVvTargets) {
             for (uint32_t ri = 0u; ri < numRTVs; ++ri) {
@@ -159,19 +296,20 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
         return;
     }
 
-    // 1. Confirmed 3-RT Vibrant Visuals G-buffer signature:
-    //    RT0 = R16G16B16A16_UINT, RT1 = R8G8B8A8_UNORM, RT2 = R16G16B16A16_FLOAT, DSV != null
+    // 1. w39k-1: Resolution-independent 3-RT Vibrant Visuals G-buffer lock (works at any Bedrock resolution scale!).
     if (numRTVs == 3u && rtvs[0] != nullptr && rtvs[1] != nullptr && rtvs[2] != nullptr && dsv != nullptr) {
         const D3D12_RESOURCE_DESC d0 = rtvs[0]->GetDesc();
         const D3D12_RESOURCE_DESC d1 = rtvs[1]->GetDesc();
         const D3D12_RESOURCE_DESC d2 = rtvs[2]->GetDesc();
-        if (d0.Width == swapW && d0.Height == swapH &&
-            d1.Width == swapW && d1.Height == swapH &&
-            d2.Width == swapW && d2.Height == swapH &&
+        if (d0.Width >= 320u && d0.Height >= 180u &&
+            d1.Width == d0.Width && d1.Height == d0.Height &&
+            d2.Width == d0.Width && d2.Height == d0.Height &&
             d0.Format == DXGI_FORMAT_R16G16B16A16_UINT &&
             d1.Format == DXGI_FORMAT_R8G8B8A8_UNORM &&
             d2.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-            if (mTargets.width != 0u && (mTargets.width != swapW || mTargets.height != swapH)) {
+            const uint32_t gW = static_cast<uint32_t>(d0.Width);
+            const uint32_t gH = d0.Height;
+            if (mTargets.width != 0u && (mTargets.width != gW || mTargets.height != gH)) {
                 mTargets                   = {};
                 mOpaqueDsvLockedThisFrame  = false;
                 mDepthRolesLockedByBarrier = false;
@@ -179,9 +317,8 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             mTargets.gbuf0Uint16 = rtvs[0];
             mTargets.gbuf1Unorm8 = rtvs[1];
             mTargets.gbuf2Fp16   = rtvs[2];
-            mTargets.width       = swapW;
-            mTargets.height      = swapH;
-            // w39d: Once barrier detection locks opaqueDepth vs translucentDepth, never let worker-thread races swap them.
+            mTargets.width       = gW;
+            mTargets.height      = gH;
             if (!mDepthRolesLockedByBarrier) {
                 if (!mOpaqueDsvLockedThisFrame) {
                     mTargets.opaqueDepth      = dsv;
@@ -196,10 +333,12 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
         }
     }
 
-    // 2. Secondary single-RT markers
-    if (numRTVs == 1u && rtvs[0] != nullptr) {
+    // 2. Secondary single-RT markers matched against G-buffer resolution (fallback to swapW/H before first G-buffer lock)
+    const uint32_t refW = (mTargets.width > 0u) ? mTargets.width : swapW;
+    const uint32_t refH = (mTargets.height > 0u) ? mTargets.height : swapH;
+    if (numRTVs == 1u && rtvs[0] != nullptr && refW > 0u && refH > 0u) {
         const D3D12_RESOURCE_DESC d0 = rtvs[0]->GetDesc();
-        if (d0.Width == swapW && d0.Height == swapH) {
+        if (d0.Width == refW && d0.Height == refH) {
             if (d0.Format == DXGI_FORMAT_R32_FLOAT && dsv == nullptr) {
                 mTargets.linearDepthR32 = rtvs[0];
             } else if (d0.Format == DXGI_FORMAT_R11G11B10_FLOAT && dsv != nullptr && (dsv == mTargets.opaqueDepth || dsv == mTargets.translucentDepth)) {
@@ -210,10 +349,9 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
         }
     }
 
-    // w39d: One-shot full-res post-G-buffer RT spy (identifies RenderChunkForwardPBR glass/portal targets).
-    if (mLocked && !firstRtvIsBackbuffer && numRTVs >= 1u && rtvs[0] != nullptr && mPostRtLogCount < 24u) {
+    if (mLocked && !firstRtvIsBackbuffer && numRTVs >= 1u && rtvs[0] != nullptr && mPostRtLogCount < 24u && refW > 0u && refH > 0u) {
         const D3D12_RESOURCE_DESC d0 = rtvs[0]->GetDesc();
-        if (d0.Width == swapW && d0.Height == swapH) {
+        if (d0.Width == refW && d0.Height == refH) {
             const uint32_t f0 = static_cast<uint32_t>(d0.Format);
             const uint32_t f1 = (numRTVs >= 2u && rtvs[1] != nullptr) ? static_cast<uint32_t>(rtvs[1]->GetDesc().Format) : 0u;
             const uint32_t df = (dsv != nullptr) ? static_cast<uint32_t>(dsv->GetDesc().Format) : 0u;
@@ -251,7 +389,6 @@ void RenderDragonFrontend::OnResourceBarrier(
     mDisqualifiedDeadVvCmdLists.insert(cmdList);
     mDeadVvCandidateCmdLists.erase(cmdList);
 
-    // w39d: Deterministic depth-copy barrier lock (Mojang copies opaqueDepth [DW->COPY_SRC] -> translucentDepth [->COPY_DEST]).
     if (mTargets.width > 0u && mTargets.height > 0u) {
         const bool isCopySrc = ((beforeState & D3D12_RESOURCE_STATE_DEPTH_WRITE) != 0) &&
                                ((afterState & D3D12_RESOURCE_STATE_COPY_SOURCE) != 0);
@@ -289,8 +426,6 @@ void RenderDragonFrontend::OnResourceBarrier(
         }
     }
 
-    // w39f: Detect RenderChunkForwardPBR pass on deferredHdr (0x8C0->0x4 begin, 0x4->0xAC3 end).
-    // Gate on translucentGbufDoneCmdList != nullptr so deferred lighting's earlier 0xAC3->0x4 is ignored.
     if (mTargets.deferredHdr != nullptr && res == mTargets.deferredHdr &&
         mTargets.translucentGbufDoneCmdList != nullptr) {
         constexpr D3D12_RESOURCE_STATES kForwardPreState =
@@ -341,20 +476,33 @@ void RenderDragonFrontend::SetLastFrameSpliced(bool spliced, bool skipShadows, b
 }
 
 bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept {
-    if (!mEnabled || cmdList == nullptr ||
-        !mLastFrameSpliced.load(std::memory_order_relaxed) ||
-        mActiveSkipCmdCount.load(std::memory_order_relaxed) == 0u) {
+    if (!mEnabled || cmdList == nullptr || !mLastFrameSpliced.load(std::memory_order_relaxed)) {
         return false;
     }
-    std::shared_lock<std::shared_mutex> slk(mSkipDrawMutex);
-    auto it = mSkipDrawCmdState.find(cmdList);
-    if (it == mSkipDrawCmdState.end()) return false;
-    if (it->second == 1u) {
-        mSkippedShadowDraws.fetch_add(1u, std::memory_order_relaxed);
+    uint8_t om  = 0u;
+    uint8_t pso = 0u;
+    if (tl_LastCmd == cmdList) {
+        om  = tl_OmSkip;
+        pso = tl_PsoSkip;
     } else {
-        mSkippedVvDraws.fetch_add(1u, std::memory_order_relaxed);
+        const auto* e = FindCmdEntry(cmdList);
+        if (e == nullptr) return false;
+        om  = e->omSkip.load(std::memory_order_relaxed);
+        pso = e->psoSkip.load(std::memory_order_relaxed);
     }
-    return true;
+    // Explicit PSO whitelist (GBuffer MRT, ForwardPBR portals/glass/hand): NEVER skip.
+    if (pso == static_cast<uint8_t>(PsoClass::AllowGeom)) {
+        return false;
+    }
+    if ((pso == static_cast<uint8_t>(PsoClass::ShadowMap) || om == 1u) && mSkipShadowsActive.load(std::memory_order_relaxed)) {
+        mSkippedShadowDraws.fetch_add(1u, std::memory_order_relaxed);
+        return true;
+    }
+    if ((pso == static_cast<uint8_t>(PsoClass::DeadVvPost) || om == 2u) && mSkipVvActive.load(std::memory_order_relaxed)) {
+        mSkippedVvDraws.fetch_add(1u, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
 }
 
 bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept {
@@ -363,7 +511,6 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
         !mSkipVvActive.load(std::memory_order_relaxed)) {
         return false;
     }
-    // w39j2: Only suppress heavy screen/froxel VV compute passes (gx>=16 && gy>=8); spare tiny 1x1x1 / 2x1x4 helper dispatches.
     if (gx < 16u || gy < 8u) {
         return false;
     }
@@ -408,7 +555,6 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
                 snap      = mTargets;
             }
         }
-        // Reset only per-frame lock & command-list completion markers; texture pointers persist until OnBeforeResize().
         mOpaqueDsvLockedThisFrame           = false;
         mTargets.opaqueGbufDoneCmdList      = nullptr;
         mTargets.translucentGbufDoneCmdList = nullptr;
@@ -423,19 +569,20 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mDeadVvCandidateCmdLists.clear();
         mDisqualifiedDeadVvCmdLists.clear();
     }
-    {
-        std::unique_lock<std::shared_mutex> slk(mSkipDrawMutex);
-        mSkipDrawCmdState.clear();
-        mActiveSkipCmdCount.store(0u, std::memory_order_relaxed);
-    }
+    ClearCmdSkipTable();
+    tl_LastCmd = nullptr;
+    tl_OmSkip  = 0u;
+    tl_PsoSkip = 0u;
+
     const uint32_t sd = mSkippedShadowDraws.exchange(0u, std::memory_order_relaxed);
     const uint32_t vd = mSkippedVvDraws.exchange(0u, std::memory_order_relaxed);
     const uint32_t vc = mSkippedVvDispatches.exchange(0u, std::memory_order_relaxed);
     static bool sLoggedDrawSkip = false;
     if (!sLoggedDrawSkip && (sd > 0u || vd > 0u || vc > 0u)) {
         sLoggedDrawSkip = true;
-        char dsBuf[160]{};
-        std::snprintf(dsBuf, sizeof(dsBuf), "[RD_VV_DRAW_SKIP] skippedShadowDraws=%u skippedVvDraws=%u skippedVvDispatches=%u", sd, vd, vc);
+        char dsBuf[192]{};
+        std::snprintf(dsBuf, sizeof(dsBuf), "[RD_VV_DRAW_SKIP] skippedShadowDraws=%u skippedVvDraws=%u skippedVvDispatches=%u gfxPso=%u csPso=%u",
+            sd, vd, vc, mClassifiedGfxPsos.load(std::memory_order_relaxed), mClassifiedCsPsos.load(std::memory_order_relaxed));
         D3D12ArkeHook::LogCalibrationLine(dsBuf);
     }
 
@@ -476,14 +623,13 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mSkipShadowsActive.store(false, std::memory_order_relaxed);
     mSkipVvActive.store(false, std::memory_order_relaxed);
     mForwardSpliceActive.store(false, std::memory_order_relaxed);
-    {
-        std::unique_lock<std::shared_mutex> slk(mSkipDrawMutex);
-        mSkipDrawCmdState.clear();
-        mActiveSkipCmdCount.store(0u, std::memory_order_relaxed);
-    }
-    mLocked                   = false;
-    mLoggedW                  = 0u;
-    mLoggedH                  = 0u;
+    ClearCmdSkipTable();
+    tl_LastCmd = nullptr;
+    tl_OmSkip  = 0u;
+    tl_PsoSkip = 0u;
+    mLocked    = false;
+    mLoggedW   = 0u;
+    mLoggedH   = 0u;
 }
 
 } // namespace vanillart::hook

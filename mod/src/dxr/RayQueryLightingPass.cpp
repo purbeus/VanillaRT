@@ -575,6 +575,22 @@ void RayQueryLightingPass::Dispatch(
             tcParams.vvParityParamsA[1] = vs.mersSssStrength;
             tcParams.vvParityParamsA[2] = vs.underwaterShaftStrength;
             tcParams.vvParityParamsA[3] = vs.aboveWaterCausticBounce;
+            tcParams.skyOpticsA[0]      = vs.rainbowStrength;
+            tcParams.skyOpticsA[1]      = vs.beltOfVenusStrength;
+            tcParams.skyOpticsA[2]      = vs.iceHaloStrength;
+            tcParams.skyOpticsA[3]      = vs.cloudLightningStrength;
+            tcParams.weatherOpticsA[0]  = vs.rainPuddleCoverage;
+            tcParams.weatherOpticsA[1]  = vs.rainRippleStrength;
+            tcParams.weatherOpticsA[2]  = vs.rainRippleSpeed;
+            tcParams.weatherOpticsA[3]  = vs.snowSandSparkleStrength;
+            tcParams.waterOpticsA[0]    = vs.shorelineFoamStrength;
+            tcParams.waterOpticsA[1]    = vs.shorelineFoamWidth;
+            tcParams.waterOpticsA[2]    = vs.waterDispersionStrength;
+            tcParams.waterOpticsA[3]    = vs.iridescenceStrength;
+            tcParams.pbrOpticsA[0]      = vs.packPbrBlend;
+            tcParams.pbrOpticsA[1]      = vs.metalReflectivityBoost;
+            tcParams.pbrOpticsA[2]      = vs.dielectricGlossBoost;
+            tcParams.pbrOpticsA[3]      = vs.sparkleDensity;
         }
         tcParams.srMode            = static_cast<uint32_t>(abi::SrMode::Dlaa);
 

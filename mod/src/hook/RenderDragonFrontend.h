@@ -3,6 +3,7 @@
 #include "ContractABI.h"
 #include "core/IGBufferFrontend.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <d3d12.h>
@@ -14,14 +15,14 @@
 namespace vanillart::hook {
 
 struct RenderDragonFrameTargets {
-    ID3D12Resource* gbuf0Uint16      = nullptr; // RES#177: R16G16B16A16_UINT
-    ID3D12Resource* gbuf1Unorm8      = nullptr; // RES#175: R8G8B8A8_UNORM
-    ID3D12Resource* gbuf2Fp16        = nullptr; // RES#176: R16G16B16A16_FLOAT
-    ID3D12Resource* opaqueDepth      = nullptr; // RES#178: R24G8_TYPELESS (D24_UNORM_S8_UINT)
-    ID3D12Resource* translucentDepth = nullptr; // RES#179: R24G8_TYPELESS (copied D24S8)
-    ID3D12Resource* linearDepthR32   = nullptr; // RES#180: R32_FLOAT
-    ID3D12Resource* deferredHdr      = nullptr; // RES#185: R11G11B10_FLOAT (bound with opaqueDepth)
-    ID3D12Resource* preHudLdr        = nullptr; // RES#169: R8G8B8A8_UNORM (single full-res RTV, no DSV, before swapchain UI)
+    ID3D12Resource* gbuf0Uint16      = nullptr; // R16G16B16A16_UINT
+    ID3D12Resource* gbuf1Unorm8      = nullptr; // R8G8B8A8_UNORM
+    ID3D12Resource* gbuf2Fp16        = nullptr; // R16G16B16A16_FLOAT
+    ID3D12Resource* opaqueDepth      = nullptr; // R24G8_TYPELESS (D24_UNORM_S8_UINT)
+    ID3D12Resource* translucentDepth = nullptr; // R24G8_TYPELESS (copied D24S8)
+    ID3D12Resource* linearDepthR32   = nullptr; // R32_FLOAT
+    ID3D12Resource* deferredHdr      = nullptr; // R11G11B10_FLOAT (bound with opaqueDepth)
+    ID3D12Resource* preHudLdr        = nullptr; // R8G8B8A8_UNORM (single RT, no DSV, before swapchain UI)
     ID3D12GraphicsCommandList* opaqueGbufDoneCmdList      = nullptr;
     ID3D12GraphicsCommandList* translucentGbufDoneCmdList = nullptr;
     ID3D12GraphicsCommandList* preHudDoneCmdList          = nullptr;
@@ -37,9 +38,8 @@ struct RenderDragonFrameTargets {
     }
 };
 
-/// Native RenderDragon / Vibrant Visuals D3D12 G-buffer frontend scaffold (w24).
-/// Activated when VANILLART_FRONTEND=renderdragon or VANILLART_DISABLE_ARKE=1 is set.
-/// Performs zero work during normal Arke gameplay.
+/// Native RenderDragon / Vibrant Visuals D3D12 G-buffer frontend (w39k-1).
+/// Resolution-independent MRT lock + startup PSO classification + lock-free per-cmdList skip table.
 class RenderDragonFrontend final : public core::IGBufferFrontend {
 public:
     static RenderDragonFrontend& Instance() noexcept;
@@ -49,6 +49,12 @@ public:
 
     [[nodiscard]] bool IsEnabled() const noexcept { return mEnabled; }
     [[nodiscard]] bool IsRenderDragonPrimary() const noexcept { return mPrimaryMode; }
+
+    // Startup PSO classification (zero runtime GetDesc overhead)
+    void OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
+    void OnCreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
+    void OnCommandListReset(ID3D12GraphicsCommandList* cmdList) noexcept;
+    void OnSetPipelineState(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso) noexcept;
 
     void OnOMSetRenderTargets(
         ID3D12GraphicsCommandList* cmdList,
@@ -93,6 +99,26 @@ public:
 private:
     RenderDragonFrontend() = default;
 
+    enum class PsoClass : uint8_t {
+        Unknown    = 0u,
+        ShadowMap  = 1u,
+        DeadVvPost = 2u,
+        AllowGeom  = 3u, // GBuffer MRT, ForwardPBR, UI
+        VvCompute  = 4u,
+    };
+
+    static constexpr uint32_t kCmdSkipTableSize = 512u;
+    static constexpr uint32_t kCmdSkipTableMask = kCmdSkipTableSize - 1u;
+    struct alignas(16) CmdSkipEntry {
+        std::atomic<uintptr_t> cmdPtr{ 0u };
+        std::atomic<uint8_t>   omSkip{ 0u };  // 0=none, 1=shadow, 2=deadVv
+        std::atomic<uint8_t>   psoSkip{ 0u }; // 0=unknown, 1=shadow, 2=deadVv, 3=forceAllow, 4=vvCompute
+    };
+
+    [[nodiscard]] CmdSkipEntry* FindOrInsertCmdEntry(ID3D12GraphicsCommandList* cmdList) noexcept;
+    [[nodiscard]] const CmdSkipEntry* FindCmdEntry(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    void ClearCmdSkipTable() noexcept;
+
     std::atomic<bool>       mInitialized{ false };
     bool                    mEnabled     = false;
     bool                    mPrimaryMode = false;
@@ -114,19 +140,23 @@ private:
     std::unordered_set<ID3D12GraphicsCommandList*> mDisqualifiedShadowCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mDeadVvCandidateCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mDisqualifiedDeadVvCmdLists;
+
     std::atomic<bool>                              mLastFrameSpliced{ false };
     std::atomic<bool>                              mSkipShadowsActive{ false };
     std::atomic<bool>                              mSkipVvActive{ false };
     std::atomic<bool>                              mForwardSpliceActive{ false };
-    std::atomic<uint32_t>                          mActiveSkipCmdCount{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDispatches{ 0u };
     bool                                           mSkipVvComputeEnabled = true;
     std::atomic<uint32_t>                          mLoggedDispatchShapeCount{ 0u };
     std::unordered_set<uint64_t>                   mLoggedDispatchShapes;
-    mutable std::shared_mutex                      mSkipDrawMutex;
-    std::unordered_map<ID3D12GraphicsCommandList*, uint8_t> mSkipDrawCmdState;
+    std::atomic<uint32_t>                          mClassifiedGfxPsos{ 0u };
+    std::atomic<uint32_t>                          mClassifiedCsPsos{ 0u };
+
+    mutable std::shared_mutex                      mPsoMutex;
+    std::unordered_map<ID3D12PipelineState*, PsoClass> mPsoClasses;
+    std::array<CmdSkipEntry, kCmdSkipTableSize>    mCmdSkipTable{};
 };
 
 } // namespace vanillart::hook

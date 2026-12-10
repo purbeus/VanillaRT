@@ -28,6 +28,8 @@ constexpr size_t kIdxFactoryCreateSwapChain            = 10;
 constexpr size_t kIdxFactoryCreateSwapChainForHwnd     = 15;
 constexpr size_t kIdxFactoryCreateSwapChainForCoreWnd  = 16;
 
+constexpr size_t kIdxDeviceCreateGraphicsPso           = 10;
+constexpr size_t kIdxDeviceCreateComputePso            = 11;
 constexpr size_t kIdxDeviceCreateCommandList           = 12;
 constexpr size_t kIdxDeviceCreateRTV                   = 20;
 constexpr size_t kIdxDeviceCreateDSV                   = 21;
@@ -35,6 +37,7 @@ constexpr size_t kIdxDeviceCreateCommitted             = 27;
 
 constexpr size_t kIdxCmdQueueExecuteCommandLists       = 10;
 
+constexpr size_t kIdxCmdListReset                      = 10;
 constexpr size_t kIdxCmdListDrawInstanced              = 12;
 constexpr size_t kIdxCmdListDrawIndexedInstanced       = 13;
 constexpr size_t kIdxCmdListDispatch                   = 14;
@@ -639,6 +642,8 @@ void D3D12ArkeHook::LazyHookDevice(ID3D12Device* device) {
     mRtvDescriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     void** vtbl = *reinterpret_cast<void***>(device);
+    InstallSingleHook(vtbl[kIdxDeviceCreateGraphicsPso], reinterpret_cast<void*>(&HookCreateGraphicsPipelineState), reinterpret_cast<void**>(&mOrigCreateGraphicsPso));
+    InstallSingleHook(vtbl[kIdxDeviceCreateComputePso], reinterpret_cast<void*>(&HookCreateComputePipelineState), reinterpret_cast<void**>(&mOrigCreateComputePso));
     InstallSingleHook(vtbl[kIdxDeviceCreateCommandList], reinterpret_cast<void*>(&HookCreateCommandList), reinterpret_cast<void**>(&mOrigCreateCommandList));
     InstallSingleHook(vtbl[kIdxDeviceCreateRTV], reinterpret_cast<void*>(&HookCreateRenderTargetView), reinterpret_cast<void**>(&mOrigCreateRenderTargetView));
     InstallSingleHook(vtbl[kIdxDeviceCreateDSV], reinterpret_cast<void*>(&HookCreateDepthStencilView), reinterpret_cast<void**>(&mOrigCreateDepthStencilView));
@@ -670,6 +675,7 @@ void D3D12ArkeHook::LazyHookCommandList(ID3D12GraphicsCommandList* cmdList) {
     }
 
     void** vtbl = *reinterpret_cast<void***>(cmdList);
+    InstallSingleHook(vtbl[kIdxCmdListReset], reinterpret_cast<void*>(&HookCmdListReset), reinterpret_cast<void**>(&mOrigCmdListReset));
     InstallSingleHook(vtbl[kIdxCmdListDrawInstanced], reinterpret_cast<void*>(&HookDrawInstanced), reinterpret_cast<void**>(&mOrigDrawInstanced));
     InstallSingleHook(vtbl[kIdxCmdListDrawIndexedInstanced], reinterpret_cast<void*>(&HookDrawIndexedInstanced), reinterpret_cast<void**>(&mOrigDrawIndexedInstanced));
     InstallSingleHook(vtbl[kIdxCmdListDispatch], reinterpret_cast<void*>(&HookDispatch), reinterpret_cast<void**>(&mOrigDispatch));
@@ -1077,6 +1083,9 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         return false;
     }
     ID3D12GraphicsCommandList4* mainList = hasTranslucentSplice ? listA2 : listA1;
+    LARGE_INTEGER rdCpuStart{};
+    QueryPerformanceCounter(&rdCpuStart);
+    double rdPreDxrMs = 0.0;
 
     camera::CameraHistoryTracker camSnap{};
     ID3D12Resource*              tlas      = nullptr;
@@ -1154,7 +1163,10 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     if (!hasTranslucentSplice) {
         if (doTs) listA1->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 0u);
         if (mPreDxrCb) {
+            LARGE_INTEGER p0{}, p1{}; QueryPerformanceCounter(&p0);
             mPreDxrCb(listA1, camSnap);
+            QueryPerformanceCounter(&p1);
+            if (mQpcFreq.QuadPart > 0) rdPreDxrMs = (static_cast<double>(p1.QuadPart - p0.QuadPart) * 1000.0) / static_cast<double>(mQpcFreq.QuadPart);
             std::lock_guard<std::mutex> lock(mMutex);
             tlas = mTlasResource;
         }
@@ -1211,7 +1223,10 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         // On listA2 (at translucentIdx): run PreDXR + all 13 GPU timestamps contiguously.
         if (doTs) mainList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 0u);
         if (mPreDxrCb) {
+            LARGE_INTEGER p0{}, p1{}; QueryPerformanceCounter(&p0);
             mPreDxrCb(mainList, camSnap);
+            QueryPerformanceCounter(&p1);
+            if (mQpcFreq.QuadPart > 0) rdPreDxrMs = (static_cast<double>(p1.QuadPart - p0.QuadPart) * 1000.0) / static_cast<double>(mQpcFreq.QuadPart);
             std::lock_guard<std::mutex> lock(mMutex);
             tlas = mTlasResource;
         }
@@ -1498,6 +1513,12 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         g_LoggedRenderH        = scaledH;
         mLastDlssOk            = dlssOk;
         mCamera.CommitExecutedFrame();
+        LARGE_INTEGER rdCpuEnd{}; QueryPerformanceCounter(&rdCpuEnd);
+        if (mQpcFreq.QuadPart > 0) {
+            const double totalRecMs = (static_cast<double>(rdCpuEnd.QuadPart - rdCpuStart.QuadPart) * 1000.0) / static_cast<double>(mQpcFreq.QuadPart);
+            mLastCpuPreDxrMs = rdPreDxrMs;
+            mLastCpuDxrMs    = (totalRecMs > rdPreDxrMs) ? (totalRecMs - rdPreDxrMs) : 0.0;
+        }
         mResetDlssHistory      = false;
         if (doTs) {
             mTsSlotExecuted[tsSlot] = true;
@@ -2930,6 +2951,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetPipelineState(
     ID3D12GraphicsCommandList* self,
     ID3D12PipelineState*       pPipelineState
 ) {
+    if (g_InternalCallDepth == 0) { RenderDragonFrontend::Instance().OnSetPipelineState(self, pPipelineState); }
     auto& hook = Instance();
     if (g_InternalCallDepth == 0) {
         if (RenderDragonDumper::Instance().IsRecording()) {
@@ -3159,6 +3181,49 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
     }
 
     hook.mOrigExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+}
+
+HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateGraphicsPipelineState(
+    ID3D12Device*                              self,
+    const D3D12_GRAPHICS_PIPELINE_STATE_DESC*  pDesc,
+    REFIID                                     riid,
+    void**                                     ppPipelineState
+) {
+    auto& hook = Instance();
+    const HRESULT hr = hook.mOrigCreateGraphicsPso(self, pDesc, riid, ppPipelineState);
+    if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr && ppPipelineState != nullptr && *ppPipelineState != nullptr) {
+        RenderDragonFrontend::Instance().OnCreateGraphicsPipelineState(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateComputePipelineState(
+    ID3D12Device*                             self,
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC*  pDesc,
+    REFIID                                    riid,
+    void**                                    ppPipelineState
+) {
+    auto& hook = Instance();
+    const HRESULT hr = hook.mOrigCreateComputePso(self, pDesc, riid, ppPipelineState);
+    if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr && ppPipelineState != nullptr && *ppPipelineState != nullptr) {
+        RenderDragonFrontend::Instance().OnCreateComputePipelineState(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
+    }
+    return hr;
+}
+
+HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCmdListReset(
+    ID3D12GraphicsCommandList* self,
+    ID3D12CommandAllocator*    pAllocator,
+    ID3D12PipelineState*       pInitialState
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0) {
+        RenderDragonFrontend::Instance().OnCommandListReset(self);
+        if (pInitialState != nullptr) {
+            RenderDragonFrontend::Instance().OnSetPipelineState(self, pInitialState);
+        }
+    }
+    return hook.mOrigCmdListReset(self, pAllocator, pInitialState);
 }
 
 void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawInstanced(

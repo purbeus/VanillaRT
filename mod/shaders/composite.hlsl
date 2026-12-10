@@ -976,11 +976,29 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     }
                 }
             }
+            float puddleW = 0.0;
             if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed && N.y > 0.4) {
-                float rainWet = saturate(g_BiomeSkyZenithTint.w);
-                roughness = lerp(roughness, min(roughness, 0.14), rainWet * 0.85);
-                outRough  = roughness;
-                albedo   *= (1.0 - 0.12 * rainWet);
+                float rainWet = saturate(g_BiomeSkyZenithTint.w * g_WaterTuningB.z);
+                float2 pwSnap = floor(directWorld.xz * 16.0) * (1.0 / 16.0);
+                float  pNoise = CloudValueNoise(pwSnap * 0.24) * 0.65 + CloudValueNoise(pwSnap * 0.62 + float2(11.3, -7.1)) * 0.35;
+                float  pCov   = saturate(g_WeatherOpticsA.x);
+                puddleW       = smoothstep(1.0 - pCov * 0.82 - 0.08, 1.0 - pCov * 0.82 + 0.08, pNoise) * rainWet * step(0.55, N.y);
+                roughness     = lerp(roughness, min(roughness, 0.22), rainWet * 0.65);
+                roughness     = lerp(roughness, 0.03, puddleW);
+                outRough      = roughness;
+                albedo       *= (1.0 - (0.10 * rainWet + 0.10 * puddleW));
+                if (puddleW > 0.05 && g_WeatherOpticsA.y > 0.01 && distToCam < 36.0) {
+                    float  rt    = float(g_FrameIndex & 0xFFFFu) * (0.045 * max(g_WeatherOpticsA.z, 0.05));
+                    float2 rc    = floor(pwSnap * 0.5);
+                    float  rh    = CloudHash2(rc);
+                    float  ph    = frac(rt + rh);
+                    float2 dp    = (pwSnap * 0.5 - (rc + float2(0.25 + 0.5 * rh, 0.25 + 0.5 * frac(rh * 7.3))));
+                    float  rd    = length(dp);
+                    float  rDiff = (rd - ph * 0.48) * 26.0;
+                    float  ring  = exp(-(rDiff * rDiff)) * (1.0 - ph) * g_WeatherOpticsA.y * puddleW;
+                    float2 rDir  = (rd > 1e-4) ? (dp * rcp(rd)) : float2(0.0, 0.0);
+                    N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.18));
+                }
             }
             if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4 && skyExposed && roughness < 0.82) {
                 float3 snapRel  = directWorld - g_CameraPos.xyz;
@@ -996,12 +1014,41 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     float a2 = a * a;
                     float dn = ndh * ndh * (a2 - 1.0) + 1.0;
                     float D = a2 * rcp(3.14159265 * dn * dn + 1e-5);
-                    float3 F = F_Schlick(saturate(dot(V_spec, H)), isMatte ? float3(0.045, 0.045, 0.045) : F0);
+                    float3 effF0 = isMatte ? float3(0.045, 0.045, 0.045) : F0;
+                    if (g_WaterOpticsA.w > 0.01 && (roughness < 0.38 || puddleW > 0.1)) {
+                        float ndvI = saturate(dot(N, V_spec));
+                        float3 iridC = 0.5 + 0.5 * cos(6.2831853 * (ndvI * 1.65 + float3(0.0, 0.33, 0.67)));
+                        effF0 = lerp(effF0, max(effF0, iridC * 0.22), saturate(g_WaterOpticsA.w * (0.28 + 0.35 * puddleW)));
+                    }
+                    float3 F = F_Schlick(saturate(dot(V_spec, H)), effF0);
                     float albL = dot(albedo, float3(0.2126, 0.7152, 0.0722));
                     float roughFade = 1.0 - smoothstep(0.66, 0.82, roughness);
                     float matteGain = isMatte ? (0.32 * smoothstep(0.05, 0.32, albL) * roughFade) : 0.32;
                     float cScale = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
                     specRad += min(F * (D * matteGain * ndlS), float3(2.6, 2.6, 2.6)) * g_SunRadiance.rgb * cScale;
+                }
+            }
+            // Sunlit 16x16 Snow & Sand Crystal Micro-Sparkle (0 extra rays)
+            if (g_WeatherOpticsA.w > 0.01 && skyExposed && !isFoliage && !isDynEntity && roughness > 0.45 && distToCam < 28.0 && g_SunRadiance.w > 0.04) {
+                float aLumSp = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+                float aMaxSp = max(albedo.r, max(albedo.g, albedo.b));
+                float aMinSp = min(albedo.r, min(albedo.g, albedo.b));
+                float aSatSp = (aMaxSp - aMinSp) / max(aMaxSp, 1e-4);
+                bool  isSnowOrSand = (aLumSp > 0.58 && aSatSp < 0.16) || (aLumSp > 0.42 && albedo.r > albedo.b * 1.15 && albedo.g > albedo.b * 1.05 && aSatSp < 0.48);
+                if (isSnowOrSand && max(sunVis.r, max(sunVis.g, sunVis.b)) > 0.15) {
+                    int3   tx3 = int3(floor(directWorld * 16.0));
+                    uint   sh  = uint(tx3.x * 73856093) ^ uint(tx3.y * 19349663) ^ uint(tx3.z * 83492791);
+                    sh = (sh ^ (sh >> 13u)) * 1274126177u; sh ^= (sh >> 16u);
+                    float  spawn = float(sh & 0xFFu) * (1.0 / 255.0);
+                    if (spawn < saturate(0.18 * g_PbrOpticsA.w)) {
+                        float2 tilt = (float2(float((sh >> 8u) & 255u), float((sh >> 16u) & 255u)) * (1.0 / 255.0) - 0.5) * 0.52;
+                        float3 tA = normalize(cross((abs(geoN.y) < 0.9) ? float3(0, 1, 0) : float3(1, 0, 0), geoN));
+                        float3 tB = cross(geoN, tA);
+                        float3 fN = normalize(geoN + tA * tilt.x + tB * tilt.y);
+                        float3 H  = normalize(V + normalize(g_SunDir.xyz));
+                        float  sp = pow(saturate(dot(fN, H)), 192.0) * (1.0 - smoothstep(14.0, 28.0, distToCam));
+                        specRad += g_SunRadiance.rgb * (sp * 3.2 * g_WeatherOpticsA.w);
+                    }
                 }
             }
             // WO-020: pre-DLSS Bayer crush REMOVED (never stipple in front of DLSS-RR); runs post-DLSS in Stage D.

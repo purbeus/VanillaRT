@@ -152,10 +152,33 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float maxGiLuma = lerp(24.0, 3.5, smoothstep(24.0, 64.0, distToCam));
     stochIrr = min(stochIrr, float3(maxGiLuma, maxGiLuma, maxGiLuma));
 
+    float puddleW = 0.0;
     if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed && N.y > 0.4) {
         float rainWet = saturate(g_BiomeSkyZenithTint.w * g_WaterTuningB.z);
-        roughness = lerp(roughness, min(roughness, 0.14), rainWet * 0.85);
-        albedo   *= (1.0 - 0.12 * rainWet);
+        float2 pwSnap = floor(worldPos.xz * 16.0) * (1.0 / 16.0);
+        float  pNoise = CloudValueNoise(pwSnap * 0.24) * 0.65 + CloudValueNoise(pwSnap * 0.62 + float2(11.3, -7.1)) * 0.35;
+        float  pCov   = saturate(g_WeatherOpticsA.x);
+        puddleW       = smoothstep(1.0 - pCov * 0.82 - 0.08, 1.0 - pCov * 0.82 + 0.08, pNoise) * rainWet * step(0.55, N.y);
+        roughness     = lerp(roughness, min(roughness, 0.22), rainWet * 0.65);
+        roughness     = lerp(roughness, 0.03, puddleW);
+        albedo       *= (1.0 - (0.10 * rainWet + 0.10 * puddleW));
+        if (puddleW > 0.05 && g_WeatherOpticsA.y > 0.01 && distToCam < 36.0) {
+            float  rt    = float(g_FrameIndex & 0xFFFFu) * (0.045 * max(g_WeatherOpticsA.z, 0.05));
+            float2 rc    = floor(pwSnap * 0.5);
+            float  rh    = CloudHash2(rc);
+            float  ph    = frac(rt + rh);
+            float2 dp    = (pwSnap * 0.5 - (rc + float2(0.25 + 0.5 * rh, 0.25 + 0.5 * frac(rh * 7.3))));
+            float  rd    = length(dp);
+            float  rDiff = (rd - ph * 0.48) * 26.0;
+            float  ring  = exp(-(rDiff * rDiff)) * (1.0 - ph) * g_WeatherOpticsA.y * puddleW;
+            float2 rDir  = (rd > 1e-4) ? (dp * rcp(rd)) : float2(0.0, 0.0);
+            N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.16));
+        }
+    }
+    if (g_WaterOpticsA.w > 0.01 && (roughness < 0.38 || puddleW > 0.1)) {
+        float  ndvI  = saturate(dot(N, V));
+        float3 iridC = 0.5 + 0.5 * cos(6.2831853 * (ndvI * 1.65 + float3(0.0, 0.33, 0.67)));
+        F0 = lerp(F0, max(F0, iridC * 0.24), saturate(g_WaterOpticsA.w * (0.24 + 0.35 * puddleW)));
     }
 
     // 2. Glossy GGX Reflection Ray (Perf: roughMax=0.34, maxDist=40m; Opaque-only for rough/mid-range)

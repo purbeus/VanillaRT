@@ -191,8 +191,13 @@ struct alignas(16) TexelCacheParams {
     float    endFlashColorAndPhase[4]  { 0.92f, 0.72f, 1.40f, 0.0f };// rgb = flash color,    w = sky burst glow [0..1]
     float    vvParityParamsA[4]        { 0.65f, 1.00f, 1.15f, 1.00f };// x=cloudShadowStr, y=mersSssStr, z=uwShaftStr, w=aboveCausticBounce
     float    biomeAmbientParams[4]     { 1.00f, 1.00f, 1.00f, 1.00f };// rgb = per-biome ambient tint, w = per-biome ambient floor mult
+    // --- w39k-1/w39k-3 Stylized Real-Life Optics & IntegratedPBR+ Precedence (+64 B => 1024 B exact ring slot) ---
+    float    skyOpticsA[4]             { 1.00f, 1.00f, 1.00f, 1.00f };// x=rainbowStr, y=beltOfVenusStr, z=iceHaloStr, w=cloudLightningStr
+    float    weatherOpticsA[4]         { 0.55f, 1.00f, 1.00f, 1.00f };// x=rainPuddleCov, y=rainRippleStr, z=rainRippleSpd, w=snowSandSparkleStr
+    float    waterOpticsA[4]           { 1.00f, 0.30f, 1.00f, 0.65f };// x=shoreFoamStr, y=shoreFoamWidth, z=waterDispStr, w=iridescenceStr
+    float    pbrOpticsA[4]             { 0.00f, 1.00f, 1.00f, 1.00f };// x=packPbrBlend, y=metalReflBoost, z=dielecGlossBoost, w=sparkleDensity
 };
-static_assert(sizeof(TexelCacheParams) == 960u, "TexelCacheParams ABI mismatch with CONTRACT.md");
+static_assert(sizeof(TexelCacheParams) == 1024u, "TexelCacheParams ABI mismatch with CONTRACT.md");
 
 struct EmitterSortKey {
     uint32_t mortonKey   = 0xFFFFFFFFu;

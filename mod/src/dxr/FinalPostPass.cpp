@@ -39,8 +39,10 @@ struct alignas(16) FinalPostCBData {
     float    biomeGradeParams[4]; // x=colorGradeTemp (-0.2..+0.2), y=colorGradeSat (~0.85..1.15), z/w=0
     float    postGradeA[4]{ 1.00f, 1.00f, 1.00f, 0.00f }; // x=contrast, y=agxPunch, z=bloomThreshold, w=vignetteStrength
     float    postGradeB[4]{ 0.00f, 1.00f, 1.00f, 0.00f }; // x=shadowLift, y=highlightRolloff, z=underwaterTintStrength, w=bayerLevels
+    float    postOpticsA[4]{ 0.85f, 0.35f, 0.75f, 0.06f }; // x=genNormSharpness, y=genNormCrevice, z=purkinjeStr, w=purkinjeThresh
+    float    postOpticsB[4]{ 0.80f, 1.00f, 0.65f, 3.50f }; // x=heatShimmerStr, y=heatShimmerSpd, z=starGlareStr, w=starGlareThresh
 };
-static_assert(sizeof(FinalPostCBData) == 304u, "FinalPostCBData ABI mismatch");
+static_assert(sizeof(FinalPostCBData) == 336u, "FinalPostCBData ABI mismatch");
 static_assert(sizeof(FinalPostCBData) <= 512u, "FinalPostCBData must fit within 512-byte CB slice");
 static_assert(sizeof(FinalPostCBData) % 16u == 0u, "FinalPostCBData must be 16-byte aligned");
 
@@ -599,6 +601,14 @@ void FinalPostPass::Dispatch(
     cb.postGradeB[1] = settings.highlightRolloff;
     cb.postGradeB[2] = settings.underwaterTintStrength;
     cb.postGradeB[3] = settings.bayerLevels; // WO-020: Stage D Bayer crush levels (N-1)
+    cb.postOpticsA[0] = settings.generatedNormalSharpness;
+    cb.postOpticsA[1] = settings.generatedNormalCrevice;
+    cb.postOpticsA[2] = settings.purkinjeStrength;
+    cb.postOpticsA[3] = settings.purkinjeThreshold;
+    cb.postOpticsB[0] = settings.heatShimmerStrength;
+    cb.postOpticsB[1] = settings.heatShimmerSpeed;
+    cb.postOpticsB[2] = settings.starGlareStrength;
+    cb.postOpticsB[3] = settings.starGlareThreshold;
 
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kCbSlotBytes;
     std::memcpy(mMappedCb + cbOffset, &cb, sizeof(cb));

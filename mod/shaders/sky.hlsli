@@ -193,6 +193,19 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
     float3 underSky = (hitNorm.y < -0.5) ? (lerp((g_SkyZenith.rgb * 0.50 + g_SkyHorizon.rgb * 0.46) * (1.0 - 0.45 * rainStrength) * nightDim, float3(0.0024, 0.0046, 0.0078), nightF)) : float3(0, 0, 0);
     float3 sunLit = (g_SunRadiance.rgb * lerp(0.27, 0.14, nightF)) * (faceShade * lerp(0.45, 1.10, topGrad) * trans + sss * 0.95);
     float3 cloudCol = (cloudSkyAmb * lerp(0.72, 1.05, faceShade) + underSky + sunLit) * creviceAo;
+#ifdef VANILLART_TEXEL_KEY_HLSLI
+    if (g_SkyOpticsA.w > 0.01) {
+        float stormW = max(saturate(g_BiomeCloudTint.w), saturate(rainStrength * 0.65) * saturate(g_SkyOpticsA.w - 1.0));
+        if (stormW > 0.04) {
+            float tBeat = floor(float(g_FrameIndex & 0xFFFFu) * (1.0 / 10.0));
+            float2 lCell = floor(float2(cell) * 0.125);
+            float hFlash = CloudHash2(lCell + float2(tBeat * 3.17, -tBeat * 1.93));
+            float flashPulse = smoothstep(0.965, 0.996, hFlash) * stormW * g_SkyOpticsA.w;
+            float underW = (hitNorm.y < -0.2) ? 1.35 : 0.75;
+            cloudCol += float3(0.72, 0.80, 1.25) * (flashPulse * underW * 1.85);
+        }
+    }
+#endif
     if (crushLevels >= 3.0) {
         // World-locked 4x4 Bayer crush on cloud voxel surfaces (matches 32-level terrain Bayer crush)
         int2 cB;
@@ -551,6 +564,60 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     float3 nightSky = lerp(lerp(nightZen, nightMid, nUp1), nightHor, nUp2);
 
     float3 skyCol = lerp(lerp(daySky, nightSky, nightF), twiSky, twilight * 0.92);
+#ifdef VANILLART_TEXEL_KEY_HLSLI
+    // 1. Belt of Venus & Earth's Shadow (anti-solar twilight band, 0 extra rays)
+    if (g_SkyOpticsA.y > 0.01 && twilight > 0.01 && d.y > -0.05) {
+        float antiSun   = saturate((-cosSun) * 0.5 + 0.5);
+        float antiMask  = antiSun * antiSun * twilight * g_SkyOpticsA.y * (1.0 - 0.65 * rain);
+        float earthShad = (1.0 - smoothstep(0.00, 0.095, d.y)) * antiMask;
+        float venusArch = smoothstep(0.03, 0.11, d.y) * (1.0 - smoothstep(0.11, 0.28, d.y)) * antiMask;
+        skyCol = lerp(skyCol, skyCol * float3(0.55, 0.64, 0.82), saturate(earthShad * 0.68));
+        skyCol += float3(0.36, 0.14, 0.24) * (venusArch * 0.52);
+    }
+    // 2. Stepped-Spectrum Rainbows (42 deg primary + 51 deg secondary, locked to spherical sky grid)
+    if (g_SkyOpticsA.x > 0.01 && sunEl > 0.01 && sunEl < 0.65 && d.y > 0.0) {
+        float rainBowVis = max(smoothstep(0.02, 0.35, rain) * (1.0 - 0.45 * smoothstep(0.75, 1.0, rain)),
+                               saturate(g_SkyOpticsA.x - 1.0) * 0.65);
+        if (rainBowVis > 0.01) {
+            int2   rbCell = SkySpherePixelCoords(d, SkyDitherGridRes());
+            float  rbRes  = max(SkyDitherGridRes(), 64.0);
+            float  rbTh   = (float(rbCell.y) + 0.5) * (3.14159265 * rcp(rbRes));
+            float  rbCols = max(4.0, round(rbRes * 2.0 * sin(rbTh)));
+            float  rbPhi  = ((float(rbCell.x) + 0.5) * rcp(rbCols) - 0.5) * 6.2831853;
+            float  sTh, cTh, sPh, cPh; sincos(rbTh, sTh, cTh); sincos(rbPhi, sPh, cPh);
+            float3 dSnap  = float3(sTh * cPh, cTh, sTh * sPh);
+            float  angDeg = acos(clamp(dot(dSnap, -sunDir), -1.0, 1.0)) * 57.29578;
+            float  pT     = (angDeg - 40.0) * (1.0 / 3.2);
+            float  sT     = (52.6 - angDeg) * (1.0 / 3.4);
+            float  rbInt  = 0.0;
+            float  bandT  = 0.0;
+            if (pT >= 0.0 && pT <= 1.0) { bandT = floor(pT * 7.0) * (1.0 / 6.0); rbInt = 1.0; }
+            else if (sT >= 0.0 && sT <= 1.0) { bandT = floor(sT * 7.0) * (1.0 / 6.0); rbInt = 0.35; }
+            if (rbInt > 0.0) {
+                float3 specCol = saturate(0.5 + 0.5 * cos(6.2831853 * (bandT * 0.78 + float3(0.62, 0.30, 0.02))));
+                float  elFade  = smoothstep(0.01, 0.12, sunEl) * (1.0 - smoothstep(0.42, 0.65, sunEl)) * smoothstep(0.0, 0.06, d.y);
+                skyCol += specCol * (rbInt * rainBowVis * elFade * min(g_SkyOpticsA.x, 2.0) * 0.38);
+            }
+        }
+    }
+    // 3. 22-Degree Ice Halos, Sun Dogs (Parhelia) & Lunar Coronas
+    if (g_SkyOpticsA.z > 0.01 && d.y > 0.0) {
+        float haloFade = (1.0 - 0.65 * rain) * smoothstep(0.0, 0.06, d.y) * g_SkyOpticsA.z;
+        if (sunEl > 0.01) {
+            float r22    = (cosSun - 0.9272) * 58.0;
+            float ring22 = exp(-(r22 * r22));
+            float py     = (d.y - sunDir.y) * 14.0;
+            float parhel = ring22 * exp(-(py * py)) * 1.45;
+            float3 haloC = lerp(float3(1.00, 0.88, 0.74), float3(0.84, 0.94, 1.05), saturate((cosSun - 0.915) * 45.0));
+            skyCol += haloC * ((ring22 * 0.11 + parhel * 0.14) * haloFade * smoothstep(0.01, 0.12, sunEl));
+        } else if (nightF > 0.05) {
+            float c1     = (cosSun - 0.982) * 62.0;
+            float c2     = (cosSun - 0.955) * 44.0;
+            float corona = exp(-(c1 * c1)) * 0.10 + exp(-(c2 * c2)) * 0.045;
+            skyCol += float3(0.68, 0.82, 1.05) * (corona * haloFade * nightF * g_SkyTuningA.y);
+        }
+    }
+#endif
 
     // Smooth Revox-style solar/lunar atmospheric glare + humid night moon mist halo
     float glareCos = saturate(cosSun);

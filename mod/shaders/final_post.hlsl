@@ -42,6 +42,8 @@ cbuffer FinalPostCB : register(b0) {
     float4             g_BiomeGradeParams; // x=colorGradeTemp, y=colorGradeSat
     float4             g_PostGradeA;       // x=contrast, y=agxPunch, z=bloomThreshold, w=vignetteStrength
     float4             g_PostGradeB;       // x=shadowLift, y=highlightRolloff, z=underwaterTintStrength, w=bayerLevels
+    float4             g_PostOpticsA;      // x=genNormSharpness, y=genNormCrevice, z=purkinjeStr, w=purkinjeThresh
+    float4             g_PostOpticsB;      // x=heatShimmerStr, y=heatShimmerSpd, z=starGlareStr, w=starGlareThresh
 };
 
 Texture2D<float4> g_SrcColor5      : register(t0);
@@ -235,11 +237,61 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
         }
     }
 
-    // 2. Native-Resolution 1/8-Texel Generated Normal Bevel Relighting (motion-invariant!)
+    // 2. Native-Resolution Extruded 16x16 Tiny-Block Bevel Normals + Crevice Depth (works on flat RenderDragon geoN!)
     if ((g_Flags & POST_FLAG_GEN_NORMALS) != 0u) {
-        float3 dN       = N - geoN * dot(N, geoN);
+        float  gnFade = 1.0 - smoothstep(14.0, 36.0, viewDist);
+        float3 effN   = N;
+        float  creviceMul = 1.0;
+        if (gnFade > 0.01) {
+            float3 camFracN = frac(g_CamPos.xyz);
+            float3 pFracN   = camFracN + feetPos;
+            float3 faceU    = (isY > 0.5) ? float3(1.0, 0.0, 0.0) : ((isX > 0.5) ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0));
+            float3 faceV    = (isY > 0.5) ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
+            float2 subT     = frac(float2(dot(pFracN, faceU), dot(pFracN, faceV)) * 16.0);
+            float  sharp    = saturate(g_PostOpticsA.x);
+            float  crevice  = saturate(g_PostOpticsA.y);
+            float  edgeW    = lerp(0.46, 0.13, sharp);
+            float  rimPU    = smoothstep(1.0 - edgeW, 1.0, subT.x);
+            float  rimNU    = smoothstep(edgeW, 0.0, subT.x);
+            float  rimPV    = smoothstep(1.0 - edgeW, 1.0, subT.y);
+            float  rimNV    = smoothstep(edgeW, 0.0, subT.y);
+            float  anyRim   = max(max(rimPU, rimNU), max(rimPV, rimNV));
+            if (anyRim > 0.005) {
+                float  hC       = Luminance(col1.rgb);
+                bool   yDownG   = (g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u;
+                const float stW = 1.0 / 16.0;
+                float3 nbAxes[4] = { faceU, -faceU, faceV, -faceV };
+                float  nbRims[4] = { rimPU,  rimNU, rimPV,  rimNV };
+                float3 procTan   = float3(0.0, 0.0, 0.0);
+                float  crevAcc   = 0.0;
+                float  slopeGain = lerp(0.55, 1.35, sharp);
+                [unroll]
+                for (uint ni = 0u; ni < 4u; ++ni) {
+                    if (nbRims[ni] <= 0.005) continue;
+                    float4 nClip = mul(float4(feetPos + nbAxes[ni] * stW, 1.0), g_ViewProj);
+                    if (nClip.w <= 1e-4) continue;
+                    float2 nNdc = nClip.xy * rcp(nClip.w);
+                    float2 nUv  = float2(nNdc.x * 0.5 + 0.5, yDownG ? (0.5 - nNdc.y * 0.5) : (nNdc.y * 0.5 + 0.5));
+                    if (!all(nUv > 0.001) || !all(nUv < 0.999)) continue;
+                    int2   nGp  = clamp(int2(floor(nUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+                    float  nD   = g_Depth0.Load(int3(nGp, 0));
+                    if (abs(nD - depth) > 0.006) continue;
+                    float  hN   = Luminance(g_Color1.Load(int3(nGp, 0)).rgb);
+                    float  dh   = hC - hN;
+                    float  stepMag = smoothstep(0.015, 0.14, abs(dh));
+                    if (dh > 0.0) {
+                        procTan += nbAxes[ni] * (nbRims[ni] * stepMag * slopeGain);
+                    } else if (dh < 0.0) {
+                        crevAcc += nbRims[ni] * stepMag;
+                    }
+                }
+                effN = normalize(N + procTan);
+                creviceMul = 1.0 - saturate(crevAcc) * (crevice * 0.42 * gnFade);
+            }
+        }
+        float3 dN       = effN - geoN * dot(effN, geoN);
         float  bevelMag = length(dN);
-        float  gnFade   = 1.0 - smoothstep(14.0, 36.0, viewDist);
+        baseHdr        *= creviceMul;
         if (bevelMag >= 0.012 && gnFade > 0.01) {
             float3 albHere = clamp(col1.rgb, 0.04, 0.99);
             float3 irrHere = max(baseHdr, 0.0) / albHere;
@@ -298,7 +350,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             float3 L_eff       = normalize(geoN * 0.46 + tanDir * 0.89);
 
             float  baseNdl    = max(dot(geoN, L_eff), 0.24);
-            float  bevelNdl   = max(dot(N, L_eff), 0.04);
+            float  bevelNdl   = max(dot(effN, L_eff), 0.04);
             float  lambertMod = clamp(bevelNdl / baseNdl, 0.46, 1.52);
 
             float  multScale  = clamp(g_GenNormalMult, 0.25, 2.5);
@@ -310,7 +362,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             if (rough < 0.88 && bevelNdl > baseNdl) {
                 float3 H         = normalize(V + L_eff);
                 float  specExp   = lerp(46.0, 14.0, rough);
-                float  specDelta = max(pow(max(dot(N, H), 0.0), specExp) - pow(max(dot(geoN, H), 0.0), specExp), 0.0);
+                float  specDelta = max(pow(max(dot(effN, H), 0.0), specExp) - pow(max(dot(geoN, H), 0.0), specExp), 0.0);
                 float3 f0        = max(col2.rgb, 0.045);
                 float3 F         = f0 + (1.0 - f0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
                 float  roughGain = (1.0 - smoothstep(0.54, 0.88, rough)) * 0.40 + 0.14;
@@ -633,6 +685,17 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         sampleUv.x   += sin(uv.y * 18.0 + g_CamUp.w * 2.4) * distAmt;
         sampleUv.y   += cos(uv.x * 15.0 - g_CamUp.w * 2.0) * distAmt;
         sampleUv      = clamp(sampleUv, 0.002, 0.998);
+    } else if (g_PostOpticsB.x > 0.01 && g_DebugView == 0u && (g_Flags & POST_FLAG_BLOOM) != 0u && g_BloomQuality > 0u) {
+        // Subtle rising heat shimmer above hot orange/lava bloom sources (0 extra rays)
+        float3 hotB = max(g_BloomTex.SampleLevel(g_LinearClamp, uv, 0).rgb, 0.0);
+        float  heatW = smoothstep(0.35, 1.80, hotB.r - hotB.b * 0.85) * g_PostOpticsB.x;
+        if (heatW > 0.01) {
+            float tH = g_CamUp.w * (3.6 * max(g_PostOpticsB.y, 0.1));
+            float hAmt = heatW * 0.00045;
+            sampleUv.x += sin(uv.y * 42.0 - tH) * hAmt;
+            sampleUv.y += cos(uv.x * 34.0 - tH * 0.8) * (hAmt * 0.5);
+            sampleUv = clamp(sampleUv, 0.002, 0.998);
+        }
     }
 
     float3 hdr;
@@ -674,9 +737,31 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
 
     if ((g_Flags & POST_FLAG_BLOOM) != 0u && g_BloomQuality > 0u) {
         hdr += max(g_BloomTex.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0) * (0.28 * g_BloomStrength);
+        if (g_PostOpticsB.z > 0.01 && g_DebugView == 0u) {
+            // Retro 4-axis cross-star highlight glare on ultra-bright beacons/glints/lanterns
+            float2 bTex = rcp(max(float2(g_BloomQtrSize), float2(1.0, 1.0)));
+            float  gThr = max(g_PostOpticsB.w, 1.0);
+            float3 starAcc = float3(0.0, 0.0, 0.0);
+            static const float2 kStarOff[4] = { float2(2.0, 0.0), float2(-2.0, 0.0), float2(0.0, 2.0), float2(0.0, -2.0) };
+            [unroll] for (uint si = 0u; si < 4u; ++si) {
+                float3 t1 = max(g_BloomTex.SampleLevel(g_LinearClamp, clamp(sampleUv + kStarOff[si] * bTex, 0.002, 0.998), 0).rgb, 0.0);
+                float3 t2 = max(g_BloomTex.SampleLevel(g_LinearClamp, clamp(sampleUv + kStarOff[si] * (2.5 * bTex), 0.002, 0.998), 0).rgb, 0.0);
+                starAcc += max(t1 - gThr * 0.25, 0.0) * 0.55 + max(t2 - gThr * 0.25, 0.0) * 0.30;
+            }
+            hdr += min(starAcc * (0.11 * g_PostOpticsB.z), float3(1.8, 1.8, 1.8));
+        }
     }
 
     hdr *= g_Exposure;
+    // Purkinje Shift (scotopic human night vision: cool blue-green rod shift strictly in dim shadows, warm torches stay vivid)
+    if (g_PostOpticsA.z > 0.01 && g_DebugView == 0u) {
+        float pLum = Luminance(hdr);
+        float pThr = max(g_PostOpticsA.w, 0.01);
+        float rodW = (1.0 - smoothstep(pThr * 0.25, pThr * 2.4, pLum)) * saturate(g_PostOpticsA.z * 0.45);
+        float rodV = dot(hdr, float3(0.08, 0.56, 0.36));
+        float3 rodCol = float3(rodV * 0.68, rodV * 0.96, rodV * 1.38);
+        hdr = lerp(hdr, rodCol, rodW);
+    }
     if (abs(g_BiomeGradeParams.x) > 1e-4 || abs(g_BiomeGradeParams.y - 1.0) > 1e-4) {
         float lumGrade = dot(hdr, float3(0.2126, 0.7152, 0.0722));
         hdr = max(lerp(float3(lumGrade, lumGrade, lumGrade), hdr, g_BiomeGradeParams.y), 0.0);

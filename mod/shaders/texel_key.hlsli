@@ -41,6 +41,10 @@ cbuffer TexelCacheParamsCB : register(b1, space0) {
     float4 g_EndFlashColorAndPhase;
     float4 g_VvParityParamsA;
     float4 g_BiomeAmbientParams;
+    float4 g_SkyOpticsA;
+    float4 g_WeatherOpticsA;
+    float4 g_WaterOpticsA;
+    float4 g_PbrOpticsA;
 };
 
 static const uint SHARC_MAX_WORK_ITEMS = 131072u;

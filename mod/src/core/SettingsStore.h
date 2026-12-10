@@ -113,6 +113,32 @@ struct VanillaRTSettings {
     bool  enableTodBiomeKeyframes = true;
     float auroraStrength          = 1.00f; // [0.0..2.5] (WO-022: End + Full-Moon Overworld aurora)
 
+    // --- w39k-1/w39k-3 IntegratedPBR+ Precedence, Extruded 3D Bevels & Stylized Optics ---
+    float packPbrBlend             = 0.00f; // [0.0..1.0] 0=VanillaRT IntegratedPBR+ precedence, 1=raw pack MERS/normals
+    float metalReflectivityBoost   = 1.00f; // [0.5..1.5]
+    float dielectricGlossBoost     = 1.00f; // [0.5..1.5]
+    float generatedNormalSharpness = 0.85f; // [0.0..1.0] 0=soft pillowy, 1=extruded flat-top tiny blocks
+    float generatedNormalCrevice   = 0.35f; // [0.0..1.0] recessed base seam darkening
+    float rainbowStrength          = 1.00f; // [0.0..2.0]
+    float beltOfVenusStrength      = 1.00f; // [0.0..2.0]
+    float iceHaloStrength          = 1.00f; // [0.0..2.0]
+    float cloudLightningStrength   = 1.00f; // [0.0..2.0]
+    float rainPuddleCoverage       = 0.55f; // [0.0..1.0]
+    float rainRippleStrength       = 1.00f; // [0.0..2.0]
+    float rainRippleSpeed          = 1.00f; // [0.0..3.0]
+    float snowSandSparkleStrength  = 1.00f; // [0.0..2.0]
+    float sparkleDensity           = 1.00f; // [0.25..2.0]
+    float shorelineFoamStrength    = 1.00f; // [0.0..2.0]
+    float shorelineFoamWidth       = 0.30f; // [0.05..0.80]
+    float waterDispersionStrength  = 1.00f; // [0.0..2.0]
+    float iridescenceStrength      = 0.65f; // [0.0..2.0]
+    float purkinjeStrength         = 0.75f; // [0.0..2.0]
+    float purkinjeThreshold        = 0.06f; // [0.01..0.25]
+    float heatShimmerStrength      = 0.80f; // [0.0..2.0]
+    float heatShimmerSpeed         = 1.00f; // [0.0..3.0]
+    float starGlareStrength        = 0.65f; // [0.0..2.0]
+    float starGlareThreshold       = 3.50f; // [1.0..12.0]
+
     // --- Transient Session Overrides (never persisted to JSON) ---
     int   biomePreviewOverride    = -1; // -1=Auto (World), 0..N-1=Biome Archetype Preview
     int   cloudPreviewOverride    = -1; // -1=Auto (Biome's Cloud Preset), 0..N-1=Force Preview Preset

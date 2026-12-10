@@ -169,15 +169,10 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float4 relH   = mul(float4(ndc, depth, 1.0), g_InvViewProj);
     float3 relP   = relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
 
-    float3 camFwd            = -g_InvView[2].xyz;
-    float  camFwdLen2        = dot(camFwd, camFwd);
-    float  eyeZ              = (camFwdLen2 > 1e-6) ? dot(relP, camFwd * rsqrt(camFwdLen2)) : length(relP);
-    bool   isFirstPersonHand = (eyeZ > 0.0 && eyeZ < 0.295);
-    float2 mv                = isFirstPersonHand ? float2(0.0, 0.0) : ComputeStaticMotionVector(relP, currUv);
-    float  entityMask        = isFirstPersonHand ? 1.0 : 0.0;
-    if (isFirstPersonHand) {
-        matFlags |= MAT_FLAG_FIRST_PERSON_HAND;
-    } else if (g_EnableEntityMv != 0u && g_EntityCount > 0u) {
+    // w39k-1: Held/offhand items render cleanly in ItemInHandForwardPBR; no opaque eyeZ cutoff to clip wide-FOV corners.
+    float2 mv         = ComputeStaticMotionVector(relP, currUv);
+    float  entityMask = 0.0;
+    if (g_EnableEntityMv != 0u && g_EntityCount > 0u) {
         float2 entMv;
         if (TryPatchEntityMotionVector(relP, currUv, entMv)) {
             mv         = entMv;
@@ -185,14 +180,37 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    // w39j2: Native MERS + IntegratedPBR+ polish calibrated for Bedrock Vibrant Visuals roughness ranges
-    float  glossMask   = smoothstep(0.64, 0.22, linearRoughness);
-    float3 dielecF0    = lerp(float3(0.04, 0.04, 0.04), float3(0.095, 0.095, 0.095), glossMask);
-    float3 metalF0     = clamp(lerp(float3(0.28, 0.28, 0.28), linearAlbedo * 0.96, 0.90), float3(0.28, 0.28, 0.28), float3(0.92, 0.92, 0.92));
-    float3 f0          = lerp(dielecF0, metalF0, metalness);
-    float  metalRough  = clamp(linearRoughness * 0.62, 0.05, 0.32);
-    float  dielecRough = lerp(linearRoughness, clamp(linearRoughness * 0.72, 0.06, 0.44), glossMask);
-    float  outRough    = lerp(dielecRough, metalRough, metalness);
+    // Unpack packed PBR precedence & boost controls from g_Pad0
+    float packPbrBlend     = float(g_Pad0 & 0xFFu) * (1.0 / 255.0);
+    float metalReflBoost   = 0.5 + float((g_Pad0 >> 8u) & 0xFFu) * (1.0 / 255.0);
+    float dielecGlossBoost = 0.5 + float((g_Pad0 >> 16u) & 0xFFu) * (1.0 / 255.0);
+    bool  genNormEnabled   = ((g_Pad0 >> 24u) & 1u) != 0u;
+
+    // When VanillaRT IntegratedPBR+ has precedence (packPbrBlend -> 0), keep block face normals crisp & axis-aligned
+    // so Stage D native-res extruded 16x16 bevel normals dominate over soft pack bump maps (e.g. Actions & Stuff).
+    if (genNormEnabled && packPbrBlend < 0.99 && entityMask < 0.5 && subsurface <= 0.15) {
+        float3 absN = abs(worldN);
+        if (max(absN.x, max(absN.y, absN.z)) > 0.78) {
+            float  ix   = step(absN.y, absN.x) * step(absN.z, absN.x);
+            float  iy   = (1.0 - ix) * step(absN.z, absN.y);
+            float  iz   = 1.0 - ix - iy;
+            float3 geoN = float3(ix * sign(worldN.x), iy * sign(worldN.y), iz * sign(worldN.z));
+            worldN      = normalize(lerp(geoN, worldN, packPbrBlend));
+        }
+    }
+
+    // VanillaRT IntegratedPBR+ curves vs. raw pack MERS blend
+    float  glossMask     = smoothstep(0.66, 0.20, linearRoughness);
+    float3 ipbrDielecF0  = clamp(lerp(float3(0.04, 0.04, 0.04), float3(0.098, 0.098, 0.098), glossMask) * dielecGlossBoost, float3(0.03, 0.03, 0.03), float3(0.14, 0.14, 0.14));
+    float3 ipbrMetalF0   = clamp(lerp(float3(0.30, 0.30, 0.30), linearAlbedo * 0.96, 0.92) * metalReflBoost, float3(0.24, 0.24, 0.24), float3(0.95, 0.95, 0.95));
+    float3 ipbrF0        = lerp(ipbrDielecF0, ipbrMetalF0, metalness);
+    float  ipbrMetalR    = clamp((linearRoughness * 0.56) * rcp(max(metalReflBoost, 0.5)), 0.05, 0.30);
+    float  ipbrDielecR   = lerp(linearRoughness, clamp((linearRoughness * 0.68) * rcp(max(dielecGlossBoost, 0.5)), 0.06, 0.42), glossMask);
+    float  ipbrRough     = lerp(ipbrDielecR, ipbrMetalR, metalness);
+
+    float3 rawF0         = lerp(float3(0.04, 0.04, 0.04), clamp(linearAlbedo, float3(0.04, 0.04, 0.04), float3(0.96, 0.96, 0.96)), metalness);
+    float3 f0            = lerp(ipbrF0, rawF0, packPbrBlend);
+    float  outRough      = lerp(ipbrRough, linearRoughness, packPbrBlend);
     if (emissive > 0.02) {
         outRough = max(outRough, 0.30);
     }

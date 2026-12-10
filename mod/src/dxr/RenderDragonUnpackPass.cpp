@@ -1,3 +1,4 @@
+#include "core/SettingsStore.h"
 #include "dxr/RenderDragonUnpackPass.h"
 #include "dxr/RenderDragonUnpackDXIL.h"
 #include "dxr/RenderDragonTranslucentUnpackDXIL.h"
@@ -261,7 +262,14 @@ void RenderDragonUnpackPass::Dispatch(
     cb.entityCount    = clampedCount;
     cb.depthInverted  = fc.depthInverted;
     cb.enableEntityMv = enableEntityMv ? 1u : 0u;
-    cb.pad0           = 0u;
+    {
+        const auto vs = core::SettingsStore::Instance().Snapshot();
+        const uint32_t b0 = static_cast<uint32_t>(std::clamp(vs.packPbrBlend * 255.0f + 0.5f, 0.0f, 255.0f));
+        const uint32_t b1 = static_cast<uint32_t>(std::clamp((vs.metalReflectivityBoost - 0.5f) * 255.0f + 0.5f, 0.0f, 255.0f));
+        const uint32_t b2 = static_cast<uint32_t>(std::clamp((vs.dielectricGlossBoost - 0.5f) * 255.0f + 0.5f, 0.0f, 255.0f));
+        const uint32_t b3 = vs.enableGeneratedNormals ? 1u : 0u;
+        cb.pad0 = b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
+    }
 
     const uint64_t cbOffset  = static_cast<uint64_t>(slot) * kCbSlotBytes;
     const uint64_t boxOffset = static_cast<uint64_t>(slot) * kEntitySlotBytes;
