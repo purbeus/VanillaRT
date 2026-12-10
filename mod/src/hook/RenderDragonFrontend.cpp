@@ -225,15 +225,24 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 const bool isForwardGeomPass = fwdActive && (dsv != nullptr) && (rtvs[0] == mTargets.deferredHdr);
                 const bool isPostDeferredPair = !fwdActive && (numRTVs >= 2u && rtvs[0] == mTargets.deferredHdr);
                 bool allDeadVv = !isForwardGeomPass;
-                for (uint32_t ri = 0u; allDeadVv && ri < numRTVs; ++ri) {
+                bool hasSmallProbeRt = false;
+                for (uint32_t ri = 0u; ri < numRTVs; ++ri) {
                     ID3D12Resource* r = rtvs[ri];
-                    if (r == nullptr || r == mTargets.gbuf0Uint16 || r == mTargets.gbuf1Unorm8 ||
-                        (r == mTargets.gbuf2Fp16 && !isPostDeferredPair) ||
-                        (fwdActive && r == mTargets.linearDepthR32)) {
+                    if (r == nullptr) { allDeadVv = false; continue; }
+                    const D3D12_RESOURCE_DESC rd = r->GetDesc();
+                    if (rd.Width < 320u || rd.Height < 180u) {
+                        // w39k-2: Never suppress tiny SkyProbe / IBL / exposure RTs needed by ItemInHandForwardPBR.
+                        hasSmallProbeRt = true;
                         allDeadVv = false;
                         break;
                     }
-                    const D3D12_RESOURCE_DESC rd = r->GetDesc();
+                    if (!allDeadVv) continue;
+                    if (r == mTargets.gbuf0Uint16 || r == mTargets.gbuf1Unorm8 ||
+                        (r == mTargets.gbuf2Fp16 && !isPostDeferredPair) ||
+                        (fwdActive && r == mTargets.linearDepthR32)) {
+                        allDeadVv = false;
+                        continue;
+                    }
                     const bool isDeadTarget =
                         (r == mTargets.deferredHdr && dsv == nullptr) ||
                         (!fwdActive && r == mTargets.deferredHdr) ||
@@ -246,10 +255,11 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                         (rd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && dsv == nullptr);
                     if (!isDeadTarget) {
                         allDeadVv = false;
-                        break;
                     }
                 }
-                if (allDeadVv) {
+                if (isForwardGeomPass || hasSmallProbeRt) {
+                    skipKind = 3u; // Force-allow (overrides PsoClass::DeadVvPost)
+                } else if (allDeadVv) {
                     skipKind = 2u;
                 }
             }
@@ -490,8 +500,8 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
         om  = e->omSkip.load(std::memory_order_relaxed);
         pso = e->psoSkip.load(std::memory_order_relaxed);
     }
-    // Explicit PSO whitelist (GBuffer MRT, ForwardPBR portals/glass/hand): NEVER skip.
-    if (pso == static_cast<uint8_t>(PsoClass::AllowGeom)) {
+    // Explicit whitelist: GBuffer MRT, ForwardPBR portals/glass/hand, or <320x180 SkyProbe/IBL RTs.
+    if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom)) {
         return false;
     }
     if ((pso == static_cast<uint8_t>(PsoClass::ShadowMap) || om == 1u) && mSkipShadowsActive.load(std::memory_order_relaxed)) {
@@ -511,7 +521,9 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
         !mSkipVvActive.load(std::memory_order_relaxed)) {
         return false;
     }
-    if (gx < 16u || gy < 8u) {
+    // w39k-2: Spare 3D froxel volume dispatches (gz > 1u: ClearVolume/PopulateVolume/VolumeScattering)
+    // so ItemInHandForwardPBR reads valid transmittance=1.0 in s_ScatteringBuffer.a; only skip heavy 2D VV screen passes.
+    if (gz > 1u || gx < 40u || gy < 20u) {
         return false;
     }
     if (mLoggedDispatchShapeCount.load(std::memory_order_relaxed) < 32u) {

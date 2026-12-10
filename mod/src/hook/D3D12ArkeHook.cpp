@@ -1400,7 +1400,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     }
 
     mStateTracker->AdvanceRenderDragonPingPong();
-    if (doTs) {
+    if (doTs && !hasForwardSplice) {
         mainList->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 12u);
         mainList->ResolveQueryData(
             mTimestampHeap.Get(),
@@ -1467,6 +1467,17 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             std::swap(prePost[bi].Transition.StateBefore, prePost[bi].Transition.StateAfter);
         }
         listC->ResourceBarrier(prePostCount, prePost);
+        if (doTs) {
+            listC->EndQuery(mTimestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 12u);
+            listC->ResolveQueryData(
+                mTimestampHeap.Get(),
+                D3D12_QUERY_TYPE_TIMESTAMP,
+                tsBase,
+                kQueriesPerSlot,
+                mTimestampReadback.Get(),
+                static_cast<UINT64>(tsBase) * sizeof(uint64_t)
+            );
+        }
 
         if (FAILED(listC->Close())) {
             WriteCalibrationLine("[RD_SPLICE] ERROR: listC->Close() failed");

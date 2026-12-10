@@ -141,7 +141,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
 
     float3 feetPos  = ReconstructRelPos(uv, depth);
     float  viewDist = length(feetPos);
-    if (viewDist < 0.85) {
+    if (viewDist < 0.35) {
         return hdrHere;
     }
     float3 V        = -feetPos / viewDist;
@@ -237,10 +237,11 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
         }
     }
 
-    // 2. Native-Resolution Extruded 16x16 Tiny-Block Bevel Normals + Crevice Depth (works on flat RenderDragon geoN!)
+    // 2. Native-Resolution Perceptual Extruded 16x16 Tiny-Block Bevel Normals + Crevice Depth (w39k-2)
     if ((g_Flags & POST_FLAG_GEN_NORMALS) != 0u) {
-        float  gnFade = 1.0 - smoothstep(14.0, 36.0, viewDist);
-        float3 effN   = N;
+        float  gnFade     = 1.0 - smoothstep(18.0, 42.0, viewDist);
+        float  multScale0 = clamp(g_GenNormalMult, 0.25, 2.5);
+        float3 effN       = N;
         float  creviceMul = 1.0;
         if (gnFade > 0.01) {
             float3 camFracN = frac(g_CamPos.xyz);
@@ -250,21 +251,22 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             float2 subT     = frac(float2(dot(pFracN, faceU), dot(pFracN, faceV)) * 16.0);
             float  sharp    = saturate(g_PostOpticsA.x);
             float  crevice  = saturate(g_PostOpticsA.y);
-            float  edgeW    = lerp(0.46, 0.13, sharp);
-            float  rimPU    = smoothstep(1.0 - edgeW, 1.0, subT.x);
-            float  rimNU    = smoothstep(edgeW, 0.0, subT.x);
-            float  rimPV    = smoothstep(1.0 - edgeW, 1.0, subT.y);
-            float  rimNV    = smoothstep(edgeW, 0.0, subT.y);
+            float  edgeW    = lerp(0.46, 0.16, sharp);
+            float  rimPU    = smoothstep(1.0 - edgeW, 1.0 - edgeW * 0.15, subT.x);
+            float  rimNU    = smoothstep(edgeW, edgeW * 0.15, subT.x);
+            float  rimPV    = smoothstep(1.0 - edgeW, 1.0 - edgeW * 0.15, subT.y);
+            float  rimNV    = smoothstep(edgeW, edgeW * 0.15, subT.y);
             float  anyRim   = max(max(rimPU, rimNU), max(rimPV, rimNV));
             if (anyRim > 0.005) {
-                float  hC       = Luminance(col1.rgb);
+                // Perceptual sqrt(luma) height gives 3-5x crisper mid-gray stone/brick steps while ignoring flat concrete noise
+                float  hC       = sqrt(max(Luminance(col1.rgb), 0.0));
                 bool   yDownG   = (g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u;
                 const float stW = 1.0 / 16.0;
                 float3 nbAxes[4] = { faceU, -faceU, faceV, -faceV };
                 float  nbRims[4] = { rimPU,  rimNU, rimPV,  rimNV };
                 float3 procTan   = float3(0.0, 0.0, 0.0);
                 float  crevAcc   = 0.0;
-                float  slopeGain = lerp(0.55, 1.35, sharp);
+                float  slopeGain = lerp(0.85, 2.20, sharp) * (0.65 + 0.45 * multScale0);
                 [unroll]
                 for (uint ni = 0u; ni < 4u; ++ni) {
                     if (nbRims[ni] <= 0.005) continue;
@@ -275,10 +277,10 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     if (!all(nUv > 0.001) || !all(nUv < 0.999)) continue;
                     int2   nGp  = clamp(int2(floor(nUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
                     float  nD   = g_Depth0.Load(int3(nGp, 0));
-                    if (abs(nD - depth) > 0.006) continue;
-                    float  hN   = Luminance(g_Color1.Load(int3(nGp, 0)).rgb);
+                    if (abs(nD - depth) > 0.008) continue;
+                    float  hN   = sqrt(max(Luminance(g_Color1.Load(int3(nGp, 0)).rgb), 0.0));
                     float  dh   = hC - hN;
-                    float  stepMag = smoothstep(0.015, 0.14, abs(dh));
+                    float  stepMag = smoothstep(0.014, 0.090, abs(dh));
                     if (dh > 0.0) {
                         procTan += nbAxes[ni] * (nbRims[ni] * stepMag * slopeGain);
                     } else if (dh < 0.0) {
@@ -286,13 +288,13 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     }
                 }
                 effN = normalize(N + procTan);
-                creviceMul = 1.0 - saturate(crevAcc) * (crevice * 0.42 * gnFade);
+                creviceMul = 1.0 - saturate(crevAcc) * saturate(crevice * 0.52 * min(multScale0, 2.2) * gnFade);
             }
         }
         float3 dN       = effN - geoN * dot(effN, geoN);
         float  bevelMag = length(dN);
         baseHdr        *= creviceMul;
-        if (bevelMag >= 0.012 && gnFade > 0.01) {
+        if (bevelMag >= 0.008 && gnFade > 0.01) {
             float3 albHere = clamp(col1.rgb, 0.04, 0.99);
             float3 irrHere = max(baseHdr, 0.0) / albHere;
             float  lumHere = Luminance(irrHere);
@@ -349,17 +351,19 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                 : fallbackTan;
             float3 L_eff       = normalize(geoN * 0.46 + tanDir * 0.89);
 
-            float  baseNdl    = max(dot(geoN, L_eff), 0.24);
-            float  bevelNdl   = max(dot(effN, L_eff), 0.04);
-            float  lambertMod = clamp(bevelNdl / baseNdl, 0.46, 1.52);
-
             float  multScale  = clamp(g_GenNormalMult, 0.25, 2.5);
-            float  strength   = clamp(0.62 * multScale, 0.16, 1.35) * gnFade;
-            float  bevelMask  = smoothstep(0.015, 0.14, bevelMag);
+            float  baseNdl    = max(dot(geoN, L_eff), 0.26);
+            float  bevelNdl   = max(dot(effN, L_eff), 0.02);
+            float  rawRatio   = bevelNdl * rcp(baseNdl);
+            float  boostRatio = 1.0 + (rawRatio - 1.0) * (0.72 + 0.52 * multScale);
+            float  lambertMod = clamp(boostRatio, 0.24, 2.05);
+
+            float  strength   = saturate(0.78 * min(multScale, 1.8)) * gnFade;
+            float  bevelMask  = smoothstep(0.008, 0.075, bevelMag);
             float3 outHdr     = baseHdr * lerp(1.0, lambertMod, saturate(strength * bevelMask));
 
             float rough = clamp(col2.a, 0.06, 0.96);
-            if (rough < 0.88 && bevelNdl > baseNdl) {
+            if (rough < 0.96 && bevelNdl > baseNdl) {
                 float3 H         = normalize(V + L_eff);
                 float  specExp   = lerp(46.0, 14.0, rough);
                 float  specDelta = max(pow(max(dot(effN, H), 0.0), specExp) - pow(max(dot(geoN, H), 0.0), specExp), 0.0);

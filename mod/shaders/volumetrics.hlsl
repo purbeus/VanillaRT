@@ -19,6 +19,15 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
     float marchMax = isSkyRay ? (isNight ? 96.0 : 88.0) : min(max(maxDist - 0.25, 0.0), isNight ? 96.0 : 88.0);
     if (marchMax < 2.2) return float3(0.0, 0.0, 0.0);
 
+    // w39k-2: Seal enclosed halls against low-elevation sunrise/sunset horizon rays escaping the streamed TLAS.
+    if (!isSkyRay && !isNight && skyVis < 0.14 && sunEl < 0.28) {
+        float roofA = TraceOpaqueShadowVisibility(viewDir * (marchMax * 0.45), float3(0.0, 1.0, 0.0), 0.1, 48.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
+        if (roofA < 0.5) {
+            float roofB = TraceOpaqueShadowVisibility(viewDir * (marchMax * 0.80), float3(0.0, 1.0, 0.0), 0.1, 48.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
+            if (roofB < 0.5) return float3(0.0, 0.0, 0.0);
+        }
+    }
+
     uint  steps    = (volQ >= 2u) ? ((!isNight && cosT > 0.40) ? 4u : 3u)
                                   : ((!isNight && cosT > 0.55) ? 3u : 2u);
     float invSteps = rcp(float(steps));
@@ -33,7 +42,7 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
         float dt   = max(tEnd - tPrev, 0.25);
         tPrev      = tEnd;
         float3 pRel = viewDir * t;
-        float  vis  = TraceOpaqueShadowVisibility(pRel, sunDir, 0.05, 160.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+        float  vis  = TraceOpaqueShadowVisibility(pRel, sunDir, 0.05, 96.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
         float  hDen = isNight
             ? (0.42 + 0.88 * exp(-max(g_CameraPos.y + pRel.y - 63.0, 0.0) * 0.032))
             : (0.65 + 0.55 * exp(-max(g_CameraPos.y + pRel.y - 64.0, 0.0) * 0.025));
@@ -171,7 +180,7 @@ void CSVolumetrics(uint3 dtid : SV_DispatchThreadID) {
         uint packedSlot = g_InTexelSlot.Load(int3(fullPx, 0));
         uint slot       = UnpackSlotIndex(packedSlot);
         uint slotAge    = (slot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[slot].age16_lastFrame16) : 0u;
-        skyVis          = (slotAge > 0u) ? UnpackSkyVis(g_TexelCache[slot].age16_lastFrame16) : 0.5;
+        skyVis          = (slotAge > 0u) ? UnpackSkyVis(g_TexelCache[slot].age16_lastFrame16) : 0.0;
     }
 
     uint   rng    = InitRng(dtid.xy, g_FrameIndex ^ 0x9E3779B9u);
