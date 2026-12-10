@@ -1236,38 +1236,50 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         }
     }
 
-    // Seed spiral neighborhood (kRad=6, +/-96m XZ, +/-48m Y) and prune faraway subchunks (>14 chunks)
-    if (!g_HasSeededOnce || camCx != mLastSeedCx || camCy != g_LastSeedCy || camCz != mLastSeedCz) {
-        g_HasSeededOnce = true;
-        mLastSeedCx     = camCx;
-        g_LastSeedCy    = camCy;
-        mLastSeedCz     = camCz;
-        std::vector<SubchunkKey> farEvict;
-        {
-            std::lock_guard<std::mutex> lk(g_QueueMutex);
-            for (auto it = g_BuiltSet.begin(); it != g_BuiltSet.end(); ) {
-                if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 14 ||
-                    std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 14) {
-                    farEvict.push_back(*it);
-                    it = g_BuiltSet.erase(it);
-                } else {
-                    ++it;
+    // w39g: Seed spiral neighborhood (kRad=8, +/-128m XZ, +/-64m Y) + periodic retry sweep for chunks
+    // that were not resident yet on initial world load; prune faraway subchunks (>16 chunks).
+    static uint32_t sReseedTickCounter = 0u;
+    const bool movedChunk = (!g_HasSeededOnce || camCx != mLastSeedCx || camCy != g_LastSeedCy || camCz != mLastSeedCz);
+    bool periodicRetry = false;
+    if (!movedChunk && (++sReseedTickCounter >= 90u)) {
+        sReseedTickCounter = 0u;
+        std::lock_guard<std::mutex> lk(g_QueueMutex);
+        periodicRetry = g_DirtyQueue.empty();
+    }
+    if (movedChunk || periodicRetry) {
+        if (movedChunk) {
+            sReseedTickCounter = 0u;
+            g_HasSeededOnce = true;
+            mLastSeedCx     = camCx;
+            g_LastSeedCy    = camCy;
+            mLastSeedCz     = camCz;
+            std::vector<SubchunkKey> farEvict;
+            {
+                std::lock_guard<std::mutex> lk(g_QueueMutex);
+                for (auto it = g_BuiltSet.begin(); it != g_BuiltSet.end(); ) {
+                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 16 ||
+                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 16) {
+                        farEvict.push_back(*it);
+                        it = g_BuiltSet.erase(it);
+                    } else {
+                        ++it;
+                    }
                 }
             }
+            for (const auto& sk : farEvict) {
+                mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
+            }
         }
-        for (const auto& sk : farEvict) {
-            mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
-        }
-        constexpr int kRad = 6;
+        constexpr int kRad = 8;
+        std::lock_guard<std::mutex> lk(g_QueueMutex);
         for (int r = 0; r <= kRad; ++r) {
             for (int dx = -r; dx <= r; ++dx) {
                 for (int dz = -r; dz <= r; ++dz) {
                     if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
-                    for (int dy = -3; dy <= 3; ++dy) {
+                    for (int dy = -4; dy <= 4; ++dy) {
                         const int32_t sy = camCy + dy;
                         if (sy < -8 || sy > 24) continue;
                         const SubchunkKey k{ camCx + dx, sy, camCz + dz };
-                        std::lock_guard<std::mutex> lk(g_QueueMutex);
                         if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() &&
                             g_DirtyQueue.size() < 4096u) {
                             g_QueuedSet.insert(k);
@@ -1287,7 +1299,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         pendingDirty = g_DirtyQueue.size();
     }
-    const uint32_t maxPerTick = (pendingDirty > 48u) ? 16u : 6u;
+    const uint32_t maxPerTick = (pendingDirty > 48u) ? 24u : 8u;
     uint32_t processed = 0u;
 
     while (processed < maxPerTick) {

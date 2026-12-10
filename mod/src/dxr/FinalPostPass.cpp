@@ -504,11 +504,18 @@ void FinalPostPass::Dispatch(
     }
 
     // 1. Resolve HDR source (external R11G11B10F target after forward PBR, or internal mHdrTarget)
+    const bool bindPreFwdHdr = (externalHdrInput != nullptr) && (std::clamp(settings.debugView, 0, 7) == 0);
     ID3D12Resource* srcHdrRes = mHdrTarget.Get();
     DXGI_FORMAT     srcHdrFmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
     if (externalHdrInput != nullptr) {
         srcHdrRes = externalHdrInput;
         srcHdrFmt = externalHdrInput->GetDesc().Format;
+        if (bindPreFwdHdr) {
+            D3D12_RESOURCE_BARRIER b = MakeTransition(
+                mHdrTarget.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+            );
+            cmdList->ResourceBarrier(1u, &b);
+        }
     } else if (hdrAlreadyInInternalTarget) {
         D3D12_RESOURCE_BARRIER b = MakeTransition(
             mHdrTarget.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
@@ -564,7 +571,8 @@ void FinalPostPass::Dispatch(
         (settings.enableUnderwaterFx     ? (1u << 3) : 0u) |
         (settings.showVersionBadge       ? (1u << 4) : 0u) |
         (settings.bayerCrush             ? (1u << 5) : 0u) |
-        (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kFinalPostFlagD3D12YDown : 0u);
+        (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kFinalPostFlagD3D12YDown : 0u) |
+        (bindPreFwdHdr ? (1u << 7) : 0u);
     cb.bloomQuality       = static_cast<uint32_t>(std::clamp(settings.bloomQuality, 0, 2));
     cb.debugView          = static_cast<uint32_t>(std::clamp(settings.debugView, 0, 7));
     cb.eyeMedium          = static_cast<uint32_t>(std::clamp(eyeMedium, 0, 2));
@@ -610,7 +618,7 @@ void FinalPostPass::Dispatch(
     };
 
     const DXGI_FORMAT depthFmt = ResolveDepthSrvFmt(nativeRes.depthtex0->GetDesc().Format);
-    ID3D12Resource* c0Res = rawHdrColor0 ? rawHdrColor0 : mHdrTarget.Get();
+    ID3D12Resource* c0Res = bindPreFwdHdr ? mHdrTarget.Get() : (rawHdrColor0 ? rawHdrColor0 : mHdrTarget.Get());
     ID3D12Resource* c6Res = nativeRes.colortex6 ? nativeRes.colortex6 : mDummyTex.Get();
     ID3D12Resource* c7Res = nativeRes.colortex7 ? nativeRes.colortex7 : mDummyTex.Get();
 
@@ -695,7 +703,7 @@ void FinalPostPass::Dispatch(
     cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);
 
     // 5. Restore mHdrTarget -> UNORDERED_ACCESS for next frame's DLSS-RR + CSTranslucent
-    if (externalHdrInput == nullptr) {
+    if (externalHdrInput == nullptr || bindPreFwdHdr) {
         D3D12_RESOURCE_BARRIER bRestore = MakeTransition(
             mHdrTarget.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS
         );

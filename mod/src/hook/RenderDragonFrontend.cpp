@@ -78,6 +78,11 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             d0.Format == DXGI_FORMAT_R16G16B16A16_UINT &&
             d1.Format == DXGI_FORMAT_R8G8B8A8_UNORM &&
             d2.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+            if (mTargets.width != 0u && (mTargets.width != swapW || mTargets.height != swapH)) {
+                mTargets                   = {};
+                mOpaqueDsvLockedThisFrame  = false;
+                mDepthRolesLockedByBarrier = false;
+            }
             mTargets.gbuf0Uint16 = rtvs[0];
             mTargets.gbuf1Unorm8 = rtvs[1];
             mTargets.gbuf2Fp16   = rtvs[2];

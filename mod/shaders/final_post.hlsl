@@ -15,6 +15,7 @@ static const uint POST_FLAG_UNDERWATER_FX     = 1u << 3;
 static const uint POST_FLAG_VERSION_BADGE     = 1u << 4;
 static const uint FINAL_POST_FLAG_BAYER_CRUSH = 1u << 5;
 static const uint POST_FLAG_D3D12_Y_DOWN        = 1u << 6;
+static const uint POST_FLAG_HAS_FORWARD_HDR     = 1u << 7;
 
 cbuffer FinalPostCB : register(b0) {
     row_major float4x4 g_ViewProj;
@@ -126,9 +127,19 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
     float  isZ  = 1.0 - isX - isY;
     float3 geoN = float3(isX * sign(N.x), isY * sign(N.y), isZ * sign(N.z));
 
+    if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+        int2   outPx   = clamp(int2(floor(uv * float2(g_OutSize))), int2(0, 0), int2(g_OutSize) - 1);
+        float3 preFwd  = max(g_Color0.Load(int3(outPx, 0)).rgb, 0.0);
+        float3 fwdDiff = abs(hdrHere - preFwd);
+        float  relDiff = (fwdDiff.r + fwdDiff.g + fwdDiff.b) / max(preFwd.r + preFwd.g + preFwd.b + 0.05, 0.05);
+        if (relDiff > 0.08) {
+            return hdrHere;
+        }
+    }
+
     float3 feetPos  = ReconstructRelPos(uv, depth);
     float  viewDist = length(feetPos);
-    if (viewDist <= 1e-4) {
+    if (viewDist < 0.30) {
         return hdrHere;
     }
     float3 V        = -feetPos / viewDist;

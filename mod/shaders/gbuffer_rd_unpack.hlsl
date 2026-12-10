@@ -1,5 +1,6 @@
 static const uint MAT_EMISSIVE_TIER_MASK  = 0x0Fu;
 static const uint MAT_FLAG_FOLIAGE_CUTOUT = 0x10u;
+static const uint MAT_FLAG_FIRST_PERSON_HAND  = 0x40u;
 
 struct EntityMotionBox {
     float3 center;
@@ -168,9 +169,13 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float4 relH   = mul(float4(ndc, depth, 1.0), g_InvViewProj);
     float3 relP   = relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
 
-    float2 mv         = ComputeStaticMotionVector(relP, currUv);
-    float  entityMask = 0.0;
-    if (g_EnableEntityMv != 0u && g_EntityCount > 0u) {
+    float  viewDist          = length(relP);
+    bool   isFirstPersonHand = (viewDist < 0.27);
+    float2 mv                = isFirstPersonHand ? float2(0.0, 0.0) : ComputeStaticMotionVector(relP, currUv);
+    float  entityMask        = isFirstPersonHand ? 1.0 : 0.0;
+    if (isFirstPersonHand) {
+        matFlags |= MAT_FLAG_FIRST_PERSON_HAND;
+    } else if (g_EnableEntityMv != 0u && g_EntityCount > 0u) {
         float2 entMv;
         if (TryPatchEntityMotionVector(relP, currUv, entMv)) {
             mv         = entMv;

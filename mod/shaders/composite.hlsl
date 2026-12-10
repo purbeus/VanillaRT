@@ -306,11 +306,43 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float3 specRad = 0.0;
         bool skyExposed = false;
         if (isHand) {
-            irrad = SampleWorldCacheProbe(g_CameraPos.xyz, N, skyVis);
-            float3 sunDir = normalize(g_SunDir.xyz); float ndotl = saturate(dot(N, sunDir));
-            if (ndotl > 0.001 && (g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-                float vis = (skyVis > 0.15) ? 1.0 : 0.0;
-                irrad += g_SunRadiance.rgb * (ndotl * vis * ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z) * 0.85);
+            // w39g: Shade first-person held/offhand items with direct sun visibility (clearing player body),
+            // sky hemisphere, nearby cell emitters, and SHaRC so items never crush black in mid-air or caves.
+            float  skyVisUp = 0.0;
+            float3 shIrr    = SampleWorldCacheProbe(g_CameraPos.xyz, N, skyVis);
+            float3 shUp     = SampleWorldCacheProbe(g_CameraPos.xyz, float3(0.0, 1.0, 0.0), skyVisUp);
+            float  effSkyV  = max(skyVis, skyVisUp);
+            float3 sunDir   = normalize(g_SunDir.xyz);
+            float  sunVisH  = ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4)
+                              ? TraceOpaqueShadowVisibility(float3(0.0, 0.0, 0.0), sunDir, 0.35, 96.0, RAY_MASK_OPAQUE)
+                              : 0.0;
+            float  hemiSky  = max(effSkyV, sunVisH * 0.85);
+            float3 skyAmb   = lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, saturate(N.y * 0.5 + 0.5)) * (0.48 * hemiSky);
+            irrad           = max(shIrr, shUp * 0.72) + skyAmb + float3(0.07, 0.07, 0.08);
+            float  ndotl    = saturate(dot(N, sunDir) * 0.75 + 0.25);
+            if (sunVisH > 0.01 && (g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
+                float cScaleH = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
+                irrad += g_SunRadiance.rgb * (ndotl * sunVisH * cScaleH * 0.85);
+            }
+            if (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u) {
+                int3 htc = int3(floor((g_CameraPos.xyz - float3(g_LightGridOrigin)) * 0.125));
+                if (all(htc >= 0) && all(htc < int3(32, 32, 32))) {
+                    uint hcBase  = (uint(htc.z) * 1024u + uint(htc.y) * 32u + uint(htc.x)) * 256u;
+                    uint hnCell  = min(g_LightGridIndices[hcBase], 8u);
+                    float3 hBlSc = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
+                    [loop] for (uint hk = 0u; hk < hnCell; ++hk) {
+                        uint hs = g_LightGridIndices[hcBase + 1u + hk];
+                        if (hs >= g_EmissiveLightCount) continue;
+                        EmissiveLight hl = g_EmissiveLights[hs];
+                        if (hl.radius <= 0.0) continue;
+                        float3 hToL = hl.position - g_CameraPos.xyz;
+                        float  hd2  = dot(hToL, hToL);
+                        if (hd2 < hl.radius * hl.radius) {
+                            float hFall = rcp(hd2 + 1.25) * saturate(1.0 - sqrt(hd2) * rcp(max(hl.radius, 0.5)));
+                            irrad += hl.radiance * hBlSc * (hFall * 0.32);
+                        }
+                    }
+                }
             }
             radiance = albedo * irrad + specRad + emissive;
             g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), 1.0);
@@ -527,6 +559,33 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     // w39f: Only emit on solid/bright cores (never dark iron lantern cages or wooden torch sticks).
                     bool  needSurfEmit = isRdNative && ((emissive.r + emissive.g + emissive.b) <= 1e-4) && (f0Peak < 0.14);
 
+                    // w39g: Overflow-proof voxel-only self-emission scan across all nCell0 slots (up to 191)
+                    // before directCap clipping so dense 8x8 sea lantern ceilings never develop dark cutoffs.
+                    if (needSurfEmit && albPeak > 0.28) {
+                        [loop] for (uint ke = 0u; ke < nCell0; ++ke) {
+                            uint eSlot = g_LightGridIndices[cBase + 1u + ke];
+                            if (eSlot >= g_EmissiveLightCount) continue;
+                            EmissiveLight ce = g_EmissiveLights[eSlot];
+                            if (ce.radius <= 0.0) continue;
+                            int3 cVox        = int3(floor(ce.position));
+                            bool isSolidSrc  = ((ce.blockTypeId & 0x80000000u) != 0u);
+                            bool isBeaconSrc = ((ce.blockTypeId & 0x08000000u) != 0u);
+                            bool isBeamCol   = isBeaconSrc &&
+                                               (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
+                                                surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
+                            if (all(cVox == surfVoxel) || isBeamCol) {
+                                if (isSolidSrc || isBeamCol || (albLuma > 0.44)) {
+                                    float  peakC        = max(ce.radiance.r, max(ce.radiance.g, ce.radiance.b));
+                                    float3 emitTint     = (peakC > 1e-4) ? (ce.radiance / peakC) : float3(1.0, 1.0, 1.0);
+                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
+                                    emissive            = albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength;
+                                    needSurfEmit        = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
                     // 1. Bounded sorted Bucket 0 scan (B0 already sorted Top-48 cell-AABB emitters to front)
                     uint directCap = cellOverflow ? min(nCell0, 32u) : ((distToCam > 24.0) ? min(nCell0, 48u) : min(nCell0, 64u));
                     [loop] for (uint k = 0u; k < directCap; ++k) {
@@ -534,23 +593,6 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         if (lSlot >= g_EmissiveLightCount) continue;
                         EmissiveLight cl = g_EmissiveLights[lSlot];
                         if (cl.radius <= 0.0) continue;
-                        int3 cVox        = int3(floor(cl.position));
-                        bool isSolidSrc  = ((cl.blockTypeId & 0x80000000u) != 0u);
-                        bool isBeaconSrc = ((cl.blockTypeId & 0x08000000u) != 0u);
-                        bool isBeamCol   = isBeaconSrc &&
-                                           (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
-                                            surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48 &&
-                                            albPeak > 0.28);
-                        if (needSurfEmit && (all(cVox == surfVoxel) || isBeamCol)) {
-                            bool allowCore = isSolidSrc || isBeamCol || (albLuma > 0.44);
-                            if (allowCore) {
-                                float  peakC        = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
-                                float3 emitTint     = (peakC > 1e-4) ? (cl.radiance / peakC) : float3(1.0, 1.0, 1.0);
-                                float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
-                                emissive            = albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength;
-                                needSurfEmit        = false;
-                            }
-                        }
                         float3 toL   = cl.position - directWorld;
                         float  d2    = dot(toL, toL);
                         float  r2Max = cl.radius * cl.radius;

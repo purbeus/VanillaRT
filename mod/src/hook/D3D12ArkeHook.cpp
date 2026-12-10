@@ -1080,18 +1080,11 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     {
         std::lock_guard<std::mutex> lock(mMutex);
         if (!g_PendingCamQueue.empty()) {
-            // w39c: Drain pre-splice loading backlog once on first splice frame, then strict FIFO (front/pop_front).
-            static bool sRdFirstSplicePopped = false;
+            // w39g: Always drain to the newest live $render camera (back + clear) so skipped frames,
+            // world switches, pauses, and resizes never lock g_PendingCamQueue into a stale FIFO backlog.
             const size_t qBefore = g_PendingCamQueue.size();
-            PendingCameraFrame f{};
-            if (!sRdFirstSplicePopped) {
-                sRdFirstSplicePopped = true;
-                f = g_PendingCamQueue.back();
-                g_PendingCamQueue.clear();
-            } else {
-                f = g_PendingCamQueue.front();
-                g_PendingCamQueue.pop_front();
-            }
+            const PendingCameraFrame f = g_PendingCamQueue.back();
+            g_PendingCamQueue.clear();
             mCamera.SetCurrentCamera(
                 f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
             );
@@ -3023,9 +3016,12 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             const DWORD n = GetEnvironmentVariableA("VANILLART_RD_FORWARD", fb, sizeof(fb));
                             return (n > 0u && fb[0] == '0');
                         }();
+                        const bool deferredHdrSizeOk = (targets.deferredHdr != nullptr) &&
+                            (targets.deferredHdr->GetDesc().Width == targets.width) &&
+                            (targets.deferredHdr->GetDesc().Height == targets.height);
                         const bool hasForwardSplice =
                             !sRdForwardDisabled && hasTranslucentSplice &&
-                            (targets.deferredHdr != nullptr) && (targets.forwardBeginBeforeState != 0u) &&
+                            deferredHdrSizeOk && (targets.forwardBeginBeforeState != 0u) &&
                             (fwdBegIdx > transIdx) && (fwdEndIdx >= fwdBegIdx) && (fwdEndIdx < preHudIdx);
                         if (hasForwardSplice) {
                             static bool sLoggedFwd = false;
