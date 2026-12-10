@@ -456,6 +456,13 @@ private:
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listC;
         uint64_t                                           fenceValue = 0ull;
     };
+    using DrawInstancedFn        = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT, UINT);
+    using DrawIndexedInstancedFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT, INT, UINT);
+    DrawInstancedFn        mOrigDrawInstanced        = nullptr;
+    DrawIndexedInstancedFn mOrigDrawIndexedInstanced = nullptr;
+    static void STDMETHODCALLTYPE HookDrawInstanced(ID3D12GraphicsCommandList* self, UINT VertexCountPerInstance, UINT InstanceCount, UINT StartVertexLocation, UINT StartInstanceLocation);
+    static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D12GraphicsCommandList* self, UINT IndexCountPerInstance, UINT InstanceCount, UINT StartIndexLocation, INT BaseVertexLocation, UINT StartInstanceLocation);
+
     RdSpliceSlot                           mRdSpliceRing[kRdSpliceSlots]{};
     Microsoft::WRL::ComPtr<ID3D12Fence>    mRdSpliceFence;
     HANDLE                                 mRdSpliceFenceEvent = nullptr;

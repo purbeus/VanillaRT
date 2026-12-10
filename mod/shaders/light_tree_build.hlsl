@@ -104,7 +104,7 @@ void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
         uint cx = cellIdx & 31u;
         float3 cellMin = float3(float(g_GridMinX), float(g_GridMinY), float(g_GridMinZ)) + float3(float(cx), float(cy), float(cz)) * 8.0;
         float3 cellMax = cellMin + 8.0;
-        uint kSort = min(nCell0, 48u);
+        uint kSort = min(nCell0, 64u);
         [loop] for (uint s = 0u; s < kSort; ++s) {
             uint   bestJ     = s;
             uint   bestSlot  = g_Top4Grid[cBase + 1u + s];
@@ -139,7 +139,7 @@ void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
     if (g_LevelStart <= 4u && !isPrimary) return;
     if ((g_LevelStart == 5u || g_LevelStart == 7u) && grp != 3u) return;
     if ((g_LevelStart == 6u || g_LevelStart == 8u) && grp < 4u) return;
-    float r = min(l.radius, 24.0);
+    float r = min(l.radius, 20.0);
     float rScan = r;
     if (g_LevelStart == 1u)      rScan = 0.05;
     else if (g_LevelStart == 2u) rScan = min(r, 4.0);

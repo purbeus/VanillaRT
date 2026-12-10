@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <d3d12.h>
 #include <mutex>
+#include <shared_mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace vanillart::hook {
@@ -68,6 +70,8 @@ public:
     void OnDispatch(ID3D12GraphicsCommandList* cmdList) noexcept;
     [[nodiscard]] bool IsShadowOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool IsDeadVvOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    void SetLastFrameSpliced(bool spliced, bool skipShadows, bool skipVv) noexcept;
+    [[nodiscard]] bool ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
 
     void OnPresent(uint32_t frameIndex) noexcept;
@@ -109,6 +113,14 @@ private:
     std::unordered_set<ID3D12GraphicsCommandList*> mDisqualifiedShadowCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mDeadVvCandidateCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mDisqualifiedDeadVvCmdLists;
+    std::atomic<bool>                              mLastFrameSpliced{ false };
+    std::atomic<bool>                              mSkipShadowsActive{ false };
+    std::atomic<bool>                              mSkipVvActive{ false };
+    std::atomic<uint32_t>                          mActiveSkipCmdCount{ 0u };
+    mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
+    mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };
+    mutable std::shared_mutex                      mSkipDrawMutex;
+    std::unordered_map<ID3D12GraphicsCommandList*, uint8_t> mSkipDrawCmdState;
 };
 
 } // namespace vanillart::hook

@@ -559,40 +559,31 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     // w39f: Only emit on solid/bright cores (never dark iron lantern cages or wooden torch sticks).
                     bool  needSurfEmit = isRdNative && ((emissive.r + emissive.g + emissive.b) <= 1e-4) && (f0Peak < 0.14);
 
-                    // w39g: Overflow-proof voxel-only self-emission scan across all nCell0 slots (up to 191)
-                    // before directCap clipping so dense 8x8 sea lantern ceilings never develop dark cutoffs.
-                    if (needSurfEmit && albPeak > 0.28) {
-                        [loop] for (uint ke = 0u; ke < nCell0; ++ke) {
-                            uint eSlot = g_LightGridIndices[cBase + 1u + ke];
-                            if (eSlot >= g_EmissiveLightCount) continue;
-                            EmissiveLight ce = g_EmissiveLights[eSlot];
-                            if (ce.radius <= 0.0) continue;
-                            int3 cVox        = int3(floor(ce.position));
-                            bool isSolidSrc  = ((ce.blockTypeId & 0x80000000u) != 0u);
-                            bool isBeaconSrc = ((ce.blockTypeId & 0x08000000u) != 0u);
-                            bool isBeamCol   = isBeaconSrc &&
-                                               (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
-                                                surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
-                            if (all(cVox == surfVoxel) || isBeamCol) {
-                                if (isSolidSrc || isBeamCol || (albLuma > 0.44)) {
-                                    float  peakC        = max(ce.radiance.r, max(ce.radiance.g, ce.radiance.b));
-                                    float3 emitTint     = (peakC > 1e-4) ? (ce.radiance / peakC) : float3(1.0, 1.0, 1.0);
-                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
-                                    emissive            = albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength;
-                                    needSurfEmit        = false;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    // 1. Bounded sorted Bucket 0 scan (B0 already sorted Top-48 cell-AABB emitters to front)
-                    uint directCap = cellOverflow ? min(nCell0, 32u) : ((distToCam > 24.0) ? min(nCell0, 48u) : min(nCell0, 64u));
+                    // 1. Bounded sorted Bucket 0 scan (w39i: uniform directCap removes 8x8 cellOverflow brightness cliff;
+                    //    surface-voxel & beacon-beam emission folded directly into this loop to cut b4a_ms).
+                    uint directCap = (distToCam > 24.0) ? min(nCell0, 40u) : min(nCell0, 56u);
                     [loop] for (uint k = 0u; k < directCap; ++k) {
                         uint lSlot = g_LightGridIndices[cBase + 1u + k];
                         if (lSlot >= g_EmissiveLightCount) continue;
                         EmissiveLight cl = g_EmissiveLights[lSlot];
                         if (cl.radius <= 0.0) continue;
+                        if (needSurfEmit && albPeak > 0.28) {
+                            int3 cVox        = int3(floor(cl.position));
+                            bool isSolidSrc  = ((cl.blockTypeId & 0x80000000u) != 0u);
+                            bool isBeaconSrc = ((cl.blockTypeId & 0x08000000u) != 0u);
+                            bool isBeamCol   = isBeaconSrc &&
+                                               (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
+                                                surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
+                            if (all(cVox == surfVoxel) || isBeamCol) {
+                                if (isSolidSrc || isBeamCol || (albLuma > 0.44)) {
+                                    float  peakC        = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
+                                    float3 emitTint     = (peakC > 1e-4) ? (cl.radiance / peakC) : float3(1.0, 1.0, 1.0);
+                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
+                                    emissive            = albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength;
+                                    needSurfEmit        = false;
+                                }
+                            }
+                        }
                         float3 toL   = cl.position - directWorld;
                         float  d2    = dot(toL, toL);
                         float  r2Max = cl.radius * cl.radius;
@@ -635,7 +626,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                 evSlot = oldN;
                                 evSc   = oldS;
                             }
-                            if (!cellOverflow && evSlot != 0xFFFFFFFFu && evSc > 1e-6) {
+                            if (evSlot != 0xFFFFFFFFu && evSc > 1e-6) {
                                 risWSum += evSc;
                                 if (NextFloat(rng) * risWSum < evSc) { risSlot = evSlot; risTarget = evSc; }
                                 if (dlQual >= 1u) {
@@ -646,8 +637,25 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         }
                     }
 
-                    // 1b. Stratified unbiased tail for nCell0 > directCap (only when !cellOverflow)
-                    if (!cellOverflow && nCell0 > directCap) {
+                    // 1a. Narrow self-emit overflow tail for very bright solid cores (e.g., dense 8x8 sea-lantern ceilings)
+                    if (needSurfEmit && (nCell0 > directCap) && (albPeak > 0.48)) {
+                        [loop] for (uint ke = directCap; ke < nCell0; ++ke) {
+                            uint eSlot = g_LightGridIndices[cBase + 1u + ke];
+                            if (eSlot >= g_EmissiveLightCount) continue;
+                            EmissiveLight ce = g_EmissiveLights[eSlot];
+                            if (ce.radius <= 0.0) continue;
+                            if (((ce.blockTypeId & 0x80000000u) != 0u) && all(int3(floor(ce.position)) == surfVoxel)) {
+                                float  peakC        = max(ce.radiance.r, max(ce.radiance.g, ce.radiance.b));
+                                float3 emitTint     = (peakC > 1e-4) ? (ce.radiance / peakC) : float3(1.0, 1.0, 1.0);
+                                emissive            = albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * clamp(peakC * 0.62, 1.6, 9.5);
+                                needSurfEmit        = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    // 1b. Stratified unbiased tail for nCell0 > directCap (w39i: always active, zero 8x8 cell cliff)
+                    if (nCell0 > directCap) {
                         uint  tailCount = nCell0 - directCap;
                         uint  S         = (dlQual >= 2u) ? 12u : 8u;
                         uint  numSteps  = min(tailCount, S);
@@ -706,7 +714,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     }
 
                     // 3. Direct Bucket 1 (Subtle/Redstone, distToCam <= 18m, never triggers cellOverflow)
-                    if (!cellOverflow && distToCam <= 18.0) {
+                    if (distToCam <= 18.0) {
                         uint rawCell1 = g_LightGridIndices[cBase + 192u];
                         uint nCell1 = min(rawCell1, 63u);
                         [loop] for (uint k3 = 0u; k3 < nCell1; ++k3) {
@@ -731,7 +739,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     if (risSlot != 0xFFFFFFFFu) risM = 1.0;
                 }
             }
-            if (!inGrid || cellOverflow) {
+            if (!inGrid) {
                 // Light Tree spans 100% of world emitters outside bestId[0..3] and nearId[0..1].
                 // MUST replace (never add to) grid risWSum to avoid 2.0x double-counting on cellOverflow!
                 uint treeN = 4u;

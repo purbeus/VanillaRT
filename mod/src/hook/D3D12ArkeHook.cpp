@@ -35,6 +35,8 @@ constexpr size_t kIdxDeviceCreateCommitted             = 27;
 
 constexpr size_t kIdxCmdQueueExecuteCommandLists       = 10;
 
+constexpr size_t kIdxCmdListDrawInstanced              = 12;
+constexpr size_t kIdxCmdListDrawIndexedInstanced       = 13;
 constexpr size_t kIdxCmdListDispatch                   = 14;
 constexpr size_t kIdxCmdListSetPipelineState            = 25;
 constexpr size_t kIdxCmdListResourceBarrier            = 26;
@@ -668,6 +670,8 @@ void D3D12ArkeHook::LazyHookCommandList(ID3D12GraphicsCommandList* cmdList) {
     }
 
     void** vtbl = *reinterpret_cast<void***>(cmdList);
+    InstallSingleHook(vtbl[kIdxCmdListDrawInstanced], reinterpret_cast<void*>(&HookDrawInstanced), reinterpret_cast<void**>(&mOrigDrawInstanced));
+    InstallSingleHook(vtbl[kIdxCmdListDrawIndexedInstanced], reinterpret_cast<void*>(&HookDrawIndexedInstanced), reinterpret_cast<void**>(&mOrigDrawIndexedInstanced));
     InstallSingleHook(vtbl[kIdxCmdListDispatch], reinterpret_cast<void*>(&HookDispatch), reinterpret_cast<void**>(&mOrigDispatch));
     InstallSingleHook(vtbl[kIdxCmdListSetPipelineState], reinterpret_cast<void*>(&HookSetPipelineState), reinterpret_cast<void**>(&mOrigSetPipelineState));
     InstallSingleHook(vtbl[kIdxCmdListResourceBarrier], reinterpret_cast<void*>(&HookResourceBarrier), reinterpret_cast<void**>(&mOrigResourceBarrier));
@@ -3115,6 +3119,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                 std::snprintf(skBuf, sizeof(skBuf), "[RD_PASS_SKIP] skippedShadowLists=%u skippedVvLists=%u", skippedCount, skippedVvCount);
                                 WriteCalibrationLine(skBuf);
                             }
+                            rdFe.SetLastFrameSpliced(true, sSkipShadows, sSkipDeadVv && !hasForwardSplice);
                             hook.mOrigExecuteCommandLists(self, static_cast<UINT>(spliced.size()), spliced.data());
                             self->Signal(hook.mRdSpliceFence.Get(), ++hook.mRdSpliceFenceVal);
                             slot.fenceValue = hook.mRdSpliceFenceVal;
@@ -3128,6 +3133,9 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                 }
             }
 
+            if (NumCommandLists >= 16u && hasGbuf && hasPreHud) {
+                RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false);
+            }
             static uint32_t sLastDiagFrame = 0u;
             const uint32_t f = hook.mFrameIndex;
             if (f >= 60u && (sLastDiagFrame == 0u || (f - sLastDiagFrame) >= 300u)) {
@@ -3151,6 +3159,35 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
     }
 
     hook.mOrigExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawInstanced(
+    ID3D12GraphicsCommandList* self,
+    UINT                       VertexCountPerInstance,
+    UINT                       InstanceCount,
+    UINT                       StartVertexLocation,
+    UINT                       StartInstanceLocation
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0 && RenderDragonFrontend::Instance().ShouldSkipDraw(self)) {
+        return;
+    }
+    hook.mOrigDrawInstanced(self, VertexCountPerInstance, InstanceCount, StartVertexLocation, StartInstanceLocation);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawIndexedInstanced(
+    ID3D12GraphicsCommandList* self,
+    UINT                       IndexCountPerInstance,
+    UINT                       InstanceCount,
+    UINT                       StartIndexLocation,
+    INT                        BaseVertexLocation,
+    UINT                       StartInstanceLocation
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0 && RenderDragonFrontend::Instance().ShouldSkipDraw(self)) {
+        return;
+    }
+    hook.mOrigDrawIndexedInstanced(self, IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation);
 }
 
 void STDMETHODCALLTYPE D3D12ArkeHook::HookDispatch(

@@ -383,11 +383,26 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 transMix = lerp(behindCol * gelTint, litBody, bodyAlpha * 0.72) + litBody * (0.14 * (1.0 - bodyAlpha * 0.72));
         radiance = ApplyFogT(transMix * (1.0 - F * 0.65) + reflCol * (F * 0.65), worldPos, distToCam, transSkyVis);
     } else {
-        // 0.25: True Water ONLY (crystal-clear shallow pools & rich deep oceans, zero pitch-black night absorption)
+        // 0.25: True Water ONLY (w39i: VanillaRT 16x16 world-texel-snapped blocky waves replacing VV smooth normal map)
         float3 wN = (dot(N, V) < 0.0) ? -N : N;
+        bool   isTopWater = (wN.y > 0.45);
+        if (isTopWater) {
+            float2 wt  = floor(worldPos.xz * 16.0) * (1.0 / 16.0);
+            float  tW  = float(g_FrameIndex & 0xFFFFu) * (0.045 * max(g_WaterTuningA.y, 0.0));
+            float  h1  = sin(wt.x * 2.45 + wt.y * 1.15 + tW * 1.10) * 0.55 + cos(wt.x * 1.20 - wt.y * 2.75 + tW * 0.85) * 0.45;
+            float  h2  = sin(wt.x * 5.20 - wt.y * 3.80 - tW * 1.45) * 0.35 + cos(wt.x * 3.90 + wt.y * 5.60 + tW * 1.25) * 0.35;
+            float  dx  = (cos(wt.x * 2.45 + wt.y * 1.15 + tW * 1.10) * 0.55 - sin(wt.x * 1.20 - wt.y * 2.75 + tW * 0.85) * 0.22) + (h2 * 0.35);
+            float  dz  = (sin(wt.x * 1.20 - wt.y * 2.75 + tW * 0.85) * 0.45 + cos(wt.x * 2.45 + wt.y * 1.15 + tW * 1.10) * 0.25) - (h1 * 0.28);
+            float  amp = 0.026 * clamp(g_WaterTuningA.z, 0.0, 2.5) * (1.0 - smoothstep(28.0, 96.0, distToCam) * 0.65);
+            wN         = normalize(float3(dx * amp, 1.0, dz * amp));
+        }
         float ndotv = max(dot(wN, V), 0.001);
         float3 F = F_SchlickT(ndotv, float3(0.02, 0.02, 0.02)) * saturate(g_MaterialParams.y);
-        float3 R = reflect(-V, wN), reflCol = 0.0; float rSky = 0.0;
+        float3 R = reflect(-V, wN);
+        if (isTopWater && ((g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) == 0u) && R.y < 0.025) {
+            R = normalize(float3(R.x, 0.025, R.z));
+        }
+        float3 reflCol = 0.0; float rSky = 0.0;
         uint reflQ = GetReflectionQuality();
         float waterReflMaxDist = (reflQ >= 2u) ? 96.0 : ((reflQ == 1u) ? 56.0 : 0.0);
         HitInfo rHit;
@@ -402,7 +417,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             reflCol += g_SunRadiance.rgb * (glint * 1.8);
         }
         float waterThick = opqIsSky ? 24.0 : max(opqDist - distToCam, 0.0);
-        int2 refrOff = int2(round(wN.xz * (4.2 * saturate(waterThick * 0.5) * rcp(max(distToCam * 0.35, 1.0)))));
+        int2 refrOff = int2(round(wN.xz * (4.2 * smoothstep(0.15, 0.75, waterThick) * rcp(max(distToCam * 0.35, 1.0)))));
         int2 refrPx = clamp(int2(px) + refrOff, int2(0, 0), int2(g_OutputSize) - 1);
         float refrOpqD = g_Colortex3.Load(int3(refrPx, 0)).r;
         bool refrBehind = (g_DepthInverted != 0u) ? (refrOpqD <= transDepth) : (refrOpqD >= transDepth);

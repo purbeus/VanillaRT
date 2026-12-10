@@ -62,6 +62,58 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
         }
     }
 
+    if (cmdList != nullptr && mLocked && mLastFrameSpliced.load(std::memory_order_relaxed)) {
+        // w39i: Barrier-safe per-cmdList draw suppression for dead Vibrant Visuals shadow, lighting, SSR, bloom, and tonemap passes.
+        uint8_t skipKind = 0u;
+        if (numRTVs == 0u && dsv != nullptr) {
+            if (mSkipShadowsActive.load(std::memory_order_relaxed)) {
+                const D3D12_RESOURCE_DESC dd = dsv->GetDesc();
+                if (dd.Width >= 1024u && dd.Height >= 1024u &&
+                    (dd.Format == DXGI_FORMAT_R16_TYPELESS || dd.Format == DXGI_FORMAT_D16_UNORM)) {
+                    skipKind = 1u;
+                }
+            }
+        } else if (mSkipVvActive.load(std::memory_order_relaxed) && !firstRtvIsBackbuffer && numRTVs >= 1u && rtvs != nullptr) {
+            const bool isGbufMrt = (numRTVs == 3u && rtvs[0] != nullptr &&
+                                    rtvs[0]->GetDesc().Format == DXGI_FORMAT_R16G16B16A16_UINT);
+            if (!isGbufMrt) {
+                bool allDeadVv = true;
+                for (uint32_t ri = 0u; ri < numRTVs; ++ri) {
+                    ID3D12Resource* r = rtvs[ri];
+                    if (r == nullptr || r == mTargets.gbuf0Uint16 || r == mTargets.gbuf1Unorm8 || r == mTargets.gbuf2Fp16) {
+                        allDeadVv = false;
+                        break;
+                    }
+                    const D3D12_RESOURCE_DESC rd = r->GetDesc();
+                    const bool isDeadTarget =
+                        (r == mTargets.deferredHdr) ||
+                        (r == mTargets.linearDepthR32) ||
+                        (r == mTargets.preHudLdr) ||
+                        (rd.Format == DXGI_FORMAT_R11G11B10_FLOAT) ||
+                        (rd.Format == DXGI_FORMAT_R16_FLOAT) ||
+                        (rd.Format == DXGI_FORMAT_R16G16B16A16_UNORM) ||
+                        (rd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && rd.Width >= 256u && rd.Height >= 144u);
+                    if (!isDeadTarget) {
+                        allDeadVv = false;
+                        break;
+                    }
+                }
+                if (allDeadVv) {
+                    skipKind = 2u;
+                }
+            }
+        }
+        {
+            std::unique_lock<std::shared_mutex> slk(mSkipDrawMutex);
+            if (skipKind != 0u) {
+                mSkipDrawCmdState[cmdList] = skipKind;
+            } else {
+                mSkipDrawCmdState.erase(cmdList);
+            }
+            mActiveSkipCmdCount.store(static_cast<uint32_t>(mSkipDrawCmdState.size()), std::memory_order_relaxed);
+        }
+    }
+
     if (cmdList != nullptr && mLocked) {
         // w39h: Identify barrier-free worker lists that only draw Vibrant Visuals dead HDR/bloom/linearZ passes.
         bool allDeadVvTargets = (numRTVs >= 1u && rtvs != nullptr && !firstRtvIsBackbuffer);
@@ -271,6 +323,29 @@ bool RenderDragonFrontend::IsDeadVvOnlyCmdList(ID3D12GraphicsCommandList* cmdLis
            mDisqualifiedDeadVvCmdLists.find(cmdList) == mDisqualifiedDeadVvCmdLists.end();
 }
 
+void RenderDragonFrontend::SetLastFrameSpliced(bool spliced, bool skipShadows, bool skipVv) noexcept {
+    mLastFrameSpliced.store(spliced, std::memory_order_relaxed);
+    mSkipShadowsActive.store(spliced && skipShadows, std::memory_order_relaxed);
+    mSkipVvActive.store(spliced && skipVv, std::memory_order_relaxed);
+}
+
+bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    if (!mEnabled || cmdList == nullptr ||
+        !mLastFrameSpliced.load(std::memory_order_relaxed) ||
+        mActiveSkipCmdCount.load(std::memory_order_relaxed) == 0u) {
+        return false;
+    }
+    std::shared_lock<std::shared_mutex> slk(mSkipDrawMutex);
+    auto it = mSkipDrawCmdState.find(cmdList);
+    if (it == mSkipDrawCmdState.end()) return false;
+    if (it->second == 1u) {
+        mSkippedShadowDraws.fetch_add(1u, std::memory_order_relaxed);
+    } else {
+        mSkippedVvDraws.fetch_add(1u, std::memory_order_relaxed);
+    }
+    return true;
+}
+
 bool RenderDragonFrontend::IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
     if (!mEnabled || cmdList == nullptr) return false;
     std::lock_guard<std::mutex> lock(mMutex);
@@ -311,6 +386,20 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mDeadVvCandidateCmdLists.clear();
         mDisqualifiedDeadVvCmdLists.clear();
     }
+    {
+        std::unique_lock<std::shared_mutex> slk(mSkipDrawMutex);
+        mSkipDrawCmdState.clear();
+        mActiveSkipCmdCount.store(0u, std::memory_order_relaxed);
+    }
+    const uint32_t sd = mSkippedShadowDraws.exchange(0u, std::memory_order_relaxed);
+    const uint32_t vd = mSkippedVvDraws.exchange(0u, std::memory_order_relaxed);
+    static bool sLoggedDrawSkip = false;
+    if (!sLoggedDrawSkip && (sd > 0u || vd > 0u)) {
+        sLoggedDrawSkip = true;
+        char dsBuf[128]{};
+        std::snprintf(dsBuf, sizeof(dsBuf), "[RD_VV_DRAW_SKIP] skippedShadowDraws=%u skippedVvDraws=%u", sd, vd);
+        D3D12ArkeHook::LogCalibrationLine(dsBuf);
+    }
 
     if (shouldLog) {
         char buf[320]{};
@@ -343,6 +432,14 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mDisqualifiedShadowCmdLists.clear();
     mDeadVvCandidateCmdLists.clear();
     mDisqualifiedDeadVvCmdLists.clear();
+    mLastFrameSpliced.store(false, std::memory_order_relaxed);
+    mSkipShadowsActive.store(false, std::memory_order_relaxed);
+    mSkipVvActive.store(false, std::memory_order_relaxed);
+    {
+        std::unique_lock<std::shared_mutex> slk(mSkipDrawMutex);
+        mSkipDrawCmdState.clear();
+        mActiveSkipCmdCount.store(0u, std::memory_order_relaxed);
+    }
     mLocked                   = false;
     mLoggedW                  = 0u;
     mLoggedH                  = 0u;

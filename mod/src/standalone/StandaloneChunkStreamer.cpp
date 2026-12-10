@@ -73,6 +73,7 @@ std::mutex                                          g_QueueMutex;
 std::deque<SubchunkKey>                             g_DirtyQueue;
 std::unordered_set<SubchunkKey, SubchunkKeyHash>    g_QueuedSet;
 std::unordered_set<SubchunkKey, SubchunkKeyHash>    g_BuiltSet;
+std::unordered_map<SubchunkKey, uint8_t, SubchunkKeyHash> g_EmptyBuildCounts;
 std::unordered_map<const void*, CachedBlockInfo>    g_BlockCache;
 
 void EnqueueSubchunk(int32_t cx, int32_t cy, int32_t cz, bool urgent) noexcept {
@@ -80,7 +81,7 @@ void EnqueueSubchunk(int32_t cx, int32_t cy, int32_t cz, bool urgent) noexcept {
     const SubchunkKey k{ cx, cy, cz };
     std::lock_guard<std::mutex> lk(g_QueueMutex);
     if (g_QueuedSet.find(k) != g_QueuedSet.end()) return;
-    if (g_DirtyQueue.size() >= 2048u) return;
+    if (g_DirtyQueue.size() >= 8192u) return;
     g_QueuedSet.insert(k);
     if (urgent) {
         g_DirtyQueue.push_front(k);
@@ -860,7 +861,15 @@ bool BuildSubchunkMesh(
         else if (ny >= 16){ targetStor = storPY; ly = 0; }
         else if (nz < 0)  { targetStor = storNZ; lz = 15; }
         else if (nz >= 16){ targetStor = storPZ; lz = 0; }
-        if (targetStor == nullptr) return {};
+        if (targetStor == nullptr) {
+            // w39i: Never emit phantom 16-block vertical chunk-seam walls when a horizontal neighbor chunk is unloaded.
+            if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16) {
+                CachedBlockInfo solidBorder{};
+                solidBorder.voxelClass = 1u;
+                return solidBorder;
+            }
+            return {};
+        }
         const uint16_t idx = static_cast<uint16_t>((lx << 8) | (lz << 4) | ly);
         return ClassifyBlockRaw(SafeGetElement(targetStor, idx, st.scsGetElementVidx), st);
     };
@@ -1221,6 +1230,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             g_DirtyQueue.clear();
             g_QueuedSet.clear();
             g_BuiltSet.clear();
+            g_EmptyBuildCounts.clear();
         }
         g_BlockCache.clear();
         for (const auto& sk : stale) {
@@ -1270,8 +1280,26 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
             }
         }
+        // w39i: Prioritize inner ring (r=2..0 pushed to front so r=0 pops first), then outer ring (r=3..8 to back).
         constexpr int kRad = 8;
         std::lock_guard<std::mutex> lk(g_QueueMutex);
+        for (int r = 2; r >= 0; --r) {
+            for (int dx = -r; dx <= r; ++dx) {
+                for (int dz = -r; dz <= r; ++dz) {
+                    if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
+                    for (int dy = -2; dy <= 2; ++dy) {
+                        const int32_t sy = camCy + dy;
+                        if (sy < -8 || sy > 24) continue;
+                        const SubchunkKey k{ camCx + dx, sy, camCz + dz };
+                        if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() &&
+                            g_DirtyQueue.size() < 8192u) {
+                            g_QueuedSet.insert(k);
+                            g_DirtyQueue.push_front(k);
+                        }
+                    }
+                }
+            }
+        }
         for (int r = 0; r <= kRad; ++r) {
             for (int dx = -r; dx <= r; ++dx) {
                 for (int dz = -r; dz <= r; ++dz) {
@@ -1281,7 +1309,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                         if (sy < -8 || sy > 24) continue;
                         const SubchunkKey k{ camCx + dx, sy, camCz + dz };
                         if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() &&
-                            g_DirtyQueue.size() < 4096u) {
+                            g_DirtyQueue.size() < 8192u) {
                             g_QueuedSet.insert(k);
                             g_DirtyQueue.push_back(k);
                         }
@@ -1299,7 +1327,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         pendingDirty = g_DirtyQueue.size();
     }
-    const uint32_t maxPerTick = (pendingDirty > 48u) ? 24u : 8u;
+    const uint32_t maxPerTick = (pendingDirty > 48u) ? 32u : 10u;
     uint32_t processed = 0u;
 
     while (processed < maxPerTick) {
@@ -1314,12 +1342,21 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
 
         BridgeSubchunkMesh mesh{};
         if (BuildSubchunkMesh(chunkSrc, key, mStructs, mesh)) {
-            {
-                std::lock_guard<std::mutex> lk(g_QueueMutex);
-                g_BuiltSet.insert(key);
-            }
             const bool hasData = !mesh.opaqueVerts.empty() || !mesh.cutoutVerts.empty() ||
                                  !mesh.waterVerts.empty() || !mesh.emissiveLights.empty();
+            {
+                std::lock_guard<std::mutex> lk(g_QueueMutex);
+                if (hasData) {
+                    g_BuiltSet.insert(key);
+                    g_EmptyBuildCounts.erase(key);
+                } else {
+                    // w39i: Do not permanently seal empty subchunks on first probe (world-load streaming race).
+                    uint8_t& cnt = g_EmptyBuildCounts[key];
+                    if (++cnt >= 3u) {
+                        g_BuiltSet.insert(key);
+                    }
+                }
+            }
             if (hasData) {
                 if (!mLoggedFirstMesh.load(std::memory_order_relaxed) &&
                     !mLoggedFirstMesh.exchange(true, std::memory_order_acq_rel) && mLogFn != nullptr) {
