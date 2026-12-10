@@ -67,6 +67,7 @@ public:
 
     void OnDispatch(ID3D12GraphicsCommandList* cmdList) noexcept;
     [[nodiscard]] bool IsShadowOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] bool IsDeadVvOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
 
     void OnPresent(uint32_t frameIndex) noexcept;
@@ -106,6 +107,8 @@ private:
     std::unordered_set<ID3D12GraphicsCommandList*> mGbufDoneCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mShadowCandidateCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mDisqualifiedShadowCmdLists;
+    std::unordered_set<ID3D12GraphicsCommandList*> mDeadVvCandidateCmdLists;
+    std::unordered_set<ID3D12GraphicsCommandList*> mDisqualifiedDeadVvCmdLists;
 };
 
 } // namespace vanillart::hook

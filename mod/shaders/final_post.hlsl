@@ -139,7 +139,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
 
     float3 feetPos  = ReconstructRelPos(uv, depth);
     float  viewDist = length(feetPos);
-    if (viewDist < 0.30) {
+    if (viewDist < 0.85) {
         return hdrHere;
     }
     float3 V        = -feetPos / viewDist;

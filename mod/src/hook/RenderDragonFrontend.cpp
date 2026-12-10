@@ -62,6 +62,37 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
         }
     }
 
+    if (cmdList != nullptr && mLocked) {
+        // w39h: Identify barrier-free worker lists that only draw Vibrant Visuals dead HDR/bloom/linearZ passes.
+        bool allDeadVvTargets = (numRTVs >= 1u && rtvs != nullptr && !firstRtvIsBackbuffer);
+        if (allDeadVvTargets) {
+            for (uint32_t ri = 0u; ri < numRTVs; ++ri) {
+                ID3D12Resource* r = rtvs[ri];
+                if (r == nullptr || r == mTargets.gbuf0Uint16 || r == mTargets.gbuf1Unorm8 ||
+                    r == mTargets.gbuf2Fp16 || r == mTargets.preHudLdr) {
+                    allDeadVvTargets = false;
+                    break;
+                }
+                const D3D12_RESOURCE_DESC rd = r->GetDesc();
+                const bool isVvHdrOrBloom = (r == mTargets.deferredHdr || r == mTargets.linearDepthR32 ||
+                                             rd.Format == DXGI_FORMAT_R11G11B10_FLOAT ||
+                                             rd.Format == DXGI_FORMAT_R16_FLOAT);
+                if (!isVvHdrOrBloom) {
+                    allDeadVvTargets = false;
+                    break;
+                }
+            }
+        }
+        if (allDeadVvTargets) {
+            if (mDisqualifiedDeadVvCmdLists.find(cmdList) == mDisqualifiedDeadVvCmdLists.end()) {
+                mDeadVvCandidateCmdLists.insert(cmdList);
+            }
+        } else {
+            mDisqualifiedDeadVvCmdLists.insert(cmdList);
+            mDeadVvCandidateCmdLists.erase(cmdList);
+        }
+    }
+
     if (rtvs == nullptr) {
         return;
     }
@@ -155,6 +186,8 @@ void RenderDragonFrontend::OnResourceBarrier(
     std::lock_guard<std::mutex> lock(mMutex);
     mDisqualifiedShadowCmdLists.insert(cmdList);
     mShadowCandidateCmdLists.erase(cmdList);
+    mDisqualifiedDeadVvCmdLists.insert(cmdList);
+    mDeadVvCandidateCmdLists.erase(cmdList);
 
     // w39d: Deterministic depth-copy barrier lock (Mojang copies opaqueDepth [DW->COPY_SRC] -> translucentDepth [->COPY_DEST]).
     if (mTargets.width > 0u && mTargets.height > 0u) {
@@ -231,6 +264,13 @@ bool RenderDragonFrontend::IsShadowOnlyCmdList(ID3D12GraphicsCommandList* cmdLis
            mDisqualifiedShadowCmdLists.find(cmdList) == mDisqualifiedShadowCmdLists.end();
 }
 
+bool RenderDragonFrontend::IsDeadVvOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    if (!mEnabled || cmdList == nullptr) return false;
+    std::lock_guard<std::mutex> lock(mMutex);
+    return mDeadVvCandidateCmdLists.find(cmdList) != mDeadVvCandidateCmdLists.end() &&
+           mDisqualifiedDeadVvCmdLists.find(cmdList) == mDisqualifiedDeadVvCmdLists.end();
+}
+
 bool RenderDragonFrontend::IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
     if (!mEnabled || cmdList == nullptr) return false;
     std::lock_guard<std::mutex> lock(mMutex);
@@ -268,6 +308,8 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mGbufDoneCmdLists.clear();
         mShadowCandidateCmdLists.clear();
         mDisqualifiedShadowCmdLists.clear();
+        mDeadVvCandidateCmdLists.clear();
+        mDisqualifiedDeadVvCmdLists.clear();
     }
 
     if (shouldLog) {
@@ -299,6 +341,8 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mGbufDoneCmdLists.clear();
     mShadowCandidateCmdLists.clear();
     mDisqualifiedShadowCmdLists.clear();
+    mDeadVvCandidateCmdLists.clear();
+    mDisqualifiedDeadVvCmdLists.clear();
     mLocked                   = false;
     mLoggedW                  = 0u;
     mLoggedH                  = 0u;

@@ -24,7 +24,7 @@ struct VanillaRTSettings {
     int   sharcUpdateRate     = 1; // 0=1/8, 1=1/4, 2=1/2
     int   bloomQuality        = 1; // 0=Off, 1=Fast Dual, 2=Full
     bool  entityMotionVectors = true;
-    bool  skipNativeShadows   = false; // w34: omit Mojang's redundant RenderDragon shadow-map worker lists
+    bool  skipNativeShadows   = true;  // w39h: omit Mojang's redundant RenderDragon shadow-map worker lists by default
     // --- Direct & Indirect Lighting ---
     float sunBrightness       = 1.00f;
     float moonBrightness      = 0.35f;

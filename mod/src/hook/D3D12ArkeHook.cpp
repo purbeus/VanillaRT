@@ -111,6 +111,8 @@ std::deque<PendingCameraFrame> g_PendingCamQueue;
 camera::CameraHistoryTracker   g_LatchedGbufferCamera{};
 bool                           g_HasLatchedGbufferCamera = false;
 int                            g_CamPopLogCount          = 0;
+std::atomic<bool>              g_RdNeedsCamDrain{ true };
+uint32_t                       g_RdLastSpliceFrame       = 0u;
 
 // Heap-allocated so D3D12 COM destructors NEVER run inside DLL_PROCESS_DETACH under the Windows Loader Lock
 // on Alt-F4; both are still explicitly freed in D3D12ArkeHook::Uninstall() during live mod unload.
@@ -1080,11 +1082,23 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     {
         std::lock_guard<std::mutex> lock(mMutex);
         if (!g_PendingCamQueue.empty()) {
-            // w39g: Always drain to the newest live $render camera (back + clear) so skipped frames,
-            // world switches, pauses, and resizes never lock g_PendingCamQueue into a stale FIFO backlog.
+            // w39h: True FIFO (front/pop_front) in steady state so GPU G-buffer frame N matches CPU camera N
+            // (zero shadow detachment/pan flicker), with automatic drain on startup, resize, or skipped frames.
             const size_t qBefore = g_PendingCamQueue.size();
-            const PendingCameraFrame f = g_PendingCamQueue.back();
-            g_PendingCamQueue.clear();
+            const bool frameGap  = (g_RdLastSpliceFrame != 0u) &&
+                                   (mFrameIndex < g_RdLastSpliceFrame || (mFrameIndex - g_RdLastSpliceFrame) > 2u);
+            PendingCameraFrame f{};
+            if (g_RdNeedsCamDrain.exchange(false, std::memory_order_acq_rel) || frameGap) {
+                f = g_PendingCamQueue.back();
+                g_PendingCamQueue.clear();
+            } else {
+                while (g_PendingCamQueue.size() > 2u) {
+                    g_PendingCamQueue.pop_front();
+                }
+                f = g_PendingCamQueue.front();
+                g_PendingCamQueue.pop_front();
+            }
+            g_RdLastSpliceFrame = mFrameIndex;
             mCamera.SetCurrentCamera(
                 f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
             );
@@ -3011,16 +3025,18 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             WaitForSingleObject(hook.mRdSpliceFenceEvent, 2000u);
                         }
 
-                        static const bool sRdForwardDisabled = []() noexcept {
+                        // w39h: Opt-in forward PBR splice (disabled by default so Vibrant Visuals SSR water
+                        // never overwrites VanillaRT CSTranslucent ray-traced water). Set VANILLART_RD_FORWARD=1 to test.
+                        static const bool sRdForwardEnabled = []() noexcept {
                             char fb[16]{};
                             const DWORD n = GetEnvironmentVariableA("VANILLART_RD_FORWARD", fb, sizeof(fb));
-                            return (n > 0u && fb[0] == '0');
+                            return (n > 0u && fb[0] == '1');
                         }();
                         const bool deferredHdrSizeOk = (targets.deferredHdr != nullptr) &&
                             (targets.deferredHdr->GetDesc().Width == targets.width) &&
                             (targets.deferredHdr->GetDesc().Height == targets.height);
                         const bool hasForwardSplice =
-                            !sRdForwardDisabled && hasTranslucentSplice &&
+                            sRdForwardEnabled && hasTranslucentSplice &&
                             deferredHdrSizeOk && (targets.forwardBeginBeforeState != 0u) &&
                             (fwdBegIdx > transIdx) && (fwdEndIdx >= fwdBegIdx) && (fwdEndIdx < preHudIdx);
                         if (hasForwardSplice) {
@@ -3052,20 +3068,31 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                 return (n > 0u && buf[0] == '1');
                             }();
                             const bool sSkipShadows = sSkipShadowsEnv || core::SettingsStore::Instance().Snapshot().skipNativeShadows;
+                            static const bool sSkipDeadVv = []() noexcept {
+                                char vb[16]{};
+                                const DWORD n = GetEnvironmentVariableA("VANILLART_RD_SKIP_VV", vb, sizeof(vb));
+                                return !(n > 0u && vb[0] == '0');
+                            }();
                             static bool sLoggedSkip = false;
                             uint32_t skippedCount = 0u;
+                            uint32_t skippedVvCount = 0u;
                             std::vector<ID3D12CommandList*> spliced;
                             spliced.reserve(NumCommandLists + 5u);
                             auto& rdFe = RenderDragonFrontend::Instance();
                             for (UINT i = 0u; i < NumCommandLists; ++i) {
-                                if (sSkipShadows &&
-                                    static_cast<int>(i) != opaqueIdx &&
-                                    static_cast<int>(i) != transIdx &&
-                                    static_cast<int>(i) != fwdBegIdx &&
-                                    static_cast<int>(i) != fwdEndIdx &&
-                                    static_cast<int>(i) != preHudIdx &&
-                                    rdFe.IsShadowOnlyCmdList(static_cast<ID3D12GraphicsCommandList*>(ppCommandLists[i]))) {
+                                const bool isAnchorIdx =
+                                    static_cast<int>(i) == opaqueIdx ||
+                                    static_cast<int>(i) == transIdx ||
+                                    static_cast<int>(i) == fwdBegIdx ||
+                                    static_cast<int>(i) == fwdEndIdx ||
+                                    static_cast<int>(i) == preHudIdx;
+                                auto* gclSkip = static_cast<ID3D12GraphicsCommandList*>(ppCommandLists[i]);
+                                if (!isAnchorIdx && sSkipShadows && rdFe.IsShadowOnlyCmdList(gclSkip)) {
                                     ++skippedCount;
+                                    continue;
+                                }
+                                if (!isAnchorIdx && !hasForwardSplice && sSkipDeadVv && rdFe.IsDeadVvOnlyCmdList(gclSkip)) {
+                                    ++skippedVvCount;
                                     continue;
                                 }
                                 if (hasForwardSplice && static_cast<int>(i) == fwdBegIdx) {
@@ -3082,10 +3109,10 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                     spliced.push_back(slot.listB.Get());
                                 }
                             }
-                            if (sSkipShadows && skippedCount > 0u && !sLoggedSkip) {
+                            if ((skippedCount > 0u || skippedVvCount > 0u) && !sLoggedSkip) {
                                 sLoggedSkip = true;
-                                char skBuf[96]{};
-                                std::snprintf(skBuf, sizeof(skBuf), "[RD_PASS_SKIP] skippedShadowLists=%u", skippedCount);
+                                char skBuf[128]{};
+                                std::snprintf(skBuf, sizeof(skBuf), "[RD_PASS_SKIP] skippedShadowLists=%u skippedVvLists=%u", skippedCount, skippedVvCount);
                                 WriteCalibrationLine(skBuf);
                             }
                             hook.mOrigExecuteCommandLists(self, static_cast<UINT>(spliced.size()), spliced.data());
@@ -4271,6 +4298,8 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             std::lock_guard<std::mutex> lock(hook.mMutex);
             hook.mSwapchainBackbuffers.clear();
             hook.mArkeRgba16fTargets.clear();
+            g_PendingCamQueue.clear();
+            g_RdNeedsCamDrain.store(true, std::memory_order_release);
             hook.mTrackedResourceStates.clear();
             hook.mCmdListStates.clear();
             hook.mFrameRes.colortex0    = nullptr;
