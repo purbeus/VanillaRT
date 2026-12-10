@@ -320,9 +320,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             float3 skyAmb   = lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, saturate(N.y * 0.5 + 0.5)) * (0.48 * hemiSky);
             irrad           = max(shIrr, shUp * 0.72) + skyAmb + float3(0.07, 0.07, 0.08);
             float  ndotl    = saturate(dot(N, sunDir) * 0.75 + 0.25);
+            specRad += lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.5) * F0 * (0.28 * hemiSky * (1.0 - roughness * 0.70));
             if (sunVisH > 0.01 && (g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-                float cScaleH = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
+                float  cScaleH = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
                 irrad += g_SunRadiance.rgb * (ndotl * sunVisH * cScaleH * 0.85);
+                float3 hHalf = normalize(V + sunDir);
+                float  hSpec = pow(saturate(dot(N, hHalf)), lerp(96.0, 12.0, roughness * roughness)) * (1.0 - roughness * 0.65);
+                specRad += g_SunRadiance.rgb * F0 * (hSpec * sunVisH * cScaleH * 1.15);
             }
             if (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u) {
                 int3 htc = int3(floor((g_CameraPos.xyz - float3(g_LightGridOrigin)) * 0.125));

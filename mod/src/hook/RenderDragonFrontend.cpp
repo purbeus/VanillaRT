@@ -27,6 +27,9 @@ void RenderDragonFrontend::InitializeOnce() noexcept {
     if (const char* v = std::getenv("VANILLART_DISABLE_ARKE"); v != nullptr && v[0] == '1') {
         mEnabled = true;
     }
+    if (const char* v = std::getenv("VANILLART_SKIP_VV_COMPUTE"); v != nullptr && v[0] == '0') {
+        mSkipVvComputeEnabled = false;
+    }
 }
 
 void RenderDragonFrontend::OnOMSetRenderTargets(
@@ -77,10 +80,12 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             const bool isGbufMrt = (numRTVs == 3u && rtvs[0] != nullptr &&
                                     rtvs[0]->GetDesc().Format == DXGI_FORMAT_R16G16B16A16_UINT);
             if (!isGbufMrt) {
+                const bool isPostDeferredPair = (numRTVs >= 2u && rtvs[0] == mTargets.deferredHdr);
                 bool allDeadVv = true;
                 for (uint32_t ri = 0u; ri < numRTVs; ++ri) {
                     ID3D12Resource* r = rtvs[ri];
-                    if (r == nullptr || r == mTargets.gbuf0Uint16 || r == mTargets.gbuf1Unorm8 || r == mTargets.gbuf2Fp16) {
+                    if (r == nullptr || r == mTargets.gbuf0Uint16 || r == mTargets.gbuf1Unorm8 ||
+                        (r == mTargets.gbuf2Fp16 && !isPostDeferredPair)) {
                         allDeadVv = false;
                         break;
                     }
@@ -91,8 +96,9 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                         (r == mTargets.preHudLdr) ||
                         (rd.Format == DXGI_FORMAT_R11G11B10_FLOAT) ||
                         (rd.Format == DXGI_FORMAT_R16_FLOAT) ||
+                        (rd.Format == DXGI_FORMAT_R16G16_FLOAT) ||
                         (rd.Format == DXGI_FORMAT_R16G16B16A16_UNORM) ||
-                        (rd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && rd.Width >= 256u && rd.Height >= 144u);
+                        (rd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
                     if (!isDeadTarget) {
                         allDeadVv = false;
                         break;
@@ -346,6 +352,28 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
     return true;
 }
 
+bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept {
+    if (!mEnabled || !mSkipVvComputeEnabled || cmdList == nullptr ||
+        !mLastFrameSpliced.load(std::memory_order_relaxed) ||
+        !mSkipVvActive.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    if (mLoggedDispatchShapeCount.load(std::memory_order_relaxed) < 32u) {
+        const uint64_t key = (static_cast<uint64_t>(gx & 0xFFFFFu) << 40u) |
+                             (static_cast<uint64_t>(gy & 0xFFFFFu) << 20u) |
+                             static_cast<uint64_t>(gz & 0xFFFFFu);
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (mLoggedDispatchShapeCount.load(std::memory_order_relaxed) < 32u && mLoggedDispatchShapes.insert(key).second) {
+            mLoggedDispatchShapeCount.fetch_add(1u, std::memory_order_relaxed);
+            char dbuf[128]{};
+            std::snprintf(dbuf, sizeof(dbuf), "[RD_VV_DISPATCH] gx=%u gy=%u gz=%u skipped=1", gx, gy, gz);
+            D3D12ArkeHook::LogCalibrationLine(dbuf);
+        }
+    }
+    mSkippedVvDispatches.fetch_add(1u, std::memory_order_relaxed);
+    return true;
+}
+
 bool RenderDragonFrontend::IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
     if (!mEnabled || cmdList == nullptr) return false;
     std::lock_guard<std::mutex> lock(mMutex);
@@ -393,11 +421,12 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
     }
     const uint32_t sd = mSkippedShadowDraws.exchange(0u, std::memory_order_relaxed);
     const uint32_t vd = mSkippedVvDraws.exchange(0u, std::memory_order_relaxed);
+    const uint32_t vc = mSkippedVvDispatches.exchange(0u, std::memory_order_relaxed);
     static bool sLoggedDrawSkip = false;
-    if (!sLoggedDrawSkip && (sd > 0u || vd > 0u)) {
+    if (!sLoggedDrawSkip && (sd > 0u || vd > 0u || vc > 0u)) {
         sLoggedDrawSkip = true;
-        char dsBuf[128]{};
-        std::snprintf(dsBuf, sizeof(dsBuf), "[RD_VV_DRAW_SKIP] skippedShadowDraws=%u skippedVvDraws=%u", sd, vd);
+        char dsBuf[160]{};
+        std::snprintf(dsBuf, sizeof(dsBuf), "[RD_VV_DRAW_SKIP] skippedShadowDraws=%u skippedVvDraws=%u skippedVvDispatches=%u", sd, vd, vc);
         D3D12ArkeHook::LogCalibrationLine(dsBuf);
     }
 
@@ -427,6 +456,8 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mDepthRolesLockedByBarrier = false;
     mPostRtLogCount            = 0u;
     mLoggedPostRtKeys.clear();
+    mLoggedDispatchShapes.clear();
+    mLoggedDispatchShapeCount.store(0u, std::memory_order_relaxed);
     mGbufDoneCmdLists.clear();
     mShadowCandidateCmdLists.clear();
     mDisqualifiedShadowCmdLists.clear();

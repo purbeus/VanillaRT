@@ -60,28 +60,39 @@ uint GetVolumetricQuality()  { return (g_PerfFlags >> 2u) & 3u; } // 0=Off, 1=Pe
 uint GetReflectionQuality()  { return (g_PerfFlags >> 4u) & 3u; } // 0=SpecOnly, 1=Perf(48m), 2=High(72m)
 uint GetSharcUpdateRate()    { return (g_PerfFlags >> 6u) & 3u; } // 0=1/8, 1=1/4, 2=1/2
 
-float3 SampleVolumetricBilateral(uint2 px, float curDist) {
+float3 SampleVolumetricBilateralUv(float2 uv, float curDist) {
     if (GetVolumetricQuality() == 0u) return float3(0.0, 0.0, 0.0);
-    int2 halfMax = max(int2((g_RenderSize + 1u) >> 1u) - 1, int2(0, 0));
-    float2 hf = (float2(px) + 0.5) * 0.5 - 0.5;
-    int2 b0 = clamp(int2(floor(hf)), int2(0, 0), halfMax);
-    float2 f = saturate(hf - float2(b0));
-    float invDepthScale = rcp(max(curDist * 0.25, 1.5));
+    uint2  halfSize = (g_RenderSize + 1u) >> 1u;
+    int2   halfMax  = max(int2(halfSize) - 1, int2(0, 0));
+    float2 hf       = uv * float2(halfSize) - 0.5;
+    int2   b0       = clamp(int2(floor(hf)), int2(0, 0), halfMax);
+    float2 f        = saturate(hf - float2(b0));
+    bool   curIsSky = (curDist > 100.0);
+    float  invDepthScale = rcp(max(curDist * 0.14, 1.0));
+    float  maxDiff  = max(curDist * 0.45, 4.0);
 
-    float3 sum = 0.0;
+    float3 sum  = 0.0;
     float  wSum = 0.0;
     [unroll] for (int dy = 0; dy <= 1; ++dy) {
         [unroll] for (int dx = 0; dx <= 1; ++dx) {
-            int2 tc = clamp(b0 + int2(dx, dy), int2(0, 0), halfMax);
+            int2   tc  = clamp(b0 + int2(dx, dy), int2(0, 0), halfMax);
             float4 tap = g_CurrVolumetricSrv.Load(int3(tc, 0));
-            float bw = ((dx == 0) ? (1.0 - f.x) : f.x) * ((dy == 0) ? (1.0 - f.y) : f.y);
-            float dw = exp(-abs(tap.a - curDist) * invDepthScale);
-            float w = bw * dw;
-            sum += tap.rgb * w;
+            bool   tapIsSky = (tap.a > 100.0);
+            if (curIsSky != tapIsSky) continue;
+            float  dDiff = abs(tap.a - curDist);
+            if (!curIsSky && dDiff > maxDiff) continue;
+            float  bw  = ((dx == 0) ? (1.0 - f.x) : f.x) * ((dy == 0) ? (1.0 - f.y) : f.y);
+            float  dw  = curIsSky ? 1.0 : exp(-dDiff * invDepthScale);
+            float  w   = bw * dw;
+            sum  += tap.rgb * w;
             wSum += w;
         }
     }
-    return (wSum > 1e-5) ? (sum * rcp(wSum)) : float3(0.0, 0.0, 0.0);
+    return (wSum > 0.02) ? (sum * rcp(wSum)) : float3(0.0, 0.0, 0.0);
+}
+
+float3 SampleVolumetricBilateral(uint2 px, float curDist) {
+    return SampleVolumetricBilateralUv((float2(px) + 0.5) / float2(g_RenderSize), curDist);
 }
 
 // w23: Calm, pixel-stylized 8x8 world-texel-locked single-octave Voronoi caustic network.

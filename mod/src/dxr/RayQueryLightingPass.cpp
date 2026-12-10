@@ -622,6 +622,7 @@ void RayQueryLightingPass::Dispatch(
             tsHeap,
             tsBase
         );
+        mLastCurrVolumetric = stateTracker.CurrVolumetricResource();
         return;
     }
 }
@@ -637,6 +638,6 @@ void RayQueryLightingPass::DispatchTranslucent(ID3D12GraphicsCommandList* cmdLis
 ||
  mLastFrameConstantsGpuVa == 0ull) return;
     ID3D12Resource* atlas = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
-    mTexelCache.DispatchTranslucent(cmdList, arkeRes, opaqueDepth, *mLastAsManager, mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(), mLastFrameConstantsGpuVa);
+    mTexelCache.DispatchTranslucent(cmdList, arkeRes, opaqueDepth, *mLastAsManager, mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(), mLastFrameConstantsGpuVa, mLastCurrVolumetric);
 }
 } // namespace vanillart::dxr

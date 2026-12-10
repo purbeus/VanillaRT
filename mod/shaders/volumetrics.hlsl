@@ -16,7 +16,7 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
     float  cosT    = dot(viewDir, sunDir);
     if (!isNight && cosT < -0.15) return float3(0.0, 0.0, 0.0);
 
-    float marchMax = isSkyRay ? (isNight ? 96.0 : 88.0) : min(maxDist, isNight ? 96.0 : 88.0);
+    float marchMax = isSkyRay ? (isNight ? 96.0 : 88.0) : min(max(maxDist - 0.25, 0.0), isNight ? 96.0 : 88.0);
     if (marchMax < 2.2) return float3(0.0, 0.0, 0.0);
 
     uint  steps    = (volQ >= 2u) ? ((!isNight && cosT > 0.40) ? 4u : 3u)
@@ -227,11 +227,30 @@ void CSVolumetrics(uint3 dtid : SV_DispatchThreadID) {
             }
         }
         if (hasUv) {
-            float4 prev      = g_PrevVolumetric.SampleLevel(g_LinearClamp, prevUv, 0);
-            float  depthDiff = abs(prev.a - maxDist) / max(max(prev.a, maxDist), 2.0);
-            if (depthDiff < 0.08 || (isSky && prev.a > 100.0)) {
+            int2   hMax = max(int2(halfSize) - 1, int2(0, 0));
+            float2 pf   = prevUv * float2(halfSize) - 0.5;
+            int2   p0   = clamp(int2(floor(pf)), int2(0, 0), hMax);
+            float2 fr   = saturate(pf - float2(p0));
+            float3 hSum = 0.0;
+            float  hW   = 0.0;
+            [unroll] for (int dy = 0; dy <= 1; ++dy) {
+                [unroll] for (int dx = 0; dx <= 1; ++dx) {
+                    int2   tc   = clamp(p0 + int2(dx, dy), int2(0, 0), hMax);
+                    float4 ptap = g_PrevVolumetric.Load(int3(tc, 0));
+                    bool   pSky = (ptap.a > 100.0);
+                    if (isSky != pSky) continue;
+                    float  dRel = abs(ptap.a - maxDist) / max(max(ptap.a, maxDist), 2.0);
+                    if (!isSky && dRel >= 0.08) continue;
+                    float  bw   = ((dx == 0) ? (1.0 - fr.x) : fr.x) * ((dy == 0) ? (1.0 - fr.y) : fr.y);
+                    float  dw   = isSky ? 1.0 : exp(-dRel * 18.0);
+                    float  w    = bw * dw;
+                    hSum += min(max(ptap.rgb, 0.0), float3(4.0, 4.0, 4.0)) * w;
+                    hW   += w;
+                }
+            }
+            if (hW > 0.05) {
                 histValid = true;
-                blended   = lerp(min(max(prev.rgb, 0.0), float3(4.0, 4.0, 4.0)), curVol, 0.12);
+                blended   = lerp(hSum * rcp(hW), curVol, 0.14);
             }
         }
     }

@@ -79,6 +79,7 @@ private:
     ID3D12Resource*                     mBlockAtlasOverride      = nullptr;
     const AccelerationStructureManager* mLastAsManager           = nullptr;
     D3D12_GPU_VIRTUAL_ADDRESS           mLastFrameConstantsGpuVa = 0ull;
+    ID3D12Resource* mLastCurrVolumetric = nullptr;
     uint8_t*        mMappedFrameConstants = nullptr;
     uint32_t        mDescriptorSize       = 0u;
     uint32_t        mSlotCursor           = 0u;

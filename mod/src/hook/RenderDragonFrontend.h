@@ -72,6 +72,7 @@ public:
     [[nodiscard]] bool IsDeadVvOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
     void SetLastFrameSpliced(bool spliced, bool skipShadows, bool skipVv) noexcept;
     [[nodiscard]] bool ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] bool ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
 
     void OnPresent(uint32_t frameIndex) noexcept;
@@ -119,6 +120,10 @@ private:
     std::atomic<uint32_t>                          mActiveSkipCmdCount{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };
+    mutable std::atomic<uint32_t>                  mSkippedVvDispatches{ 0u };
+    bool                                           mSkipVvComputeEnabled = true;
+    std::atomic<uint32_t>                          mLoggedDispatchShapeCount{ 0u };
+    std::unordered_set<uint64_t>                   mLoggedDispatchShapes;
     mutable std::shared_mutex                      mSkipDrawMutex;
     std::unordered_map<ID3D12GraphicsCommandList*, uint8_t> mSkipDrawCmdState;
 };

@@ -3200,6 +3200,9 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDispatch(
     if (g_InternalCallDepth == 0) {
         if (RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
             RenderDragonFrontend::Instance().OnDispatch(self);
+            if (RenderDragonFrontend::Instance().ShouldSkipDispatch(self, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ)) {
+                return;
+            }
         }
         if (RenderDragonDumper::Instance().IsRecording()) {
             RenderDragonDumper::Instance().RecordDispatch(self, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);

@@ -645,7 +645,8 @@ void TexelCache::DispatchTranslucent(
     ID3D12Resource*                     top4GridBuffer,
     ID3D12Resource*                     blockAtlas,
     ID3D12Resource*                     dummyBuffer,
-    D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa
+    D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa,
+    ID3D12Resource*                     currVolumetric
 ) {
     if (!mInitialized 
 ||
@@ -698,7 +699,11 @@ void TexelCache::DispatchTranslucent(
     CreateStructBufSRV(mDevice.Get(), top4GridBuffer ? top4GridBuffer : dummyBuffer, sizeof(uint32_t), cpuAt(12));
     CreateTex2DSRV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, cpuAt(13));
     CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(14));
-    CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(15));
+    if (currVolumetric != nullptr) {
+        CreateTex2DSRV(mDevice.Get(), currVolumetric, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(15));
+    } else {
+        CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(15));
+    }
     CreateTex2DUAV(mDevice.Get(), arkeRes.colortex5, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(16));
     CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(17));
     CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(18));

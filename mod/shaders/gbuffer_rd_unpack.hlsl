@@ -169,8 +169,10 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float4 relH   = mul(float4(ndc, depth, 1.0), g_InvViewProj);
     float3 relP   = relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
 
-    float  viewDist          = length(relP);
-    bool   isFirstPersonHand = (viewDist < 0.27);
+    float3 camFwd            = -g_InvView[2].xyz;
+    float  camFwdLen2        = dot(camFwd, camFwd);
+    float  eyeZ              = (camFwdLen2 > 1e-6) ? dot(relP, camFwd * rsqrt(camFwdLen2)) : length(relP);
+    bool   isFirstPersonHand = (eyeZ > 0.0 && eyeZ < 0.295);
     float2 mv                = isFirstPersonHand ? float2(0.0, 0.0) : ComputeStaticMotionVector(relP, currUv);
     float  entityMask        = isFirstPersonHand ? 1.0 : 0.0;
     if (isFirstPersonHand) {

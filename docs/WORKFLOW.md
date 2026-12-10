@@ -8,7 +8,7 @@ This document defines the dual-mode operating protocol between the remote **Orch
 
 At the start of every new chat - or whenever the Relay issues **`/mode`** or asks to switch workflows - the Orchestrator **MUST** ask:
 
-> **"Which workflow mode would you like to use for this session: **Direct Mode** (Orchestrator writes paste-safe PowerShell scripts + `docs/<tag>_audit.txt` file uploads) or **Executor Mode** (Orchestrator issues 5-backtick `w<N>` Work Orders to your local Executor agent)?"**
+> **"Which workflow mode would you like to use for this session: **Direct Mode** (Orchestrator writes paste-safe PowerShell scripts + `docs/audits/<tag>_audit.txt` file uploads) or **Executor Mode** (Orchestrator issues 5-backtick `w<N>` Work Orders to your local Executor agent)?"**
 
 Both modes share the same `w<N>` iteration numbering (`w35`, `w36`, `w37`, ...), the same `docs/CONTRACT.md` hard invariants, and the same mandatory GitHub sync gate.
 
@@ -18,7 +18,7 @@ Both modes share the same `w<N>` iteration numbering (`w35`, `w36`, `w37`, ...),
 
 ### Mode A - Direct Workflow (Orchestrator + Relay, No Local Agent)
 - **Orchestrator (Remote AI):** Authors self-contained, paste-safe PowerShell scripts wrapped in **four backticks** with ZERO `&` call operators, ZERO `|` pipes, ZERO here-strings, ZERO spaces before `$`, and semicolons terminating every statement so Windows Terminal cannot mangle pastes.
-- **File-Based Audit Protocol (Zero Terminal Copy-Paste):** Whenever the Orchestrator needs source slices, logs, or disassembly dumps, it emits a read-only PowerShell probe writing everything into **`docs\<tag>_audit.txt`** (e.g., `docs\w36_audit.txt`). The Relay drags and drops that `.txt` file directly into chat.
+- **File-Based Audit Protocol (Zero Terminal Copy-Paste):** Whenever the Orchestrator needs source slices, logs, or disassembly dumps, it emits a read-only PowerShell probe writing everything into **`docs\audits\<tag>_audit.txt`** (e.g., `docs\audits\w36_audit.txt`). The Relay drags and drops that `.txt` file directly into chat.
 - **Unified Patch + Build + Stage + Push:** Implementation scripts verify exact text anchors before patching, compile changed HLSL (`dxc.exe -T cs_6_5 -WX -O3`), build all 3 targets (`vanillart-standalone`, `vanillart-inject`, `vanillart-mod`), verify `dumpbin /DEPENDENTS` and `/EXPORTS`, stop `Minecraft.Windows.exe` if running, copy & SHA-256 verify `build\standalone\`, refresh `icacls` (`*S-1-15-2-1:(OI)(CI)(RX)`), and commit/push to GitHub.
 
 ### Mode B - Executor Workflow (Orchestrator + Relay + Local Agent)
@@ -45,8 +45,8 @@ All living project documentation resides under **`docs/`**:
 4. `docs/VIBRANT_VISUALS_PARITY.md` - Feature parity tracker against Bedrock Vibrant Visuals.
 5. `docs/DECOUPLING_INVESTIGATION.md` - Complete architectural breakdown of the zero-LeviLamina, native RenderDragon standalone port.
 
-- **New-Chat Relay Pack:** When starting a fresh Orchestrator conversation, attach the five Markdown files in `docs/` alongside the latest benchmark CSV, screenshot/video, or `docs/<tag>_audit.txt` dump.
-- **Temporary Audit Files:** All generated audit dumps (`docs/*_audit.txt`) are excluded by `.gitignore` so diagnostic snapshots never clutter Git history.
+- **New-Chat Relay Pack:** When starting a fresh Orchestrator conversation, attach the five Markdown files in `docs/` alongside the latest benchmark CSV, screenshot/video, or `docs/audits/<tag>_audit.txt` dump.
+- **Temporary Audit Files:** All generated audit dumps (`docs/audits/*_audit.txt`) are excluded by `.gitignore` so diagnostic snapshots never clutter Git history.
 - **Lookahead Prefetch (Executor Mode):** Work Orders ending a phase include exact struct/function slices needed for `w(N+1)`.
 - **Mandatory `docs/ARCHITECTURE.md` Sync Rule:** Every Work Order or Direct Mode iteration that adds, removes, renames, or alters pipeline stages, hooks, module ownership, build/deploy gates, or performance budgets **MUST** update `docs/ARCHITECTURE.md` in the same commit so the architectural reference never drifts behind live code.
 - **Legacy Compatibility Policy:** Native RenderDragon Standalone (`1.26.7003.0`) is the primary target; the LeviLamina + Arke (`1.26.60.05`) frontend is preserved under `legacy/` (scheduled for `w40` alongside standalone module renaming).
@@ -79,4 +79,4 @@ All living project documentation resides under **`docs/`**:
 
 - After every Work Order (in either Direct Mode or Executor Mode) passes its compile, export, and staging checks, commit and push the active branch to `origin` (`git push -u origin <branch>`).
 - Format commit messages as `w<N>: <concise summary>`.
-- **Strict Binary & Dump Exclusion:** Never commit `build/`, `mod/build/`, `mod/bin/`, `*.dll`, `*.pdb`, `*.exe`, `*.log`, `*.csv`, `docs/*_audit.txt`, or NVIDIA Streamline/NGX binaries. Always verify staged files contain zero binaries or logs before committing.
+- **Strict Binary & Dump Exclusion:** Never commit `build/`, `mod/build/`, `mod/bin/`, `*.dll`, `*.pdb`, `*.exe`, `*.log`, `*.csv`, `docs/audits/*_audit.txt`, or NVIDIA Streamline/NGX binaries. Always verify staged files contain zero binaries or logs before committing.
