@@ -44,10 +44,11 @@ public:
         const core::VanillaRTSettings&      settings,
         int                                 eyeMedium,
         float                               frameTimeSec,
-        float                               biomeGradeTemp = 0.0f,
-        float                               biomeGradeSat  = 1.0f,
-        ID3D12Resource*                     specAlbedoRes  = nullptr,
-        ID3D12Resource*                     externalHdrInput = nullptr
+        float                               biomeGradeTemp   = 0.0f,
+        float                               biomeGradeSat    = 1.0f,
+        ID3D12Resource*                     specAlbedoRes    = nullptr,
+        ID3D12Resource*                     externalHdrInput = nullptr,
+        ID3D12Resource*                     handDepthInput   = nullptr
     );
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
@@ -55,7 +56,7 @@ public:
 private:
     static constexpr uint32_t kFrameSlots         = 4u;
     static constexpr uint32_t kSubTablesPerSlot   = 4u;  // Prefilter, Downsample, Upsample, FinalPost
-    static constexpr uint32_t kDescriptorsPerSub  = 12u; // 11 SRVs (t0..t10) + 1 UAV (u0)
+    static constexpr uint32_t kDescriptorsPerSub  = 13u; // 12 SRVs (t0..t11) + 1 UAV (u0)
     static constexpr uint32_t kDescriptorsPerSlot = kSubTablesPerSlot * kDescriptorsPerSub;
     static constexpr uint64_t kCbSlotBytes        = 512ull;
 

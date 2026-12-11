@@ -312,7 +312,7 @@ void __fastcall DetourMouseFeed(void* self, char actionId, signed char btnData, 
     g_OrigMouseFeed(self, actionId, btnData, x, y, dx, dy, motionless);
 }
 
-void PushEnvironmentToBridge(int dimId, float rain, float timeOfDay, float moonPhaseNorm) noexcept {
+void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfDay, float moonPhaseNorm) noexcept {
     if (g_Bridge == nullptr) return;
     constexpr float kPi = 3.14159265359f;
     const float celAngle = timeOfDay * 2.0f * kPi;
@@ -398,7 +398,7 @@ void PushEnvironmentToBridge(int dimId, float rain, float timeOfDay, float moonP
     core::BiomeAtmosphereProfile target = (previewIdx >= 0 && previewIdx < profileCount)
         ? biomeStore.GetProfile(previewIdx)
         : biomeStore.ResolveProfile({}, dimId);
-    core::SettingsStore::Instance().SetBiomeTelemetry({}, dimId, rain, 0.0f);
+    core::SettingsStore::Instance().SetBiomeTelemetry({}, dimId, rain, thunder);
 
     const bool usingCloudPreview = (cloudPreviewIdx >= 0);
     const core::CloudShapePreset targetCloud = usingCloudPreview
@@ -688,7 +688,7 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         if (chunkSrc != nullptr) {
             StandaloneChunkStreamer::Instance().SetFallbackChunkSource(chunkSrc);
         }
-        PushEnvironmentToBridge(dimId, rain, tod, moon);
+        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon);
 
         if ((g_CamFrameCount % 600u) == 0u && g_Log != nullptr) {
             char buf[320]{};
@@ -748,7 +748,7 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         float rain = 0.0f, thunder = 0.0f, tod = 0.25f, moon = 0.0f;
         void* chunkSrc = nullptr;
         TryReadEnvironment(self, g_Structs, dimId, rain, thunder, tod, moon, chunkSrc);
-        PushEnvironmentToBridge(dimId, rain, tod, moon);
+        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon);
 
         if ((g_CamFrameCount % 600u) == 0u && g_Log != nullptr) {
             char buf[224]{};

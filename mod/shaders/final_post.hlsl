@@ -16,6 +16,7 @@ static const uint POST_FLAG_VERSION_BADGE     = 1u << 4;
 static const uint FINAL_POST_FLAG_BAYER_CRUSH = 1u << 5;
 static const uint POST_FLAG_D3D12_Y_DOWN        = 1u << 6;
 static const uint POST_FLAG_HAS_FORWARD_HDR     = 1u << 7;
+static const uint POST_FLAG_HAS_HAND_DEPTH      = 1u << 8;
 
 cbuffer FinalPostCB : register(b0) {
     row_major float4x4 g_ViewProj;
@@ -57,6 +58,7 @@ Texture2D<float4> g_Color7         : register(t7);
 Texture2D<float>  g_Depth0         : register(t8);
 Texture2D<float4> g_BloomTex       : register(t9);
 Texture2D<float4> g_DlssSpecAlbedo : register(t10);
+Texture2D<float>  g_HandDepth      : register(t11);
 
 RWTexture2D<float4> g_OutColor5 : register(u0);
 
@@ -149,7 +151,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
 
     // 1. Motion-invariant 16x16 world-texel snap
     float3 baseHdr = hdrHere;
-    if ((g_Flags & POST_FLAG_TEXEL_SNAP) != 0u && viewDist >= 0.85) {
+    if ((g_Flags & POST_FLAG_TEXEL_SNAP) != 0u && (((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) || viewDist >= 0.85)) {
         float distFade   = 1.0 - smoothstep(48.0, 80.0, viewDist);
         float grazeFade  = smoothstep(0.05, 0.14, abs(dot(geoN, V)));
         float snapWeight = distFade * grazeFade;
@@ -706,19 +708,20 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     if (g_DebugView == 1u) {
         hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
     } else {
-        hdr = max(g_SrcColor5.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
-        if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+        bool isHandPx = ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) && !IsFarSkyDepth(g_HandDepth.Load(int3(px, 0)));
+        hdr = max(g_SrcColor5.SampleLevel(g_LinearClamp, isHandPx ? uv : sampleUv, 0).rgb, 0.0);
+        if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && !isHandPx) {
             float c7a = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
             if (c7a > 0.10 && c7a < 0.37) {
-                // w39j2: Preserve VanillaRT 16x16 ray-traced water over Mojang forward water while keeping portals/glass/hand.
+                // w40-B2: Preserve VanillaRT 16x16 ray-traced water over Mojang forward water while keeping hand (RES#36), BeaconBeam, portals & glass.
                 hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
             }
         }
-        if (g_DebugView != 2u) {
+        if (g_DebugView != 2u && !isHandPx) {
             hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
         }
-        // WO-020: Stage D Bayer lighting crush (post-DLSS only; Debug View 0 only so Debug View 2 stays pure DLSS-RR output)
-        if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
+        // WO-020: Stage D Bayer lighting crush (exempt first-person held item via hardware hand depth)
+        if (g_DebugView == 0u && !isHandPx && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
             hdr = ApplyStageDBayerCrush(sampleUv, hdr);
         }
     }

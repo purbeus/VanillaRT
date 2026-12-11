@@ -1432,13 +1432,26 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         // 5b. listC (after fwdEndIdx): Run Stage D FinalPost reading deferredHdr (with blended glass/portals) -> mRdOutputLdr
         const D3D12_RESOURCE_STATES fwdPostState = static_cast<D3D12_RESOURCE_STATES>(targets.forwardEndAfterState);
         const bool needHdrStateFix = ((fwdPostState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) == 0);
-        D3D12_RESOURCE_BARRIER prePost[3]{};
+        ID3D12Resource* handDepthRes = nullptr;
+        if (targets.handDepth != nullptr) {
+            const D3D12_RESOURCE_DESC hdd = targets.handDepth->GetDesc();
+            if (hdd.Width == targets.width && hdd.Height == targets.height) { handDepthRes = targets.handDepth; }
+        }
+        D3D12_RESOURCE_BARRIER prePost[4]{};
         uint32_t prePostCount = 0u;
         if (needHdrStateFix) {
             prePost[prePostCount].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             prePost[prePostCount].Transition.pResource   = targets.deferredHdr;
             prePost[prePostCount].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             prePost[prePostCount].Transition.StateBefore = fwdPostState;
+            prePost[prePostCount].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            ++prePostCount;
+        }
+        if (handDepthRes != nullptr) {
+            prePost[prePostCount].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            prePost[prePostCount].Transition.pResource   = handDepthRes;
+            prePost[prePostCount].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            prePost[prePostCount].Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
             prePost[prePostCount].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             ++prePostCount;
         }
@@ -1459,7 +1472,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         if (finalPostReady) {
             g_FinalPostPass.Dispatch(
                 listC, postRes, execRes.colortex0, true, camSnap, postSettings, eyeMedium, frameTimeSec,
-                ba[26], ba[27], mStateTracker->SpecAlbedoResource(), targets.deferredHdr
+                ba[26], ba[27], mStateTracker->SpecAlbedoResource(), targets.deferredHdr, handDepthRes
             );
         }
 
@@ -2966,7 +2979,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetPipelineState(
     auto& hook = Instance();
     if (g_InternalCallDepth == 0) {
         if (RenderDragonDumper::Instance().IsRecording()) {
-            RenderDragonDumper::Instance().RecordSetPipelineState(self);
+            RenderDragonDumper::Instance().RecordSetPipelineState(self, pPipelineState);
         }
         std::lock_guard<std::mutex> lock(hook.mMutex);
         hook.mCmdListStates[self].pipelineState = pPipelineState;
@@ -2999,7 +3012,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
             camReady = hook.mCameraUpdated;
         }
         if (!sRdSpliceDisabled) {
-            const RenderDragonFrameTargets targets = RenderDragonFrontend::Instance().Targets();
+            RenderDragonFrameTargets targets = RenderDragonFrontend::Instance().Targets();
             const bool hasGbuf   = targets.HasOpaqueGBuffer();
             const bool hasPreHud = (targets.preHudLdr != nullptr);
             int opaqueIdx  = -1;
@@ -3069,6 +3082,17 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             const DWORD n = GetEnvironmentVariableA("VANILLART_RD_FORWARD", fb, sizeof(fb));
                             return !(n > 0u && fb[0] == '0');
                         }();
+                        int ssrCompIdx = -1;
+                        if (targets.ssrCompositeCmdList != nullptr) {
+                            for (UINT si = 0u; si < NumCommandLists; ++si) {
+                                if (ppCommandLists[si] == targets.ssrCompositeCmdList) { ssrCompIdx = static_cast<int>(si); break; }
+                            }
+                        }
+                        if (ssrCompIdx > transIdx && (ssrCompIdx + 1) < fwdEndIdx) {
+                            // w40-B2: Blit mHdrTarget -> deferredHdr right after SSR composite (before World Forward CMD[69..74]: BeaconBeam, glass, portals, particles)!
+                            fwdBegIdx = ssrCompIdx + 1;
+                            targets.forwardBeginBeforeState = static_cast<uint32_t>(D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        }
                         const bool deferredHdrSizeOk = (targets.deferredHdr != nullptr) &&
                             (targets.deferredHdr->GetDesc().Width == targets.width) &&
                             (targets.deferredHdr->GetDesc().Height == targets.height);
@@ -3233,6 +3257,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCmdListReset(
         RenderDragonFrontend::Instance().OnCommandListReset(self);
         if (pInitialState != nullptr) {
             RenderDragonFrontend::Instance().OnSetPipelineState(self, pInitialState);
+            if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordSetPipelineState(self, pInitialState);
         }
     }
     return hook.mOrigCmdListReset(self, pAllocator, pInitialState);

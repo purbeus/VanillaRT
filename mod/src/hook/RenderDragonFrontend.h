@@ -28,6 +28,8 @@ struct RenderDragonFrameTargets {
     ID3D12GraphicsCommandList* preHudDoneCmdList          = nullptr;
     ID3D12GraphicsCommandList* forwardBeginCmdList        = nullptr;
     ID3D12GraphicsCommandList* forwardEndCmdList          = nullptr;
+    ID3D12GraphicsCommandList* ssrCompositeCmdList        = nullptr;
+    ID3D12Resource*            handDepth                  = nullptr;
     uint32_t                   forwardBeginBeforeState    = 0u;
     uint32_t                   forwardEndAfterState       = 0u;
     uint32_t        width            = 0u;

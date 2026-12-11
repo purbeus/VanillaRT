@@ -230,8 +230,9 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                     ID3D12Resource* r = rtvs[ri];
                     if (r == nullptr) { allDeadVv = false; continue; }
                     const D3D12_RESOURCE_DESC rd = r->GetDesc();
-                    if (rd.Width < 320u || rd.Height < 180u) {
-                        // w39k-2: Never suppress tiny SkyProbe / IBL / exposure RTs needed by ItemInHandForwardPBR.
+                    const bool isSquareProbe = ((rd.Width == rd.Height && rd.Width <= 256u) || (rd.DepthOrArraySize >= 6u));
+                    if (isSquareProbe) {
+                        // w40-B2: Spare square/cubemap SkyProbe & IBL targets (128x128), while reclaiming 240x135 R16G16F & bloom mips!
                         hasSmallProbeRt = true;
                         allDeadVv = false;
                         break;
@@ -355,7 +356,16 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 mTargets.deferredHdr = rtvs[0];
             } else if (d0.Format == DXGI_FORMAT_R8G8B8A8_UNORM && dsv == nullptr && !firstRtvIsBackbuffer) {
                 mTargets.preHudLdr = rtvs[0];
+            } else if (mLocked && rtvs[0] == mTargets.deferredHdr && dsv == nullptr && cmdList != nullptr) {
+                mTargets.ssrCompositeCmdList = cmdList;
             }
+        }
+    }
+    if (mLocked && numRTVs >= 1u && rtvs[0] != nullptr && rtvs[0] == mTargets.deferredHdr &&
+        dsv != nullptr && dsv != mTargets.opaqueDepth && dsv != mTargets.translucentDepth) {
+        const D3D12_RESOURCE_DESC dd = dsv->GetDesc();
+        if (dd.Width == mTargets.width && dd.Height == mTargets.height) {
+            mTargets.handDepth = dsv;
         }
     }
 
@@ -573,6 +583,7 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mTargets.preHudDoneCmdList          = nullptr;
         mTargets.forwardBeginCmdList        = nullptr;
         mTargets.forwardEndCmdList          = nullptr;
+        mTargets.ssrCompositeCmdList        = nullptr;
         mTargets.forwardBeginBeforeState    = 0u;
         mTargets.forwardEndAfterState       = 0u;
         mGbufDoneCmdLists.clear();
