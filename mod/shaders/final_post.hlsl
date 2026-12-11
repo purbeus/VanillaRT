@@ -202,7 +202,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                                 float  f0Max      = max(col2.r, max(col2.g, col2.b));
                                 float  glossyMask = max(1.0 - smoothstep(0.24, 0.44, col2.a), smoothstep(0.14, 0.30, f0Max));
                                 float3 albedoHere = clamp(col1.rgb, 0.02, 0.99);
-                                float3 c5Center   = max(g_SrcColor5.SampleLevel(g_LinearClamp, snapUv, 0).rgb, 0.0);
+                                float3 c5Center   = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, snapUv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, snapUv, 0).rgb), 0.0);
                                 float3 irrSum     = (c5Center / clamp(g_Color1.SampleLevel(g_LinearClamp, snapUv, 0).rgb, 0.04, 0.99)) * 2.0;
                                 float3 radSum     = c5Center * 2.0;
                                 float  wSum       = 2.0;
@@ -217,7 +217,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                                         float3 nt      = g_Color3.Load(int3(gp, 0)).rgb;
                                         float  ntLenSq = dot(nt, nt);
                                         if (ntLenSq > 1e-5 && dot(nt * rsqrt(ntLenSq), geoN) > 0.78) {
-                                            float3 c5Tap = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+                                            float3 c5Tap = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb), 0.0);
                                             irrSum += c5Tap / clamp(g_Color1.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.04, 0.99);
                                             radSum += c5Tap;
                                             wSum   += 1.0;

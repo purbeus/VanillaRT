@@ -55,21 +55,33 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
     std::error_code ec;
     if (!std::filesystem::exists(matDir, ec)) matDir = "C:\\XboxGames\\Minecraft for Windows\\Content\\data\\renderer\\materials";
     if (!std::filesystem::exists(matDir, ec)) return;
-    static constexpr const char* kSkipFiles[] = { "Clouds.material.bin", "CloudsForwardPBR.material.bin" };
-    for (const char* fn : kSkipFiles) {
-        std::ifstream mf(matDir / fn, std::ios::binary); if (!mf.is_open()) continue;
+    static const std::unordered_set<std::string> kSkipSet = {
+        "Clouds.material.bin", "CloudsForwardPBR.material.bin",
+        "SunMoonForwardPBR.material.bin", "StarsForwardPBR.material.bin",
+        "Bloom.material.bin",
+        "DeferredMixedResolutionSurfaceRadiance.material.bin",
+        "WaterExtinction.material.bin", "DeferredWater.material.bin"
+    };
+    std::unordered_set<std::string> skipCand, keepUsed;
+    for (const auto& ent : std::filesystem::directory_iterator(matDir, ec)) {
+        if (!ent.is_regular_file()) continue;
+        const std::string fn = ent.path().filename().string();
+        if (fn.size() <= 13u || fn.substr(fn.size() - 13u) != ".material.bin") continue;
+        const bool isSkip = (kSkipSet.find(fn) != kSkipSet.end());
+        std::ifstream mf(ent.path(), std::ios::binary); if (!mf.is_open()) continue;
         std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
         for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
             if (buf[o] == 0x44u && buf[o+1] == 0x58u && buf[o+2] == 0x42u && buf[o+3] == 0x43u) {
                 uint32_t sz = 0u; std::memcpy(&sz, buf.data() + o + 24u, 4u);
                 if (sz >= 64u && o + sz <= buf.size()) {
                     std::string d = ExtractDxbcHex16(buf.data() + o, sz);
-                    if (!d.empty()) g_SkipMatDigests.insert(std::move(d));
+                    if (!d.empty()) { if (isSkip) skipCand.insert(std::move(d)); else keepUsed.insert(std::move(d)); }
                     o += sz - 1u;
                 }
             }
         }
     }
+    for (const auto& d : skipCand) { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
 }
 bool IsExactSkipShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
     if (g_SkipMatDigests.empty()) return false;

@@ -34,6 +34,7 @@ Texture2D<uint4>                  g_RdEmissiveAmbRough : register(t1);
 Texture2D<float4>                 g_RdNormal           : register(t2);
 Texture2D<float>                  g_RdDepth            : register(t3);
 StructuredBuffer<EntityMotionBox> g_EntityMotionBoxes  : register(t4);
+Texture3D<uint>                   g_VoxelBlockIdTex    : register(t5);
 
 RWTexture2D<unorm float4> g_DstC1    : register(u0);
 RWTexture2D<unorm float4> g_DstC2    : register(u1);
@@ -199,21 +200,166 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    // VanillaRT IntegratedPBR+ curves vs. raw pack MERS blend
-    float  glossMask     = smoothstep(0.66, 0.20, linearRoughness);
-    float3 ipbrDielecF0  = clamp(lerp(float3(0.04, 0.04, 0.04), float3(0.098, 0.098, 0.098), glossMask) * dielecGlossBoost, float3(0.03, 0.03, 0.03), float3(0.14, 0.14, 0.14));
-    float3 ipbrMetalF0   = clamp(lerp(float3(0.30, 0.30, 0.30), linearAlbedo * 0.96, 0.92) * metalReflBoost, float3(0.24, 0.24, 0.24), float3(0.95, 0.95, 0.95));
-    float3 ipbrF0        = lerp(ipbrDielecF0, ipbrMetalF0, metalness);
-    float  ipbrMetalR    = clamp((linearRoughness * 0.56) * rcp(max(metalReflBoost, 0.5)), 0.05, 0.30);
-    float  ipbrDielecR   = lerp(linearRoughness, clamp((linearRoughness * 0.68) * rcp(max(dielecGlossBoost, 0.5)), 0.06, 0.42), glossMask);
-    float  ipbrRough     = lerp(ipbrDielecR, ipbrMetalR, metalness);
-
-    float3 rawF0         = lerp(float3(0.04, 0.04, 0.04), clamp(linearAlbedo, float3(0.04, 0.04, 0.04), float3(0.96, 0.96, 0.96)), metalness);
-    float3 f0            = lerp(ipbrF0, rawF0, packPbrBlend);
-    float  outRough      = lerp(ipbrRough, linearRoughness, packPbrBlend);
-    if (emissive > 0.02) {
-        outRough = max(outRough, 0.30);
+    float3 worldPos      = g_CameraPos.xyz + relP;
+    float  maxRelAxis    = max(abs(relP.x), max(abs(relP.y), abs(relP.z)));
+    uint   blkClass      = 0u;
+    bool   hasVoxelClass = (entityMask < 0.5 
+&&
+ maxRelAxis < 116.0);
+    if (hasVoxelClass) {
+        uint3 vc1 = uint3(int3(floor(worldPos - worldN * 0.06))) 
+&
+ 255u;
+        blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
+        if (blkClass == 0u) {
+            uint3 vc2 = uint3(int3(floor(worldPos - worldN * 0.22))) 
+&
+ 255u;
+            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc2), 0));
+        }
     }
+    float3 s      = c0.rgb; float sPeak = max(s.r, max(s.g, s.b));
+    float  albLum = dot(linearAlbedo, float3(0.2126, 0.7152, 0.0722));
+    float3 ipbrF0 = float3(0.04, 0.04, 0.04);
+    float  ipbrR  = clamp(0.72 - (albLum - 0.26) * 0.22, 0.56, 0.84);
+    uint   ipbrEmT = 0u;
+    if (blkClass == 1u 
+||
+ subsurface > 0.15) { ipbrF0 = float3(0.035, 0.035, 0.035); ipbrR = clamp(0.66 - albLum * 0.12, 0.54, 0.76); }
+    else if (blkClass == 3u) { ipbrF0 = float3(0.035, 0.035, 0.035); ipbrR = 0.06; }
+    else if (blkClass == 29u) {
+        if (s.r > 0.58 
+&&
+ s.g < 0.20 
+&&
+ s.b < 0.16 
+&&
+ s.r > s.g * 3.0) { ipbrF0 = float3(0.06, 0.06, 0.06); ipbrR = 0.34; ipbrEmT = 7u; }
+        else { ipbrF0 = clamp(linearAlbedo * 0.92 * metalReflBoost, float3(0.22, 0.22, 0.22), float3(0.92, 0.92, 0.92)); ipbrR = clamp((0.28 - albLum * 0.12) * rcp(max(metalReflBoost, 0.5)), 0.12, 0.38); }
+    } else if (blkClass == 30u) {
+        float patina = smoothstep(0.02, 0.14, s.g - s.r) * smoothstep(0.01, 0.08, s.g - s.b * 0.90);
+        float seamR  = (1.0 - smoothstep(0.04, 0.20, albLum)) * 0.14;
+        float3 mF0   = clamp(lerp(float3(0.22, 0.22, 0.22), linearAlbedo * 0.95, 0.88) * metalReflBoost, float3(0.22, 0.22, 0.22), float3(0.94, 0.94, 0.94));
+        ipbrF0 = lerp(mF0, float3(0.05, 0.05, 0.05), patina);
+        ipbrR  = lerp(clamp((0.28 - albLum * 0.12 + seamR) * rcp(max(metalReflBoost, 0.5)), 0.12, 0.38), clamp(0.62 - albLum * 0.10, 0.48, 0.68), patina);
+    } else if (blkClass == 31u) {
+        bool isDia = (s.b > 0.62 
+&&
+ s.g > 0.62 
+&&
+ (s.b - s.r) > 0.12);
+        ipbrF0 = isDia ? float3(0.16, 0.18, 0.19) : lerp(float3(0.065, 0.065, 0.065), clamp(linearAlbedo * 0.55, float3(0.065, 0.065, 0.065), float3(0.14, 0.14, 0.14)), 0.45);
+        ipbrF0 = clamp(ipbrF0 * dielecGlossBoost, float3(0.04, 0.04, 0.04), float3(0.22, 0.22, 0.22));
+        ipbrR  = isDia ? clamp(0.14 - albLum * 0.06, 0.08, 0.18) : clamp((0.24 - albLum * 0.10) * rcp(max(dielecGlossBoost, 0.5)), 0.10, 0.28);
+    } else if (blkClass == 32u) {
+        float tileSm = smoothstep(0.018, 0.10, albLum);
+        float f0S = clamp(lerp(0.065, 0.115, smoothstep(0.02, 0.45, albLum)) * dielecGlossBoost, 0.04, 0.15);
+        ipbrF0 = float3(f0S, f0S, f0S);
+        ipbrR  = lerp(0.36, clamp((0.22 - albLum * 0.08) * rcp(max(dielecGlossBoost, 0.5)), 0.11, 0.24), tileSm);
+    } else if (blkClass == 33u) { ipbrF0 = float3(0.09, 0.05, 0.05); ipbrR = clamp(0.26 - albLum * 0.10, 0.15, 0.32); if (s.r > 0.42) ipbrEmT = 7u; }
+    else if (blkClass == 34u) { ipbrF0 = float3(0.05, 0.06, 0.10); ipbrR = clamp(0.28 - albLum * 0.10, 0.16, 0.34); }
+    else if (blkClass == 35u) { ipbrF0 = float3(0.06, 0.14, 0.08); ipbrR = clamp(0.22 - albLum * 0.10, 0.12, 0.28); }
+    else if (blkClass == 36u) { ipbrF0 = float3(0.11, 0.08, 0.16); ipbrR = 0.16; if (sPeak > 0.62) ipbrEmT = 8u; else if (sPeak > 0.32) ipbrEmT = 4u; }
+    else if (blkClass == 37u) { ipbrF0 = float3(0.04, 0.04, 0.04); ipbrR = 0.68; if (sPeak > 0.52 
+&&
+ s.g >= s.r * 0.90) ipbrEmT = 3u; }
+    else if (blkClass >= 40u 
+&&
+ blkClass <= 50u) {
+        ipbrF0 = float3(0.04, 0.04, 0.04); ipbrR = clamp(0.74 - albLum * 0.16, 0.58, 0.84);
+        bool isF = false; bool isM = false; uint oT = 0u;
+        if (blkClass == 40u) { isF = ((s.r - s.b) > 0.085 
+&&
+ s.r > 0.44); isM = true; oT = 3u; }
+        else if (blkClass == 41u 
+||
+ blkClass == 48u 
+||
+ blkClass == 49u) { isF = (s.r > 0.52 
+&&
+ s.g > 0.36 
+&&
+ (s.r - s.b) > 0.22 
+&&
+ (s.g - s.b) > 0.12); isM = true; oT = 6u; }
+        else if (blkClass == 42u) { bool io = (s.r > 0.48 
+&&
+ (s.r - s.b) > 0.16); bool it = ((s.g - s.r) > 0.085 
+&&
+ s.g > 0.40); isF = io 
+||
+ it; isM = io; oT = io ? 5u : 4u; }
+        else if (blkClass == 43u) { isF = (s.r > 0.40 
+&&
+ s.r > s.g * 1.42 
+&&
+ s.r > s.b * 1.42); oT = 8u; }
+        else if (blkClass == 44u) { isF = (s.b > 0.36 
+&&
+ s.b > s.r * 1.32 
+&&
+ s.b > s.g * 1.12); oT = 6u; }
+        else if (blkClass == 45u) { isF = (s.g > 0.40 
+&&
+ s.g > s.r * 1.32 
+&&
+ s.g > s.b * 1.22); oT = 7u; }
+        else if (blkClass == 46u) { isF = (s.g > 0.50 
+&&
+ s.b > 0.50 
+&&
+ (s.b - s.r) > 0.11); oT = 9u; }
+        else if (blkClass == 47u) { isF = (s.r > 0.60 
+&&
+ s.g > 0.54 
+&&
+ s.b > 0.46); oT = 4u; }
+        else if (blkClass == 50u) { isF = (s.r > 0.42 
+&&
+ s.g > 0.28 
+&&
+ (s.r - s.b) > 0.11); isM = true; oT = 5u; }
+        if (isF) { ipbrF0 = isM ? lerp(float3(0.08, 0.08, 0.08), clamp(linearAlbedo * 1.15, float3(0.08, 0.08, 0.08), float3(0.95, 0.95, 0.95)), 0.84) : lerp(float3(0.07, 0.07, 0.07), clamp(linearAlbedo * 0.90, float3(0.07, 0.07, 0.07), float3(0.32, 0.32, 0.32)), 0.50); ipbrR = isM ? 0.18 : 0.16; ipbrEmT = oT; }
+    } else if (blkClass >= 11u 
+&&
+ blkClass <= 25u) {
+        uint bEm = blkClass - 10u;
+        if (bEm == 4u 
+||
+ bEm == 7u 
+||
+ bEm == 9u 
+||
+ bEm == 10u) { ipbrF0 = float3(0.04, 0.04, 0.04); ipbrR = 0.74; }
+        else { ipbrF0 = float3(0.055, 0.055, 0.055); ipbrR = clamp(0.38 - albLum * 0.12, 0.22, 0.46); }
+    } else if (blkClass == 38u) { ipbrF0 = float3(0.04, 0.04, 0.04); ipbrR = clamp(0.70 - (albLum - 0.22) * 0.20, 0.58, 0.78); }
+    else if (blkClass == 39u) { ipbrF0 = float3(0.032, 0.032, 0.032); ipbrR = clamp(0.90 - albLum * 0.10, 0.80, 0.95); }
+    else if (!hasVoxelClass 
+||
+ metalness > 0.25) {
+        float gM = smoothstep(0.66, 0.20, linearRoughness);
+        float3 dF = clamp(lerp(float3(0.04, 0.04, 0.04), float3(0.098, 0.098, 0.098), gM) * dielecGlossBoost, float3(0.03, 0.03, 0.03), float3(0.14, 0.14, 0.14));
+        float3 mF = clamp(lerp(float3(0.30, 0.30, 0.30), linearAlbedo * 0.96, 0.92) * metalReflBoost, float3(0.24, 0.24, 0.24), float3(0.95, 0.95, 0.95));
+        ipbrF0 = lerp(dF, mF, metalness); ipbrR = lerp(lerp(linearRoughness, clamp(linearRoughness * 0.68, 0.06, 0.42), gM), clamp(linearRoughness * 0.56, 0.05, 0.30), metalness);
+    }
+    if (ipbrEmT > 0u 
+&&
+ packPbrBlend < 0.75) {
+        uint curT = matFlags 
+&
+ MAT_EMISSIVE_TIER_MASK;
+        matFlags = (matFlags 
+&
+ ~MAT_EMISSIVE_TIER_MASK) 
+|
+ (max(curT, ipbrEmT) 
+&
+ MAT_EMISSIVE_TIER_MASK);
+    }
+    float3 rawF0    = lerp(float3(0.04, 0.04, 0.04), clamp(linearAlbedo, float3(0.04, 0.04, 0.04), float3(0.96, 0.96, 0.96)), metalness);
+    float3 f0       = lerp(ipbrF0, rawF0, packPbrBlend);
+    float  outRough = lerp(ipbrR, linearRoughness, packPbrBlend);
+    if (emissive > 0.02) { outRough = max(outRough, 0.30); }
 
     g_DstC1[dstPx]    = float4(linearAlbedo, float(matFlags) / 255.0);
     g_DstC2[dstPx]    = float4(f0, outRough);

@@ -403,6 +403,11 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::SliderFloat("MERS SSS Strength", &s.mersSssStrength, 0.00f, 2.00f, "%.2fx");
                 changed |= ImGui::SliderFloat("Nether/End Ambient Floor", &s.ambientFloorScale, 0.00f, 2.50f, "%.2fx");
                 if (ImGui::CollapsingHeader("IntegratedPBR+ & Surface Optics")) {
+                    {
+                        int matMode = (s.packPbrBlend <= 0.05f) ? 0 : ((s.packPbrBlend >= 0.95f) ? 2 : 1);
+                        const char* matModes[] = { "IntegratedPBR+ (Arke)", "Hybrid (IPBR+ + Pack)", "Pack MERS (Actions & Stuff)" };
+                        if (ImGui::Combo("Material Source", &matMode, matModes, 3)) { s.packPbrBlend = (matMode == 0) ? 0.0f : ((matMode == 2) ? 1.0f : 0.5f); changed = true; }
+                    }
                     changed |= ImGui::SliderFloat("Pack PBR/Normal Blend (0=VRT)", &s.packPbrBlend, 0.00f, 1.00f, "%.2f");
                     changed |= ImGui::SliderFloat("Metal Reflectivity Boost", &s.metalReflectivityBoost, 0.50f, 1.50f, "%.2fx");
                     changed |= ImGui::SliderFloat("Dielectric Gloss Boost", &s.dielectricGlossBoost, 0.50f, 1.50f, "%.2fx");

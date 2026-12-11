@@ -57,10 +57,14 @@ public:
     );
 
     [[nodiscard]] bool IsReady() const noexcept { return mInitialized; }
+    static void SubmitVoxelBlockIdSubchunk(int32_t cx, int32_t cy, int32_t cz, const uint8_t ids4096[4096]) noexcept;
+    static void ClearVoxelBlockIdVolume() noexcept;
 
 private:
     static constexpr uint32_t kFrameSlots          = 6u;
-    static constexpr uint32_t kDescriptorsPerFrame = 10u; // 5 SRVs (t0..t4) + 5 UAVs (u0..u4)
+    static constexpr uint32_t kDescriptorsPerFrame    = 11u; // 6 SRVs (t0..t5) + 5 UAVs (u0..u4)
+    static constexpr uint32_t kMaxVoxelCopiesPerFrame = 32u;
+    static constexpr uint32_t kVoxelSubchunkUploadB   = 65536u;
     static constexpr uint32_t kCbSlotBytes         = 512u; // >= sizeof(RdCameraCBData) = 304B, 256B-aligned
     static constexpr uint32_t kEntitySlotBytes     = abi::kMaxEntityMotionBoxes * sizeof(abi::EntityMotionBox);
 
@@ -85,6 +89,9 @@ private:
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mDescriptorHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mCameraCbUpload;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mEntityBoxUpload;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mVoxelBlockIdTex;
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mVoxelUploadBuf;
+    uint8_t*                                     mMappedVoxelUp = nullptr;
 
     uint8_t* mMappedCameraCb  = nullptr;
     uint8_t* mMappedEntityBox = nullptr;

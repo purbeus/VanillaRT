@@ -1,5 +1,6 @@
 #include "standalone/StandaloneChunkStreamer.h"
 #include "EmissivePalette.h"
+#include "dxr/RenderDragonUnpackPass.h"
 
 #include <MinHook.h>
 #include <Windows.h>
@@ -43,6 +44,7 @@ struct CachedBlockInfo {
     uint8_t shapeMeta     = 0u; // stair: [0..1]=wdir (0=+X,1=-X,2=+Z,3=-Z), [2]=upsideDn; slab: [0]=top
     uint8_t isEmissive    = 0u;
     uint8_t isSmallEmit   = 0u;
+    uint8_t ipbrClass     = 0u;
     float   radiance[3]{};
     float   radius        = 14.0f;
     uint32_t blockTypeId  = 0u;
@@ -693,7 +695,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             group = 4u;
         } else if (has("sea_lantern") || has("froglight") || has("beacon") || has("conduit") || has("end_rod") || has("sea_pickle")) {
             group = 1u;
-        } else if (has("glow_lichen") || has("firefly_bush") || has("eyeblossom") || has("cave_vines") || has("glow_berries") || has("candle") || has("portal") || has("crying_obsidian") || has("respawn_anchor")) {
+        } else if (has("portal") || has("crying_obsidian") || has("respawn_anchor")) {             group = 2u; // w41: Full 1.0x Bucket-0 deterministic purple portal light         } else if (has("glow_lichen") || has("firefly_bush") || has("eyeblossom") || has("cave_vines") || has("glow_berries") || has("candle")) {
             group = 5u;
         }
         const bool solidClearance = (!spec.smallEmitter) && isSolidOrLiq;
@@ -703,7 +705,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             ((group & 7u) << 24u);
     }
 
-    if (g_BlockCache.size() > 8192u) {
+    auto classifyIpbr = [&]() noexcept -> uint8_t {         if (isWaterBlk) return 2u; if (has("portal")) return 4u; if (has("glass") || has("ice")) return 3u;         if (has("powered_rail") || has("detector_rail") || has("activator_rail")) return 29u;         if (has("iron_ore")) return 40u; if (has("nether_gold_ore")) return 48u; if (has("gold_ore")) return 41u;         if (has("copper_ore")) return 42u; if (has("redstone_ore")) return 43u; if (has("lapis_ore")) return 44u;         if (has("emerald_ore")) return 45u; if (has("diamond_ore")) return 46u; if (has("quartz_ore")) return 47u;         if (has("gilded_blackstone")) return 49u; if (has("ancient_debris")) return 50u;         if (has("redstone_block")) return 33u; if (has("lapis_block")) return 34u; if (has("emerald_block")) return 35u;         if (has("amethyst_cluster") || has("amethyst_bud")) return 36u; if (has("glow_lichen")) return 37u;         if (has("enchanting_table") || has("sculk")) return 11u; if (has("dragon_egg") || has("chorus_flower")) return 12u;         if (has("end_portal_frame") || has("ender_chest") || has("firefly_bush") || has("eyeblossom")) return 13u;         if (has("candle")) return 14u; if (has("crying_obsidian") || has("respawn_anchor")) return 15u;         if (has("magma") || has("lava_cauldron") || has("brewing_stand") || has("cave_vines") || has("glow_berries")) return 16u;         if (has("redstone_torch") || has("powered_repeater") || has("powered_comparator")) return 17u;         if (has("lit_furnace") || has("lit_blast_furnace") || has("lit_smoker") || has("end_rod")) return 18u;         if (has("soul_torch") || has("soul_lantern") || has("soul_fire") || has("soul_campfire")) return 19u;         if (has("torch") || has("campfire") || has("jack_o_lantern") || has("lit_pumpkin") || has("fire")) return 20u;         if (has("sea_lantern") || has("conduit") || has("sea_pickle")) return 24u;         if (has("lantern") || has("ochre_froglight") || has("copper_bulb") || has("creaking_heart")) return 21u;         if (has("glowstone") || has("redstone_lamp") || has("shroomlight")) return 22u;         if (has("verdant_froglight") || has("pearlescent_froglight")) return 23u; if (has("lava") || has("beacon")) return 25u;         if (has("iron_block") || has("gold_block") || has("netherite") || has("copper") || has("lightning_rod") || has("raw_iron") || has("raw_gold") || has("anvil") || has("cauldron") || has("hopper") || has("chain") || has("_bars") || has("iron_door") || has("iron_trapdoor") || has("pressure_plate") || has("rail") || has("bell") || has("lodestone") || has("heavy_core") || has("smithing_table") || has("blast_furnace")) return 30u;         if (has("diamond_block") || has("quartz") || has("prismarine") || has("amethyst_block") || has("budding_amethyst")) return 31u;         if (has("polished_") || has("smooth_stone") || has("chiseled_") || has("deepslate_brick") || has("deepslate_tile") || has("reinforced_deepslate") || has("blackstone") || has("smooth_basalt") || has("tuff_brick") || has("obsidian") || has("purpur") || has("glazed_terracotta") || has("stone_block_slab")) return 32u;         if (has("planks") || has("_log") || has("_wood") || has("wooden_") || has("barrel") || has("bookshelf") || has("crafting_table") || has("lectern") || has("composter") || has("note_block") || has("jukebox") || has("chest") || has("oak_") || has("spruce_") || has("birch_") || has("jungle_") || has("acacia_") || has("mangrove_") || has("cherry_") || has("bamboo_") || has("crimson_") || has("warped_")) return 38u;         if (has("wool") || has("carpet") || has("concrete") || has("terracotta") || has("hardened_clay") || has("dirt") || has("podzol") || has("mycelium") || has("grass_block") || has("_path") || has("farmland") || has("mud") || has("moss_block") || has("sand") || has("gravel") || has("clay") || has("snow") || has("hay_block") || has("sponge") || has("netherrack") || has("end_stone")) return 39u;         if (isTrueFoliageCutout || has("grass") || has("fern") || has("flower") || has("sapling") || has("kelp") || has("seagrass")) return 1u;         return 0u;     };     info.ipbrClass = classifyIpbr();     if (g_BlockCache.size() > 8192u) {
         g_BlockCache.clear();
     }
     g_BlockCache.emplace(blkPtr, info);
@@ -814,6 +816,7 @@ bool BuildSubchunkMesh(
     outMesh.urgent    = true;
 
     CachedBlockInfo grid[16][16][16]{};
+    uint8_t ipbrSlice[4096]{};
     bool waterloggedGrid[16][16][16]{};
     bool anySolid = false;
 
@@ -825,6 +828,11 @@ bool BuildSubchunkMesh(
                 if (blk != nullptr) {
                     const CachedBlockInfo info = ClassifyBlockRaw(blk, st);
                     grid[x][y][z] = info;
+                    ipbrSlice[(z << 8) 
+|
+ (y << 4) 
+|
+ x] = info.ipbrClass;
                     if (info.voxelClass != 0u) anySolid = true;
                     if (info.isEmissive != 0u) {
                         BridgeEmissiveLight l{};
@@ -850,6 +858,7 @@ bool BuildSubchunkMesh(
         }
     }
 
+    dxr::RenderDragonUnpackPass::SubmitVoxelBlockIdSubchunk(key.cx, key.cy, key.cz, ipbrSlice);
     if (!anySolid && outMesh.emissiveLights.empty()) {
         return true; // Empty subchunk (still valid, clears stale mesh if any)
     }
@@ -1257,6 +1266,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             g_EmptyBuildCounts.clear();
         }
         g_BlockCache.clear();
+        dxr::RenderDragonUnpackPass::ClearVoxelBlockIdVolume();
         for (const auto& sk : stale) {
             mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
         }
@@ -1275,10 +1285,10 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     static uint32_t sReseedTickCounter = 0u;
     const bool movedChunk = (!g_HasSeededOnce || camCx != mLastSeedCx || camCy != g_LastSeedCy || camCz != mLastSeedCz);
     bool periodicRetry = false;
-    if (!movedChunk && (++sReseedTickCounter >= 90u)) {
+    if (!movedChunk && (++sReseedTickCounter >= 45u)) {
         sReseedTickCounter = 0u;
         std::lock_guard<std::mutex> lk(g_QueueMutex);
-        periodicRetry = g_DirtyQueue.empty();
+        periodicRetry = (g_DirtyQueue.size() < 64u);
     }
     if (movedChunk || periodicRetry) {
         if (movedChunk) {
@@ -1328,7 +1338,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             for (int dx = -r; dx <= r; ++dx) {
                 for (int dz = -r; dz <= r; ++dz) {
                     if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
-                    for (int dy = -4; dy <= 4; ++dy) {
+                    for (int dy = -6; dy <= 4; ++dy) {
                         const int32_t sy = camCy + dy;
                         if (sy < -8 || sy > 24) continue;
                         const SubchunkKey k{ camCx + dx, sy, camCz + dz };
@@ -1351,7 +1361,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         pendingDirty = g_DirtyQueue.size();
     }
-    const uint32_t maxPerTick = (pendingDirty > 48u) ? 32u : 10u;
+    const uint32_t maxPerTick = (pendingDirty > 48u) ? 48u : 16u;
     uint32_t processed = 0u;
 
     while (processed < maxPerTick) {
@@ -1405,7 +1415,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         LARGE_INTEGER tNow{};
         QueryPerformanceCounter(&tNow);
         const double elapsedMs = static_cast<double>(tNow.QuadPart - t0.QuadPart) * mQpcToMs;
-        if (elapsedMs >= 1.8) break;
+        if (elapsedMs >= 2.4) break;
     }
 
     if (mStreamedCount.load(std::memory_order_relaxed) == 0u) {
