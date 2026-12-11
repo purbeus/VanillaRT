@@ -567,13 +567,14 @@ void FinalPostPass::Dispatch(
     cb.gbufSize[0]  = static_cast<uint32_t>(gbufDesc.Width);
     cb.gbufSize[1]  = gbufDesc.Height;
     cb.depthInverted = fc.depthInverted;
+    const bool smoothPt = (settings.renderType == 1);
     cb.flags =
-        (settings.enablePostDlssSnap     ? (1u << 0) : 0u) |
-        (settings.enableGeneratedNormals ? (1u << 1) : 0u) |
+        ((!smoothPt && settings.enablePostDlssSnap)     ? (1u << 0) : 0u) |
+        ((!smoothPt && settings.enableGeneratedNormals) ? (1u << 1) : 0u) |
         (settings.enableBloom            ? (1u << 2) : 0u) |
         (settings.enableUnderwaterFx     ? (1u << 3) : 0u) |
         (settings.showVersionBadge       ? (1u << 4) : 0u) |
-        (settings.bayerCrush             ? (1u << 5) : 0u) |
+        ((!smoothPt && settings.bayerCrush)             ? (1u << 5) : 0u) |
         (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kFinalPostFlagD3D12YDown : 0u) |
         (bindPreFwdHdr ? (1u << 7) : 0u) | ((handDepthInput != nullptr) ? (1u << 8) : 0u);
     cb.bloomQuality       = static_cast<uint32_t>(std::clamp(settings.bloomQuality, 0, 2));

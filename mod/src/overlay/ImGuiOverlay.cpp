@@ -299,6 +299,11 @@ void ImGuiOverlay::DrawSettingsWindow() {
         ImGui::ProgressBar(vramFrac, ImVec2(-1.0f, 0.0f), vramLbl);
         ImGui::Separator();
 
+        static const char* kRenderTypes[] = { "DitherTracer (Texel-Locked PT)", "VibrantPT (Non-Texel-Locked PT)" };
+        ImGui::SetNextItemWidth(270.0f);
+        if (ImGui::Combo("Render Type", &s.renderType, kRenderTypes, 2)) { changed = true; }
+        ImGui::SameLine();
+        ImGui::TextDisabled(s.renderType == 0 ? "(16x16 Snap + Bayer)" : "(Smooth Path-Traced)");
         if (ImGui::BeginTabBar("##vrt_tabs")) {
             // ---------------- PERFORMANCE ----------------
             if (ImGui::BeginTabItem("Performance")) {

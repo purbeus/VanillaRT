@@ -494,6 +494,7 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getFloat("saturationPct", out.saturationPct);
     getBool("showVersionBadge", out.showVersionBadge);
     getInt("debugView", out.debugView);
+    getInt("renderType", out.renderType);
     getFloat("foliageSssStrength", out.foliageSssStrength);
     getFloat("emissiveCoreDesat", out.emissiveCoreDesat);
     getFloat("ambientFloorScale", out.ambientFloorScale);

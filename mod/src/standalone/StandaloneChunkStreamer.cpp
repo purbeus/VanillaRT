@@ -290,6 +290,8 @@ struct DecodedBlockStates {
     bool topSlab     = false;
     bool wallPost    = true;
     bool validStates = false;
+    bool    extinguished = false;
+    uint8_t torchFacing  = 0u;
 };
 
 std::atomic<int32_t>  g_DiscoveredSerIdOff{ -1 };
@@ -614,7 +616,8 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     } else if (isGlassCubeBlk) {
         info.voxelClass = 3u; info.matIdTop = resolveMat64(0); info.matIdSide = resolveMat64(2); info.transTintId = resolveGlassTint();
     } else if (isTorchShadowBlk) {
-        info.voxelClass = 4u; info.shapeKind = 8u; info.matIdTop = 3u; info.matIdSide = 3u;
+        DecodedBlockStates tds{}; TryReadBlockStatesSafe(blkPtr, tds);
+        info.voxelClass = 4u; info.shapeKind = 8u; info.shapeMeta = tds.torchFacing; info.matIdTop = 3u; info.matIdSide = 3u;
     } else if (isLanternShadowBlk) {
         info.voxelClass = 4u; info.shapeKind = 9u; info.matIdTop = 4u; info.matIdSide = 4u;
     } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk || isGrateBlk) {
@@ -683,10 +686,15 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     }
 
     const bool isUnlitRedstoneTorch = has("unlit_redstone_torch");
+    bool isExtinguishedCampfire = false;
+    if (has("campfire")) {
+        DecodedBlockStates cds{};
+        if (TryReadBlockStatesSafe(blkPtr, cds) && cds.extinguished) isExtinguishedCampfire = true;
+    }
     const bool isKnownEmitter =
         (!isUnlitRedstoneTorch && has("torch")) || has("lantern") || has("glowstone") ||
         has("sea_lantern") || has("lava") || has("magma") || has("shroomlight") ||
-        has("froglight") || has("campfire") || has("soul_fire") || has("beacon") ||
+        has("froglight") || (!isExtinguishedCampfire && has("campfire")) || has("soul_fire") || has("beacon") ||
         has("end_rod") || has("portal") || has("crying_obsidian") || has("lit_redstone_lamp") ||
         has("candle") || has("jack_o_lantern") || has("lit_pumpkin") || has("conduit") ||
         has("brewing_stand") || has("ender_chest") || has("enchanting_table") || has("amethyst_cluster") || has("end_portal_frame") || has("with_berries") ||
@@ -739,7 +747,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             ((group & 7u) << 24u);
     }
 
-    auto classifyIpbr = [&]() noexcept -> uint8_t {         if (isWaterBlk) return 2u; if (has("portal")) return 4u; if (has("glass") || has("ice")) return 3u;         if (has("powered_rail") || has("detector_rail") || has("activator_rail")) return 29u;         if (has("iron_ore")) return 40u; if (has("nether_gold_ore")) return 48u; if (has("gold_ore")) return 41u;         if (has("copper_ore")) return 42u; if (has("redstone_ore")) return 43u; if (has("lapis_ore")) return 44u;         if (has("emerald_ore")) return 45u; if (has("diamond_ore")) return 46u; if (has("quartz_ore")) return 47u;         if (has("gilded_blackstone")) return 49u; if (has("ancient_debris")) return 50u;         if (has("redstone_block")) return 33u; if (has("lapis_block")) return 34u; if (has("emerald_block")) return 35u;         if (has("amethyst_cluster") || has("amethyst_bud")) return 36u; if (has("glow_lichen")) return 37u;         if (has("enchanting_table") || has("sculk")) return 11u; if (has("dragon_egg") || has("chorus_flower")) return 12u;         if (has("end_portal_frame") || has("ender_chest") || has("firefly_bush") || has("eyeblossom")) return 13u;         if (has("candle")) return 14u; if (has("crying_obsidian") || has("respawn_anchor")) return 15u;         if (has("magma") || has("lava_cauldron") || has("brewing_stand") || has("cave_vines") || has("glow_berries")) return 16u;         if (has("redstone_torch") || has("powered_repeater") || has("powered_comparator")) return 17u;         if (has("lit_furnace") || has("lit_blast_furnace") || has("lit_smoker") || has("end_rod")) return 18u;         if (has("soul_torch") || has("soul_lantern") || has("soul_fire") || has("soul_campfire")) return 19u;         if (has("torch") || has("campfire") || has("jack_o_lantern") || has("lit_pumpkin") || has("fire")) return 20u;         if (has("sea_lantern") || has("conduit") || has("sea_pickle")) return 24u;         if (has("lantern") || has("ochre_froglight") || has("copper_bulb") || has("creaking_heart")) return 21u;         if (has("glowstone") || has("redstone_lamp") || has("shroomlight")) return 22u;         if (has("verdant_froglight") || has("pearlescent_froglight")) return 23u; if (has("lava") || has("beacon")) return 25u;         if (has("iron_block") || has("gold_block") || has("netherite") || has("copper") || has("lightning_rod") || has("raw_iron") || has("raw_gold") || has("anvil") || has("cauldron") || has("hopper") || has("chain") || has("_bars") || has("iron_door") || has("iron_trapdoor") || has("pressure_plate") || has("rail") || has("bell") || has("lodestone") || has("heavy_core") || has("smithing_table") || has("blast_furnace")) return 30u;         if (has("diamond_block") || has("quartz") || has("prismarine") || has("amethyst_block") || has("budding_amethyst")) return 31u;         if (has("polished_") || has("smooth_stone") || has("chiseled_") || has("deepslate_brick") || has("deepslate_tile") || has("reinforced_deepslate") || has("blackstone") || has("smooth_basalt") || has("tuff_brick") || has("obsidian") || has("purpur") || has("glazed_terracotta") || has("stone_block_slab")) return 32u;         if (has("planks") || has("_log") || has("_wood") || has("wooden_") || has("barrel") || has("bookshelf") || has("crafting_table") || has("lectern") || has("composter") || has("note_block") || has("jukebox") || has("chest") || has("oak_") || has("spruce_") || has("birch_") || has("jungle_") || has("acacia_") || has("mangrove_") || has("cherry_") || has("bamboo_") || has("crimson_") || has("warped_")) return 38u;         if (has("wool") || has("carpet") || has("concrete") || has("terracotta") || has("hardened_clay") || has("dirt") || has("podzol") || has("mycelium") || has("grass_block") || has("_path") || has("farmland") || has("mud") || has("moss_block") || has("sand") || has("gravel") || has("clay") || has("snow") || has("hay_block") || has("sponge") || has("netherrack") || has("end_stone")) return 39u;         if (isTrueFoliageCutout || has("grass") || has("fern") || has("flower") || has("sapling") || has("kelp") || has("seagrass")) return 1u;         return 0u;     };     info.ipbrClass = classifyIpbr();     if (g_BlockCache.size() > 8192u) {
+    auto classifyIpbr = [&]() noexcept -> uint8_t {         if (isWaterBlk) return 2u; if (has("portal")) return 4u; if (has("glass") || has("ice")) return 3u;         if (has("powered_rail") || has("detector_rail") || has("activator_rail")) return 29u;         if (has("iron_ore")) return 40u; if (has("nether_gold_ore")) return 48u; if (has("gold_ore")) return 41u;         if (has("copper_ore")) return 42u; if (has("redstone_ore")) return 43u; if (has("lapis_ore")) return 44u;         if (has("emerald_ore")) return 45u; if (has("diamond_ore")) return 46u; if (has("quartz_ore")) return 47u;         if (has("gilded_blackstone")) return 49u; if (has("ancient_debris")) return 50u;         if (has("redstone_block")) return 33u; if (has("lapis_block")) return 34u; if (has("emerald_block")) return 35u;         if (has("amethyst_cluster") || has("amethyst_bud")) return 36u; if (has("glow_lichen")) return 37u;         if (has("enchanting_table") || has("sculk")) return 11u; if (has("dragon_egg") || has("chorus_flower")) return 12u;         if (has("end_portal_frame") || has("ender_chest") || has("firefly_bush") || has("eyeblossom")) return 13u;         if (has("candle")) return 14u; if (has("crying_obsidian") || has("respawn_anchor")) return 15u;         if (has("magma") || has("lava_cauldron") || has("brewing_stand") || has("cave_vines") || has("glow_berries")) return 16u;         if (has("redstone_torch") || has("powered_repeater") || has("powered_comparator")) return 17u;         if (has("lit_furnace") || has("lit_blast_furnace") || has("lit_smoker") || has("end_rod")) return 18u;         if (isExtinguishedCampfire) return 38u; if (has("soul_torch") || has("soul_lantern") || has("soul_fire") || has("soul_campfire")) return 19u;         if (has("torch") || has("campfire") || has("jack_o_lantern") || has("lit_pumpkin") || has("fire")) return 20u;         if (has("sea_lantern") || has("conduit") || has("sea_pickle")) return 24u;         if (has("lantern") || has("ochre_froglight") || has("copper_bulb") || has("creaking_heart")) return 21u;         if (has("glowstone") || has("redstone_lamp") || has("shroomlight")) return 22u;         if (has("verdant_froglight") || has("pearlescent_froglight")) return 23u; if (has("lava") || has("beacon")) return 25u;         if (has("iron_block") || has("gold_block") || has("netherite") || has("copper") || has("lightning_rod") || has("raw_iron") || has("raw_gold") || has("anvil") || has("cauldron") || has("hopper") || has("chain") || has("_bars") || has("iron_door") || has("iron_trapdoor") || has("pressure_plate") || has("rail") || has("bell") || has("lodestone") || has("heavy_core") || has("smithing_table") || has("blast_furnace")) return 30u;         if (has("diamond_block") || has("quartz") || has("prismarine") || has("amethyst_block") || has("budding_amethyst")) return 31u;         if (has("polished_") || has("smooth_stone") || has("chiseled_") || has("deepslate_brick") || has("deepslate_tile") || has("reinforced_deepslate") || has("blackstone") || has("smooth_basalt") || has("tuff_brick") || has("obsidian") || has("purpur") || has("glazed_terracotta") || has("stone_block_slab")) return 32u;         if (has("planks") || has("_log") || has("_wood") || has("wooden_") || has("barrel") || has("bookshelf") || has("crafting_table") || has("lectern") || has("composter") || has("note_block") || has("jukebox") || has("chest") || has("oak_") || has("spruce_") || has("birch_") || has("jungle_") || has("acacia_") || has("mangrove_") || has("cherry_") || has("bamboo_") || has("crimson_") || has("warped_")) return 38u;         if (has("wool") || has("carpet") || has("concrete") || has("terracotta") || has("hardened_clay") || has("dirt") || has("podzol") || has("mycelium") || has("grass_block") || has("_path") || has("farmland") || has("mud") || has("moss_block") || has("sand") || has("gravel") || has("clay") || has("snow") || has("hay_block") || has("sponge") || has("netherrack") || has("end_stone")) return 39u;         if (isTrueFoliageCutout || has("grass") || has("fern") || has("flower") || has("sapling") || has("kelp") || has("seagrass")) return 1u;         return 0u;     };     info.ipbrClass = classifyIpbr();     if (g_BlockCache.size() > 8192u) {
         g_BlockCache.clear();
     }
     g_BlockCache.emplace(blkPtr, info);
@@ -870,9 +878,17 @@ bool BuildSubchunkMesh(
                     if (info.voxelClass != 0u) anySolid = true;
                     if (info.isEmissive != 0u) {
                         BridgeEmissiveLight l{};
-                        l.position[0] = outMesh.origin[0] + static_cast<float>(x) + 0.5f;
-                        l.position[1] = outMesh.origin[1] + static_cast<float>(y) + (info.isSmallEmit ? 0.62f : 0.50f);
-                        l.position[2] = outMesh.origin[2] + static_cast<float>(z) + 0.5f;
+                        float ox = 0.5f, oy = info.isSmallEmit ? 0.62f : 0.50f, oz = 0.5f;
+                        if (info.voxelClass == 4u && info.shapeKind == 8u && info.shapeMeta >= 1u && info.shapeMeta <= 4u) {
+                            oy = 0.78f;
+                            if (info.shapeMeta == 1u) ox = 0.76f;
+                            else if (info.shapeMeta == 2u) ox = 0.24f;
+                            else if (info.shapeMeta == 3u) oz = 0.76f;
+                            else if (info.shapeMeta == 4u) oz = 0.24f;
+                        }
+                        l.position[0] = outMesh.origin[0] + static_cast<float>(x) + ox;
+                        l.position[1] = outMesh.origin[1] + static_cast<float>(y) + oy;
+                        l.position[2] = outMesh.origin[2] + static_cast<float>(z) + oz;
                         l.radius      = info.radius;
                         l.radiance[0] = info.radiance[0];
                         l.radiance[1] = info.radiance[1];
@@ -1100,10 +1116,12 @@ bool BuildSubchunkMesh(
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.125f, 1.0f, 0.125f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.875f, 0.125f, 1.0f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                     } else if (c.shapeKind == 8u) {
-                    // w45: Floor-torch stick only when floor-mounted; wall-torch facing wired in w45B
-                    if (c.shapeMeta == 0u) {
-                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.45f, 0.0f, 0.45f, 0.55f, 0.48f, 0.55f, c.matIdTop, c.matIdSide, 0u);
-                    }
+                    // w45B: Attached torch stick micro-shadow (floor + 4 wall-mounted directions strictly below flame)
+                    if (c.shapeMeta == 0u)      EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.45f, 0.00f, 0.45f, 0.55f, 0.48f, 0.55f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 1u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.76f, 0.20f, 0.45f, 1.00f, 0.62f, 0.55f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 2u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.00f, 0.20f, 0.45f, 0.24f, 0.62f, 0.55f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 3u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.45f, 0.20f, 0.76f, 0.55f, 0.62f, 1.00f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 4u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.45f, 0.20f, 0.00f, 0.55f, 0.62f, 0.24f, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 9u) {
                     // w44: Lantern iron cap and base micro-shadow (leaves mid glow core open)
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.3125f, 0.0f, 0.3125f, 0.6875f, 0.125f, 0.6875f, c.matIdTop, c.matIdSide, 0u);

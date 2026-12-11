@@ -48,6 +48,7 @@ static const uint TEXEL_CACHE_FLAG_RESET_VOLUMETRIC = (1u << 8u);
 static const uint TEXEL_CACHE_FLAG_EYE_IN_WATER     = (1u << 9u);
 static const uint TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP = (1u << 10u);
 static const uint TEXEL_CACHE_FLAG_D3D12_Y_DOWN         = (1u << 11u);
+static const uint TEXEL_CACHE_FLAG_SMOOTH_PT       = (1u << 15u);
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)

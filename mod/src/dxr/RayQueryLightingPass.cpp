@@ -583,7 +583,13 @@ void RayQueryLightingPass::Dispatch(
             tcParams.weatherOpticsA[1]  = vs.rainRippleStrength;
             tcParams.weatherOpticsA[2]  = vs.rainRippleSpeed;
             tcParams.weatherOpticsA[3]  = vs.snowSandSparkleStrength;
-            tcParams.waterOpticsA[0]    = vs.shorelineFoamStrength;
+            if (vs.renderType == 1) {
+        tcParams.flags |= abi::kTexelCacheFlagSmoothPt;
+        tcParams.flags &= ~abi::kTexelCacheFlagBayerBlend;
+        tcParams.flags &= ~abi::kTexelCacheFlagSteppedSky;
+        tcParams.flags &= ~abi::kTexelCacheFlagPreDlssShadowSnap;
+    }
+    tcParams.waterOpticsA[0]    = vs.shorelineFoamStrength;
             tcParams.waterOpticsA[1]    = vs.shorelineFoamWidth;
             tcParams.waterOpticsA[2]    = vs.waterDispersionStrength;
             tcParams.waterOpticsA[3]    = vs.iridescenceStrength;
