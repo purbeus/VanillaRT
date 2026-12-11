@@ -484,6 +484,19 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
     for (uint i = 0u; i < 4u; ++i) {
         float2 suv   = clamp(uv + kBox[i] * srcTexel, 0.001, 0.999);
         float3 s     = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+        if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+            float c7b = g_Color7.SampleLevel(g_PointClamp, suv, 0).a;
+            if (c7b > 0.10 && c7b < 0.85) {
+                // w46: Sample clean DXR glass/water (g_Color0) instead of Mojang hazy cyan glass pane in deferredHdr
+                s = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+            }
+        }
+        if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) {
+            float hdB = g_HandDepth.SampleLevel(g_PointClamp, suv, 0);
+            if (hdB > 1e-5 && hdB < (1.0 - 1e-5)) {
+                s *= 0.35;
+            }
+        }
         float  lum   = Luminance(s);
         float  invL  = rcp(max(lum, 1e-4));
         float3 tBr   = s * (max(lum - 0.95 * threshScale, 0.0) * invL);
@@ -714,11 +727,24 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && !isHandPx) {
             float c7a = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
             if (c7a > 0.10 && c7a < 0.85) {
-                // w40-B2: Preserve VanillaRT 16x16 ray-traced water over Mojang forward water while keeping hand (RES#36), BeaconBeam, portals & glass.
-                hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+                float3 vrtHdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+                if (c7a < 0.37) {
+                    // w46: Preserve Mojang rain streaks IN FRONT of DXR water at clean translucent opacity
+                    float3 rainAdd = max(hdr - vrtHdr, 0.0);
+                    hdr = vrtHdr + rainAdd * (Luminance(rainAdd) > 0.01 ? 0.28 : 0.0);
+                } else {
+                    hdr = vrtHdr;
+                }
             }
         }
-        if (g_DebugView != 2u && !isHandPx) {
+        if (isHandPx) {
+            // w46: Soft-knee rolloff on Mojang ItemInHandForwardPBR daytime over-bright glow (leaves caves/night untouched)
+            float hLum = Luminance(hdr);
+            if (hLum > 0.65) {
+                float targetL = 0.65 + (hLum - 0.65) * rcp(1.0 + (hLum - 0.65) * 0.85);
+                hdr *= targetL * rcp(max(hLum, 1e-4));
+            }
+        } else if (g_DebugView != 2u) {
             hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
         }
         // WO-020: Stage D Bayer lighting crush (exempt first-person held item via hardware hand depth)

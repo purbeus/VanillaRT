@@ -44,6 +44,7 @@ public:
     /// Thread-safe ingestion of subchunk geometry & emissive lights from world/chunk hooks.
     void SubmitSubchunkMesh(const SubchunkKey& key, SubchunkMeshData mesh, bool urgent = false);
     void RemoveSubchunk(const SubchunkKey& key);
+    static void SetSubchunkEvictedCallback(void (*fn)(int32_t cx, int32_t cy, int32_t cz) noexcept) noexcept;
 
     /// Thread-safe ingestion of dynamic entity meshes/transforms (kRayMaskEntity).
     void UpdateDynamicEntity(const DynamicEntityInstance& entity);

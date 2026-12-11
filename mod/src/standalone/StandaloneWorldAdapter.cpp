@@ -503,7 +503,7 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
         const float cz = 0.5f * (box[2] + box[5]);
         const float rx = cx - camPos[0], ry = cy - camPos[1], rz = cz - camPos[2];
         const float d2 = rx * rx + ry * ry + rz * rz;
-        if (d2 > 160.0f * 160.0f || d2 < 0.25f) continue;
+        if (d2 > 160.0f * 160.0f) continue;
 
         const uint64_t eid = rawList[i].uid;
         seen.insert(eid);
@@ -540,13 +540,35 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
         }
 
         if (d2 <= 64.0f * 64.0f) {
-            const float sx = dx * 0.68f, sy = dy * 0.84f, sz = dz * 0.68f;
-            EntCand c{};
-            c.id = eid; c.d2 = d2;
-            c.xf[0] = sx; c.xf[3] = cx - sx * 0.5f;
-            c.xf[5] = sy; c.xf[7] = cy - sy * 0.5f;
-            c.xf[10] = sz; c.xf[11] = cz - sz * 0.5f;
-            cands.push_back(c);
+            const bool isHumanoid = (dx >= 0.45f && dx <= 0.85f && dz >= 0.45f && dz <= 0.85f && dy >= 1.35f && dy <= 2.15f);
+            if (isHumanoid) {
+                // w46: Yaw-rotated 4-part humanoid silhouette (legs, torso+arms, head) for 1st/3rd-person player and humanoid mobs
+                const float cY = std::cos(yaw), sY = std::sin(yaw);
+                const float feetY = box[1];
+                const bool isFirstPersonSelf = (d2 < 1.25f);
+                auto pushRotBox = [&](uint64_t pid, float lx, float ly, float lz, float sx, float sy, float sz) noexcept {
+                    EntCand p{}; p.id = pid; p.d2 = d2;
+                    const float hx = -0.5f * sx + lx, hz = -0.5f * sz + lz;
+                    p.xf[0] =  cY * sx; p.xf[1] = 0.0f; p.xf[2] =  sY * sz; p.xf[3] = cx + cY * hx + sY * hz;
+                    p.xf[4] =  0.0f;    p.xf[5] = sy;   p.xf[6] =  0.0f;    p.xf[7] = feetY + ly;
+                    p.xf[8] = -sY * sx; p.xf[9] = 0.0f; p.xf[10] = cY * sz; p.xf[11] = cz - sY * hx + cY * hz;
+                    cands.push_back(p);
+                };
+                const uint64_t baseId = (eid << 3u) ^ 0x48554D0000000000ull;
+                const float hScale = dy / 1.80f;
+                pushRotBox(baseId + 0u, -0.11f, 0.00f,          0.0f, 0.20f, 0.72f * hScale, 0.22f);
+                pushRotBox(baseId + 1u,  0.11f, 0.00f,          0.0f, 0.20f, 0.72f * hScale, 0.22f);
+                pushRotBox(baseId + 2u,  0.00f, 0.72f * hScale, 0.0f, 0.72f, 0.66f * hScale, 0.24f);
+                pushRotBox(baseId + 3u,  0.00f, 1.38f * hScale, 0.0f, 0.42f, (isFirstPersonSelf ? 0.14f : 0.42f) * hScale, 0.42f);
+            } else {
+                const float sx = dx * 0.68f, sy = dy * 0.84f, sz = dz * 0.68f;
+                EntCand c{};
+                c.id = eid; c.d2 = d2;
+                c.xf[0] = sx; c.xf[3] = cx - sx * 0.5f;
+                c.xf[5] = sy; c.xf[7] = cy - sy * 0.5f;
+                c.xf[10] = sz; c.xf[11] = cz - sz * 0.5f;
+                cands.push_back(c);
+            }
         }
     }
 
@@ -562,25 +584,6 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
     for (const auto& m : mots) upMots.push_back(m.mb);
     g_Bridge->UpdateEntityMotionBoxes(upMots.empty() ? nullptr : upMots.data(), static_cast<uint32_t>(upMots.size()));
 
-    // w44: Local-player DXR shadow proxy (anchored strictly below eye level so it casts crisp shadows without blocking camera/hand rays)
-    bool hasLocalPlayerInCands = false;
-    for (const auto& c : cands) {
-        if (c.d2 < 1.25f) { hasLocalPlayerInCands = true; break; }
-    }
-    if (!hasLocalPlayerInCands) {
-        // w45: 3-part humanoid silhouette shadow (legs + torso + head, below eye level so never blocks camera/hand)
-        const float px = camPos[0], feetY = camPos[1] - 1.62f, pz = camPos[2];
-        auto pushPart = [&](uint64_t pid, float sx, float sy, float sz, float yOff) noexcept {
-            EntCand p{}; p.id = pid; p.d2 = 0.0f;
-            p.xf[0] = sx; p.xf[3] = px - sx * 0.5f;
-            p.xf[5] = sy; p.xf[7] = feetY + yOff;
-            p.xf[10] = sz; p.xf[11] = pz - sz * 0.5f;
-            cands.push_back(p);
-        };
-        pushPart(0xFFFFFFFE00000001ull, 0.38f, 0.70f, 0.24f, 0.00f); // legs
-        pushPart(0xFFFFFFFE00000002ull, 0.56f, 0.62f, 0.26f, 0.70f); // torso + shoulders
-        pushPart(0xFFFFFFFE00000003ull, 0.36f, 0.26f, 0.36f, 1.32f); // lower head (below eyeY 1.62)
-    }
     if (cands.size() > 64u) {
         std::partial_sort(cands.begin(), cands.begin() + 64u, cands.end(), [](const EntCand& a, const EntCand& b) noexcept { return a.d2 < b.d2; });
         cands.resize(64u);

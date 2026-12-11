@@ -189,6 +189,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
 
     // When VanillaRT IntegratedPBR+ has precedence (packPbrBlend -> 0), keep block face normals crisp & axis-aligned
     // so Stage D native-res extruded 16x16 bevel normals dominate over soft pack bump maps (e.g. Actions & Stuff).
+    float3 origWorldN = worldN;
     if (genNormEnabled && packPbrBlend < 0.99 && entityMask < 0.5 && subsurface <= 0.15) {
         float3 absN = abs(worldN);
         if (max(absN.x, max(absN.y, absN.z)) > 0.78) {
@@ -203,19 +204,23 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float3 worldPos      = g_CameraPos.xyz + relP;
     float  maxRelAxis    = max(abs(relP.x), max(abs(relP.y), abs(relP.z)));
     uint   blkClass      = 0u;
-    bool   hasVoxelClass = (entityMask < 0.5 
-&&
- maxRelAxis < 116.0);
+    bool   hasVoxelClass = (entityMask < 0.5 && maxRelAxis < 116.0);
     if (hasVoxelClass) {
-        uint3 vc1 = uint3(int3(floor(worldPos - worldN * 0.06))) 
-&
- 255u;
+        uint3 vc1 = uint3(int3(floor(worldPos - origWorldN * 0.06))) & 255u;
         blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
         if (blkClass == 0u) {
-            uint3 vc2 = uint3(int3(floor(worldPos - worldN * 0.22))) 
-&
- 255u;
+            uint3 vc2 = uint3(int3(floor(worldPos - origWorldN * 0.22))) & 255u;
             blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc2), 0));
+        }
+        if (blkClass == 0u) {
+            uint3 vc3 = uint3(int3(floor(worldPos + origWorldN * 0.03))) & 255u;
+            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
+        }
+        // w46: Terrain writes 1..51 while air/entities/banners are 0u -> restore smooth entity normal and mask out 16x16 bevels!
+        if (blkClass == 0u && maxRelAxis < 72.0) {
+            entityMask    = max(entityMask, 0.75);
+            worldN        = origWorldN;
+            hasVoxelClass = false;
         }
     }
     float3 s      = c0.rgb; float sPeak = max(s.r, max(s.g, s.b));
@@ -225,7 +230,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     uint   ipbrEmT = 0u;
     if (blkClass == 1u 
 ||
- subsurface > 0.15) { ipbrF0 = float3(0.025, 0.025, 0.025); ipbrR = clamp(0.88 - albLum * 0.08, 0.78, 0.94); }
+ subsurface > 0.15) { ipbrF0 = float3(0.020, 0.020, 0.020); ipbrR = clamp(0.96 - albLum * 0.04, 0.90, 0.98); }
     else if (blkClass == 3u) { ipbrF0 = float3(0.035, 0.035, 0.035); ipbrR = 0.06; }
     else if (blkClass == 29u) {
         if (s.r > 0.58 
@@ -320,18 +325,33 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
 &&
  (s.r - s.b) > 0.11); isM = true; oT = 5u; }
         if (isF) { ipbrF0 = isM ? lerp(float3(0.08, 0.08, 0.08), clamp(linearAlbedo * 1.15, float3(0.08, 0.08, 0.08), float3(0.95, 0.95, 0.95)), 0.84) : lerp(float3(0.07, 0.07, 0.07), clamp(linearAlbedo * 0.90, float3(0.07, 0.07, 0.07), float3(0.32, 0.32, 0.32)), 0.50); ipbrR = isM ? 0.18 : 0.16; ipbrEmT = oT; }
-    } else if (blkClass >= 11u 
-&&
- blkClass <= 25u) {
+    } else if (blkClass >= 11u && blkClass <= 25u) {
         uint bEm = blkClass - 10u;
-        if (bEm == 4u 
-||
- bEm == 7u 
-||
- bEm == 9u 
-||
- bEm == 10u) { ipbrF0 = float3(0.04, 0.04, 0.04); ipbrR = 0.74; }
-        else { ipbrF0 = float3(0.055, 0.055, 0.055); ipbrR = clamp(0.38 - albLum * 0.12, 0.22, 0.46); }
+        if (bEm == 4u || bEm == 7u || bEm == 9u || bEm == 10u) {
+            // Torches, candles, campfires: strictly matte wooden sticks (0.94 > 0.82 spec cutoff), only bright flame tip emits
+            ipbrF0 = float3(0.025, 0.025, 0.025);
+            ipbrR  = 0.94;
+            if (sPeak > 0.82 && s.r > 0.78 && s.g > 0.56) { ipbrEmT = bEm; }
+        } else if (bEm == 6u) {
+            // Brewing stand blaze rod, glow berries, magma, lava cauldron: warm pixels emit directly, gray/green stays matte
+            ipbrF0 = float3(0.04, 0.04, 0.04);
+            ipbrR  = 0.84;
+            if (s.r > 0.50 && (s.r - s.b) > 0.20) { ipbrEmT = 8u; }
+        } else if (bEm == 3u) {
+            // Ender chest, end portal frame, firefly bush, eyeblossom
+            ipbrF0 = float3(0.05, 0.05, 0.05);
+            ipbrR  = 0.52;
+            float chroma = sPeak - min(s.r, min(s.g, s.b));
+            if (sPeak > 0.40 && chroma > 0.14) { ipbrEmT = 6u; }
+        } else if (bEm == 1u) {
+            // Enchanting table / sculk
+            ipbrF0 = float3(0.05, 0.05, 0.05);
+            ipbrR  = 0.45;
+            if (s.b > 0.42 && (s.b - s.r) > 0.12) { ipbrEmT = 5u; }
+        } else {
+            ipbrF0 = float3(0.055, 0.055, 0.055);
+            ipbrR  = clamp(0.38 - albLum * 0.12, 0.22, 0.46);
+        }
     } else if (blkClass == 38u) { ipbrF0 = float3(0.04, 0.04, 0.04); ipbrR = clamp(0.70 - (albLum - 0.22) * 0.20, 0.58, 0.78); }
     else if (blkClass == 39u) { ipbrF0 = float3(0.032, 0.032, 0.032); ipbrR = clamp(0.90 - albLum * 0.10, 0.80, 0.95); }
     else if (!hasVoxelClass 

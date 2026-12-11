@@ -8,6 +8,12 @@
 
 namespace vanillart::dxr {
 
+static std::atomic<void (*)(int32_t, int32_t, int32_t) noexcept> g_SubchunkEvictedCb{ nullptr };
+
+void AccelerationStructureManager::SetSubchunkEvictedCallback(void (*fn)(int32_t, int32_t, int32_t) noexcept) noexcept {
+    g_SubchunkEvictedCb.store(fn, std::memory_order_release);
+}
+
 namespace {
 
 uint64_t AlignUp64(uint64_t value, uint64_t alignment) noexcept {
@@ -132,8 +138,8 @@ bool AccelerationStructureManager::Initialize(ID3D12Device* device, const BlasBu
         }
     }
     const bool isLowVram = (vramBudgetMb > 0u && vramBudgetMb <= 5120u);
-    const uint32_t vertPoolBytes  = isLowVram ? (96u * 1024u * 1024u)  : (160u * 1024u * 1024u);
-    const uint32_t idxPoolBytes   = isLowVram ? (48u * 1024u * 1024u)  : (80u * 1024u * 1024u);
+    const uint32_t vertPoolBytes  = isLowVram ? (96u * 1024u * 1024u)  : (256u * 1024u * 1024u);
+    const uint32_t idxPoolBytes   = isLowVram ? (48u * 1024u * 1024u)  : (128u * 1024u * 1024u);
     const uint32_t stagePoolBytes = isLowVram ? (12u * 1024u * 1024u)  : (16u * 1024u * 1024u);
     mBlasFreePoolMaxCount         = isLowVram ? 128u : 256u;
     mBlasFreePoolMaxBytes         = isLowVram ? (24ull * 1024ull * 1024ull) : (48ull * 1024ull * 1024ull);
@@ -652,6 +658,9 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                                     }
                                     mSubchunks.erase(eit);
                                     mGeometryPool.RemoveSubchunkEmissiveLights(farList[ei].key);
+                                    if (auto cb = g_SubchunkEvictedCb.load(std::memory_order_acquire); cb != nullptr) {
+                                        cb(farList[ei].key.cx, farList[ei].key.cy, farList[ei].key.cz);
+                                    }
                                 }
                             }
                         }
@@ -786,15 +795,9 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
 
         // Reserve last 64 TLAS instance slots for dynamic entities so subchunks never evict entity shadows
         const uint32_t maxSubchunkInstances = (mConfig.maxTlasInstances > 64u) ? (mConfig.maxTlasInstances - 64u) : mConfig.maxTlasInstances;
-        for (const auto& [key, rec] : mSubchunks) {
-            (void)key;
-            if (instCount >= maxSubchunkInstances) {
-                break;
-            }
+        auto pushSubRec = [&](const SubchunkRecord& rec) {
             for (size_t i = 0; i < 3; ++i) {
-                if (!rec.hasSlice[i] || instCount >= maxSubchunkInstances) {
-                    continue;
-                }
+                if (!rec.hasSlice[i] || instCount >= maxSubchunkInstances) continue;
                 const float relOrigin[3] = {
                     rec.slices[i].origin[0] - camX,
                     rec.slices[i].origin[1] - camY,
@@ -806,6 +809,29 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     0.0f, 0.0f, 1.0f, relOrigin[2]
                 };
                 appendInstance(rec.slices[i], xform, relOrigin);
+            }
+        };
+        if (mSubchunks.size() * 2u > maxSubchunkInstances) {
+            struct NearSub { float d2; const SubchunkRecord* rec; };
+            static thread_local std::vector<NearSub> sNearSubs;
+            sNearSubs.clear();
+            sNearSubs.reserve(mSubchunks.size());
+            for (const auto& [key, rec] : mSubchunks) {
+                const float dx = static_cast<float>(key.cx * 16 + 8) - camX;
+                const float dy = static_cast<float>(key.cy * 16 + 8) - camY;
+                const float dz = static_cast<float>(key.cz * 16 + 8) - camZ;
+                sNearSubs.push_back(NearSub{ dx * dx + dy * dy + dz * dz, &rec });
+            }
+            std::sort(sNearSubs.begin(), sNearSubs.end(), [](const NearSub& a, const NearSub& b) noexcept { return a.d2 < b.d2; });
+            for (const auto& ns : sNearSubs) {
+                if (instCount >= maxSubchunkInstances) break;
+                pushSubRec(*ns.rec);
+            }
+        } else {
+            for (const auto& [key, rec] : mSubchunks) {
+                (void)key;
+                if (instCount >= maxSubchunkInstances) break;
+                pushSubRec(rec);
             }
         }
 
