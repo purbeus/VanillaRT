@@ -12,6 +12,10 @@
 #include <cstring>
 #include <array>
 #include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace vanillart::standalone {
@@ -30,12 +34,15 @@ using FnPreRenderUpdate = void(__fastcall*)(void* self, void* screenContext, voi
 using FnRenderCamera    = void(__fastcall*)(void* self, void* actorCtx, const void* renderObj, void* ci);
 using FnLocalPlayerTurn = void(__fastcall*)(void* self, const float* deltaRot);
 using FnMouseFeed       = void(__fastcall*)(void* self, char actionId, signed char btnData, short x, short y, short dx, short dy, bool motionless);
+using FnDimOnBlockChanged = void(__fastcall*)(void* self, void* src, const int32_t* pos, uint32_t layer, const void* blk, const void* oldBlk, int flags, const void* syncMsg, int evtTarget, void* changeSrc);
 
 [[maybe_unused]] FnSetupCamera     g_OrigSetupCamera     = nullptr;
 FnPreRenderUpdate g_OrigPreRenderUpdate = nullptr;
 FnRenderCamera    g_OrigRenderCamera    = nullptr;
 FnLocalPlayerTurn g_OrigLocalPlayerTurn = nullptr;
 FnMouseFeed       g_OrigMouseFeed       = nullptr;
+FnDimOnBlockChanged g_OrigDimOnBlockChanged = nullptr;
+std::atomic<int32_t> g_ActorCompOff{ -1 };
 
 RuntimeBridge*       g_Bridge  = nullptr;
 BedrockStructOffsets g_Structs{};
@@ -341,7 +348,227 @@ void __fastcall DetourMouseFeed(void* self, char actionId, signed char btnData, 
     g_OrigMouseFeed(self, actionId, btnData, x, y, dx, dy, motionless);
 }
 
-void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfDay, float moonPhaseNorm) noexcept {
+
+struct RawEntRec { uint64_t uid; void* actor; };
+
+bool TryReadBlockPosSafe(const int32_t* pos, int32_t& bx, int32_t& by, int32_t& bz) noexcept {
+    if (pos == nullptr) return false;
+    __try {
+        bx = pos[0]; by = pos[1]; bz = pos[2];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+const void* TryReadDimPtrSafe(const void* lrcSelf, uint32_t dimOff) noexcept {
+    if (lrcSelf == nullptr) return nullptr;
+    __try {
+        return *reinterpret_cast<const void* const*>(static_cast<const uint8_t*>(lrcSelf) + dimOff);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+void __fastcall DetourDimOnBlockChanged(
+    void* self, void* src, const int32_t* pos, uint32_t layer,
+    const void* blk, const void* oldBlk, int flags,
+    const void* syncMsg, int evtTarget, void* changeSrc
+) {
+    g_OrigDimOnBlockChanged(self, src, pos, layer, blk, oldBlk, flags, syncMsg, evtTarget, changeSrc);
+    int32_t bx = 0, by = 0, bz = 0;
+    if (TryReadBlockPosSafe(pos, bx, by, bz)) {
+        StandaloneChunkStreamer::Instance().NotifyBlockChanged(bx, by, bz);
+    }
+}
+
+bool CheckActorAtNoSeh(const uint8_t* a, int32_t off, float outAabb[6], float outPos[3], float& outYaw) noexcept {
+    const auto* svc  = *reinterpret_cast<const float* const*>(a + off);
+    const auto* aabb = *reinterpret_cast<const float* const*>(a + off + 8u);
+    const auto* rot  = *reinterpret_cast<const float* const*>(a + off + 16u);
+    if (svc == nullptr || aabb == nullptr || rot == nullptr) return false;
+    const uintptr_t p0 = reinterpret_cast<uintptr_t>(svc);
+    const uintptr_t p1 = reinterpret_cast<uintptr_t>(aabb);
+    const uintptr_t p2 = reinterpret_cast<uintptr_t>(rot);
+    if (p0 < 0x10000ull || p1 < 0x10000ull || p2 < 0x10000ull) return false;
+    if ((p0 & 3u) != 0u || (p1 & 3u) != 0u || (p2 & 3u) != 0u) return false;
+    float p[3]{ svc[0], svc[1], svc[2] };
+    float b[6]{ aabb[0], aabb[1], aabb[2], aabb[3], aabb[4], aabb[5] };
+    float r[2]{ rot[0], rot[1] };
+    if (!IsFinite3(p) || !IsFinite3(b) || !IsFinite3(b + 3) || !std::isfinite(r[0]) || !std::isfinite(r[1])) return false;
+    const float dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
+    if (dx < 0.15f || dy < 0.15f || dz < 0.15f || dx > 8.0f || dy > 8.0f || dz > 8.0f) return false;
+    const float cx = 0.5f * (b[0] + b[3]), cz = 0.5f * (b[2] + b[5]);
+    if (std::fabs(cx - p[0]) > 1.25f || std::fabs(cz - p[2]) > 1.25f || std::fabs(b[1] - p[1]) > 2.5f) return false;
+    if (std::fabs(r[0]) > 180.0f) return false;
+    std::memcpy(outAabb, b, 24u);
+    std::memcpy(outPos, p, 12u);
+    outYaw = r[1] * 0.0174532925f;
+    return true;
+}
+
+bool TryReadActorGeom(const void* actorPtr, const float camPos[3], float outAabb[6], float outPos[3], float& outYaw) noexcept {
+    if (actorPtr == nullptr) return false;
+    __try {
+        const auto* a = static_cast<const uint8_t*>(actorPtr);
+        const int32_t cached = g_ActorCompOff.load(std::memory_order_acquire);
+        if (cached >= 0) return CheckActorAtNoSeh(a, cached, outAabb, outPos, outYaw);
+        for (int32_t off = 0x180; off <= 0x420; off += 8) {
+            if (CheckActorAtNoSeh(a, off, outAabb, outPos, outYaw)) {
+                const float rx = outPos[0] - camPos[0], rz = outPos[2] - camPos[2];
+                if (rx * rx + rz * rz < 256.0f * 256.0f) {
+                    g_ActorCompOff.store(off, std::memory_order_release);
+                    if (g_Log != nullptr) {
+                        char abuf[160]{};
+                        std::snprintf(abuf, sizeof(abuf), "[STANDALONE_ACTOR_PROBE] Auto-discovered Actor::mBuiltInComponents at +0x%X", off);
+                        g_Log(abuf);
+                    }
+                    return true;
+                }
+            }
+        }
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+uint32_t TryCollectRawEntities(const void* dimPtr, const BedrockStructOffsets& st, RawEntRec outList[256]) noexcept {
+    uint32_t rawCount = 0u;
+    if (dimPtr == nullptr) return 0u;
+    __try {
+        const auto* dim = static_cast<const uint8_t*>(dimPtr);
+        void* const* vtbl = *reinterpret_cast<void* const* const*>(dim);
+        if (vtbl == nullptr || vtbl[st.dimFetchEntityVidx] == nullptr) return 0u;
+        using FnFetchEntity = void*(__fastcall*)(const void* dim, uint64_t actorUid, bool getRemoved);
+        auto fnFetch = reinterpret_cast<FnFetchEntity>(vtbl[st.dimFetchEntityVidx]);
+
+        const auto* mapBase = dim + st.dimActorMap;
+        const auto* head    = *reinterpret_cast<const uint8_t* const*>(mapBase + 8u);
+        const uint64_t sz   = *reinterpret_cast<const uint64_t*>(mapBase + 16u);
+        if (head == nullptr || sz == 0ull || sz > 4096ull) return 0u;
+
+        const uint8_t* node = *reinterpret_cast<const uint8_t* const*>(head);
+        uint32_t steps = 0u;
+        while (node != nullptr && node != head && steps < 512u && rawCount < 256u) {
+            const uint64_t uid = *reinterpret_cast<const uint64_t*>(node + 16u);
+            if (uid != 0ull) {
+                void* act = fnFetch(dim, uid, false);
+                if (act != nullptr) {
+                    outList[rawCount++] = RawEntRec{ uid, act };
+                }
+            }
+            node = *reinterpret_cast<const uint8_t* const*>(node);
+            ++steps;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return rawCount;
+    }
+    return rawCount;
+}
+
+void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffsets& st, const float camPos[3]) noexcept {
+    if (g_Bridge == nullptr || dimPtr == nullptr || camPos == nullptr) return;
+    struct PrevState { float x, y, z, yaw; };
+    static std::unordered_map<uint64_t, PrevState> sPrev;
+    static std::unordered_set<uint64_t>            sActive;
+    static std::atomic<bool>                       sLoggedFirst{ false };
+
+    RawEntRec rawList[256]{};
+    const uint32_t rawCount = TryCollectRawEntities(dimPtr, st, rawList);
+
+    struct EntCand { uint64_t id; float d2; float xf[12]; };
+    struct MotCand { float d2; BridgeEntityMotionBox mb; };
+    std::vector<EntCand> cands;
+    std::vector<MotCand> mots;
+    std::unordered_set<uint64_t> seen;
+    cands.reserve(64u);
+    mots.reserve(128u);
+
+    for (uint32_t i = 0u; i < rawCount; ++i) {
+        float box[6]{}, pos[3]{}, yaw = 0.0f;
+        if (!TryReadActorGeom(rawList[i].actor, camPos, box, pos, yaw)) continue;
+        const float dx = box[3] - box[0], dy = box[4] - box[1], dz = box[5] - box[2];
+        const float cx = 0.5f * (box[0] + box[3]);
+        const float cy = 0.5f * (box[1] + box[4]);
+        const float cz = 0.5f * (box[2] + box[5]);
+        const float rx = cx - camPos[0], ry = cy - camPos[1], rz = cz - camPos[2];
+        const float d2 = rx * rx + ry * ry + rz * rz;
+        if (d2 > 160.0f * 160.0f || d2 < 0.25f) continue;
+
+        const uint64_t eid = rawList[i].uid;
+        seen.insert(eid);
+        auto pit = sPrev.find(eid);
+        if (pit != sPrev.end()) {
+            const float mvx = cx - pit->second.x, mvy = cy - pit->second.y, mvz = cz - pit->second.z;
+            const float mv2 = mvx * mvx + mvy * mvy + mvz * mvz;
+            float yd = yaw - pit->second.yaw;
+            constexpr float kPi = 3.14159265f;
+            if (yd >  kPi) yd -= 2.0f * kPi;
+            if (yd < -kPi) yd += 2.0f * kPi;
+            if (std::fabs(yd) > 0.75f) yd = 0.0f;
+            if ((mv2 > 1e-8f || std::fabs(yd) > 0.0015f) && mv2 < 64.0f) {
+                BridgeEntityMotionBox mb{};
+                mb.center[0] = cx; mb.center[1] = cy; mb.center[2] = cz;
+                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.75f;
+                mb.delta[0] = mvx; mb.delta[1] = mvy; mb.delta[2] = mvz;
+                mb.halfExtentY = dy * 0.5f + 0.50f;
+                mb.yawDelta = yd;
+                mots.push_back(MotCand{ d2, mb });
+            }
+            pit->second = PrevState{ cx, cy, cz, yaw };
+        } else {
+            sPrev.emplace(eid, PrevState{ cx, cy, cz, yaw });
+        }
+
+        if (d2 <= 64.0f * 64.0f) {
+            const float sx = dx * 0.68f, sy = dy * 0.84f, sz = dz * 0.68f;
+            EntCand c{};
+            c.id = eid; c.d2 = d2;
+            c.xf[0] = sx; c.xf[3] = cx - sx * 0.5f;
+            c.xf[5] = sy; c.xf[7] = cy - sy * 0.5f;
+            c.xf[10] = sz; c.xf[11] = cz - sz * 0.5f;
+            cands.push_back(c);
+        }
+    }
+
+    for (auto it = sPrev.begin(); it != sPrev.end(); ) {
+        if (seen.find(it->first) == seen.end()) it = sPrev.erase(it); else ++it;
+    }
+    if (mots.size() > 128u) {
+        std::partial_sort(mots.begin(), mots.begin() + 128u, mots.end(), [](const MotCand& a, const MotCand& b) noexcept { return a.d2 < b.d2; });
+        mots.resize(128u);
+    }
+    std::vector<BridgeEntityMotionBox> upMots;
+    upMots.reserve(mots.size());
+    for (const auto& m : mots) upMots.push_back(m.mb);
+    g_Bridge->UpdateEntityMotionBoxes(upMots.empty() ? nullptr : upMots.data(), static_cast<uint32_t>(upMots.size()));
+
+    if (cands.size() > 64u) {
+        std::partial_sort(cands.begin(), cands.begin() + 64u, cands.end(), [](const EntCand& a, const EntCand& b) noexcept { return a.d2 < b.d2; });
+        cands.resize(64u);
+    }
+    std::unordered_set<uint64_t> activeNow;
+    for (const auto& c : cands) {
+        const bool isNew = (sActive.find(c.id) == sActive.end());
+        g_Bridge->UpdateDynamicEntity(c.id, c.xf, isNew);
+        activeNow.insert(c.id);
+        if (isNew) sActive.insert(c.id);
+    }
+    for (auto it = sActive.begin(); it != sActive.end(); ) {
+        if (activeNow.find(*it) == activeNow.end()) {
+            g_Bridge->RemoveDynamicEntity(*it);
+            it = sActive.erase(it);
+        } else { ++it; }
+    }
+    if (!cands.empty() && !sLoggedFirst.exchange(true, std::memory_order_acq_rel) && g_Log != nullptr) {
+        char ebuf[160]{};
+        std::snprintf(ebuf, sizeof(ebuf), "[STANDALONE_ENTITIES] Active! shadowMobs=%zu movingBoxes=%zu scanned=%u", cands.size(), upMots.size(), rawCount);
+        g_Log(ebuf);
+    }
+}
+
+void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfDay, float moonPhaseNorm, std::string_view biomeName = {}) noexcept {
     if (g_Bridge == nullptr) return;
     constexpr float kPi = 3.14159265359f;
     const float celAngle = timeOfDay * 2.0f * kPi;
@@ -426,8 +653,8 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
     const int profileCount    = biomeStore.Count();
     core::BiomeAtmosphereProfile target = (previewIdx >= 0 && previewIdx < profileCount)
         ? biomeStore.GetProfile(previewIdx)
-        : biomeStore.ResolveProfile({}, dimId);
-    core::SettingsStore::Instance().SetBiomeTelemetry({}, dimId, rain, thunder);
+        : biomeStore.ResolveProfile(biomeName, dimId);
+    core::SettingsStore::Instance().SetBiomeTelemetry(biomeName, dimId, rain, thunder);
 
     const bool usingCloudPreview = (cloudPreviewIdx >= 0);
     const core::CloudShapePreset targetCloud = usingCloudPreview
@@ -717,7 +944,9 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         if (chunkSrc != nullptr) {
             StandaloneChunkStreamer::Instance().SetFallbackChunkSource(chunkSrc);
         }
-        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon);
+        const std::string liveBiome = StandaloneChunkStreamer::Instance().SampleBiomeName(ce.pos);
+        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon, liveBiome);
+        SyncDynamicEntitiesStandalone(TryReadDimPtrSafe(lrcSelf, g_Structs.lrcDimension), g_Structs, ce.pos);
 
         if ((g_CamFrameCount % 600u) == 0u && g_Log != nullptr) {
             char buf[320]{};
@@ -936,6 +1165,13 @@ bool StandaloneWorldAdapter::Install(
         logFn
     );
 
+    InstallDetour(
+        reinterpret_cast<void*>(offsets.ResolveVA("Dimension::$onBlockChanged")),
+        reinterpret_cast<void*>(&DetourDimOnBlockChanged),
+        reinterpret_cast<void**>(&g_OrigDimOnBlockChanged),
+        "Dimension::$onBlockChanged",
+        logFn
+    );
     StandaloneChunkStreamer::Instance().Install(bridge, offsets, logFn);
 
     return !g_Hooks.empty();

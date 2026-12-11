@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -32,6 +33,8 @@ public:
     void Tick(const float camPos[3]) noexcept;
     void SetFallbackChunkSource(void* chunkSrc) noexcept;
     [[nodiscard]] int SampleEyeMedium(const float camPos[3]) noexcept;
+    void NotifyBlockChanged(int32_t bx, int32_t by, int32_t bz) noexcept;
+    std::string SampleBiomeName(const float camPos[3]) noexcept;
 
 private:
     StandaloneChunkStreamer() = default;

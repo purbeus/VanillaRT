@@ -1268,6 +1268,145 @@ int StandaloneChunkStreamer::SampleEyeMedium(const float camPos[3]) noexcept {
     return 0;
 }
 
+
+void StandaloneChunkStreamer::NotifyBlockChanged(int32_t bx, int32_t by, int32_t bz) noexcept {
+    if (mDisabledByEnv.load(std::memory_order_relaxed)) return;
+    const int32_t cx = bx >> 4;
+    const int32_t cy = by >> 4;
+    const int32_t cz = bz >> 4;
+    auto markDirty = [](int32_t qx, int32_t qy, int32_t qz) noexcept {
+        if (qy < -8 || qy > 24) return;
+        const SubchunkKey k{ qx, qy, qz };
+        std::lock_guard<std::mutex> lk(g_QueueMutex);
+        g_BuiltSet.erase(k);
+        g_EmptyBuildCounts.erase(k);
+        if (g_QueuedSet.find(k) == g_QueuedSet.end() && g_DirtyQueue.size() < 8192u) {
+            g_QueuedSet.insert(k);
+            g_DirtyQueue.push_front(k);
+        }
+    };
+    markDirty(cx, cy, cz);
+    const int32_t lx = bx & 15;
+    const int32_t ly = by & 15;
+    const int32_t lz = bz & 15;
+    if (lx == 0)  markDirty(cx - 1, cy, cz);
+    if (lx == 15) markDirty(cx + 1, cy, cz);
+    if (ly == 0)  markDirty(cx, cy - 1, cz);
+    if (ly == 15) markDirty(cx, cy + 1, cz);
+    if (lz == 0)  markDirty(cx, cy, cz - 1);
+    if (lz == 15) markDirty(cx, cy, cz + 1);
+}
+
+namespace {
+std::atomic<int32_t> g_BiomeHashOff{ -1 };
+std::atomic<int32_t> g_BiomeSubVecOff{ -1 };
+
+bool IsValidBiomeIdent(const char* s, size_t n) noexcept {
+    if (n < 3u || n > 40u) return false;
+    bool hasAlpha = false;
+    for (size_t i = 0u; i < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c >= 97u && c <= 122u) { hasAlpha = true; continue; }
+        if (c == 95u || (c >= 48u && c <= 57u)) continue;
+        return false;
+    }
+    return hasAlpha;
+}
+
+bool TryReadBiomeNameFromChunk(
+    const void* lcPtr, int32_t bx, int32_t by, int32_t bz,
+    const BedrockStructOffsets& st, char* outBuf, size_t outCap, size_t& outLen
+) noexcept {
+    outLen = 0u;
+    if (lcPtr == nullptr) return false;
+    __try {
+        const auto* lc = static_cast<const uint8_t*>(lcPtr);
+        const int32_t minY = *reinterpret_cast<const int32_t*>(lc + st.lcMin + 4u);
+        const int32_t maxY = *reinterpret_cast<const int32_t*>(lc + st.lcMax + 4u);
+        if (minY < -128 || maxY > 512 || maxY <= minY) return false;
+        const int32_t clampedY = (by < minY) ? minY : ((by >= maxY) ? (maxY - 1) : by);
+        const int32_t subIdx = (clampedY - minY) >> 4;
+        if (subIdx < 0) return false;
+
+        int32_t vecOff = g_BiomeSubVecOff.load(std::memory_order_acquire);
+        const void* biomeStor = nullptr;
+        if (vecOff >= 0) {
+            const auto* beg = *reinterpret_cast<const void* const* const*>(lc + vecOff);
+            const auto* end = *reinterpret_cast<const void* const* const*>(lc + vecOff + 8u);
+            if (beg != nullptr && end > beg) {
+                const size_t cnt = static_cast<size_t>(end - beg);
+                if (cnt <= 48u && static_cast<size_t>(subIdx) < cnt) biomeStor = beg[subIdx];
+            }
+        } else {
+            static constexpr int32_t kCandVecOffs[4] = { 0x440, 0x438, 0x448, 0x450 };
+            for (int32_t cand : kCandVecOffs) {
+                const auto* beg = *reinterpret_cast<const void* const* const*>(lc + cand);
+                const auto* end = *reinterpret_cast<const void* const* const*>(lc + cand + 8u);
+                if (beg != nullptr && end > beg) {
+                    const size_t cnt = static_cast<size_t>(end - beg);
+                    if (cnt >= 4u && cnt <= 48u && static_cast<size_t>(subIdx) < cnt && beg[subIdx] != nullptr) {
+                        biomeStor = beg[subIdx];
+                        g_BiomeSubVecOff.store(cand, std::memory_order_release);
+                        break;
+                    }
+                }
+            }
+        }
+        if (biomeStor == nullptr) return false;
+        const uint16_t idx = static_cast<uint16_t>(((bx & 15) << 8) | ((bz & 15) << 4) | (clampedY & 15));
+        const void* biomePtr = SafeGetElement(biomeStor, idx, st.scsGetElementVidx);
+        if (biomePtr == nullptr) return false;
+        const auto* bp = static_cast<const uint8_t*>(biomePtr);
+
+        int32_t hashOff = g_BiomeHashOff.load(std::memory_order_acquire);
+        if (hashOff >= 0) {
+            size_t len = 0u;
+            if (ReadStdStringRawNoSeh(bp + hashOff + 8u, outBuf, outCap, len) && IsValidBiomeIdent(outBuf, len)) {
+                outLen = len;
+                return true;
+            }
+            return false;
+        }
+        for (int32_t off = 0x150; off <= 0x2C0; off += 8) {
+            size_t len = 0u;
+            if (ReadStdStringRawNoSeh(bp + off + 8u, outBuf, outCap, len) && IsValidBiomeIdent(outBuf, len)) {
+                g_BiomeHashOff.store(off, std::memory_order_release);
+                outLen = len;
+                if (g_LogFn != nullptr) {
+                    char lbuf[160]{};
+                    std::snprintf(lbuf, sizeof(lbuf), "[STANDALONE_BIOME_PROBE] Auto-discovered Biome::mHash at +0x%X (%s)", off, outBuf);
+                    g_LogFn(lbuf);
+                }
+                return true;
+            }
+        }
+        return false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+} // namespace
+
+std::string StandaloneChunkStreamer::SampleBiomeName(const float camPos[3]) noexcept {
+    if (mDisabledByEnv.load(std::memory_order_relaxed) || camPos == nullptr) return {};
+    void* chunkSrc = g_LatestChunkSource.load(std::memory_order_acquire);
+    if (chunkSrc == nullptr) chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
+    if (chunkSrc == nullptr) return {};
+
+    const int32_t bx = static_cast<int32_t>(std::floor(camPos[0]));
+    const int32_t by = static_cast<int32_t>(std::floor(camPos[1]));
+    const int32_t bz = static_cast<int32_t>(std::floor(camPos[2]));
+    std::shared_ptr<void> lc = SafeGetExistingChunk(chunkSrc, bx >> 4, bz >> 4, mStructs.csGetExistingChunkVidx);
+    if (!lc) return {};
+
+    char nameBuf[64]{};
+    size_t nameLen = 0u;
+    if (TryReadBiomeNameFromChunk(lc.get(), bx, by, bz, mStructs, nameBuf, sizeof(nameBuf), nameLen) && nameLen > 0u) {
+        return std::string(nameBuf, nameLen);
+    }
+    return {};
+}
+
 void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     if (mDisabledByEnv.load(std::memory_order_relaxed) || mBridge == nullptr || camPos == nullptr) {
         return;

@@ -37,7 +37,9 @@ struct BedrockStructOffsets {
     uint32_t dimLevel              = 192u;
     uint32_t dimChunkSource        = 472u;
     uint32_t dimWeather            = 488u;
+    uint32_t dimActorMap           = 528u;
     uint32_t dimGetDimIdVidx       = 3u;
+    uint32_t dimFetchEntityVidx    = 12u;
     uint32_t ilevelGetTimeVidx     = 133u;
     uint32_t weatherRainLevel      = 56u;
     uint32_t weatherLightningLevel = 68u;
