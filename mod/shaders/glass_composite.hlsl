@@ -173,14 +173,14 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     float transSkyVis = max(rSky, pSky);
     float3 tintCol = DecodeTransmissiveTint(tintId);
     // Neutral physical dielectric Fresnel (no water thin-film rainbow on glass/tinted glass)
-    float3 glassF0 = (tintId == 17u) ? float3(0.048, 0.048, 0.048) : float3(0.056, 0.056, 0.056);
+    float3 glassF0 = (tintId == 17u) ? float3(0.055, 0.055, 0.055) : float3(0.058, 0.058, 0.058);
     float3 F = F_SchlickG(ndotv, glassF0);
     // Pure 16x16 texel-snapped outer frame border (never diff Mojang forward vs DXR HDR, which caused full-pane haze)
     uint faceIdx = DominantFaceIndex(gN); int3 bpG; float2 uvG; FacePlaneCoords(worldPos - gN * 0.01, faceIdx, bpG, uvG);
     int2 cellG = clamp(int2(floor(uvG * 16.0)), int2(0, 0), int2(15, 15));
     bool isEdge = (cellG.x == 0 || cellG.x == 15 || cellG.y == 0 || cellG.y == 15);
     bool isStreak = (tintId == 17u) && ((cellG.x == 2 && cellG.y == 13) || (cellG.x == 3 && cellG.y == 12) || (cellG.x == 12 && cellG.y == 3));
-    float borderW = isEdge ? 0.14 : (isStreak ? 0.07 : 0.0);
+    float borderW = isEdge ? 0.44 : (isStreak ? 0.18 : 0.0);
     (void)fwdCol;
 
     float3 radiance = behindCol;
@@ -192,7 +192,7 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
         radiance = ApplyFogG(transMix * (1.0 - F * 0.55) + reflCol * (F * 0.55), worldPos, hitT, transSkyVis);
     } else if (tintId == 17u) {
         // Crystal-clear glass interior + subtle neutral 1-texel border (zero hazy night/day glow)
-        float3 fCol = float3(0.76, 0.80, 0.84) * (pIrr * 0.52 + float3(0.002, 0.002, 0.003));
+        float3 fCol = float3(0.84, 0.88, 0.92) * (pIrr * 0.78 + float3(0.012, 0.014, 0.018));
         float3 gBody = lerp(behindCol, fCol, borderW * saturate(g_MaterialParams.z));
         float3 Fg = saturate(F * 1.05);
         radiance = ApplyFogG(gBody * (1.0 - Fg) + reflCol * Fg, worldPos, hitT, transSkyVis);

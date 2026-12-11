@@ -590,9 +590,8 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
         mots.resize(128u);
     }
     std::vector<BridgeEntityMotionBox> upMots;
-    upMots.reserve(mots.size());
+    upMots.reserve(mots.size() + 1u);
     for (const auto& m : mots) upMots.push_back(m.mb);
-    g_Bridge->UpdateEntityMotionBoxes(upMots.empty() ? nullptr : upMots.data(), static_cast<uint32_t>(upMots.size()));
 
     // w47: LocalPlayer yaw-rotated 4-part humanoid shadow (1st person + 3rd person via LevelRendererCamera LocalPlayer* probe)
     {
@@ -669,9 +668,19 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
             pushLp(0xFFFFFFFE00000002ull,  0.11f, 0.00f,          0.0f, 0.20f, 0.72f * hScale, 0.22f);
             pushLp(0xFFFFFFFE00000003ull,  0.00f, 0.72f * hScale, 0.0f, 0.70f, 0.66f * hScale, 0.24f);
             pushLp(0xFFFFFFFE00000004ull,  0.00f, 1.38f * hScale, 0.0f, 0.42f, (isFirstPerson ? 0.14f : 0.42f) * hScale, 0.42f);
+            if (!isFirstPerson && upMots.size() < 128u) {
+                // w49: Mask 3rd-person LocalPlayer in EntityMotionBoxes so 16x16 bevel normals NEVER carve across player helmet/shoulders
+                BridgeEntityMotionBox lpmb{};
+                const float mbBot = lpFeetY + 0.04f, mbTop = lpFeetY + lpDy + 0.22f;
+                lpmb.center[0] = lpCx; lpmb.center[1] = 0.5f * (mbBot + mbTop); lpmb.center[2] = lpCz;
+                lpmb.halfExtentXZ = 0.52f;
+                lpmb.halfExtentY  = std::max(0.5f * (mbTop - mbBot), 0.20f);
+                upMots.push_back(lpmb);
+            }
             (void)lpFoundReal;
         }
     }
+    g_Bridge->UpdateEntityMotionBoxes(upMots.empty() ? nullptr : upMots.data(), static_cast<uint32_t>(upMots.size()));
     if (cands.size() > 64u) {
         std::partial_sort(cands.begin(), cands.begin() + 64u, cands.end(), [](const EntCand& a, const EntCand& b) noexcept { return a.d2 < b.d2; });
         cands.resize(64u);

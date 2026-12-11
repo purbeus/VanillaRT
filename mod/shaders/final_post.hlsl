@@ -757,11 +757,18 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             }
         }
         if (isFwdOverlayHand) {
-            // w48: Stronger Reinhard soft-knee calibration on Mojang ItemInHandForwardPBR (physical lux -> VanillaRT HDR scale)
+            // w49: Preserve 3D face shading on held items via multiplicative scene-adaptive calibration (no flat luminance clamp!)
+            float envL = 0.0;
+            [unroll] for (uint ei = 0u; ei < 4u; ++ei) {
+                float2 euv = float2(0.18 + float(ei) * 0.21, 0.42);
+                envL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, euv, 0).rgb, 0.0));
+            }
+            envL *= 0.25;
+            float envGain = lerp(0.28, 0.78, saturate(envL * 1.45));
+            hdr *= envGain;
             float hLum = Luminance(hdr);
-            if (hLum > 0.30) {
-                float targetL = 0.30 + (hLum - 0.30) * rcp(1.0 + (hLum - 0.30) * 2.80);
-                targetL = min(targetL, 0.68);
+            if (hLum > 1.10) {
+                float targetL = 1.10 + (hLum - 1.10) * rcp(1.0 + (hLum - 1.10) * 0.85);
                 hdr *= targetL * rcp(max(hLum, 1e-4));
             }
         } else if (g_DebugView != 2u) {

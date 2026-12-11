@@ -3231,7 +3231,8 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                 }
             }
 
-            if (NumCommandLists >= 16u && hasGbuf && hasPreHud) {
+            if (NumCommandLists >= 16u) {
+                // w49: Any unspliced world-scale batch must disarm skipping so preHudLdr can re-lock after resize
                 RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false);
             }
             static uint32_t sLastDiagFrame = 0u;

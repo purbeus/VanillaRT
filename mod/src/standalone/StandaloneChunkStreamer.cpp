@@ -1296,8 +1296,9 @@ void StandaloneChunkStreamer::SetFallbackChunkSource(void* chunkSrc) noexcept {
 
 int StandaloneChunkStreamer::SampleEyeMedium(const float camPos[3]) noexcept {
     if (mDisabledByEnv.load(std::memory_order_relaxed) || camPos == nullptr) return 0;
-    void* chunkSrc = g_LatestChunkSource.load(std::memory_order_acquire);
-    if (chunkSrc == nullptr) chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
+    // w49: Prefer Dimension::mChunkSource (full world) over RenderChunkBuilder::mLocalSource (tiny worker window)
+    void* chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
+    if (chunkSrc == nullptr) chunkSrc = g_LatestChunkSource.load(std::memory_order_acquire);
     if (chunkSrc == nullptr) return 0;
 
     const int32_t bx = static_cast<int32_t>(std::floor(camPos[0]));
@@ -1591,8 +1592,9 @@ bool TryReadBiomeNameFromChunk(
 
 std::string StandaloneChunkStreamer::SampleBiomeName(const float camPos[3]) noexcept {
     if (mDisabledByEnv.load(std::memory_order_relaxed) || camPos == nullptr) return {};
-    void* chunkSrc = g_LatestChunkSource.load(std::memory_order_acquire);
-    if (chunkSrc == nullptr) chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
+    // w49: Prefer Dimension::mChunkSource (full world) over RenderChunkBuilder::mLocalSource (tiny worker window)
+    void* chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
+    if (chunkSrc == nullptr) chunkSrc = g_LatestChunkSource.load(std::memory_order_acquire);
     if (chunkSrc == nullptr) return {};
 
     const int32_t bx = static_cast<int32_t>(std::floor(camPos[0]));
@@ -1620,9 +1622,10 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     if (mDisabledByEnv.load(std::memory_order_relaxed) || mBridge == nullptr || camPos == nullptr) {
         return;
     }
-    void* chunkSrc = g_LatestChunkSource.load(std::memory_order_acquire);
+    // w49: Always prefer Dimension::mChunkSource (full dimension) so distant valley chunks stream lights without placing a block
+    void* chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
     if (chunkSrc == nullptr) {
-        chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
+        chunkSrc = g_LatestChunkSource.load(std::memory_order_acquire);
     }
     if (chunkSrc == nullptr) {
         ++mZeroTickCount;
@@ -1678,10 +1681,15 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     static uint32_t sReseedTickCounter = 0u;
     const bool movedChunk = (!g_HasSeededOnce || camCx != mLastSeedCx || camCy != g_LastSeedCy || camCz != mLastSeedCz);
     bool periodicRetry = false;
+    static uint32_t sEmptyClearCycle = 0u;
     if (!movedChunk && (++sReseedTickCounter >= 45u)) {
         sReseedTickCounter = 0u;
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         periodicRetry = (g_DirtyQueue.size() < 64u);
+        if (periodicRetry && (++sEmptyClearCycle >= 5u)) {
+            sEmptyClearCycle = 0u;
+            g_EmptyBuildCounts.clear();
+        }
     }
     if (movedChunk || periodicRetry) {
         if (movedChunk) {

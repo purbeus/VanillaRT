@@ -130,9 +130,10 @@ float3 SampleSoftSunDirPT(inout uint rng) {
     return normalize(sunDir + (T * cos(phi) + cross(sunDir, T) * sin(phi)) * r);
 }
 float3 TraceEmitterVisPT(EmissiveLight l, float3 originRel, float3 L, float dist, bool hasAtlas, bool allowTinted, uint entMask) {
-    if (dist <= 0.19) return float3(1.0, 1.0, 1.0);
-    float tMax = max(dist - 0.14, 0.02);
-    if ((l.blockTypeId & 0x80000000u) != 0u) {
+    bool isSolidEm = ((l.blockTypeId & 0x80000000u) != 0u);
+    if (dist <= (isSolidEm ? 0.19 : 0.08)) return float3(1.0, 1.0, 1.0);
+    float tMax = max(dist - (isSolidEm ? 0.14 : 0.06), 0.02);
+    if (isSolidEm) {
         float3 bMin = (l.position - g_CameraPos.xyz) - 0.502, bMax = (l.position - g_CameraPos.xyz) + 0.502;
         float3 invD = rcp(select(abs(L) > 1e-6, L, float3(1e-6, 1e-6, 1e-6)));
         float3 tS   = min((bMin - originRel) * invD, (bMax - originRel) * invD);
@@ -467,7 +468,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         float backMask = 0.25 + 0.75 * (1.0 - saturate(dot(N, sunDir)));
                         float sunLeak  = max(sunVis.r, max(sunVis.g, sunVis.b));
                         float edgeMask = saturate(max(smoothstep(0.02, 0.55, sunLeak) * 1.15, smoothstep(0.12, 0.70, skyVis) * 0.65));
-                        float rimBoost = 0.75 + 0.65 * pow(1.0 - saturate(abs(dot(N, V))), 1.3);
+                        float rimBoost = 0.68;
                         float3 sssTint = pow(max(albedo, float3(0.02, 0.02, 0.02)), 0.70);
                         irrad += dirRad * sssTint * (hgPhase * backMask * edgeMask * rimBoost * 0.95 * g_LightingTuningA.x);
                     }
@@ -487,15 +488,15 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     } else if (aLum > 0.68 && aSat < 0.18 && roughness > 0.55) {
                         sssW = 0.42;
                         sssT = float3(0.76, 0.94, 1.12);
-                    } else if (aSat > 0.38 && roughness > 0.42) {
-                        sssW = 0.38;
-                        sssT = lerp(float3(1.0, 1.0, 1.0), albedo, 0.45);
                     }
+                    // w49: Strictly entities and sunlit snow/ice get SSS (removed broad aSat>0.38 wrap that washed out wood/dirt/grass)
                     if (sssW > 0.0) {
                         float sVisM   = max(sunVis.r, max(sunVis.g, sunVis.b));
-                        float wrap    = saturate((dot(N, sunDir) + 0.45) / 1.45) * (1.0 - saturate(dot(N, sunDir)));
-                        float backLit = pow(saturate(dot(V, -sunDir) * 0.5 + 0.5), 3.0) * (0.35 + 0.65 * sVisM);
-                        irrad += sssT * dirRad * ((wrap * 0.22 + backLit * 0.16) * sssW * g_VvParityParamsA.y * (0.25 + 0.75 * sVisM));
+                        if (sVisM > 0.02) {
+                            float wrap    = saturate((dot(N, sunDir) + 0.30) / 1.30) * (1.0 - saturate(dot(N, sunDir)));
+                            float backLit = pow(saturate(dot(V, -sunDir) * 0.5 + 0.5), 3.0) * sVisM;
+                            irrad += sssT * dirRad * ((wrap * 0.16 + backLit * 0.14) * sssW * g_VvParityParamsA.y * sVisM);
+                        }
                     }
                 }
             }
@@ -578,7 +579,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
                                                 surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
                             if (all(cVox == surfVoxel) || isBeamCol) {
-                                if (isSolidSrc || isBeamCol || (albPeak > 0.28 && albLuma > 0.12)) {
+                                if (isSolidSrc || isBeamCol || (albPeak > 0.72 && albLuma > 0.48)) {
                                     float  peakC        = max(ecl.radiance.r, max(ecl.radiance.g, ecl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (ecl.radiance / peakC) : float3(1.0, 1.0, 1.0);
                                     float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
@@ -602,7 +603,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
                                                 surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
                             if (all(cVox == surfVoxel) || isBeamCol) {
-                                if (isSolidSrc || isBeamCol || (albPeak > 0.28 && albLuma > 0.12)) {
+                                if (isSolidSrc || isBeamCol || (albPeak > 0.72 && albLuma > 0.48)) {
                                     float  peakC        = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (cl.radiance / peakC) : float3(1.0, 1.0, 1.0);
                                     float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
@@ -1057,7 +1058,8 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         radiance = albedo * irrad + specRad + emissive;
         g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), skyExposed ? 1.0 : 0.0);
         g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = 0.0;
-        g_OutSpecAlbedo[px] = float4(EnvBRDFApproxDLSS(F0, outRough, saturate(dot(N, V))), 1.0);
+        float matteSpecW = 1.0 - smoothstep(0.42, 0.74, outRough);
+        g_OutSpecAlbedo[px] = float4(EnvBRDFApproxDLSS(F0, outRough, saturate(dot(N, V))) * matteSpecW, 1.0);
         g_CurrReservoirs[pxIdx] = outRes;
     }
 }

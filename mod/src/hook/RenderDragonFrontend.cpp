@@ -425,9 +425,19 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             const uint32_t gW = static_cast<uint32_t>(d0.Width);
             const uint32_t gH = d0.Height;
             if (mTargets.width != 0u && (mTargets.width != gW || mTargets.height != gH)) {
+                // w49: Disarm VV pass skipping immediately on resolution change so Mojang tonemapper re-locks preHudLdr (no black screen!)
                 mTargets                   = {};
                 mOpaqueDsvLockedThisFrame  = false;
                 mDepthRolesLockedByBarrier = false;
+                mLocked                    = false;
+                mLastFrameSpliced.store(false, std::memory_order_relaxed);
+                mSkipShadowsActive.store(false, std::memory_order_relaxed);
+                mSkipVvActive.store(false, std::memory_order_relaxed);
+                mForwardSpliceActive.store(false, std::memory_order_relaxed);
+                ClearCmdSkipTable();
+                tl_LastCmd = nullptr;
+                tl_OmSkip  = 0u;
+                tl_PsoSkip = 0u;
             }
             mTargets.gbuf0Uint16 = rtvs[0];
             mTargets.gbuf1Unorm8 = rtvs[1];
