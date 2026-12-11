@@ -84,6 +84,7 @@ void EnqueueSubchunk(int32_t cx, int32_t cy, int32_t cz, bool urgent) noexcept {
     if (cy < -8 || cy > 24) return;
     const SubchunkKey k{ cx, cy, cz };
     std::lock_guard<std::mutex> lk(g_QueueMutex);
+    g_BuiltSet.erase(k);
     g_EmptyBuildCounts.erase(k);
     if (g_QueuedSet.find(k) != g_QueuedSet.end()) return;
     if (g_DirtyQueue.size() >= 8192u) return;
@@ -688,6 +689,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("froglight") || has("campfire") || has("soul_fire") || has("beacon") ||
         has("end_rod") || has("portal") || has("crying_obsidian") || has("lit_redstone_lamp") ||
         has("candle") || has("jack_o_lantern") || has("lit_pumpkin") || has("conduit") ||
+        has("brewing_stand") || has("ender_chest") || has("enchanting_table") || has("amethyst_cluster") || has("end_portal_frame") || has("with_berries") ||
         has("respawn_anchor") || has("sea_pickle") || has("glow_lichen") ||
         has("cave_vines") || has("glow_berries") || has("lit_furnace") || has("lit_smoker") ||
         has("lit_blast_furnace") || has("creaking_heart") || has("eyeblossom") || has("firefly_bush");
@@ -1098,8 +1100,10 @@ bool BuildSubchunkMesh(
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.125f, 1.0f, 0.125f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.875f, 0.125f, 1.0f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                     } else if (c.shapeKind == 8u) {
-                    // w44: Torch wooden stick micro-shadow strictly below flame (y=0..0.44)
-                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.0f, 0.4375f, 0.5625f, 0.44f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                    // w45: Floor-torch stick only when floor-mounted; wall-torch facing wired in w45B
+                    if (c.shapeMeta == 0u) {
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.45f, 0.0f, 0.45f, 0.55f, 0.48f, 0.55f, c.matIdTop, c.matIdSide, 0u);
+                    }
                 } else if (c.shapeKind == 9u) {
                     // w44: Lantern iron cap and base micro-shadow (leaves mid glow core open)
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.3125f, 0.0f, 0.3125f, 0.6875f, 0.125f, 0.6875f, c.matIdTop, c.matIdSide, 0u);
@@ -1110,7 +1114,7 @@ bool BuildSubchunkMesh(
                 if (c.voxelClass == 5u) {
                     auto pConn = [&](int qx, int qy, int qz) noexcept {
                         const CachedBlockInfo ni = sampleNeighborInfo(qx, qy, qz);
-                        return (ni.voxelClass == 1u) || (ni.voxelClass == 3u) || (ni.voxelClass == 5u) || (ni.voxelClass == 4u && (ni.shapeKind == 3u || ni.shapeKind == 5u));
+                        return (ni.voxelClass != 0u);
                     };
                     uint8_t pCull = 0u;
                     for (int d = 0; d < 6; ++d) {
@@ -1423,7 +1427,7 @@ bool TryReadBiomeNameFromChunk(
         for (int deref = 0; deref < 2; ++deref) {
             if (candBases[deref] == nullptr) continue;
             const auto* bp = static_cast<const uint8_t*>(candBases[deref]);
-            for (int32_t off = 0x08; off <= 0x340; off += 8) {
+            for (int32_t off = 0x08; off <= 0x600; off += 8) {
                 size_t len = 0u;
                 if (SafeReadHashedStringChecked(bp + off, outBuf, outCap, len)) {
                     g_BiomePtrDeref.store(deref, std::memory_order_release);
@@ -1437,6 +1441,56 @@ bool TryReadBiomeNameFromChunk(
                     return true;
                 }
             }
+        }
+        // Fallback: LevelChunk::mBiomes.m2DBiomes[256] (uint16_t BiomeIdType at LevelChunk + 0x240)
+        const uint16_t bId2d = *reinterpret_cast<const uint16_t*>(lc + 0x240u + static_cast<size_t>(((bz & 15) << 4) | (bx & 15)) * 2u);
+        static std::atomic<bool> sBioDiagLogged{ false };
+        if (!sBioDiagLogged.exchange(true, std::memory_order_acq_rel) && g_LogFn != nullptr) {
+            char dbuf[192]{};
+            std::snprintf(dbuf, sizeof(dbuf), "[STANDALONE_BIOME_DIAG] cnt=%zu stor=%p elem=%p bId2d=%u", cnt, biomeStor, elemPtr, static_cast<unsigned>(bId2d));
+            g_LogFn(dbuf);
+        }
+        const char* mapped = nullptr;
+        switch (bId2d) {
+        case 0u: case 24u: case 42u: case 43u: case 44u: case 45u: case 46u: case 47u: case 48u: case 49u: mapped = "ocean"; break;
+        case 1u: case 129u: mapped = "plains"; break;
+        case 2u: case 17u: case 130u: mapped = "desert"; break;
+        case 3u: case 34u: case 131u: mapped = "extreme_hills"; break;
+        case 4u: case 18u: case 132u: mapped = "forest"; break;
+        case 5u: case 19u: case 30u: case 31u: case 32u: case 33u: case 133u: case 158u: mapped = "taiga"; break;
+        case 6u: case 134u: mapped = "swampland"; break;
+        case 7u: case 11u: mapped = "river"; break;
+        case 8u: mapped = "hell"; break;
+        case 9u: mapped = "the_end"; break;
+        case 12u: case 13u: case 140u: mapped = "ice_plains"; break;
+        case 14u: case 15u: mapped = "mushroom_island"; break;
+        case 16u: case 25u: case 26u: mapped = "beach"; break;
+        case 21u: case 22u: case 23u: case 148u: case 149u: case 168u: case 169u: mapped = "jungle"; break;
+        case 27u: case 28u: case 155u: mapped = "birch_forest"; break;
+        case 29u: case 157u: mapped = "roofed_forest"; break;
+        case 35u: case 36u: case 163u: case 164u: mapped = "savanna"; break;
+        case 37u: case 38u: case 39u: case 165u: case 166u: case 167u: mapped = "mesa"; break;
+        case 178u: mapped = "soulsand_valley"; break;
+        case 179u: mapped = "crimson_forest"; break;
+        case 180u: mapped = "warped_forest"; break;
+        case 181u: mapped = "basalt_deltas"; break;
+        case 182u: mapped = "meadow"; break;
+        case 183u: mapped = "grove"; break;
+        case 184u: mapped = "snowy_slopes"; break;
+        case 185u: mapped = "jagged_peaks"; break;
+        case 186u: mapped = "frozen_peaks"; break;
+        case 187u: mapped = "stony_peaks"; break;
+        case 188u: mapped = "lush_caves"; break;
+        case 189u: mapped = "dripstone_caves"; break;
+        case 190u: mapped = "deep_dark"; break;
+        case 191u: mapped = "mangrove_swamp"; break;
+        case 192u: mapped = "cherry_grove"; break;
+        case 193u: mapped = "pale_garden"; break;
+        default: break;
+        }
+        if (mapped != nullptr) {
+            const size_t ml = std::strlen(mapped);
+            if (ml < outCap) { std::memcpy(outBuf, mapped, ml + 1u); outLen = ml; return true; }
         }
         return false;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1543,8 +1597,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             {
                 std::lock_guard<std::mutex> lk(g_QueueMutex);
                 for (auto it = g_BuiltSet.begin(); it != g_BuiltSet.end(); ) {
-                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 15 ||
-                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 15) {
+                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 12 ||
+                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 12) {
                         farEvict.push_back(*it); g_EmptyBuildCounts.erase(*it);
                         it = g_BuiltSet.erase(it);
                     } else {
@@ -1557,7 +1611,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             }
         }
         // w39i: Prioritize inner ring (r=2..0 pushed to front so r=0 pops first), then outer ring (r=3..8 to back).
-        constexpr int kRad = 12;
+        constexpr int kRad = 10;
         const int32_t minSy = std::max(-4, std::min(camCy - 6, 2));
         const int32_t maxSy = std::min(19, camCy + 4);
         std::lock_guard<std::mutex> lk(g_QueueMutex);
@@ -1626,9 +1680,10 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                     g_BuiltSet.insert(key);
                     g_EmptyBuildCounts.erase(key);
                 } else {
-                    // w39i: Do not permanently seal empty subchunks on first probe (world-load streaming race).
+                    // w45: Allow 12 retries before sealing empty subchunk (RenderChunkBuilder::build always un-seals it when loaded).
                     uint8_t& cnt = g_EmptyBuildCounts[key];
-                    if (++cnt >= 5u) {
+                    if (cnt < 250u) ++cnt;
+                    if (cnt >= 12u) {
                         g_BuiltSet.insert(key);
                     }
                 }

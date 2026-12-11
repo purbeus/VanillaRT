@@ -578,7 +578,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
                                                 surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
                             if (all(cVox == surfVoxel) || isBeamCol) {
-                                if (isSolidSrc || isBeamCol || (albPeak > 0.24 && albLuma > 0.14)) {
+                                if (isSolidSrc || isBeamCol || (albPeak > 0.74 && albLuma > 0.50)) {
                                     float  peakC        = max(ecl.radiance.r, max(ecl.radiance.g, ecl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (ecl.radiance / peakC) : float3(1.0, 1.0, 1.0);
                                     float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
@@ -602,7 +602,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
                                                 surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
                             if (all(cVox == surfVoxel) || isBeamCol) {
-                                if (isSolidSrc || isBeamCol || (albPeak > 0.24 && albLuma > 0.14)) {
+                                if (isSolidSrc || isBeamCol || (albPeak > 0.74 && albLuma > 0.50)) {
                                     float  peakC        = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (cl.radiance / peakC) : float3(1.0, 1.0, 1.0);
                                     float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);

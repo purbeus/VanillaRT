@@ -162,7 +162,7 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     float3 R = reflect(-V, gN); float3 reflCol = 0.0; float rSky = 0.0;
     if (glassReflMax > 0.0 && hitT <= glassReflMax) {
         HitInfo rHit;
-        if (TraceClosestHitOpaque(relPos + gN * 0.03, R, 0.01, glassReflMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+        if (TraceClosestHitOpaque(relPos + gN * 0.008, R, 0.005, glassReflMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
             float3 rw = g_CameraPos.xyz + rHit.worldPos;
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelG(rw, rHit.worldNormal));
             reflCol = rAlb * ShadeHitG(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmitG(rHit.instanceFlags);
@@ -180,7 +180,7 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     int2 cellG = clamp(int2(floor(uvG * 16.0)), int2(0, 0), int2(15, 15));
     bool isEdge = (cellG.x == 0 || cellG.x == 15 || cellG.y == 0 || cellG.y == 15);
     bool isStreak = (tintId == 17u) && ((cellG.x == 2 && cellG.y == 13) || (cellG.x == 3 && cellG.y == 12) || (cellG.x == 12 && cellG.y == 3));
-    float borderW = isEdge ? 0.26 : (isStreak ? 0.14 : 0.0);
+    float borderW = isEdge ? 0.14 : (isStreak ? 0.07 : 0.0);
     (void)fwdCol;
 
     float3 radiance = behindCol;
@@ -191,10 +191,10 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
         float3 transMix = lerp(behindCol * gelTint, litBody, bodyA * 0.58) + litBody * (0.10 * (1.0 - bodyA * 0.58));
         radiance = ApplyFogG(transMix * (1.0 - F * 0.55) + reflCol * (F * 0.55), worldPos, hitT, transSkyVis);
     } else if (tintId == 17u) {
-        // Crystal-clear glass interior + crisp 1-texel frost border + clean dielectric DXR reflections
-        float3 fCol = float3(0.84, 0.90, 0.94) * (pIrr * 0.72 + float3(0.008, 0.010, 0.014));
+        // Crystal-clear glass interior + subtle neutral 1-texel border (zero hazy night/day glow)
+        float3 fCol = float3(0.76, 0.80, 0.84) * (pIrr * 0.52 + float3(0.002, 0.002, 0.003));
         float3 gBody = lerp(behindCol, fCol, borderW * saturate(g_MaterialParams.z));
-        float3 Fg = saturate(F * 1.10);
+        float3 Fg = saturate(F * 1.05);
         radiance = ApplyFogG(gBody * (1.0 - Fg) + reflCol * Fg, worldPos, hitT, transSkyVis);
     } else if (tintId == 16u) {
         // Tinted / black stained glass: clean neutral smoked transmission + crisp neutral reflection (zero rainbow, zero haze)

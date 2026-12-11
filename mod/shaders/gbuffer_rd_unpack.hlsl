@@ -225,7 +225,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     uint   ipbrEmT = 0u;
     if (blkClass == 1u 
 ||
- subsurface > 0.15) { ipbrF0 = float3(0.035, 0.035, 0.035); ipbrR = clamp(0.66 - albLum * 0.12, 0.54, 0.76); }
+ subsurface > 0.15) { ipbrF0 = float3(0.025, 0.025, 0.025); ipbrR = clamp(0.88 - albLum * 0.08, 0.78, 0.94); }
     else if (blkClass == 3u) { ipbrF0 = float3(0.035, 0.035, 0.035); ipbrR = 0.06; }
     else if (blkClass == 29u) {
         if (s.r > 0.58 

@@ -516,18 +516,27 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
             if (yd >  kPi) yd -= 2.0f * kPi;
             if (yd < -kPi) yd += 2.0f * kPi;
             if (std::fabs(yd) > 0.75f) yd = 0.0f;
-            if ((mv2 > 1e-8f || std::fabs(yd) > 0.0015f) && mv2 < 64.0f) {
+            const bool moved = (mv2 > 1e-8f || std::fabs(yd) > 0.0015f) && (mv2 < 64.0f);
+            if (d2 <= 96.0f * 96.0f) {
+                // w45: Include stationary + moving entities so gbuffer_rd_unpack sets entityMask=0.75 (stops scrolling world-locked normals on players/mobs)
                 BridgeEntityMotionBox mb{};
                 mb.center[0] = cx; mb.center[1] = cy; mb.center[2] = cz;
-                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.75f;
-                mb.delta[0] = mvx; mb.delta[1] = mvy; mb.delta[2] = mvz;
-                mb.halfExtentY = dy * 0.5f + 0.50f;
-                mb.yawDelta = yd;
+                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.55f;
+                mb.delta[0] = moved ? mvx : 0.0f; mb.delta[1] = moved ? mvy : 0.0f; mb.delta[2] = moved ? mvz : 0.0f;
+                mb.halfExtentY = dy * 0.5f + 0.35f;
+                mb.yawDelta = moved ? yd : 0.0f;
                 mots.push_back(MotCand{ d2, mb });
             }
             pit->second = PrevState{ cx, cy, cz, yaw };
         } else {
             sPrev.emplace(eid, PrevState{ cx, cy, cz, yaw });
+            if (d2 <= 96.0f * 96.0f) {
+                BridgeEntityMotionBox mb{};
+                mb.center[0] = cx; mb.center[1] = cy; mb.center[2] = cz;
+                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.55f;
+                mb.halfExtentY = dy * 0.5f + 0.35f;
+                mots.push_back(MotCand{ d2, mb });
+            }
         }
 
         if (d2 <= 64.0f * 64.0f) {
@@ -559,15 +568,18 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
         if (c.d2 < 1.25f) { hasLocalPlayerInCands = true; break; }
     }
     if (!hasLocalPlayerInCands) {
-        constexpr uint64_t kLocalPlayerShadowId = 0xFFFFFFFE00000001ull;
-        const float px = camPos[0], py = camPos[1] - 1.62f, pz = camPos[2];
-        const float sx = 0.46f, sy = 1.48f, sz = 0.46f;
-        EntCand lp{};
-        lp.id = kLocalPlayerShadowId; lp.d2 = 0.0f;
-        lp.xf[0] = sx; lp.xf[3] = px - sx * 0.5f;
-        lp.xf[5] = sy; lp.xf[7] = py;
-        lp.xf[10] = sz; lp.xf[11] = pz - sz * 0.5f;
-        cands.push_back(lp);
+        // w45: 3-part humanoid silhouette shadow (legs + torso + head, below eye level so never blocks camera/hand)
+        const float px = camPos[0], feetY = camPos[1] - 1.62f, pz = camPos[2];
+        auto pushPart = [&](uint64_t pid, float sx, float sy, float sz, float yOff) noexcept {
+            EntCand p{}; p.id = pid; p.d2 = 0.0f;
+            p.xf[0] = sx; p.xf[3] = px - sx * 0.5f;
+            p.xf[5] = sy; p.xf[7] = feetY + yOff;
+            p.xf[10] = sz; p.xf[11] = pz - sz * 0.5f;
+            cands.push_back(p);
+        };
+        pushPart(0xFFFFFFFE00000001ull, 0.38f, 0.70f, 0.24f, 0.00f); // legs
+        pushPart(0xFFFFFFFE00000002ull, 0.56f, 0.62f, 0.26f, 0.70f); // torso + shoulders
+        pushPart(0xFFFFFFFE00000003ull, 0.36f, 0.26f, 0.36f, 1.32f); // lower head (below eyeY 1.62)
     }
     if (cands.size() > 64u) {
         std::partial_sort(cands.begin(), cands.begin() + 64u, cands.end(), [](const EntCand& a, const EntCand& b) noexcept { return a.d2 < b.d2; });
