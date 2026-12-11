@@ -7,6 +7,7 @@
 #include <atomic>
 
 extern "C" std::atomic<int> g_StandaloneSehProbeDepth;
+#include "core/LogDir.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -255,7 +256,7 @@ bool ReadStdStringRawNoSeh(const uint8_t* base, char* outBuf, size_t outCap, siz
     const size_t res  = *reinterpret_cast<const size_t*>(base + 24u);
     if (size == 0u || size >= outCap || res < size) return false;
     const char* chars = (res >= 16u) ? *reinterpret_cast<const char* const*>(base) : reinterpret_cast<const char*>(base);
-    if (chars == nullptr) return false;
+    if (!vanillart::core::IsLikelyUserPtr(chars, 0u)) return false;
     std::memcpy(outBuf, chars, size);
     outBuf[size] = '\0';
     outLen = size;
@@ -1313,12 +1314,30 @@ bool IsValidBiomeIdent(const char* s, size_t n) noexcept {
     return hasAlpha;
 }
 
+std::atomic<uint32_t> g_BiomeProbeAttempts{ 0u };
+
+bool SafeReadStdStringChecked(const uint8_t* base, char* outBuf, size_t outCap, size_t& outLen) noexcept {
+    outLen = 0u;
+    if (!vanillart::core::IsReadableUserMemory(base, 32u, 7u)) return false;
+    const size_t size = *reinterpret_cast<const size_t*>(base + 16u);
+    const size_t res  = *reinterpret_cast<const size_t*>(base + 24u);
+    if (size < 3u || size >= outCap || size > 48u || res < size || res > 256u) return false;
+    const char* chars = (res >= 16u) ? *reinterpret_cast<const char* const*>(base) : reinterpret_cast<const char*>(base);
+    if (!vanillart::core::IsReadableUserMemory(chars, size, 0u)) return false;
+    std::memcpy(outBuf, chars, size);
+    outBuf[size] = static_cast<char>(0);
+    outLen = size;
+    return true;
+}
+
 bool TryReadBiomeNameFromChunk(
     const void* lcPtr, int32_t bx, int32_t by, int32_t bz,
     const BedrockStructOffsets& st, char* outBuf, size_t outCap, size_t& outLen
 ) noexcept {
     outLen = 0u;
-    if (lcPtr == nullptr) return false;
+    if (!vanillart::core::IsLikelyUserPtr(lcPtr, 7u)) return false;
+    const int32_t cachedHash = g_BiomeHashOff.load(std::memory_order_acquire);
+    if (cachedHash < 0 && g_BiomeProbeAttempts.load(std::memory_order_relaxed) >= 64u) return false;
     __try {
         const auto* lc = static_cast<const uint8_t*>(lcPtr);
         const int32_t minY = *reinterpret_cast<const int32_t*>(lc + st.lcMin + 4u);
@@ -1333,18 +1352,21 @@ bool TryReadBiomeNameFromChunk(
         if (vecOff >= 0) {
             const auto* beg = *reinterpret_cast<const void* const* const*>(lc + vecOff);
             const auto* end = *reinterpret_cast<const void* const* const*>(lc + vecOff + 8u);
-            if (beg != nullptr && end > beg) {
+            if (vanillart::core::IsLikelyUserPtr(beg, 7u) && end > beg) {
                 const size_t cnt = static_cast<size_t>(end - beg);
                 if (cnt <= 48u && static_cast<size_t>(subIdx) < cnt) biomeStor = beg[subIdx];
             }
         } else {
             static constexpr int32_t kCandVecOffs[4] = { 0x440, 0x438, 0x448, 0x450 };
             for (int32_t cand : kCandVecOffs) {
+                if (!vanillart::core::IsReadableUserMemory(lc + cand, 16u, 7u)) continue;
                 const auto* beg = *reinterpret_cast<const void* const* const*>(lc + cand);
                 const auto* end = *reinterpret_cast<const void* const* const*>(lc + cand + 8u);
-                if (beg != nullptr && end > beg) {
+                if (vanillart::core::IsLikelyUserPtr(beg, 7u) && end > beg) {
                     const size_t cnt = static_cast<size_t>(end - beg);
-                    if (cnt >= 4u && cnt <= 48u && static_cast<size_t>(subIdx) < cnt && beg[subIdx] != nullptr) {
+                    if (cnt >= 4u && cnt <= 48u && static_cast<size_t>(subIdx) < cnt &&
+                        vanillart::core::IsReadableUserMemory(beg + subIdx, 8u, 7u) &&
+                        vanillart::core::IsLikelyUserPtr(beg[subIdx], 7u)) {
                         biomeStor = beg[subIdx];
                         g_BiomeSubVecOff.store(cand, std::memory_order_release);
                         break;
@@ -1352,24 +1374,24 @@ bool TryReadBiomeNameFromChunk(
                 }
             }
         }
-        if (biomeStor == nullptr) return false;
+        if (!vanillart::core::IsLikelyUserPtr(biomeStor, 7u)) return false;
         const uint16_t idx = static_cast<uint16_t>(((bx & 15) << 8) | ((bz & 15) << 4) | (clampedY & 15));
         const void* biomePtr = SafeGetElement(biomeStor, idx, st.scsGetElementVidx);
-        if (biomePtr == nullptr) return false;
+        if (!vanillart::core::IsLikelyUserPtr(biomePtr, 7u)) return false;
         const auto* bp = static_cast<const uint8_t*>(biomePtr);
 
-        int32_t hashOff = g_BiomeHashOff.load(std::memory_order_acquire);
-        if (hashOff >= 0) {
+        if (cachedHash >= 0) {
             size_t len = 0u;
-            if (ReadStdStringRawNoSeh(bp + hashOff + 8u, outBuf, outCap, len) && IsValidBiomeIdent(outBuf, len)) {
+            if (ReadStdStringRawNoSeh(bp + cachedHash + 8u, outBuf, outCap, len) && IsValidBiomeIdent(outBuf, len)) {
                 outLen = len;
                 return true;
             }
             return false;
         }
-        for (int32_t off = 0x150; off <= 0x2C0; off += 8) {
+        g_BiomeProbeAttempts.fetch_add(1u, std::memory_order_relaxed);
+        for (int32_t off = 0x08; off <= 0x2C0; off += 8) {
             size_t len = 0u;
-            if (ReadStdStringRawNoSeh(bp + off + 8u, outBuf, outCap, len) && IsValidBiomeIdent(outBuf, len)) {
+            if (SafeReadStdStringChecked(bp + off + 8u, outBuf, outCap, len) && IsValidBiomeIdent(outBuf, len)) {
                 g_BiomeHashOff.store(off, std::memory_order_release);
                 outLen = len;
                 if (g_LogFn != nullptr) {

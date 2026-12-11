@@ -1,4 +1,5 @@
 #include "hook/RenderDragonDumper.h"
+#include "core/LogDir.h"
 
 #include <Windows.h>
 #include <algorithm>
@@ -18,7 +19,7 @@ namespace {
 const char* GetTriggerPath() noexcept {
     static const std::string p = [] {
         char tmp[MAX_PATH]{};
-        GetTempPathA(MAX_PATH, tmp);
+        vanillart::core::GetLogDirA(MAX_PATH, tmp);
         return std::string(tmp) + "vanillart_trigger_rd_dump.txt";
     }();
     return p.c_str();
@@ -27,7 +28,7 @@ const char* GetTriggerPath() noexcept {
 const char* GetDumpLogPath() noexcept {
     static const std::string p = [] {
         char tmp[MAX_PATH]{};
-        GetTempPathA(MAX_PATH, tmp);
+        vanillart::core::GetLogDirA(MAX_PATH, tmp);
         return std::string(tmp) + "vanillart_rd_dump.log";
     }();
     return p.c_str();

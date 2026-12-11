@@ -1,4 +1,5 @@
 #include "EmissivePalette.h"
+#include "core/LogDir.h"
 #include "VanillaRTMod.h"
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
@@ -62,7 +63,7 @@ PVOID         g_VehHandle   = nullptr;
 
 void WriteBootTrace(const char* line, bool truncate = false) noexcept {
     wchar_t tempDir[MAX_PATH]{};
-    const DWORD len = GetTempPathW(MAX_PATH, tempDir);
+    const DWORD len = vanillart::core::GetLogDirW(MAX_PATH, tempDir);
     if (len == 0u || len >= MAX_PATH - 32u) {
         return;
     }

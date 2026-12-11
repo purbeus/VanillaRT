@@ -1,4 +1,5 @@
 #include "RuntimeBridge.h"
+#include "core/LogDir.h"
 #include "standalone/BedrockOffsets.h"
 #include "standalone/StandaloneWorldAdapter.h"
 
@@ -33,7 +34,7 @@ bool IsProcessTerminatingStandalone() noexcept {
 void EnsureLogPath() noexcept {
     if (!g_LogPath.empty()) return;
     char tmp[MAX_PATH]{};
-    const DWORD n = GetTempPathA(MAX_PATH, tmp);
+    const DWORD n = vanillart::core::GetLogDirA(MAX_PATH, tmp);
     if (n > 0u && n < MAX_PATH - 32u) {
         g_LogPath      = std::string(tmp) + "vanillart_standalone.log";
         g_CrashLogPath = std::string(tmp) + "vanillart_crash.log";

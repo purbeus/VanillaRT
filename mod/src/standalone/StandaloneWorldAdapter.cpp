@@ -16,6 +16,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include "core/LogDir.h"
 #include <vector>
 
 namespace vanillart::standalone {
@@ -382,16 +383,19 @@ void __fastcall DetourDimOnBlockChanged(
     }
 }
 
-bool CheckActorAtNoSeh(const uint8_t* a, int32_t off, float outAabb[6], float outPos[3], float& outYaw) noexcept {
+std::atomic<uint32_t> g_ActorProbeAttempts{ 0u };
+
+bool CheckActorAtNoSeh(const uint8_t* a, int32_t off, bool validatePages, float outAabb[6], float outPos[3], float& outYaw) noexcept {
+    if (validatePages && !vanillart::core::IsReadableUserMemory(a + off, 24u, 7u)) return false;
     const auto* svc  = *reinterpret_cast<const float* const*>(a + off);
     const auto* aabb = *reinterpret_cast<const float* const*>(a + off + 8u);
     const auto* rot  = *reinterpret_cast<const float* const*>(a + off + 16u);
-    if (svc == nullptr || aabb == nullptr || rot == nullptr) return false;
-    const uintptr_t p0 = reinterpret_cast<uintptr_t>(svc);
-    const uintptr_t p1 = reinterpret_cast<uintptr_t>(aabb);
-    const uintptr_t p2 = reinterpret_cast<uintptr_t>(rot);
-    if (p0 < 0x10000ull || p1 < 0x10000ull || p2 < 0x10000ull) return false;
-    if ((p0 & 3u) != 0u || (p1 & 3u) != 0u || (p2 & 3u) != 0u) return false;
+    if (!vanillart::core::IsLikelyUserPtr(svc, 3u) || !vanillart::core::IsLikelyUserPtr(aabb, 3u) || !vanillart::core::IsLikelyUserPtr(rot, 3u)) return false;
+    if (validatePages) {
+        if (!vanillart::core::IsReadableUserMemory(svc, 12u, 3u) ||
+            !vanillart::core::IsReadableUserMemory(aabb, 24u, 3u) ||
+            !vanillart::core::IsReadableUserMemory(rot, 8u, 3u)) return false;
+    }
     float p[3]{ svc[0], svc[1], svc[2] };
     float b[6]{ aabb[0], aabb[1], aabb[2], aabb[3], aabb[4], aabb[5] };
     float r[2]{ rot[0], rot[1] };
@@ -408,29 +412,34 @@ bool CheckActorAtNoSeh(const uint8_t* a, int32_t off, float outAabb[6], float ou
 }
 
 bool TryReadActorGeom(const void* actorPtr, const float camPos[3], float outAabb[6], float outPos[3], float& outYaw) noexcept {
-    if (actorPtr == nullptr) return false;
-    __try {
-        const auto* a = static_cast<const uint8_t*>(actorPtr);
-        const int32_t cached = g_ActorCompOff.load(std::memory_order_acquire);
-        if (cached >= 0) return CheckActorAtNoSeh(a, cached, outAabb, outPos, outYaw);
-        for (int32_t off = 0x180; off <= 0x420; off += 8) {
-            if (CheckActorAtNoSeh(a, off, outAabb, outPos, outYaw)) {
-                const float rx = outPos[0] - camPos[0], rz = outPos[2] - camPos[2];
-                if (rx * rx + rz * rz < 256.0f * 256.0f) {
-                    g_ActorCompOff.store(off, std::memory_order_release);
-                    if (g_Log != nullptr) {
-                        char abuf[160]{};
-                        std::snprintf(abuf, sizeof(abuf), "[STANDALONE_ACTOR_PROBE] Auto-discovered Actor::mBuiltInComponents at +0x%X", off);
-                        g_Log(abuf);
-                    }
-                    return true;
+    if (!vanillart::core::IsLikelyUserPtr(actorPtr, 7u)) return false;
+    const auto* a = static_cast<const uint8_t*>(actorPtr);
+    const int32_t cached = g_ActorCompOff.load(std::memory_order_acquire);
+    if (cached >= 0) {
+        __try {
+            return CheckActorAtNoSeh(a, cached, false, outAabb, outPos, outYaw);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+    if (g_ActorProbeAttempts.load(std::memory_order_relaxed) >= 64u) return false;
+    g_ActorProbeAttempts.fetch_add(1u, std::memory_order_relaxed);
+    if (!vanillart::core::IsReadableUserMemory(a + 0x100, 0x390u, 7u)) return false;
+    for (int32_t off = 0x100; off <= 0x480; off += 8) {
+        if (CheckActorAtNoSeh(a, off, true, outAabb, outPos, outYaw)) {
+            const float rx = outPos[0] - camPos[0], rz = outPos[2] - camPos[2];
+            if (rx * rx + rz * rz < 256.0f * 256.0f) {
+                g_ActorCompOff.store(off, std::memory_order_release);
+                if (g_Log != nullptr) {
+                    char abuf[160]{};
+                    std::snprintf(abuf, sizeof(abuf), "[STANDALONE_ACTOR_PROBE] Auto-discovered Actor::mBuiltInComponents at +0x%X", off);
+                    g_Log(abuf);
                 }
+                return true;
             }
         }
-        return false;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
     }
+    return false;
 }
 
 uint32_t TryCollectRawEntities(const void* dimPtr, const BedrockStructOffsets& st, RawEntRec outList[256]) noexcept {

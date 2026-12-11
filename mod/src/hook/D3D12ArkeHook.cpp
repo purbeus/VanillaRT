@@ -1,4 +1,5 @@
 #include "hook/D3D12ArkeHook.h"
+#include "core/LogDir.h"
 #include "hook/RenderDragonDumper.h"
 #include "hook/RenderDragonFrontend.h"
 #include "core/BiomeAtmosphere.h"
@@ -57,7 +58,7 @@ std::atomic<bool> g_CalibLogInitialized{ false };
 
 void WriteCalibrationLine(const char* line) noexcept {
     wchar_t tempDir[MAX_PATH]{};
-    const DWORD len = GetTempPathW(MAX_PATH, tempDir);
+    const DWORD len = vanillart::core::GetLogDirW(MAX_PATH, tempDir);
     if (len == 0u || len >= MAX_PATH - 40u) {
         return;
     }
@@ -189,14 +190,14 @@ void FlushCommandQueueIdle(ID3D12Device* device, ID3D12CommandQueue* queue) noex
 
 const char* GetTempCaptureTriggerPath() noexcept {
     static const std::string p = [] {
-        char tmp[MAX_PATH]{}; GetTempPathA(MAX_PATH, tmp);
+        char tmp[MAX_PATH]{}; vanillart::core::GetLogDirA(MAX_PATH, tmp);
         return std::string(tmp) + "vanillart_trigger_capture.txt";
     }();
     return p.c_str();
 }
 const char* GetTempBenchTriggerPath() noexcept {
     static const std::string p = [] {
-        char tmp[MAX_PATH]{}; GetTempPathA(MAX_PATH, tmp);
+        char tmp[MAX_PATH]{}; vanillart::core::GetLogDirA(MAX_PATH, tmp);
         return std::string(tmp) + "vanillart_trigger_bench.txt";
     }();
     return p.c_str();
@@ -4039,7 +4040,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     // One-click F8 overlay CSV benchmark trigger
     if (const uint32_t benchReq = core::SettingsStore::Instance().ConsumeBenchmarkRequest(); benchReq > 0u) {
         char tmpDir[MAX_PATH]{};
-        GetTempPathA(MAX_PATH, tmpDir);
+        vanillart::core::GetLogDirA(MAX_PATH, tmpDir);
         std::lock_guard<std::mutex> lock(hook.mMutex);
         if (!hook.mBenchActive) {
             hook.mBenchCsvPath      = std::string(tmpDir) + "vanillart_bench.csv";
@@ -4187,7 +4188,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         static std::ofstream sHitchLog;
         if (!sHitchLog.is_open()) {
             char tmpDir[MAX_PATH]{};
-            GetTempPathA(MAX_PATH, tmpDir);
+            vanillart::core::GetLogDirA(MAX_PATH, tmpDir);
             sHitchLog.open(std::string(tmpDir) + "vanillart_hitch.log", std::ios::trunc);
             if (sHitchLog.is_open()) {
                 sHitchLog << "frame,present_ms,culprit,tlas_ms,ds_ms,b0_ms,b1_vis_ms,b2_trace_ms,b3_res_ms,b4_comp_ms,rayquery_ms,dlss_ms,c2_trans_ms,post_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms,cpu_streamer_ms,tlas,emit,vram_mb,budget_mb\n";

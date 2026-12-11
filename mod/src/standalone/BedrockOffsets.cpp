@@ -1,4 +1,5 @@
 #include "standalone/BedrockOffsets.h"
+#include "core/LogDir.h"
 #include "standalone/PatternScanner.h"
 
 #include <Windows.h>
@@ -15,7 +16,7 @@ namespace {
 
 std::string TempPathOf(const char* filename) {
     char tmp[MAX_PATH]{};
-    const DWORD n = GetTempPathA(MAX_PATH, tmp);
+    const DWORD n = vanillart::core::GetLogDirA(MAX_PATH, tmp);
     if (n > 0u && n < MAX_PATH - 64u) {
         return std::string(tmp) + filename;
     }
