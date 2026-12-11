@@ -561,7 +561,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     float albPeak      = max(albedo.r, max(albedo.g, albedo.b));
                     float f0Peak       = max(F0.r, max(F0.g, F0.b));
                     // w39f: Only emit on solid/bright cores (never dark iron lantern cages or wooden torch sticks).
-                    bool  needSurfEmit = isRdNative && ((emissive.r + emissive.g + emissive.b) <= 1e-4) && (f0Peak < 0.14);
+                    bool  needSurfEmit = isRdNative && ((emissive.r + emissive.g + emissive.b) <= 1e-4) && (f0Peak < 0.32);
 
                     // 1. Bounded sorted Bucket 0 scan (w39i: uniform directCap removes 8x8 cellOverflow brightness cliff;
                     //    surface-voxel & beacon-beam emission folded directly into this loop to cut b4a_ms).
@@ -578,7 +578,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
                                                 surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
                             if (all(cVox == surfVoxel) || isBeamCol) {
-                                if (isSolidSrc || isBeamCol || (albLuma > 0.44)) {
+                                if (isSolidSrc || isBeamCol || (albPeak > 0.32 && albLuma > 0.22)) {
                                     float  peakC        = max(ecl.radiance.r, max(ecl.radiance.g, ecl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (ecl.radiance / peakC) : float3(1.0, 1.0, 1.0);
                                     float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
@@ -602,7 +602,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
                                                 surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
                             if (all(cVox == surfVoxel) || isBeamCol) {
-                                if (isSolidSrc || isBeamCol || (albLuma > 0.44)) {
+                                if (isSolidSrc || isBeamCol || (albPeak > 0.32 && albLuma > 0.22)) {
                                     float  peakC        = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (cl.radiance / peakC) : float3(1.0, 1.0, 1.0);
                                     float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);

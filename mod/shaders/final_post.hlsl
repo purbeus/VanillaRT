@@ -149,7 +149,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
 
     // 1. Motion-invariant 16x16 world-texel snap
     float3 baseHdr = hdrHere;
-    if ((g_Flags & POST_FLAG_TEXEL_SNAP) != 0u) {
+    if ((g_Flags & POST_FLAG_TEXEL_SNAP) != 0u && viewDist >= 0.85) {
         float distFade   = 1.0 - smoothstep(48.0, 80.0, viewDist);
         float grazeFade  = smoothstep(0.05, 0.14, abs(dot(geoN, V)));
         float snapWeight = distFade * grazeFade;

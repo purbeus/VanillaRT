@@ -493,7 +493,9 @@ void RenderDragonDumper::OnPresent(
     }
 
     bool shouldArm = false;
-    if (mAutoDumpEnv && !mAutoDumpFired && frameIdx >= 120u) {
+    if (mManualRequest.exchange(false, std::memory_order_acq_rel)) {
+        shouldArm = true;
+    } else if (mAutoDumpEnv && !mAutoDumpFired && frameIdx >= 120u) {
         mAutoDumpFired = true;
         shouldArm      = true;
     } else if ((frameIdx % 30u) == 0u) {
@@ -515,6 +517,8 @@ void RenderDragonDumper::OnPresent(
         mEvents.clear();
         mProbes.clear();
         mReferencedInFrame.clear();
+        mCurPso.clear();
+        mCmdSummaries.clear();
         mArmedOrRecording.store(true, std::memory_order_release);
         mRecording.store(true, std::memory_order_release);
     }
@@ -561,15 +565,65 @@ void RenderDragonDumper::TrackDSV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Reso
     mDsvViews[handle.ptr] = ViewInfo{ res, viewFmt };
 }
 
-void RenderDragonDumper::RecordSetPipelineState(ID3D12GraphicsCommandList* cmdList) noexcept {
+void RenderDragonDumper::RequestDump() noexcept {
+    mManualRequest.store(true, std::memory_order_release);
+}
+
+static std::string ExtractDxbcDigestHex(const void* bc, size_t len) {
+    if (bc == nullptr || len < 32u) return {};
+    const auto* b = static_cast<const uint8_t*>(bc);
+    if (b[0] != 0x44u || b[1] != 0x58u || b[2] != 0x42u || b[3] != 0x43u) return {};
+    char hex[33]{};
+    static constexpr char kH[] = "0123456789ABCDEF";
+    for (int i = 0; i < 16; ++i) { hex[i * 2] = kH[(b[4 + i] >> 4u) & 0xFu]; hex[i * 2 + 1] = kH[b[4 + i] & 0xFu]; }
+    return std::string(hex, 32u);
+}
+
+void RenderDragonDumper::TrackGraphicsPso(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
+    if (desc == nullptr || pso == nullptr) return;
+    PsoMeta pm{};
+    pm.isCompute = false;
+    pm.numRtvs   = desc->NumRenderTargets;
+    pm.rtv0      = (desc->NumRenderTargets > 0u) ? desc->RTVFormats[0] : DXGI_FORMAT_UNKNOWN;
+    pm.dsv       = desc->DSVFormat;
+    pm.vsDig     = ExtractDxbcDigestHex(desc->VS.pShaderBytecode, desc->VS.BytecodeLength);
+    pm.psDig     = ExtractDxbcDigestHex(desc->PS.pShaderBytecode, desc->PS.BytecodeLength);
+    std::lock_guard<std::mutex> lock(mMutex);
+    mPsoMeta[pso] = std::move(pm);
+}
+
+void RenderDragonDumper::TrackComputePso(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
+    if (desc == nullptr || pso == nullptr) return;
+    PsoMeta pm{};
+    pm.isCompute = true;
+    pm.csDig     = ExtractDxbcDigestHex(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+    std::lock_guard<std::mutex> lock(mMutex);
+    mPsoMeta[pso] = std::move(pm);
+}
+
+void RenderDragonDumper::RecordSetPipelineState(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso) noexcept {
     if (!IsRecording() || cmdList == nullptr) return;
     std::lock_guard<std::mutex> lock(mMutex);
     ++mPsoCounters[cmdList];
+    mCurPso[cmdList] = pso;
+    if (pso != nullptr) {
+        auto& v = mCmdSummaries[cmdList].psos;
+        if (v.size() < 24u && std::find(v.begin(), v.end(), pso) == v.end()) v.push_back(pso);
+    }
 }
 
-void RenderDragonDumper::RecordDispatch(ID3D12GraphicsCommandList* cmdList, UINT gx, UINT gy, UINT gz) noexcept {
+void RenderDragonDumper::RecordDraw(ID3D12GraphicsCommandList* cmdList, bool skipped) noexcept {
     if (!IsRecording() || cmdList == nullptr) return;
     std::lock_guard<std::mutex> lock(mMutex);
+    auto& cs = mCmdSummaries[cmdList];
+    if (skipped) ++cs.skippedDraws; else ++cs.draws;
+}
+
+void RenderDragonDumper::RecordDispatch(ID3D12GraphicsCommandList* cmdList, UINT gx, UINT gy, UINT gz, bool skipped) noexcept {
+    if (!IsRecording() || cmdList == nullptr) return;
+    std::lock_guard<std::mutex> lock(mMutex);
+    auto& cs = mCmdSummaries[cmdList];
+    if (skipped) ++cs.skippedDispatches; else ++cs.dispatches;
     PassEvent ev{};
     ev.kind     = EventKind::Dispatch;
     ev.cmdList  = cmdList;
@@ -743,7 +797,7 @@ void RenderDragonDumper::OnPostResourceBarrier(
                 }
             }
             const TrackedTex& tex = it->second;
-            if (tex.width != mCaptureSwapW || tex.height != mCaptureSwapH || tex.arraySize != 1u) {
+            if (tex.width < 320ull || tex.height < 180u || tex.arraySize != 1u) {
                 continue;
             }
             if (!IsSupportedProbeColorFormat(tex.format)) {
@@ -764,12 +818,13 @@ void RenderDragonDumper::OnPostResourceBarrier(
             slot.width   = static_cast<uint32_t>(tex.width);
             slot.height  = tex.height;
             slot.cmdList = cmdList;
-            slot.ptX[0]  = std::min(mCaptureSwapW / 2u, mCaptureSwapW - 2u);
-            slot.ptY[0]  = std::min(mCaptureSwapH / 2u, mCaptureSwapH - 2u);
-            slot.ptX[1]  = std::min(mCaptureSwapW / 2u, mCaptureSwapW - 2u);
-            slot.ptY[1]  = std::min(mCaptureSwapH / 12u, mCaptureSwapH - 2u);
-            slot.ptX[2]  = std::min(mCaptureSwapW / 2u, mCaptureSwapW - 2u);
-            slot.ptY[2]  = std::min((mCaptureSwapH * 3u) / 4u, mCaptureSwapH - 2u);
+            const uint32_t pw = slot.width; const uint32_t ph = slot.height;
+            slot.ptX[0]  = std::min(pw / 2u, pw - 2u);
+            slot.ptY[0]  = std::min(ph / 2u, ph - 2u);
+            slot.ptX[1]  = std::min(pw / 2u, pw - 2u);
+            slot.ptY[1]  = std::min(ph / 12u, ph - 2u);
+            slot.ptX[2]  = std::min(pw / 2u, pw - 2u);
+            slot.ptY[2]  = std::min((ph * 3u) / 4u, ph - 2u);
 
             mProbes.push_back(slot);
             PendingCopy pc{};
@@ -940,6 +995,69 @@ void RenderDragonDumper::FlushLog() noexcept {
         }
     }
 
+    std::unordered_map<ID3D12PipelineState*, PsoMeta> psoSnap;
+    std::unordered_map<ID3D12GraphicsCommandList*, CmdSummary> cmdSnap;
+    { std::lock_guard<std::mutex> lock(mMutex); psoSnap = mPsoMeta; cmdSnap = mCmdSummaries; }
+    std::unordered_map<std::string, std::string> digToMat;
+    {
+        char exePath[MAX_PATH]{};
+        GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+        std::filesystem::path matDir = std::filesystem::path(exePath).parent_path() / "data" / "renderer" / "materials";
+        std::error_code ec;
+        if (!std::filesystem::exists(matDir, ec)) matDir = "C:\\XboxGames\\Minecraft for Windows\\Content\\data\\renderer\\materials";
+        if (std::filesystem::exists(matDir, ec)) {
+            for (const auto& ent : std::filesystem::directory_iterator(matDir, ec)) {
+                if (!ent.is_regular_file()) continue;
+                const std::string fn = ent.path().filename().string();
+                if (fn.size() <= 13u || fn.substr(fn.size() - 13u) != ".material.bin") continue;
+                const std::string mname = fn.substr(0u, fn.size() - 13u);
+                std::ifstream mf(ent.path(), std::ios::binary);
+                if (!mf.is_open()) continue;
+                std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+                for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
+                    if (buf[o] == 0x44u && buf[o+1] == 0x58u && buf[o+2] == 0x42u && buf[o+3] == 0x43u) {
+                        uint32_t sz = 0u; std::memcpy(&sz, buf.data() + o + 24u, 4u);
+                        if (sz >= 64u && o + sz <= buf.size()) {
+                            std::string d = ExtractDxbcDigestHex(buf.data() + o, sz);
+                            auto it = digToMat.find(d);
+                            if (it == digToMat.end()) digToMat.emplace(std::move(d), mname);
+                            else if (it->second.find(mname) == std::string::npos && it->second.size() < 48u) { it->second += "|"; it->second += mname; }
+                            o += sz - 1u;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    auto nameOfPso = [&](ID3D12PipelineState* p) -> std::string {
+        auto pit = psoSnap.find(p);
+        if (pit == psoSnap.end()) return "untracked";
+        const auto& pm = pit->second;
+        auto lookup = [&](const std::string& d) -> std::string { auto it = digToMat.find(d); return (it != digToMat.end()) ? it->second : std::string(); };
+        if (pm.isCompute) { std::string n = lookup(pm.csDig); return n.empty() ? ("CS:" + pm.csDig.substr(0,8)) : ("CS:" + n); }
+        std::string np = lookup(pm.psDig); if (!np.empty()) return np;
+        std::string nv = lookup(pm.vsDig); if (!nv.empty()) return nv;
+        return "GFX:" + pm.psDig.substr(0,8);
+    };
+    out << "\n[SUBMISSION_ORDER_PASS_TABLE] (indexedDigests=" << digToMat.size() << " trackedPsos=" << psoSnap.size() << ")\n";
+    for (const PassEvent& ev : events) {
+        if (ev.kind != EventKind::ExecCmdLists) continue;
+        for (size_t i = 0u; i < ev.execCmds.size(); ++i) {
+            auto* cl = reinterpret_cast<ID3D12GraphicsCommandList*>(ev.execCmds[i]);
+            auto cit = cmdSnap.find(cl);
+            out << "  CMD[" << i << "] " << static_cast<void*>(cl);
+            if (cit != cmdSnap.end()) {
+                out << " draws=" << cit->second.draws << "(skip=" << cit->second.skippedDraws << ")"
+                    << " disp=" << cit->second.dispatches << "(skip=" << cit->second.skippedDispatches << ") mats=[";
+                for (size_t pi = 0u; pi < cit->second.psos.size(); ++pi) {
+                    if (pi > 0u) out << ", ";
+                    out << nameOfPso(cit->second.psos[pi]);
+                }
+                out << "]";
+            } else { out << " (no draws/dispatches)"; }
+            out << "\n";
+        }
+    }
     out << "\n[PIXEL_PROBES]\n";
     if (rb != nullptr && !probes.empty()) {
         void* mapped = nullptr;

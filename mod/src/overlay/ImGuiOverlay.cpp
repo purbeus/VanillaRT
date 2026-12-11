@@ -4,6 +4,7 @@
 #include "core/CloudShapeStore.h"
 #include "core/SettingsStore.h"
 #include "hook/RenderDragonFrontend.h"
+#include "hook/RenderDragonDumper.h"
 #include "imgui.h"
 #include "imgui_impl_dx12.h"
 #include "imgui_impl_win32.h"
@@ -906,6 +907,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
                     "4: World Normals", "5: Albedo", "6: F0/Rough (c2)", "7: SpecAlbedo (EnvBRDF)"
                 };
                 changed |= ImGui::Combo("Debug View", &s.debugView, dbgViews, 8);
+                if (ImGui::Button("Dump 1:1 Frame Graph")) { hook::RenderDragonDumper::Instance().RequestDump(); }
                 ImGui::TextDisabled("G-buffer PBR/Glowing Ore toggles stay in Arke menu until Phase 3.");
                 ImGui::EndTabItem();
             }

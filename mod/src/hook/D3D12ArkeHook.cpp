@@ -3218,6 +3218,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateComputePipelineState(
     const HRESULT hr = hook.mOrigCreateComputePso(self, pDesc, riid, ppPipelineState);
     if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr && ppPipelineState != nullptr && *ppPipelineState != nullptr) {
         RenderDragonFrontend::Instance().OnCreateComputePipelineState(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
+        RenderDragonDumper::Instance().TrackComputePso(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
     }
     return hr;
 }
@@ -3245,8 +3246,10 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawInstanced(
     UINT                       StartInstanceLocation
 ) {
     auto& hook = Instance();
-    if (g_InternalCallDepth == 0 && RenderDragonFrontend::Instance().ShouldSkipDraw(self)) {
-        return;
+    if (g_InternalCallDepth == 0) {
+        const bool skip = RenderDragonFrontend::Instance().ShouldSkipDraw(self);
+        if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordDraw(self, skip);
+        if (skip) return;
     }
     hook.mOrigDrawInstanced(self, VertexCountPerInstance, InstanceCount, StartVertexLocation, StartInstanceLocation);
 }
@@ -3260,8 +3263,10 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawIndexedInstanced(
     UINT                       StartInstanceLocation
 ) {
     auto& hook = Instance();
-    if (g_InternalCallDepth == 0 && RenderDragonFrontend::Instance().ShouldSkipDraw(self)) {
-        return;
+    if (g_InternalCallDepth == 0) {
+        const bool skip = RenderDragonFrontend::Instance().ShouldSkipDraw(self);
+        if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordDraw(self, skip);
+        if (skip) return;
     }
     hook.mOrigDrawIndexedInstanced(self, IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation);
 }

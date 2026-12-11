@@ -22,6 +22,7 @@ public:
     static RenderDragonDumper& Instance() noexcept;
 
     void InitializeOnce() noexcept;
+    void RequestDump() noexcept;
     void Shutdown() noexcept;
 
     [[nodiscard]] bool IsArkeBypassed() const noexcept {
@@ -50,10 +51,13 @@ public:
     ) noexcept;
     void TrackRTV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resource* res, DXGI_FORMAT viewFmt) noexcept;
     void TrackDSV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resource* res, DXGI_FORMAT viewFmt) noexcept;
+    void TrackGraphicsPso(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
+    void TrackComputePso(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
 
     /// Strictly gated by IsRecording() at call sites (zero idle overhead).
-    void RecordSetPipelineState(ID3D12GraphicsCommandList* cmdList) noexcept;
-    void RecordDispatch(ID3D12GraphicsCommandList* cmdList, UINT gx, UINT gy, UINT gz) noexcept;
+    void RecordSetPipelineState(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso = nullptr) noexcept;
+    void RecordDraw(ID3D12GraphicsCommandList* cmdList, bool skipped = false) noexcept;
+    void RecordDispatch(ID3D12GraphicsCommandList* cmdList, UINT gx, UINT gy, UINT gz, bool skipped = false) noexcept;
     void RecordOMSetRenderTargets(
         ID3D12GraphicsCommandList*         cmdList,
         UINT                               numRTVs,
@@ -176,6 +180,12 @@ private:
     std::vector<PassEvent>                                   mEvents;
     std::vector<ProbeSlot>                                   mProbes;
     std::unordered_set<ID3D12Resource*>                      mReferencedInFrame;
+    std::atomic<bool>                                        mManualRequest{ false };
+    struct PsoMeta { bool isCompute = false; uint32_t numRtvs = 0u; DXGI_FORMAT rtv0 = DXGI_FORMAT_UNKNOWN; DXGI_FORMAT dsv = DXGI_FORMAT_UNKNOWN; std::string vsDig; std::string psDig; std::string csDig; };
+    struct CmdSummary { uint32_t draws = 0u; uint32_t skippedDraws = 0u; uint32_t dispatches = 0u; uint32_t skippedDispatches = 0u; std::vector<ID3D12PipelineState*> psos; };
+    std::unordered_map<ID3D12PipelineState*, PsoMeta>               mPsoMeta;
+    std::unordered_map<ID3D12GraphicsCommandList*, ID3D12PipelineState*> mCurPso;
+    std::unordered_map<ID3D12GraphicsCommandList*, CmdSummary>      mCmdSummaries;
 };
 
 } // namespace vanillart::hook
