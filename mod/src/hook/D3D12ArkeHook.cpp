@@ -586,6 +586,7 @@ void D3D12ArkeHook::Uninstall() {
         g_LoggedDlssMode  = sl::DLSSMode::eCount;
         mRtvDescriptorSize      = 0u;
         mFramesSinceCamera      = 0u;
+        mFramesSinceCamPush     = 0u;
         mCalibTextureCount      = 0u;
         mCalibLinesInFrame      = 0u;
         mDeviceAttached         = false;
@@ -745,12 +746,14 @@ void D3D12ArkeHook::UpdateCamera(
             g_PendingCamQueue.pop_front();
         }
 
+        mFramesSinceCamPush = 0u;
         if (!mCameraUpdated) {
             mCamera.SetCurrentCamera(
                 rowMajorView, rowMajorProjUnjittered, cameraPosWorld,
                 nearPlane, farPlane, fovRadians, aspectRatio, depthInverted
             );
             mCameraUpdated = true;
+            mResetDlssHistory = true;
         }
         if (!mCalibCameraLogged) {
             mCalibCameraLogged = true;
@@ -3899,6 +3902,18 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         curFrameIdx = hook.mFrameIndex;
         if (hook.mCameraUpdated) {
             ++hook.mFramesSinceCamera;
+            ++hook.mFramesSinceCamPush;
+            if (hook.mFramesSinceCamPush > 15u) {
+                hook.mCameraUpdated     = false;
+                hook.mFramesSinceCamera = 0u;
+                hook.mResetDlssHistory  = true;
+                g_PendingCamQueue.clear();
+                RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false, false);
+                RenderDragonFrontend::Instance().OnBeforeResize();
+                if (hook.mServices.logInfo != nullptr) {
+                    hook.mServices.logInfo("[RD_MENU] Camera idle >15 frames; disarmed world splice for main menu");
+                }
+            }
         }
         if (hook.mRtvDescriptorSize == 0u && hook.mDevice != nullptr) {
             hook.mRtvDescriptorSize = hook.mDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);

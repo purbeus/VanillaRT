@@ -544,6 +544,7 @@ private:
     UINT     mRtvDescriptorSize   = 0u;
     uint32_t mFrameIndex          = 0u;
     uint32_t mFramesSinceCamera   = 0u;
+    uint32_t mFramesSinceCamPush  = 0u;
     uint32_t mTriggerCount        = 0u;
     uint32_t mSkipLogCount        = 0u;
     uint32_t mDlssFailLogCount    = 0u;

@@ -770,7 +770,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             if (!inGrid) {
                 // Light Tree spans 100% of world emitters outside bestId[0..3] and nearId[0..1].
                 // MUST replace (never add to) grid risWSum to avoid 2.0x double-counting on cellOverflow!
-                uint treeN = 4u;
+                uint treeN = (distToCam > 120.0) ? 12u : 6u;
                 float treeWSum = 0.0; uint tSlot = 0xFFFFFFFFu; float tTarget = 0.0;
                 float treeWSumB = 0.0; uint tSlotB = 0xFFFFFFFFu; float tTargetB = 0.0;
                 [loop] for (uint c = 0u; c < treeN; ++c) {

@@ -172,39 +172,44 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     float pSky = 0.0; float3 pIrr = ShadeHitG(worldPos, gN, hitT, pSky);
     float transSkyVis = max(rSky, pSky);
     float3 tintCol = DecodeTransmissiveTint(tintId);
-    float3 glassF0 = float3(0.065, 0.065, 0.065);
-    if (g_WaterOpticsA.w > 0.01) {
-        float3 iridG = 0.5 + 0.5 * cos(6.2831853 * (ndotv * 2.1 + float3(0.0, 0.33, 0.67)));
-        glassF0 = lerp(glassF0, iridG * 0.20 + 0.04, saturate(g_WaterOpticsA.w * 0.45));
-    }
+    // Neutral physical dielectric Fresnel (no water thin-film rainbow on glass/tinted glass)
+    float3 glassF0 = (tintId == 17u) ? float3(0.048, 0.048, 0.048) : float3(0.056, 0.056, 0.056);
     float3 F = F_SchlickG(ndotv, glassF0);
-    float3 fwdDelta = abs(fwdCol - behindCol);
-    float deltaPeak = max(fwdDelta.r, max(fwdDelta.g, fwdDelta.b));
-    float frameMask = smoothstep(0.025, 0.22, deltaPeak);
+    // Pure 16x16 texel-snapped outer frame border (never diff Mojang forward vs DXR HDR, which caused full-pane haze)
     uint faceIdx = DominantFaceIndex(gN); int3 bpG; float2 uvG; FacePlaneCoords(worldPos - gN * 0.01, faceIdx, bpG, uvG);
     int2 cellG = clamp(int2(floor(uvG * 16.0)), int2(0, 0), int2(15, 15));
     bool isEdge = (cellG.x == 0 || cellG.x == 15 || cellG.y == 0 || cellG.y == 15);
-    float borderW = max(frameMask * 0.85, isEdge ? 0.32 : 0.0);
+    bool isStreak = (tintId == 17u) && ((cellG.x == 2 && cellG.y == 13) || (cellG.x == 3 && cellG.y == 12) || (cellG.x == 12 && cellG.y == 3));
+    float borderW = isEdge ? 0.26 : (isStreak ? 0.14 : 0.0);
+    (void)fwdCol;
 
     float3 radiance = behindCol;
     if (tintId >= 18u) {
-        float bodyA = saturate(0.72 * g_MaterialParams.z);
-        float3 gelTint = lerp(1.0, saturate(tintCol * 1.15 + 0.10), saturate(bodyA * 0.78));
+        float bodyA = saturate(0.68 * g_MaterialParams.z);
+        float3 gelTint = lerp(1.0, saturate(tintCol * 1.12 + 0.08), saturate(bodyA * 0.76));
         float3 litBody = tintCol * pIrr;
-        float3 transMix = lerp(behindCol * gelTint, litBody, bodyA * 0.68) + litBody * (0.12 * (1.0 - bodyA * 0.68));
-        radiance = ApplyFogG(transMix * (1.0 - F * 0.65) + reflCol * (F * 0.65), worldPos, hitT, transSkyVis);
+        float3 transMix = lerp(behindCol * gelTint, litBody, bodyA * 0.58) + litBody * (0.10 * (1.0 - bodyA * 0.58));
+        radiance = ApplyFogG(transMix * (1.0 - F * 0.55) + reflCol * (F * 0.55), worldPos, hitT, transSkyVis);
     } else if (tintId == 17u) {
-        float3 bHue = (deltaPeak > 0.04) ? saturate(max(fwdCol - behindCol, 0.0) * rcp(max(deltaPeak, 0.08))) : float3(0.84, 0.90, 0.94);
-        float3 fCol = lerp(float3(0.82, 0.88, 0.92), bHue, 0.50) * (pIrr * 0.82 + float3(0.010, 0.012, 0.016));
-        float3 gBody = lerp(behindCol, fCol, borderW * saturate(0.55 * g_MaterialParams.z));
-        float3 Fg = saturate(F * 1.15);
+        // Crystal-clear glass interior + crisp 1-texel frost border + clean dielectric DXR reflections
+        float3 fCol = float3(0.84, 0.90, 0.94) * (pIrr * 0.72 + float3(0.008, 0.010, 0.014));
+        float3 gBody = lerp(behindCol, fCol, borderW * saturate(g_MaterialParams.z));
+        float3 Fg = saturate(F * 1.10);
         radiance = ApplyFogG(gBody * (1.0 - Fg) + reflCol * Fg, worldPos, hitT, transSkyVis);
+    } else if (tintId == 16u) {
+        // Tinted / black stained glass: clean neutral smoked transmission + crisp neutral reflection (zero rainbow, zero haze)
+        float tOpac = saturate(0.58 * g_MaterialParams.z);
+        float3 tBody = behindCol * lerp(1.0, float3(0.28, 0.28, 0.31), tOpac);
+        float3 fCol = float3(0.16, 0.16, 0.19) * (pIrr * 0.75 + float3(0.006, 0.006, 0.008));
+        float3 gBody = lerp(tBody, fCol, isEdge ? 0.42 : 0.0);
+        radiance = ApplyFogG(gBody * (1.0 - F) + reflCol * F, worldPos, hitT, transSkyVis);
     } else {
-        float gOpac = saturate(0.46 * g_MaterialParams.z);
-        float3 sTint = lerp(1.0, saturate(tintCol * 1.12 + 0.08), gOpac * 0.76);
-        float3 tBody = behindCol * sTint + tintCol * pIrr * (gOpac * 0.24);
-        float3 fCol = tintCol * (pIrr * 0.88 + float3(0.010, 0.012, 0.016));
-        float3 gBody = lerp(tBody, fCol, borderW * 0.72);
+        // 15 stained-glass colors + ice: rich colored Beer-Lambert transmission + crisp edge border + clean reflection
+        float gOpac = saturate(0.42 * g_MaterialParams.z);
+        float3 sTint = lerp(1.0, saturate(tintCol * 1.08 + 0.06), gOpac * 0.85);
+        float3 tBody = behindCol * sTint + tintCol * pIrr * (gOpac * 0.12);
+        float3 fCol = tintCol * (pIrr * 0.82 + float3(0.008, 0.010, 0.014));
+        float3 gBody = lerp(tBody, fCol, isEdge ? 0.38 : 0.0);
         radiance = ApplyFogG(gBody * (1.0 - F) + reflCol * F, worldPos, hitT, transSkyVis);
     }
     g_OutColor0[px] = float4((any(isnan(radiance)) || any(isinf(radiance))) ? behindCol : clamp(radiance, 0.0, 64.0), 1.0);

@@ -592,10 +592,12 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     const bool isChainBlk    = has("chain") || has("lightning_rod");
     const bool isGrateBlk    = has("grate");
 
+    const bool isTorchShadowBlk   = has("torch") && !has("redstone_torch") && !has("unlit_redstone_torch");
+    const bool isLanternShadowBlk = has("lantern") && !has("sea_lantern") && !has("jack_o_lantern");
     const bool isGlassPaneBlk = has("glass_pane");
     const bool isGlassCubeBlk = (has("glass") && !has("glass_pane")) || (has("ice") && !has("packed_ice") && !has("blue_ice") && !has("frosted_ice")) || has("slime") || has("honey_block");
     auto resolveGlassTint = [has]() noexcept -> uint8_t {
-        if (has("slime")) return 18u; if (has("honey_block")) return 19u; if (has("tinted_glass")) return 16u;
+        if (has("slime")) return 18u; if (has("honey_block")) return 19u; if (has("tinted_glass")) return 16u; if (has("ice")) return 4u;
         if (!has("stained_glass")) return 17u;
         if (has("light_gray") || has("silver")) return 9u; if (has("light_blue")) return 4u;
         if (has("white")) return 1u; if (has("orange")) return 2u; if (has("magenta")) return 3u;
@@ -610,6 +612,10 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.voxelClass = 5u; info.matIdTop = resolveMat64(0); info.matIdSide = resolveMat64(2); info.transTintId = resolveGlassTint();
     } else if (isGlassCubeBlk) {
         info.voxelClass = 3u; info.matIdTop = resolveMat64(0); info.matIdSide = resolveMat64(2); info.transTintId = resolveGlassTint();
+    } else if (isTorchShadowBlk) {
+        info.voxelClass = 4u; info.shapeKind = 8u; info.matIdTop = 3u; info.matIdSide = 3u;
+    } else if (isLanternShadowBlk) {
+        info.voxelClass = 4u; info.shapeKind = 9u; info.matIdTop = 4u; info.matIdSide = 4u;
     } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk || isGrateBlk) {
         DecodedBlockStates ds{};
         if (isStairBlk || isHalfSlabBlk || isWallBlk) {
@@ -1091,7 +1097,14 @@ bool BuildSubchunkMesh(
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.875f, 0.125f, 0.125f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.125f, 1.0f, 0.125f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.875f, 0.125f, 1.0f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
-                    }
+                    } else if (c.shapeKind == 8u) {
+                    // w44: Torch wooden stick micro-shadow strictly below flame (y=0..0.44)
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.0f, 0.4375f, 0.5625f, 0.44f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 9u) {
+                    // w44: Lantern iron cap and base micro-shadow (leaves mid glow core open)
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.3125f, 0.0f, 0.3125f, 0.6875f, 0.125f, 0.6875f, c.matIdTop, c.matIdSide, 0u);
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.375f, 0.44f, 0.375f, 0.625f, 0.5625f, 0.625f, c.matIdTop, c.matIdSide, 0u);
+                }
                     continue;
                 }
                 if (c.voxelClass == 5u) {
@@ -1315,17 +1328,32 @@ bool IsValidBiomeIdent(const char* s, size_t n) noexcept {
 }
 
 std::atomic<uint32_t> g_BiomeProbeAttempts{ 0u };
+std::atomic<int32_t>  g_BiomePtrDeref{ 0 };
 
-bool SafeReadStdStringChecked(const uint8_t* base, char* outBuf, size_t outCap, size_t& outLen) noexcept {
+inline uint64_t ComputeBedrockFnv1a64(const char* s, size_t n) noexcept {
+    if (n == 0u) return 0ull;
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (size_t i = 0u; i < n; ++i) {
+        h = static_cast<uint64_t>(static_cast<signed char>(s[i])) ^ (0x100000001B3ull * h);
+    }
+    return h;
+}
+
+bool SafeReadHashedStringChecked(const uint8_t* hsBase, char* outBuf, size_t outCap, size_t& outLen) noexcept {
     outLen = 0u;
-    if (!vanillart::core::IsReadableUserMemory(base, 32u, 7u)) return false;
-    const size_t size = *reinterpret_cast<const size_t*>(base + 16u);
-    const size_t res  = *reinterpret_cast<const size_t*>(base + 24u);
+    if (!vanillart::core::IsReadableUserMemory(hsBase, 40u, 7u)) return false;
+    const uint64_t storedHash = *reinterpret_cast<const uint64_t*>(hsBase);
+    if (storedHash == 0ull) return false;
+    const uint8_t* strBase = hsBase + 8u;
+    const size_t size = *reinterpret_cast<const size_t*>(strBase + 16u);
+    const size_t res  = *reinterpret_cast<const size_t*>(strBase + 24u);
     if (size < 3u || size >= outCap || size > 48u || res < size || res > 256u) return false;
-    const char* chars = (res >= 16u) ? *reinterpret_cast<const char* const*>(base) : reinterpret_cast<const char*>(base);
+    const char* chars = (res >= 16u) ? *reinterpret_cast<const char* const*>(strBase) : reinterpret_cast<const char*>(strBase);
     if (!vanillart::core::IsReadableUserMemory(chars, size, 0u)) return false;
     std::memcpy(outBuf, chars, size);
     outBuf[size] = static_cast<char>(0);
+    if (!IsValidBiomeIdent(outBuf, size)) return false;
+    if (ComputeBedrockFnv1a64(outBuf, size) != storedHash) return false;
     outLen = size;
     return true;
 }
@@ -1344,43 +1372,41 @@ bool TryReadBiomeNameFromChunk(
         const int32_t maxY = *reinterpret_cast<const int32_t*>(lc + st.lcMax + 4u);
         if (minY < -128 || maxY > 512 || maxY <= minY) return false;
         const int32_t clampedY = (by < minY) ? minY : ((by >= maxY) ? (maxY - 1) : by);
-        const int32_t subIdx = (clampedY - minY) >> 4;
-        if (subIdx < 0) return false;
+        const int32_t rawSubIdx = (clampedY - minY) >> 4;
+        if (rawSubIdx < 0) return false;
 
-        int32_t vecOff = g_BiomeSubVecOff.load(std::memory_order_acquire);
+        // Verified on 1.26.7003.0 (0x3D8C6C0): LevelChunk::mBiomes.mBiomeSubchunks is at +0x440,
+        // and pruneBiomesAboveHeightmap trims its length to the highest non-air subchunk!
+        const int32_t vecOff = 0x440;
+        if (!vanillart::core::IsReadableUserMemory(lc + vecOff, 16u, 7u)) return false;
+        const auto* beg = *reinterpret_cast<const void* const* const*>(lc + vecOff);
+        const auto* end = *reinterpret_cast<const void* const* const*>(lc + vecOff + 8u);
+        if (!vanillart::core::IsLikelyUserPtr(beg, 7u) || end <= beg) return false;
+        const size_t cnt = static_cast<size_t>(end - beg);
+        if (cnt == 0u || cnt > 48u) return false;
+
+        // Clamp to pruned biome stack height and walk down to highest non-null SubChunkStorage<Biome>
+        size_t useSub = (static_cast<size_t>(rawSubIdx) < cnt) ? static_cast<size_t>(rawSubIdx) : (cnt - 1u);
         const void* biomeStor = nullptr;
-        if (vecOff >= 0) {
-            const auto* beg = *reinterpret_cast<const void* const* const*>(lc + vecOff);
-            const auto* end = *reinterpret_cast<const void* const* const*>(lc + vecOff + 8u);
-            if (vanillart::core::IsLikelyUserPtr(beg, 7u) && end > beg) {
-                const size_t cnt = static_cast<size_t>(end - beg);
-                if (cnt <= 48u && static_cast<size_t>(subIdx) < cnt) biomeStor = beg[subIdx];
-            }
-        } else {
-            static constexpr int32_t kCandVecOffs[4] = { 0x440, 0x438, 0x448, 0x450 };
-            for (int32_t cand : kCandVecOffs) {
-                if (!vanillart::core::IsReadableUserMemory(lc + cand, 16u, 7u)) continue;
-                const auto* beg = *reinterpret_cast<const void* const* const*>(lc + cand);
-                const auto* end = *reinterpret_cast<const void* const* const*>(lc + cand + 8u);
-                if (vanillart::core::IsLikelyUserPtr(beg, 7u) && end > beg) {
-                    const size_t cnt = static_cast<size_t>(end - beg);
-                    if (cnt >= 4u && cnt <= 48u && static_cast<size_t>(subIdx) < cnt &&
-                        vanillart::core::IsReadableUserMemory(beg + subIdx, 8u, 7u) &&
-                        vanillart::core::IsLikelyUserPtr(beg[subIdx], 7u)) {
-                        biomeStor = beg[subIdx];
-                        g_BiomeSubVecOff.store(cand, std::memory_order_release);
-                        break;
-                    }
-                }
+        for (size_t s = useSub + 1u; s-- > 0u; ) {
+            if (vanillart::core::IsReadableUserMemory(beg + s, 8u, 7u) && vanillart::core::IsLikelyUserPtr(beg[s], 7u)) {
+                biomeStor = beg[s];
+                break;
             }
         }
-        if (!vanillart::core::IsLikelyUserPtr(biomeStor, 7u)) return false;
+        if (biomeStor == nullptr) return false;
         const uint16_t idx = static_cast<uint16_t>(((bx & 15) << 8) | ((bz & 15) << 4) | (clampedY & 15));
-        const void* biomePtr = SafeGetElement(biomeStor, idx, st.scsGetElementVidx);
-        if (!vanillart::core::IsLikelyUserPtr(biomePtr, 7u)) return false;
-        const auto* bp = static_cast<const uint8_t*>(biomePtr);
+        const void* elemPtr = SafeGetElement(biomeStor, idx, st.scsGetElementVidx);
+        if (!vanillart::core::IsLikelyUserPtr(elemPtr, 7u)) return false;
 
         if (cachedHash >= 0) {
+            const uint8_t* bp = static_cast<const uint8_t*>(elemPtr);
+            if (g_BiomePtrDeref.load(std::memory_order_acquire) != 0) {
+                if (!vanillart::core::IsReadableUserMemory(elemPtr, 8u, 7u)) return false;
+                const void* inner = *reinterpret_cast<const void* const*>(elemPtr);
+                if (!vanillart::core::IsLikelyUserPtr(inner, 7u)) return false;
+                bp = static_cast<const uint8_t*>(inner);
+            }
             size_t len = 0u;
             if (ReadStdStringRawNoSeh(bp + cachedHash + 8u, outBuf, outCap, len) && IsValidBiomeIdent(outBuf, len)) {
                 outLen = len;
@@ -1389,17 +1415,27 @@ bool TryReadBiomeNameFromChunk(
             return false;
         }
         g_BiomeProbeAttempts.fetch_add(1u, std::memory_order_relaxed);
-        for (int32_t off = 0x08; off <= 0x2C0; off += 8) {
-            size_t len = 0u;
-            if (SafeReadStdStringChecked(bp + off + 8u, outBuf, outCap, len) && IsValidBiomeIdent(outBuf, len)) {
-                g_BiomeHashOff.store(off, std::memory_order_release);
-                outLen = len;
-                if (g_LogFn != nullptr) {
-                    char lbuf[160]{};
-                    std::snprintf(lbuf, sizeof(lbuf), "[STANDALONE_BIOME_PROBE] Auto-discovered Biome::mHash at +0x%X (%s)", off, outBuf);
-                    g_LogFn(lbuf);
+        const void* candBases[2] = { elemPtr, nullptr };
+        if (vanillart::core::IsReadableUserMemory(elemPtr, 8u, 7u)) {
+            const void* inner = *reinterpret_cast<const void* const*>(elemPtr);
+            if (vanillart::core::IsLikelyUserPtr(inner, 7u)) candBases[1] = inner;
+        }
+        for (int deref = 0; deref < 2; ++deref) {
+            if (candBases[deref] == nullptr) continue;
+            const auto* bp = static_cast<const uint8_t*>(candBases[deref]);
+            for (int32_t off = 0x08; off <= 0x340; off += 8) {
+                size_t len = 0u;
+                if (SafeReadHashedStringChecked(bp + off, outBuf, outCap, len)) {
+                    g_BiomePtrDeref.store(deref, std::memory_order_release);
+                    g_BiomeHashOff.store(off, std::memory_order_release);
+                    outLen = len;
+                    if (g_LogFn != nullptr) {
+                        char lbuf[160]{};
+                        std::snprintf(lbuf, sizeof(lbuf), "[STANDALONE_BIOME_PROBE] Auto-discovered Biome::mHash at +0x%X deref=%d (%s)", off, deref, outBuf);
+                        g_LogFn(lbuf);
+                    }
+                    return true;
                 }
-                return true;
             }
         }
         return false;
@@ -1507,8 +1543,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             {
                 std::lock_guard<std::mutex> lk(g_QueueMutex);
                 for (auto it = g_BuiltSet.begin(); it != g_BuiltSet.end(); ) {
-                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 13 ||
-                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 13) {
+                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 15 ||
+                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 15) {
                         farEvict.push_back(*it); g_EmptyBuildCounts.erase(*it);
                         it = g_BuiltSet.erase(it);
                     } else {
@@ -1521,7 +1557,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             }
         }
         // w39i: Prioritize inner ring (r=2..0 pushed to front so r=0 pops first), then outer ring (r=3..8 to back).
-        constexpr int kRad = 10;
+        constexpr int kRad = 12;
         const int32_t minSy = std::max(-4, std::min(camCy - 6, 2));
         const int32_t maxSy = std::min(19, camCy + 4);
         std::lock_guard<std::mutex> lk(g_QueueMutex);
@@ -1567,7 +1603,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         pendingDirty = g_DirtyQueue.size();
     }
-    const uint32_t maxPerTick = (pendingDirty > 48u) ? 64u : 24u;
+    const uint32_t maxPerTick = (pendingDirty > 48u) ? 96u : 24u;
     uint32_t processed = 0u;
 
     while (processed < maxPerTick) {
@@ -1621,7 +1657,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         LARGE_INTEGER tNow{};
         QueryPerformanceCounter(&tNow);
         const double elapsedMs = static_cast<double>(tNow.QuadPart - t0.QuadPart) * mQpcToMs;
-        if (elapsedMs >= 2.8) break;
+        if (elapsedMs >= ((pendingDirty > 96u) ? 4.2 : 2.8)) break;
     }
 
     if (mStreamedCount.load(std::memory_order_relaxed) == 0u) {

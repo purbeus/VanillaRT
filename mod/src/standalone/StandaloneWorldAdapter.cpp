@@ -553,6 +553,22 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
     for (const auto& m : mots) upMots.push_back(m.mb);
     g_Bridge->UpdateEntityMotionBoxes(upMots.empty() ? nullptr : upMots.data(), static_cast<uint32_t>(upMots.size()));
 
+    // w44: Local-player DXR shadow proxy (anchored strictly below eye level so it casts crisp shadows without blocking camera/hand rays)
+    bool hasLocalPlayerInCands = false;
+    for (const auto& c : cands) {
+        if (c.d2 < 1.25f) { hasLocalPlayerInCands = true; break; }
+    }
+    if (!hasLocalPlayerInCands) {
+        constexpr uint64_t kLocalPlayerShadowId = 0xFFFFFFFE00000001ull;
+        const float px = camPos[0], py = camPos[1] - 1.62f, pz = camPos[2];
+        const float sx = 0.46f, sy = 1.48f, sz = 0.46f;
+        EntCand lp{};
+        lp.id = kLocalPlayerShadowId; lp.d2 = 0.0f;
+        lp.xf[0] = sx; lp.xf[3] = px - sx * 0.5f;
+        lp.xf[5] = sy; lp.xf[7] = py;
+        lp.xf[10] = sz; lp.xf[11] = pz - sz * 0.5f;
+        cands.push_back(lp);
+    }
     if (cands.size() > 64u) {
         std::partial_sort(cands.begin(), cands.begin() + 64u, cands.end(), [](const EntCand& a, const EntCand& b) noexcept { return a.d2 < b.d2; });
         cands.resize(64u);
