@@ -702,8 +702,8 @@ void FinalPostPass::Dispatch(
     CreateTexSRV(mDevice.Get(), nativeRes.colortex2, DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(3u, 3u));
     CreateTexSRV(mDevice.Get(), nativeRes.colortex3, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(3u, 4u));
     CreateTexSRV(mDevice.Get(), nativeRes.colortex4, DXGI_FORMAT_R16G16_FLOAT,       cpuAt(3u, 5u));
-    CreateTexSRV(mDevice.Get(), c6Res,               DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(3u, 6u));
-    CreateTexSRV(mDevice.Get(), c7Res,               DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(3u, 7u));
+    CreateTexSRV(mDevice.Get(), c6Res,               c6Res->GetDesc().Format,        cpuAt(3u, 6u));
+    CreateTexSRV(mDevice.Get(), c7Res,               c7Res->GetDesc().Format,        cpuAt(3u, 7u));
     CreateTexSRV(mDevice.Get(), nativeRes.depthtex0, depthFmt,                       cpuAt(3u, 8u));
     CreateTexSRV(mDevice.Get(), runBloom ? mBloomQtrB.Get() : mDummyTex.Get(),
                  runBloom ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 9u));

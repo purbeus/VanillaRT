@@ -4,6 +4,7 @@
 #include "dxr/IndirectSpecDXIL.h"
 #include "dxr/VolumetricsDXIL.h"
 #include "dxr/TranslucentCompositeDXIL.h"
+#include "dxr/GlassCompositeDXIL.h"
 #include "dxr/TexelResolveDXIL.h"
 #include "dxr/TexelTraceDXIL.h"
 #include "dxr/TexelClearMetaDXIL.h"
@@ -226,7 +227,8 @@ bool TexelCache::Initialize(ID3D12Device* device) {
         CreatePSO(mDevice.Get(), mRootSignature.Get(), kVolumetricsDXIL, sizeof(kVolumetricsDXIL), mVolumetricsPSO) &&
         CreatePSO(mDevice.Get(), mRootSignature.Get(), kCompositeDXIL, sizeof(kCompositeDXIL), mCompositePSO) &&
         CreatePSO(mDevice.Get(), mRootSignature.Get(), kIndirectSpecDXIL, sizeof(kIndirectSpecDXIL), mIndirectSpecPSO) &&
-        CreatePSO(mDevice.Get(), mRootSignature.Get(), kTranslucentCompositeDXIL, sizeof(kTranslucentCompositeDXIL), mTranslucentPSO);
+        CreatePSO(mDevice.Get(), mRootSignature.Get(), kTranslucentCompositeDXIL, sizeof(kTranslucentCompositeDXIL), mTranslucentPSO) &&
+        CreatePSO(mDevice.Get(), mRootSignature.Get(), kGlassCompositeDXIL, sizeof(kGlassCompositeDXIL), mGlassCompositePSO);
     if (!psosOk) {
         Shutdown();
         return false;
@@ -234,7 +236,7 @@ bool TexelCache::Initialize(ID3D12Device* device) {
 
     D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
     heapDesc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    heapDesc.NumDescriptors = kFrameSlots * 2u * kDescriptorsPerFrame;
+    heapDesc.NumDescriptors = kFrameSlots * 3u * kDescriptorsPerFrame;
     heapDesc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(mDevice->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&mDescriptorHeap)))) {
         Shutdown();
@@ -341,6 +343,7 @@ void TexelCache::Shutdown() noexcept {
     mIndirectSpecPSO.Reset();
     mCompositePSO.Reset();
     mVolumetricsPSO.Reset();
+    mGlassCompositePSO.Reset();
     mTranslucentPSO.Reset();
     mResolvePSO.Reset();
     mTracePSO.Reset();
@@ -728,5 +731,70 @@ void TexelCache::DispatchTranslucent(
     cmdList->SetComputeRootDescriptorTable(4, gpuUav);
     cmdList->SetPipelineState(mTranslucentPSO.Get());
     cmdList->Dispatch((arkeRes.outputWidth + 7u) / 8u, (arkeRes.outputHeight + 7u) / 8u, 1u);
+}
+
+void TexelCache::DispatchGlassComposite(
+    ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& glassRes,
+    ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth,
+    const AccelerationStructureManager& asManager, ID3D12Resource* lightTreeBuffer,
+    ID3D12Resource* top4GridBuffer, ID3D12Resource* blockAtlas, ID3D12Resource* dummyBuffer,
+    D3D12_GPU_VIRTUAL_ADDRESS frameConstantsGpuVa
+) {
+    if (!mInitialized || !mGlassCompositePSO || !cmdList || !glassRes.colortex5 || !glassRes.colortex7 ||
+        !deferredHdr || !opaqueDepth || mLastParamsGpuVa == 0ull || frameConstantsGpuVa == 0ull) return;
+    ID3D12Resource* tlas = asManager.TLASResource();
+    if (!tlas || !dummyBuffer || !blockAtlas) return;
+    ID3D12Resource* transD = glassRes.depthtex0 ? glassRes.depthtex0 : opaqueDepth;
+    const uint32_t gSlot = kFrameSlots * 2u + (mLastSlot % kFrameSlots);
+    D3D12_CPU_DESCRIPTOR_HANDLE cpuBase = mDescriptorHeap->GetCPUDescriptorHandleForHeapStart();
+    cpuBase.ptr += static_cast<SIZE_T>(gSlot) * kDescriptorsPerFrame * mDescriptorSize;
+    auto cpuAt = [&](uint32_t idx) noexcept { D3D12_CPU_DESCRIPTOR_HANDLE h = cpuBase; h.ptr += static_cast<SIZE_T>(idx) * mDescriptorSize; return h; };
+    ID3D12Resource* chunkVerts = asManager.ChunkVerticesResource() ? asManager.ChunkVerticesResource() : dummyBuffer;
+    ID3D12Resource* chunkIdx   = asManager.ChunkIndicesResource() ? asManager.ChunkIndicesResource() : dummyBuffer;
+    ID3D12Resource* instMeta   = asManager.InstanceMetadataResource() ? asManager.InstanceMetadataResource() : dummyBuffer;
+    ID3D12Resource* emitters   = asManager.EmissiveLightsResource() ? asManager.EmissiveLightsResource() : dummyBuffer;
+    ID3D12Resource* treeBuf    = lightTreeBuffer ? lightTreeBuffer : dummyBuffer;
+    CreateTex2DSRV(mDevice.Get(), deferredHdr, deferredHdr->GetDesc().Format, cpuAt(0));
+    CreateTex2DSRV(mDevice.Get(), opaqueDepth, ResolveDepthSrvFormat(opaqueDepth->GetDesc().Format), cpuAt(1));
+    if (handDepth) CreateTex2DSRV(mDevice.Get(), handDepth, ResolveDepthSrvFormat(handDepth->GetDesc().Format), cpuAt(2));
+    else CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(2));
+    CreateTex2DSRV(mDevice.Get(), glassRes.colortex4, DXGI_FORMAT_R16G16_FLOAT, cpuAt(3));
+    CreateTex2DSRV(mDevice.Get(), transD, ResolveDepthSrvFormat(transD->GetDesc().Format), cpuAt(4));
+    CreateRawBufSRV(mDevice.Get(), chunkVerts, cpuAt(5));
+    CreateRawBufSRV(mDevice.Get(), chunkIdx, cpuAt(6));
+    CreateStructBufSRV(mDevice.Get(), instMeta, sizeof(abi::InstanceMetadata), cpuAt(7));
+    CreateStructBufSRV(mDevice.Get(), emitters, sizeof(abi::EmissiveLight), cpuAt(8));
+    CreateStructBufSRV(mDevice.Get(), dummyBuffer, sizeof(abi::DIReservoir), cpuAt(9));
+    CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(10));
+    CreateStructBufSRV(mDevice.Get(), treeBuf, sizeof(abi::LightTreeNode), cpuAt(11));
+    CreateStructBufSRV(mDevice.Get(), top4GridBuffer ? top4GridBuffer : dummyBuffer, sizeof(uint32_t), cpuAt(12));
+    CreateTex2DSRV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, cpuAt(13));
+    CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(14));
+    CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(15));
+    CreateTex2DUAV(mDevice.Get(), glassRes.colortex5, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(16));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(17));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(18));
+    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(19));
+    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(20));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R32_UINT, cpuAt(21));
+    CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), cpuAt(22));
+    CreateNullStructBufUAV(mDevice.Get(), 8u, cpuAt(23));
+    CreateNullRawBufUAV(mDevice.Get(), cpuAt(24));
+    CreateTex2DUAV(mDevice.Get(), glassRes.colortex7, glassRes.colortex7->GetDesc().Format, cpuAt(25));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(26));
+    ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() };
+    cmdList->SetDescriptorHeaps(1, heaps);
+    cmdList->SetComputeRootSignature(mRootSignature.Get());
+    D3D12_GPU_DESCRIPTOR_HANDLE gpuSrv = mDescriptorHeap->GetGPUDescriptorHandleForHeapStart();
+    gpuSrv.ptr += static_cast<UINT64>(gSlot) * kDescriptorsPerFrame * mDescriptorSize;
+    D3D12_GPU_DESCRIPTOR_HANDLE gpuUav = gpuSrv;
+    gpuUav.ptr += static_cast<UINT64>(kSrvCount) * mDescriptorSize;
+    cmdList->SetComputeRootConstantBufferView(0, frameConstantsGpuVa);
+    cmdList->SetComputeRootConstantBufferView(1, mLastParamsGpuVa);
+    cmdList->SetComputeRootShaderResourceView(2, tlas->GetGPUVirtualAddress());
+    cmdList->SetComputeRootDescriptorTable(3, gpuSrv);
+    cmdList->SetComputeRootDescriptorTable(4, gpuUav);
+    cmdList->SetPipelineState(mGlassCompositePSO.Get());
+    cmdList->Dispatch((glassRes.outputWidth + 7u) / 8u, (glassRes.outputHeight + 7u) / 8u, 1u);
 }
 } // namespace vanillart::dxr

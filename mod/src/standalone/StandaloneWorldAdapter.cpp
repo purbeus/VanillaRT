@@ -42,6 +42,8 @@ BedrockStructOffsets g_Structs{};
 void (*g_Log)(const char*) = nullptr;
 std::atomic<bool>    g_WorldActive{ false };
 std::atomic<bool>    g_SetupCameraActive{ false };
+std::atomic<bool>    g_C2ProbeDone{ false };
+inline unsigned long long SafeAddrToRva(uintptr_t a, uintptr_t b) noexcept { return (a > b && (a - b) < 0x20000000ull) ? static_cast<unsigned long long>(a - b) : 0ull; }
 uint32_t             g_CamFrameCount = 0u;
 uint32_t             g_CamFailCount  = 0u;
 bool                 g_WarnedCam     = false;
@@ -256,6 +258,33 @@ bool TryReadEnvironment(
         // Verified 1.26.7003.0 Dimension::vtbl[3] (+0x18): void(__fastcall*)(const void* dim, int* outDimId)
         using FnGetDimId = void(__fastcall*)(const void* dim, int* outDimId);
         void* const* dimVtbl = *reinterpret_cast<void* const* const*>(dim);
+        if (dimVtbl != nullptr && g_Log != nullptr && !g_C2ProbeDone.exchange(true, std::memory_order_acq_rel)) {
+            const uintptr_t mb = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            const uintptr_t va = reinterpret_cast<uintptr_t>(dimVtbl);
+            char c2b[384]{};
+            if (va > mb && (va - mb) < 0x20000000ull) {
+                std::snprintf(c2b, sizeof(c2b), "[C2_PROBE] DimVt=0x%llX s3=0x%llX s12=0x%llX s13=0x%llX s14=0x%llX s15=0x%llX",
+                    static_cast<unsigned long long>(va - mb), SafeAddrToRva(reinterpret_cast<uintptr_t>(dimVtbl[3]), mb),
+                    SafeAddrToRva(reinterpret_cast<uintptr_t>(dimVtbl[12]), mb), SafeAddrToRva(reinterpret_cast<uintptr_t>(dimVtbl[13]), mb),
+                    SafeAddrToRva(reinterpret_cast<uintptr_t>(dimVtbl[14]), mb), SafeAddrToRva(reinterpret_cast<uintptr_t>(dimVtbl[15]), mb));
+                g_Log(c2b);
+            }
+            for (uint32_t off = 8u; off <= 0x240u; off += 8u) {
+                const uintptr_t q = *reinterpret_cast<const uintptr_t*>(dim + off);
+                if (q > mb + 0x10000000ull && q < mb + 0x138C0000ull && (q & 7u) == 0u) {
+                    const uintptr_t fn0 = *reinterpret_cast<const uintptr_t*>(q);
+                    if (fn0 > mb + 0x1000ull && fn0 < mb + 0x100CC000ull) {
+                        std::snprintf(c2b, sizeof(c2b), "[C2_PROBE] DimSubVt+0x%X = 0x%llX (s0=0x%llX)", off, static_cast<unsigned long long>(q - mb), static_cast<unsigned long long>(fn0 - mb));
+                        g_Log(c2b);
+                    }
+                }
+            }
+            std::snprintf(c2b, sizeof(c2b), "[C2_PROBE] ActorMapSz: +0x210=%llu +0x218=%llu +0x220=%llu",
+                static_cast<unsigned long long>(*reinterpret_cast<const uint64_t*>(dim + 0x220u)),
+                static_cast<unsigned long long>(*reinterpret_cast<const uint64_t*>(dim + 0x228u)),
+                static_cast<unsigned long long>(*reinterpret_cast<const uint64_t*>(dim + 0x230u)));
+            g_Log(c2b);
+        }
         if (dimVtbl != nullptr && dimVtbl[st.dimGetDimIdVidx] != nullptr) {
             int dimTmp = 0;
             reinterpret_cast<FnGetDimId>(dimVtbl[st.dimGetDimIdVidx])(dim, &dimTmp);

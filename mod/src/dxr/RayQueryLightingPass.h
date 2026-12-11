@@ -42,6 +42,7 @@ public:
     );
 
     void DispatchTranslucent(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& arkeRes, ID3D12Resource* opaqueDepth);
+    void DispatchGlassComposite(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth);
 
     [[nodiscard]] bool IsReady() const noexcept { return mInitialized; }
 

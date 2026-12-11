@@ -371,7 +371,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
 
         // Distance-based eviction (> 256 blocks) every 8 frames
         if ((mDirectFrameCounter & 7ull) == 0ull) {
-            constexpr float kEvictDistSq = 256.0f * 256.0f;
+            constexpr float kEvictDistSq = 384.0f * 384.0f;
             mEvictKeysScratch.clear();
             for (const auto& [k, rec] : mSubchunks) {
                 (void)rec;

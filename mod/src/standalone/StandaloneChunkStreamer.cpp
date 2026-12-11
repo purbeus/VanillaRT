@@ -45,6 +45,7 @@ struct CachedBlockInfo {
     uint8_t isEmissive    = 0u;
     uint8_t isSmallEmit   = 0u;
     uint8_t ipbrClass     = 0u;
+    uint8_t transTintId   = 0u;
     float   radiance[3]{};
     float   radius        = 14.0f;
     uint32_t blockTypeId  = 0u;
@@ -82,6 +83,7 @@ void EnqueueSubchunk(int32_t cx, int32_t cy, int32_t cz, bool urgent) noexcept {
     if (cy < -8 || cy > 24) return;
     const SubchunkKey k{ cx, cy, cz };
     std::lock_guard<std::mutex> lk(g_QueueMutex);
+    g_EmptyBuildCounts.erase(k);
     if (g_QueuedSet.find(k) != g_QueuedSet.end()) return;
     if (g_DirtyQueue.size() >= 8192u) return;
     g_QueuedSet.insert(k);
@@ -239,6 +241,13 @@ void EmitSubBox(
     }
 }
 
+
+void EmitCubeFaceUv(std::vector<BridgeChunkVertex>& v, std::vector<uint32_t>& idx, int bx, int by, int bz, int d, uint8_t f, float u) {
+    const size_t s = v.size(); EmitCubeFace(v, idx, bx, by, bz, d, f); for (size_t i = s; i < v.size(); ++i) v[i].uv[0] = u;
+}
+void EmitSubBoxUv(std::vector<BridgeChunkVertex>& v, std::vector<uint32_t>& idx, int bx, int by, int bz, float x0, float y0, float z0, float x1, float y1, float z1, uint8_t mt, uint8_t ms, uint8_t cm, float u) {
+    const size_t s = v.size(); EmitSubBox(v, idx, bx, by, bz, x0, y0, z0, x1, y1, z1, mt, ms, cm); for (size_t i = s; i < v.size(); ++i) v[i].uv[0] = u;
+}
 bool ReadStdStringRawNoSeh(const uint8_t* base, char* outBuf, size_t outCap, size_t& outLen) noexcept {
     outLen = 0u;
     if (base == nullptr || outBuf == nullptr || outCap == 0u) return false;
@@ -566,7 +575,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("sea_pickle") || has("glow_lichen") || has("cave_vines") || has("glow_berries") ||
         has("snow_layer") || has("carpet") || has("pressure_plate") || has("button") ||
         has("lever") || has("redstone_wire") || has("repeater") || has("comparator") ||
-        has("tripwire") || has("glass") || has("sign") || has("banner") || has("waterlily") ||
+        has("tripwire") || has("sign") || has("banner") || has("waterlily") ||
         has("lily_pad") || has("moss_carpet") || has("trapdoor") || has("grate") ||
         has("chain") || has("fence_gate") || has("door") || has("ladder") ||
         has("web") || has("campfire") || has("crop") || has("wheat") || has("cane") ||
@@ -582,10 +591,24 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     const bool isChainBlk    = has("chain") || has("lightning_rod");
     const bool isGrateBlk    = has("grate");
 
+    const bool isGlassPaneBlk = has("glass_pane");
+    const bool isGlassCubeBlk = (has("glass") && !has("glass_pane")) || (has("ice") && !has("packed_ice") && !has("blue_ice") && !has("frosted_ice")) || has("slime") || has("honey_block");
+    auto resolveGlassTint = [has]() noexcept -> uint8_t {
+        if (has("slime")) return 18u; if (has("honey_block")) return 19u; if (has("tinted_glass")) return 16u;
+        if (!has("stained_glass")) return 17u;
+        if (has("light_gray") || has("silver")) return 9u; if (has("light_blue")) return 4u;
+        if (has("white")) return 1u; if (has("orange")) return 2u; if (has("magenta")) return 3u;
+        if (has("yellow")) return 5u; if (has("lime")) return 6u; if (has("pink")) return 7u;
+        if (has("gray")) return 8u; if (has("cyan")) return 10u; if (has("purple")) return 11u;
+        if (has("blue")) return 12u; if (has("brown")) return 13u; if (has("green")) return 14u;
+        if (has("red")) return 15u; if (has("black")) return 16u; return 17u;
+    };
     if (isWaterBlk) {
-        info.voxelClass = 3u;
-        info.matIdTop   = 2u;
-        info.matIdSide  = 2u;
+        info.voxelClass = 3u; info.matIdTop = 2u; info.matIdSide = 2u; info.transTintId = 0u;
+    } else if (isGlassPaneBlk) {
+        info.voxelClass = 5u; info.matIdTop = resolveMat64(0); info.matIdSide = resolveMat64(2); info.transTintId = resolveGlassTint();
+    } else if (isGlassCubeBlk) {
+        info.voxelClass = 3u; info.matIdTop = resolveMat64(0); info.matIdSide = resolveMat64(2); info.transTintId = resolveGlassTint();
     } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk || isGrateBlk) {
         DecodedBlockStates ds{};
         if (isStairBlk || isHalfSlabBlk || isWallBlk) {
@@ -695,7 +718,9 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             group = 4u;
         } else if (has("sea_lantern") || has("froglight") || has("beacon") || has("conduit") || has("end_rod") || has("sea_pickle")) {
             group = 1u;
-        } else if (has("portal") || has("crying_obsidian") || has("respawn_anchor")) {             group = 2u; // w41: Full 1.0x Bucket-0 deterministic purple portal light         } else if (has("glow_lichen") || has("firefly_bush") || has("eyeblossom") || has("cave_vines") || has("glow_berries") || has("candle")) {
+        } else if (has("portal") || has("crying_obsidian") || has("respawn_anchor")) {
+            group = 1u; // w42: Bucket-0 1.0x deterministic portal light
+        } else if (has("glow_lichen") || has("firefly_bush") || has("eyeblossom") || has("cave_vines") || has("glow_berries") || has("candle")) {
             group = 5u;
         }
         const bool solidClearance = (!spec.smallEmitter) && isSolidOrLiq;
@@ -792,7 +817,7 @@ bool BuildSubchunkMesh(
     int32_t minY = -64;
     const void* storC       = ResolveSubChunkStorage(lcC.get(), key.cy, st, minY, 0u);
     const void* storCExtra  = ResolveSubChunkStorage(lcC.get(), key.cy, st, minY, 1u);
-    if (storC == nullptr && storCExtra == nullptr) return false;
+    if (storC == nullptr && storCExtra == nullptr) return true;
 
     std::shared_ptr<void> lcPX = SafeGetExistingChunk(chunkSrc, key.cx + 1, key.cz, st.csGetExistingChunkVidx);
     std::shared_ptr<void> lcNX = SafeGetExistingChunk(chunkSrc, key.cx - 1, key.cz, st.csGetExistingChunkVidx);
@@ -1068,21 +1093,41 @@ bool BuildSubchunkMesh(
                     }
                     continue;
                 }
+                if (c.voxelClass == 5u) {
+                    auto pConn = [&](int qx, int qy, int qz) noexcept {
+                        const CachedBlockInfo ni = sampleNeighborInfo(qx, qy, qz);
+                        return (ni.voxelClass == 1u) || (ni.voxelClass == 3u) || (ni.voxelClass == 5u) || (ni.voxelClass == 4u && (ni.shapeKind == 3u || ni.shapeKind == 5u));
+                    };
+                    uint8_t pCull = 0u;
+                    for (int d = 0; d < 6; ++d) {
+                        const CachedBlockInfo ni = sampleNeighborInfo(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
+                        if (ni.voxelClass == 1u || (ni.voxelClass == 5u && ni.transTintId == c.transTintId)) pCull |= static_cast<uint8_t>(1u << d);
+                        if (waterloggedGrid[x][y][z] && ni.voxelClass == 0u) EmitCubeFace(outMesh.waterVerts, outMesh.waterIdx, x, y, z, d, 2u);
+                    }
+                    const float uT = -static_cast<float>(c.transTintId);
+                    EmitSubBoxUv(outMesh.waterVerts, outMesh.waterIdx, x, y, z, 0.4375f, 0.0f, 0.4375f, 0.5625f, 1.0f, 0.5625f, c.matIdTop, c.matIdSide, pCull, uT);
+                    if (pConn(x+1,y,z)) EmitSubBoxUv(outMesh.waterVerts, outMesh.waterIdx, x, y, z, 0.5625f, 0.0f, 0.4375f, 1.0f, 1.0f, 0.5625f, c.matIdTop, c.matIdSide, pCull, uT);
+                    if (pConn(x-1,y,z)) EmitSubBoxUv(outMesh.waterVerts, outMesh.waterIdx, x, y, z, 0.0f, 0.0f, 0.4375f, 0.4375f, 1.0f, 0.5625f, c.matIdTop, c.matIdSide, pCull, uT);
+                    if (pConn(x,y,z+1)) EmitSubBoxUv(outMesh.waterVerts, outMesh.waterIdx, x, y, z, 0.4375f, 0.0f, 0.5625f, 0.5625f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, pCull, uT);
+                    if (pConn(x,y,z-1)) EmitSubBoxUv(outMesh.waterVerts, outMesh.waterIdx, x, y, z, 0.4375f, 0.0f, 0.0f, 0.5625f, 1.0f, 0.4375f, c.matIdTop, c.matIdSide, pCull, uT);
+                    continue;
+                }
                 auto& verts   = (c.voxelClass == 1u) ? outMesh.opaqueVerts : ((c.voxelClass == 2u) ? outMesh.cutoutVerts : outMesh.waterVerts);
                 auto& indices = (c.voxelClass == 1u) ? outMesh.opaqueIdx   : ((c.voxelClass == 2u) ? outMesh.cutoutIdx   : outMesh.waterIdx);
                 for (int d = 0; d < 6; ++d) {
-                    const uint8_t nb = sampleNeighborClass(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
+                    const CachedBlockInfo nbI = sampleNeighborInfo(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
+                    const uint8_t nb = nbI.voxelClass;
                     bool emit = false;
                     if (c.voxelClass == 1u)      emit = (nb != 1u);
-                    else if (c.voxelClass == 2u) emit = (nb == 0u || nb == 3u || nb == 4u);
+                    else if (c.voxelClass == 2u) emit = (nb == 0u || nb == 3u || nb == 4u || nb == 5u);
+                    else if (c.transTintId > 0u) emit = (nb != 1u && !(nb == 3u && nbI.transTintId == c.transTintId));
                     else                         emit = (nb == 0u);
                     if (emit) {
                         const uint8_t faceMatId = static_cast<uint8_t>(((d == 0) ? c.matIdTop : c.matIdSide) & 0x3Fu);
-                        EmitCubeFace(verts, indices, x, y, z, d, faceMatId);
+                        if (c.voxelClass == 3u && c.transTintId > 0u) EmitCubeFaceUv(verts, indices, x, y, z, d, faceMatId, -static_cast<float>(c.transTintId));
+                        else EmitCubeFace(verts, indices, x, y, z, d, faceMatId);
                     }
-                    if (waterloggedGrid[x][y][z] && nb == 0u) {
-                        EmitCubeFace(outMesh.waterVerts, outMesh.waterIdx, x, y, z, d, 2u);
-                    }
+                    if (waterloggedGrid[x][y][z] && nb == 0u) EmitCubeFace(outMesh.waterVerts, outMesh.waterIdx, x, y, z, d, 2u);
                 }
             }
         }
@@ -1301,9 +1346,9 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             {
                 std::lock_guard<std::mutex> lk(g_QueueMutex);
                 for (auto it = g_BuiltSet.begin(); it != g_BuiltSet.end(); ) {
-                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 16 ||
-                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 16) {
-                        farEvict.push_back(*it);
+                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 13 ||
+                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 13) {
+                        farEvict.push_back(*it); g_EmptyBuildCounts.erase(*it);
                         it = g_BuiltSet.erase(it);
                     } else {
                         ++it;
@@ -1315,7 +1360,9 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             }
         }
         // w39i: Prioritize inner ring (r=2..0 pushed to front so r=0 pops first), then outer ring (r=3..8 to back).
-        constexpr int kRad = 8;
+        constexpr int kRad = 10;
+        const int32_t minSy = std::max(-4, std::min(camCy - 6, 2));
+        const int32_t maxSy = std::min(19, camCy + 4);
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         for (int r = 2; r >= 0; --r) {
             for (int dx = -r; dx <= r; ++dx) {
@@ -1338,9 +1385,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             for (int dx = -r; dx <= r; ++dx) {
                 for (int dz = -r; dz <= r; ++dz) {
                     if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
-                    for (int dy = -6; dy <= 4; ++dy) {
-                        const int32_t sy = camCy + dy;
-                        if (sy < -8 || sy > 24) continue;
+                    for (int32_t sy = minSy; sy <= maxSy; ++sy) {
                         const SubchunkKey k{ camCx + dx, sy, camCz + dz };
                         if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() &&
                             g_DirtyQueue.size() < 8192u) {
@@ -1361,7 +1406,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         pendingDirty = g_DirtyQueue.size();
     }
-    const uint32_t maxPerTick = (pendingDirty > 48u) ? 48u : 16u;
+    const uint32_t maxPerTick = (pendingDirty > 48u) ? 64u : 24u;
     uint32_t processed = 0u;
 
     while (processed < maxPerTick) {
@@ -1386,7 +1431,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 } else {
                     // w39i: Do not permanently seal empty subchunks on first probe (world-load streaming race).
                     uint8_t& cnt = g_EmptyBuildCounts[key];
-                    if (++cnt >= 3u) {
+                    if (++cnt >= 5u) {
                         g_BuiltSet.insert(key);
                     }
                 }
@@ -1415,7 +1460,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         LARGE_INTEGER tNow{};
         QueryPerformanceCounter(&tNow);
         const double elapsedMs = static_cast<double>(tNow.QuadPart - t0.QuadPart) * mQpcToMs;
-        if (elapsedMs >= 2.4) break;
+        if (elapsedMs >= 2.8) break;
     }
 
     if (mStreamedCount.load(std::memory_order_relaxed) == 0u) {

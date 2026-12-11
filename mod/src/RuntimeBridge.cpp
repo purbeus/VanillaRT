@@ -78,6 +78,9 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
     hook.SetTranslucentCallback([this](ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& arkeRes, ID3D12Resource* opaqueDepth) {
         mImpl->lightingPass.DispatchTranslucent(cmdList, arkeRes, opaqueDepth);
     });
+    hook.SetGlassCompositeCallback([this](ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth) {
+        mImpl->lightingPass.DispatchGlassComposite(cmdList, glassRes, deferredHdr, opaqueDepth, handDepth);
+    });
     hook.SetRayQueryCallback([this](
         ID3D12GraphicsCommandList*          cmdList,
         const abi::ArkeFrameResources&      arkeRes,
@@ -120,6 +123,7 @@ void RuntimeBridge::Disable() {
     hook.SetPreDXRCallback({});
     hook.SetRayQueryCallback({});
     hook.SetTranslucentCallback({});
+    hook.SetGlassCompositeCallback({});
     hook.Uninstall();
     mImpl->hooksInstalled = false;
 

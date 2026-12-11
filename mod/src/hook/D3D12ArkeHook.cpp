@@ -1383,6 +1383,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     const bool finalPostReady = g_FinalPostPass.Initialize(mDevice);
     abi::ArkeFrameResources postRes = execRes;
     postRes.colortex5 = mRdOutputLdr.Get();
+    if (hasTranslucentSplice) { postRes.colortex6 = mRdC6.Get(); postRes.colortex7 = mRdC7.Get(); }
     float frameTimeSec = 0.0f;
     core::VanillaRTSettings postSettings{};
     int eyeMedium = 0;
@@ -1461,6 +1462,22 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             prePost[prePostCount].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             ++prePostCount;
         }
+        if (prePostCount > 0u) { listC->ResourceBarrier(prePostCount, prePost); }
+        if (hasTranslucentSplice && mGlassCompositeCb && mRdOpaqueDepthCopy && mRdC7) {
+            D3D12_RESOURCE_BARRIER opqSrv{}; opqSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            opqSrv.Transition.pResource = mRdOpaqueDepthCopy.Get(); opqSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            opqSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; opqSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            listC->ResourceBarrier(1u, &opqSrv);
+            abi::ArkeFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = targets.translucentDepth;
+            mGlassCompositeCb(listC, glassRes, targets.deferredHdr, mRdOpaqueDepthCopy.Get(), handDepthRes);
+            D3D12_RESOURCE_BARRIER pG[2]{};
+            pG[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; pG[0].UAV.pResource = hdrTarget;
+            pG[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; pG[1].Transition.pResource = mRdOpaqueDepthCopy.Get();
+            pG[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; pG[1].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            pG[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+            listC->ResourceBarrier(2u, pG);
+        }
+        const uint32_t c67Beg = prePostCount;
         prePost[prePostCount].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         prePost[prePostCount].Transition.pResource   = mRdC6.Get();
         prePost[prePostCount].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
@@ -1473,7 +1490,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         prePost[prePostCount].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         prePost[prePostCount].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         ++prePostCount;
-        listC->ResourceBarrier(prePostCount, prePost);
+        listC->ResourceBarrier(prePostCount - c67Beg, prePost + c67Beg);
 
         if (finalPostReady) {
             g_FinalPostPass.Dispatch(

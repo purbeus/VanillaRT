@@ -115,8 +115,9 @@ void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
                 float3 clamped = clamp(cl.position, cellMin, cellMax);
                 float3 delta   = cl.position - clamped;
                 float  d2Box   = dot(delta, delta);
-                float  inCellB = (d2Box <= 0.0001) ? 4.0 : 1.0;
-                float  score   = dot(max(cl.radiance, 0.0), float3(0.2126, 0.7152, 0.0722)) * inCellB * rcp(d2Box + 2.0);
+                float  lLum    = dot(max(cl.radiance, 0.0), float3(0.2126, 0.7152, 0.0722));
+                float  lPeak   = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
+                float  score   = max(lLum, lPeak * 0.45) * rcp(d2Box + 1.5);
                 if (score > bestScore || (score == bestScore && lSlot < bestSlot)) {
                     bestScore = score;
                     bestJ     = j;

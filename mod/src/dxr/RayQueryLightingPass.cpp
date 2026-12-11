@@ -313,7 +313,7 @@ void RayQueryLightingPass::Dispatch(
         const uint64_t emGen      = asManager.EmissiveGeneration();
         const uint64_t tlasGeoGen = asManager.TlasGeometryGeneration();
         auto cellDist = [](int32_t a, int32_t b) noexcept { return (a >= b) ? (a - b) : (b - a); };
-        const bool camCellMoved = (mLastSortCamCell[0] == INT32_MIN) || (cellDist(camCell[0], mLastSortCamCell[0]) >= 3) || (cellDist(camCell[1], mLastSortCamCell[1]) >= 3) || (cellDist(camCell[2], mLastSortCamCell[2]) >= 3);
+        const bool camCellMoved = (mLastSortCamCell[0] == INT32_MIN) || (cellDist(camCell[0], mLastSortCamCell[0]) >= 1) || (cellDist(camCell[1], mLastSortCamCell[1]) >= 1) || (cellDist(camCell[2], mLastSortCamCell[2]) >= 1);
         if (camCellMoved) {
             mLastSortCamCell[0] = camCell[0];
             mLastSortCamCell[1] = camCell[1];
@@ -655,5 +655,11 @@ void RayQueryLightingPass::DispatchTranslucent(ID3D12GraphicsCommandList* cmdLis
  mLastFrameConstantsGpuVa == 0ull) return;
     ID3D12Resource* atlas = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
     mTexelCache.DispatchTranslucent(cmdList, arkeRes, opaqueDepth, *mLastAsManager, mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(), mLastFrameConstantsGpuVa, mLastCurrVolumetric);
+}
+
+void RayQueryLightingPass::DispatchGlassComposite(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth) {
+    if (!mInitialized || !mUseTexelCache || !mTexelCache.IsReady() || mLastAsManager == nullptr || mLastFrameConstantsGpuVa == 0ull) return;
+    ID3D12Resource* atlas = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
+    mTexelCache.DispatchGlassComposite(cmdList, glassRes, deferredHdr, opaqueDepth, handDepth, *mLastAsManager, mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(), mLastFrameConstantsGpuVa);
 }
 } // namespace vanillart::dxr

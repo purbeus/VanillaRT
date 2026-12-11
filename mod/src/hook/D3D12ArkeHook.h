@@ -63,6 +63,8 @@ public:
     void SetPreDXRCallback(PreDXRCallback cb) { mPreDxrCb = std::move(cb); }
     using TranslucentCallback = std::function<void(ID3D12GraphicsCommandList*, const abi::ArkeFrameResources&, ID3D12Resource*)>;
     void SetTranslucentCallback(TranslucentCallback cb) { std::lock_guard<std::mutex> lock(mMutex); mTranslucentCb = std::move(cb); }
+    using GlassCompositeCallback = std::function<void(ID3D12GraphicsCommandList*, const abi::ArkeFrameResources&, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*)>;
+    void SetGlassCompositeCallback(GlassCompositeCallback cb) { std::lock_guard<std::mutex> lock(mMutex); mGlassCompositeCb = std::move(cb); }
     void SetRayQueryCallback(RayQueryCallback cb) { mRayQueryCb = std::move(cb); }
     void SetTLASResource(ID3D12Resource* tlas) noexcept { mTlasResource = tlas; }
 
@@ -428,6 +430,7 @@ private:
     std::vector<ID3D12Resource*>                                     mSwapchainBackbuffers;
     std::vector<ID3D12Resource*>                                     mArkeRgba16fTargets;
     TranslucentCallback                                              mTranslucentCb;
+    GlassCompositeCallback mGlassCompositeCb;
     Microsoft::WRL::ComPtr<ID3D12Resource>                           mOpaqueDepthTex;
     D3D12_RESOURCE_STATES                                            mOpaqueDepthState = D3D12_RESOURCE_STATE_COPY_DEST;
     uint32_t                                                         mOpaqueDepthW     = 0u;

@@ -60,6 +60,20 @@ public:
         ID3D12Resource*                     currVolumetric = nullptr
     );
 
+    void DispatchGlassComposite(
+        ID3D12GraphicsCommandList*          cmdList,
+        const abi::ArkeFrameResources&      glassRes,
+        ID3D12Resource*                     deferredHdr,
+        ID3D12Resource*                     opaqueDepth,
+        ID3D12Resource*                     handDepth,
+        const AccelerationStructureManager& asManager,
+        ID3D12Resource*                     lightTreeBuffer,
+        ID3D12Resource*                     top4GridBuffer,
+        ID3D12Resource*                     blockAtlas,
+        ID3D12Resource*                     dummyBuffer,
+        D3D12_GPU_VIRTUAL_ADDRESS           frameConstantsGpuVa
+    );
+
     [[nodiscard]] bool            IsReady() const noexcept { return mInitialized; }
     [[nodiscard]] ID3D12Resource* CacheBuffer() const noexcept { return mCacheTable.Get(); }
     [[nodiscard]] ID3D12Resource* SlotTexture() const noexcept { return mTexelSlotTex.Get(); }
@@ -84,6 +98,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState>   mCompositePSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>   mIndirectSpecPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>   mTranslucentPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mGlassCompositePSO;
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> mDispatchCmdSig;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap>  mDescriptorHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource>        mCacheTable;

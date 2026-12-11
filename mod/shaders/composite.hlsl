@@ -619,6 +619,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         float3 contrib = EvalLocalEmitterContrib(cl, directWorld, N, blScale);
                         float  sc      = dot(contrib, float3(0.2126, 0.7152, 0.0722));
                         if (sc <= 1e-6) continue;
+                        float  rankSc  = max(sc, max(contrib.r, max(contrib.g, contrib.b)) * 0.42);
 
                         uint  minIdx = 0u;
                         float minSc  = bestSc[0];
@@ -629,13 +630,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         float  evSc   = sc;
                         float  evD2   = d2;
                         float3 evC    = contrib;
-                        if (sc > minSc) {
+                        if (rankSc > minSc) {
                             evSlot         = bestId[minIdx];
-                            evSc           = minSc;
                             evD2           = bestD2[minIdx];
                             evC            = bestC[minIdx];
+                            evSc           = dot(evC, float3(0.2126, 0.7152, 0.0722));
                             bestId[minIdx] = lSlot;
-                            bestSc[minIdx] = sc;
+                            bestSc[minIdx] = rankSc;
                             bestD2[minIdx] = d2;
                             bestC[minIdx]  = contrib;
                         }

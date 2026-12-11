@@ -113,7 +113,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
     const uint kSkipFlags = MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND |
                             MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE;
     if (IsFarSkyDepth(depth) || emissiveTier > 0u || (matFlags & kSkipFlags) != 0u || col3.a > 0.5 ||
-        (g_Color7.Load(int3(herePx, 0)).a > 0.1 && g_Color6.Load(int3(herePx, 0)).a > 0.0)) {
+        (g_Color7.SampleLevel(g_PointClamp, uv, 0).a > 0.1)) {
         return hdrHere;
     }
 
@@ -401,7 +401,7 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     uint matFlags     = packedFlags & ~MAT_EMISSIVE_TIER_MASK;
     const uint kSkip = MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND | MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE;
     if (IsFarSkyDepth(depth) || emissiveTier > 0u || (matFlags & kSkip) != 0u || col3.a > 0.5 ||
-        (g_Color7.Load(int3(herePx, 0)).a > 0.1 && g_Color6.Load(int3(herePx, 0)).a > 0.0)) {
+        (g_Color7.SampleLevel(g_PointClamp, uv, 0).a > 0.1)) {
         return hdrHere;
     }
     float nLenSq = dot(col3.rgb, col3.rgb);
@@ -713,7 +713,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         hdr = max(g_SrcColor5.SampleLevel(g_LinearClamp, isHandPx ? uv : sampleUv, 0).rgb, 0.0);
         if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && !isHandPx) {
             float c7a = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
-            if (c7a > 0.10 && c7a < 0.37) {
+            if (c7a > 0.10 && c7a < 0.85) {
                 // w40-B2: Preserve VanillaRT 16x16 ray-traced water over Mojang forward water while keeping hand (RES#36), BeaconBeam, portals & glass.
                 hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
             }

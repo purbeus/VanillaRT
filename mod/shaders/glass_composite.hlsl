@@ -1,0 +1,212 @@
+// VanillaRT Native-Res DXR Glass / Ice / Gel Composite (cs_6_5)
+#include "texel_key.hlsli"
+#include "ray_helpers.hlsli"
+#include "sky.hlsli"
+
+float3 F_SchlickG(float cosT, float3 f0) { float x = saturate(1.0 - cosT); float x2 = x * x; return f0 + (1.0 - f0) * (x2 * x2 * x); }
+float3 DecodeHitEmitG(uint f) {
+    uint m = (f >> 8u) & 0xFFu;
+    if (m == 15u) return float3(2.4, 3.3, 3.4); if (m == 16u) return float3(3.4, 1.9, 0.85);
+    if (m == 17u) return float3(4.5, 1.8, 0.25); if (m == 18u) return float3(0.25, 2.8, 3.0);
+    if (m == 19u) return float3(2.8, 0.45, 3.6); if (m == 20u) return float3(3.2, 0.15, 0.12);
+    return 0.0;
+}
+float EvalProcTexelG(float3 wPos, float3 N) {
+    uint face = DominantFaceIndex(N); int3 bp; float2 uv; FacePlaneCoords(wPos, face, bp, uv);
+    int2 cell = clamp(int2(floor(uv * 16.0)), int2(0, 0), int2(15, 15));
+    uint h = uint(bp.x * 73856093) ^ uint(bp.y * 19349663) ^ uint(bp.z * 83492791) ^ (face * 2654435761u) ^ (uint(cell.x) * 374761393u) ^ (uint(cell.y) * 668265263u);
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    float g = float((h ^ (h >> 16u)) & 255u) * (1.0 / 255.0);
+    float e = (cell.x == 0 || cell.x == 15 || cell.y == 0 || cell.y == 15) ? 0.93 : 1.0;
+    return (0.90 + g * 0.20) * e;
+}
+float3 ProbeSharcG(float3 wPos, float3 N, out float outSkyVis) {
+    float3 T = normalize(cross((abs(N.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), N)); float3 B = cross(N, T);
+    static const float2 kJ[2] = { float2(-0.14, -0.14), float2(0.14, 0.14) };
+    float3 sum = 0.0; float skyS = 0.0; float w = 0.0;
+    [unroll] for (uint i = 0u; i < 2u; ++i) {
+        uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(wPos + T * kJ[i].x + B * kJ[i].y, N, 2u), g_TableMask, 6u);
+        if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) > 0u) {
+            sum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), 5.0); skyS += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16); w += 1.0;
+        }
+    }
+    outSkyVis = (w > 0.0) ? (skyS * rcp(w)) : 0.0;
+    float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18 + g_SkyHorizon.rgb * 0.10, saturate(N.y * 0.5 + 0.5)) * outSkyVis;
+    return (w > 0.0) ? max(sum * rcp(w), skyAmb) : max(skyAmb, 0.004);
+}
+float3 ShadeHitG(float3 hitWorld, float3 hitN, float hitDist, out float outSkyVis) {
+    uint shHits = 0u; float3 shSum = 0.0; float shSky = 0.0;
+    float3 T = normalize(cross((abs(hitN.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hitN)); float3 B = cross(hitN, T);
+    static const float2 kJ[2] = { float2(-0.12, -0.12), float2(0.12, 0.12) };
+    [unroll] for (uint j = 0u; j < 2u; ++j) {
+        uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hitWorld + T * kJ[j].x + B * kJ[j].y, hitN, 2u), g_TableMask, 6u);
+        if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) >= 2u) {
+            shSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), 6.0); shSky += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16); ++shHits;
+        }
+    }
+    if (shHits > 0u) { float invH = rcp(float(shHits)); outSkyVis = shSky * invH; return shSum * invH + float3(0.012, 0.011, 0.010); }
+    float3 hitRel = (hitWorld - g_CameraPos.xyz) + hitN * max(0.03, hitDist * 0.0012);
+    float3 irrad = 0.0; float sunVis = 0.0;
+    if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
+        float3 sunDir = normalize(g_SunDir.xyz); float ndl = saturate(dot(hitN, sunDir));
+        if (ndl > 0.001) {
+            float cS = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
+            sunVis = TraceOpaqueShadowVisibility(hitRel, sunDir, 0.02, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+            irrad += g_SunRadiance.rgb * (ndl * sunVis * cS);
+        }
+    }
+    if (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u) {
+        int3 tc = int3(floor((hitWorld - float3(g_LightGridOrigin)) * 0.125));
+        if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
+            uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
+            float3 blScale = g_BlocklightTint.rgb * g_BlocklightTint.w;
+            uint bestId = 0xFFFFFFFFu; float bestSc = 0.004; float3 bestC = 0.0;
+            uint nCell = min(g_LightGridIndices[cBase], 64u);
+            [loop] for (uint k = 0u; k < nCell; ++k) {
+                uint lSlot = g_LightGridIndices[cBase + 1u + k]; if (lSlot >= g_EmissiveLightCount) continue;
+                EmissiveLight cl = g_EmissiveLights[lSlot]; if (cl.radius <= 0.0) continue;
+                float3 toL = cl.position - hitWorld; float d2 = dot(toL, toL); if (d2 >= cl.radius * cl.radius) continue;
+                float ndlRaw = dot(hitN, toL); if (ndlRaw <= 0.0) continue;
+                float nl = saturate(ndlRaw * rsqrt(max(d2, 1e-6)));
+                float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25)); float win = saturate(1.0 - r2 * r2);
+                float3 c = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.35) * nl);
+                float sc = max(dot(c, float3(0.2126, 0.7152, 0.0722)), max(c.r, max(c.g, c.b)) * 0.42);
+                if (sc > bestSc) { bestSc = sc; bestId = lSlot; bestC = c; }
+            }
+            if (bestId != 0xFFFFFFFFu) {
+                EmissiveLight bl = g_EmissiveLights[bestId]; float3 toB = bl.position - hitWorld; float bDist = length(toB);
+                float clr = ((bl.blockTypeId & 0x80000000u) != 0u) ? 0.58 : 0.16;
+                float bVis = (bDist <= clr + 0.04) ? 1.0 : TraceOpaqueShadowVisibility(hitRel, toB * rcp(max(bDist, 1e-5)), 0.02, max(bDist - clr, 0.02), RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                irrad += bestC * bVis;
+            }
+        }
+    }
+    float pSky = 0.0; float3 sh = ProbeSharcG(hitWorld, hitN, pSky);
+    outSkyVis = max(pSky, sunVis);
+    return max(irrad + sh * 0.65, float3(0.005, 0.005, 0.006));
+}
+float3 ApplyFogG(float3 col, float3 worldPos, float dist, float skyVis) {
+    uint dimId = uint(round(g_BiomeSkyHorizonTint.w));
+    if (dimId == 1u) { float ds = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25); return lerp(col, g_BiomeFogParams.rgb * 0.19, clamp(1.0 - exp(-max(dist - 9.0, 0.0) * 0.013 * ds), 0.0, 0.86)); }
+    if (dimId == 2u) { float ds = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25); return lerp(col, g_BiomeFogParams.rgb * 0.16, clamp(1.0 - exp(-max(dist - 14.0, 0.0) * 0.010 * ds), 0.0, 0.88)); }
+    float outdoor = smoothstep(0.06, 0.32, skyVis); float3 viewDir = normalize(worldPos - g_CameraPos.xyz);
+    float3 fogCol = EvaluateSkyNoCloudsEx(normalize(float3(viewDir.x, 0.04, viewDir.z)), 0.0, g_SkyCloudParams.y);
+    fogCol = lerp(fogCol, g_BiomeFogParams.rgb * max(dot(fogCol, float3(0.2126, 0.7152, 0.0722)) * 1.05, 0.10), 0.88);
+    float fogF = 0.0;
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) { float df = smoothstep(max(g_FogParams.x, 24.0), max(g_FogParams.x, 24.0) + 185.0, dist); fogF = max(fogF, df * df * saturate(g_FogParams.y * g_BiomeFogParams.w) * outdoor); }
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_GROUND_FOG) != 0u) { float hm = 1.0 - smoothstep(56.0, 56.0 + max(g_BiomeMistGradeParams.y * 2.5, 16.0), worldPos.y); float dm = smoothstep(max(g_FogParams.z, 8.0), max(g_FogParams.z, 8.0) + 96.0, dist); fogF = max(fogF, saturate(hm * dm * saturate(g_FogParams.w * max(g_BiomeMistGradeParams.x, 0.0) * 1.45) * outdoor)); }
+    float nm = saturate((-g_SunRadiance.w - 0.01) / 0.14) * outdoor;
+    if (nm > 0.01) {
+        float af = 1.0 - saturate((worldPos.y - 63.0) / 60.0);
+        float ef = 1.0 - exp(-max(dist - 24.0, 0.0) * 0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y * g_BiomeFogParams.w)));
+        fogF = max(fogF, saturate(ef * (0.24 + 0.76 * af * af) * 0.70) * nm);
+        fogCol = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.78 * nm);
+    }
+    return lerp(col, fogCol, saturate(fogF));
+}
+float3 ReconstructOutRelPosG(uint2 px, float depth) {
+    float4 h = mul(float4(ScreenUvToNdc((float2(px) + 0.5) / float2(g_OutputSize)), depth, 1.0), g_InvViewProj);
+    return h.xyz * ((abs(h.w) > 1e-6) ? rcp(h.w) : 1.0);
+}
+[numthreads(8, 8, 1)]
+void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
+    bool inBounds = (dtid.x < g_OutputSize.x && dtid.y < g_OutputSize.y);
+    uint2 px = min(dtid.xy, g_OutputSize - 1u);
+    uint hW = 0u, hH = 0u; g_Colortex3.GetDimensions(hW, hH);
+    bool hasHandTex = (hW == g_OutputSize.x && hH == g_OutputSize.y);
+    float handD = hasHandTex ? g_Colortex3.Load(int3(px, 0)).r : 1.0;
+    bool isHand = hasHandTex && (handD > 1e-5 && handD < (1.0 - 1e-5));
+    float4 curC7 = g_OutVolumetric[px];
+    bool isWaterHere = (curC7.a >= 0.05 && curC7.a <= 0.37);
+    float opqDepth = g_Colortex2.Load(int3(px, 0)).r;
+    float stopDepth = isWaterHere ? g_DepthTex0.Load(int3(px, 0)) : opqDepth;
+    bool stopIsSky = (g_DepthInverted != 0u) ? (stopDepth <= 1e-5) : (stopDepth >= 0.99999);
+    float farZ = (g_DepthInverted != 0u) ? 0.001 : 0.999;
+    float3 rayDir = normalize(ReconstructOutRelPosG(px, stopIsSky ? farZ : stopDepth));
+    float stopDist = stopIsSky ? 96.0 : min(length(ReconstructOutRelPosG(px, stopDepth)), 96.0);
+
+    bool hitGlass = false; float hitT = 0.0; uint hitInst = 0u; uint hitPrim = 0u; float2 hitBary = 0.0;
+    if (inBounds && !isHand && stopDist > 0.08) {
+        RayDesc ray; ray.Origin = 0.0; ray.Direction = rayDir; ray.TMin = 0.02; ray.TMax = max(stopDist - 0.02, 0.025);
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        q.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, ray);
+        while (q.Proceed()) {
+            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+                float2 candUv = FetchHitUV(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
+                if (candUv.x <= -0.5) q.CommitNonOpaqueTriangleHit();
+            }
+        }
+        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+            hitGlass = true; hitT = q.CommittedRayT(); hitInst = q.CommittedInstanceID();
+            hitPrim = q.CommittedPrimitiveIndex(); hitBary = q.CommittedTriangleBarycentrics();
+        }
+    }
+    if (WaveActiveAllTrue(!hitGlass)) return;
+    if (!hitGlass) return;
+
+    float2 hitUv; float3 rawN; FetchHitTriangle(hitInst, hitPrim, hitBary, hitUv, rawN);
+    uint tintId = (hitUv.x < -0.5) ? uint(round(-hitUv.x)) : 17u;
+    if (tintId == 0u) return;
+
+    float3 relPos = rayDir * hitT; float3 worldPos = g_CameraPos.xyz + relPos;
+    float3 V = -rayDir; float3 gN = (dot(rawN, V) < 0.0) ? -rawN : rawN;
+    float ndotv = max(dot(gN, V), 0.001);
+    float3 behindCol = max(g_OutColor0[px].rgb, 0.0);
+    float3 fwdCol = max(g_Colortex1.Load(int3(px, 0)).rgb, 0.0);
+    bool hasAtlas = HasRealBlockAtlas();
+    float skySteps = ((g_CacheFlags & TEXEL_CACHE_FLAG_STEPPED_SKY) != 0u) ? g_SkyCloudParams.x : 0.0;
+    float sunsetW = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
+
+    uint reflQ = GetReflectionQuality();
+    float glassReflMax = (reflQ >= 2u) ? 64.0 : ((reflQ == 1u) ? 44.0 : 0.0);
+    float3 R = reflect(-V, gN); float3 reflCol = 0.0; float rSky = 0.0;
+    if (glassReflMax > 0.0 && hitT <= glassReflMax) {
+        HitInfo rHit;
+        if (TraceClosestHitOpaque(relPos + gN * 0.03, R, 0.01, glassReflMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            float3 rw = g_CameraPos.xyz + rHit.worldPos;
+            float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelG(rw, rHit.worldNormal));
+            reflCol = rAlb * ShadeHitG(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmitG(rHit.instanceFlags);
+        } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
+    } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
+
+    float pSky = 0.0; float3 pIrr = ShadeHitG(worldPos, gN, hitT, pSky);
+    float transSkyVis = max(rSky, pSky);
+    float3 tintCol = DecodeTransmissiveTint(tintId);
+    float3 glassF0 = float3(0.065, 0.065, 0.065);
+    if (g_WaterOpticsA.w > 0.01) {
+        float3 iridG = 0.5 + 0.5 * cos(6.2831853 * (ndotv * 2.1 + float3(0.0, 0.33, 0.67)));
+        glassF0 = lerp(glassF0, iridG * 0.20 + 0.04, saturate(g_WaterOpticsA.w * 0.45));
+    }
+    float3 F = F_SchlickG(ndotv, glassF0);
+    float3 fwdDelta = abs(fwdCol - behindCol);
+    float deltaPeak = max(fwdDelta.r, max(fwdDelta.g, fwdDelta.b));
+    float frameMask = smoothstep(0.025, 0.22, deltaPeak);
+    uint faceIdx = DominantFaceIndex(gN); int3 bpG; float2 uvG; FacePlaneCoords(worldPos - gN * 0.01, faceIdx, bpG, uvG);
+    int2 cellG = clamp(int2(floor(uvG * 16.0)), int2(0, 0), int2(15, 15));
+    bool isEdge = (cellG.x == 0 || cellG.x == 15 || cellG.y == 0 || cellG.y == 15);
+    float borderW = max(frameMask * 0.85, isEdge ? 0.32 : 0.0);
+
+    float3 radiance = behindCol;
+    if (tintId >= 18u) {
+        float bodyA = saturate(0.72 * g_MaterialParams.z);
+        float3 gelTint = lerp(1.0, saturate(tintCol * 1.15 + 0.10), saturate(bodyA * 0.78));
+        float3 litBody = tintCol * pIrr;
+        float3 transMix = lerp(behindCol * gelTint, litBody, bodyA * 0.68) + litBody * (0.12 * (1.0 - bodyA * 0.68));
+        radiance = ApplyFogG(transMix * (1.0 - F * 0.65) + reflCol * (F * 0.65), worldPos, hitT, transSkyVis);
+    } else if (tintId == 17u) {
+        float3 bHue = (deltaPeak > 0.04) ? saturate(max(fwdCol - behindCol, 0.0) * rcp(max(deltaPeak, 0.08))) : float3(0.84, 0.90, 0.94);
+        float3 fCol = lerp(float3(0.82, 0.88, 0.92), bHue, 0.50) * (pIrr * 0.82 + float3(0.010, 0.012, 0.016));
+        float3 gBody = lerp(behindCol, fCol, borderW * saturate(0.55 * g_MaterialParams.z));
+        float3 Fg = saturate(F * 1.15);
+        radiance = ApplyFogG(gBody * (1.0 - Fg) + reflCol * Fg, worldPos, hitT, transSkyVis);
+    } else {
+        float gOpac = saturate(0.46 * g_MaterialParams.z);
+        float3 sTint = lerp(1.0, saturate(tintCol * 1.12 + 0.08), gOpac * 0.76);
+        float3 tBody = behindCol * sTint + tintCol * pIrr * (gOpac * 0.24);
+        float3 fCol = tintCol * (pIrr * 0.88 + float3(0.010, 0.012, 0.016));
+        float3 gBody = lerp(tBody, fCol, borderW * 0.72);
+        radiance = ApplyFogG(gBody * (1.0 - F) + reflCol * F, worldPos, hitT, transSkyVis);
+    }
+    g_OutColor0[px] = float4((any(isnan(radiance)) || any(isinf(radiance))) ? behindCol : clamp(radiance, 0.0, 64.0), 1.0);
+    g_OutVolumetric[px] = float4(gN * 0.5 + 0.5, 0.75);
+}
