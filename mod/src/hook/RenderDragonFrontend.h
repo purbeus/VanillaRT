@@ -55,6 +55,7 @@ public:
     // Startup PSO classification (zero runtime GetDesc overhead)
     void OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
     void OnCreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
+    void OnCreatePipelineStateStream(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept;
     void OnCommandListReset(ID3D12GraphicsCommandList* cmdList) noexcept;
     void OnSetPipelineState(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso) noexcept;
 
@@ -107,6 +108,7 @@ private:
         DeadVvPost = 2u,
         AllowGeom  = 3u, // GBuffer MRT, ForwardPBR, UI
         VvCompute  = 4u,
+        ExactSkip  = 5u, // Exact .material.bin digest skip (Clouds/CloudsForwardPBR)
     };
 
     static constexpr uint32_t kCmdSkipTableSize = 512u;

@@ -30,6 +30,7 @@ constexpr size_t kIdxFactoryCreateSwapChainForCoreWnd  = 16;
 
 constexpr size_t kIdxDeviceCreateGraphicsPso           = 10;
 constexpr size_t kIdxDeviceCreateComputePso            = 11;
+constexpr size_t kIdxDevice2CreatePipelineState        = 47;
 constexpr size_t kIdxDeviceCreateCommandList           = 12;
 constexpr size_t kIdxDeviceCreateRTV                   = 20;
 constexpr size_t kIdxDeviceCreateDSV                   = 21;
@@ -648,6 +649,11 @@ void D3D12ArkeHook::LazyHookDevice(ID3D12Device* device) {
     InstallSingleHook(vtbl[kIdxDeviceCreateRTV], reinterpret_cast<void*>(&HookCreateRenderTargetView), reinterpret_cast<void**>(&mOrigCreateRenderTargetView));
     InstallSingleHook(vtbl[kIdxDeviceCreateDSV], reinterpret_cast<void*>(&HookCreateDepthStencilView), reinterpret_cast<void**>(&mOrigCreateDepthStencilView));
     InstallSingleHook(vtbl[kIdxDeviceCreateCommitted], reinterpret_cast<void*>(&HookCreateCommittedResource), reinterpret_cast<void**>(&mOrigCreateCommittedResource));
+    Microsoft::WRL::ComPtr<ID3D12Device2> dev2;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dev2))) && dev2 != nullptr) {
+        void** vtbl2 = *reinterpret_cast<void***>(dev2.Get());
+        InstallSingleHook(vtbl2[kIdxDevice2CreatePipelineState], reinterpret_cast<void*>(&HookCreatePipelineState), reinterpret_cast<void**>(&mOrigCreatePipelineState));
+    }
 
     if (mServices.logInfo != nullptr) {
         mServices.logInfo("VanillaRT: ID3D12Device hooks installed");
@@ -3219,30 +3225,36 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
 }
 
 HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateGraphicsPipelineState(
-    ID3D12Device*                              self,
-    const D3D12_GRAPHICS_PIPELINE_STATE_DESC*  pDesc,
-    REFIID                                     riid,
-    void**                                     ppPipelineState
+    ID3D12Device* self, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pDesc, REFIID riid, void** ppPipelineState
 ) {
     auto& hook = Instance();
     const HRESULT hr = hook.mOrigCreateGraphicsPso(self, pDesc, riid, ppPipelineState);
     if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr && ppPipelineState != nullptr && *ppPipelineState != nullptr) {
         RenderDragonFrontend::Instance().OnCreateGraphicsPipelineState(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
+        RenderDragonDumper::Instance().TrackGraphicsPso(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
     }
     return hr;
 }
 
 HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateComputePipelineState(
-    ID3D12Device*                             self,
-    const D3D12_COMPUTE_PIPELINE_STATE_DESC*  pDesc,
-    REFIID                                    riid,
-    void**                                    ppPipelineState
+    ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* pDesc, REFIID riid, void** ppPipelineState
 ) {
     auto& hook = Instance();
     const HRESULT hr = hook.mOrigCreateComputePso(self, pDesc, riid, ppPipelineState);
     if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr && ppPipelineState != nullptr && *ppPipelineState != nullptr) {
         RenderDragonFrontend::Instance().OnCreateComputePipelineState(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
         RenderDragonDumper::Instance().TrackComputePso(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
+    }
+    return hr;
+}
+HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreatePipelineState(
+    ID3D12Device2* self, const D3D12_PIPELINE_STATE_STREAM_DESC* pDesc, REFIID riid, void** ppPipelineState
+) {
+    auto& hook = Instance();
+    const HRESULT hr = hook.mOrigCreatePipelineState(self, pDesc, riid, ppPipelineState);
+    if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr && ppPipelineState != nullptr && *ppPipelineState != nullptr) {
+        RenderDragonFrontend::Instance().OnCreatePipelineStateStream(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
+        RenderDragonDumper::Instance().TrackPipelineStateStream(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
     }
     return hr;
 }

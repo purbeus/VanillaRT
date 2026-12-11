@@ -53,6 +53,7 @@ public:
     void TrackDSV(D3D12_CPU_DESCRIPTOR_HANDLE handle, ID3D12Resource* res, DXGI_FORMAT viewFmt) noexcept;
     void TrackGraphicsPso(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
     void TrackComputePso(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
+    void TrackPipelineStateStream(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept;
 
     /// Strictly gated by IsRecording() at call sites (zero idle overhead).
     void RecordSetPipelineState(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso = nullptr) noexcept;

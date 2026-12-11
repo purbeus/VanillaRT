@@ -461,16 +461,19 @@ private:
     using CmdListResetFn         = HRESULT(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12CommandAllocator*, ID3D12PipelineState*);
     using CreateGraphicsPsoFn    = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**);
     using CreateComputePsoFn     = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**);
+    using CreatePipelineStateFn  = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device2*, const D3D12_PIPELINE_STATE_STREAM_DESC*, REFIID, void**);
     DrawInstancedFn        mOrigDrawInstanced        = nullptr;
     DrawIndexedInstancedFn mOrigDrawIndexedInstanced = nullptr;
     CmdListResetFn         mOrigCmdListReset         = nullptr;
     CreateGraphicsPsoFn    mOrigCreateGraphicsPso    = nullptr;
     CreateComputePsoFn     mOrigCreateComputePso     = nullptr;
+    CreatePipelineStateFn  mOrigCreatePipelineState  = nullptr;
     static void STDMETHODCALLTYPE HookDrawInstanced(ID3D12GraphicsCommandList* self, UINT VertexCountPerInstance, UINT InstanceCount, UINT StartVertexLocation, UINT StartInstanceLocation);
     static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D12GraphicsCommandList* self, UINT IndexCountPerInstance, UINT InstanceCount, UINT StartIndexLocation, INT BaseVertexLocation, UINT StartInstanceLocation);
     static HRESULT STDMETHODCALLTYPE HookCmdListReset(ID3D12GraphicsCommandList* self, ID3D12CommandAllocator* pAllocator, ID3D12PipelineState* pInitialState);
     static HRESULT STDMETHODCALLTYPE HookCreateGraphicsPipelineState(ID3D12Device* self, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pDesc, REFIID riid, void** ppPipelineState);
     static HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* pDesc, REFIID riid, void** ppPipelineState);
+    static HRESULT STDMETHODCALLTYPE HookCreatePipelineState(ID3D12Device2* self, const D3D12_PIPELINE_STATE_STREAM_DESC* pDesc, REFIID riid, void** ppPipelineState);
 
     RdSpliceSlot                           mRdSpliceRing[kRdSpliceSlots]{};
     Microsoft::WRL::ComPtr<ID3D12Fence>    mRdSpliceFence;

@@ -594,11 +594,52 @@ void RenderDragonDumper::TrackGraphicsPso(const D3D12_GRAPHICS_PIPELINE_STATE_DE
 
 void RenderDragonDumper::TrackComputePso(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
     if (desc == nullptr || pso == nullptr) return;
+    PsoMeta pm{}; pm.isCompute = true;
+    pm.csDig = ExtractDxbcDigestHex(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+    std::lock_guard<std::mutex> lock(mMutex); mPsoMeta[pso] = std::move(pm);
+}
+static size_t SubobjPayloadSize(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
+    switch (st) {
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE: return sizeof(ID3D12RootSignature*);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS: return sizeof(D3D12_SHADER_BYTECODE);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT: return sizeof(D3D12_STREAM_OUTPUT_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND: return sizeof(D3D12_BLEND_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK: return sizeof(UINT);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER: return sizeof(D3D12_RASTERIZER_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL: return sizeof(D3D12_DEPTH_STENCIL_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT: return sizeof(D3D12_INPUT_LAYOUT_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE: return sizeof(D3D12_INDEX_BUFFER_STRIP_CUT_VALUE);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY: return sizeof(D3D12_PRIMITIVE_TOPOLOGY_TYPE);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: return sizeof(D3D12_RT_FORMAT_ARRAY);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT: return sizeof(DXGI_FORMAT);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC: return sizeof(DXGI_SAMPLE_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO: return sizeof(D3D12_CACHED_PIPELINE_STATE);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS: return sizeof(D3D12_PIPELINE_STATE_FLAGS);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1: return sizeof(D3D12_DEPTH_STENCIL_DESC1);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VIEW_INSTANCING: return sizeof(D3D12_VIEW_INSTANCING_DESC);
+    default: return 0u;
+    }
+}
+void RenderDragonDumper::TrackPipelineStateStream(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept {
+    if (desc == nullptr || desc->pPipelineStateSubobjectStream == nullptr || desc->SizeInBytes < 8u || pso == nullptr) return;
     PsoMeta pm{};
-    pm.isCompute = true;
-    pm.csDig     = ExtractDxbcDigestHex(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
-    std::lock_guard<std::mutex> lock(mMutex);
-    mPsoMeta[pso] = std::move(pm);
+    const auto* cur = static_cast<const uint8_t*>(desc->pPipelineStateSubobjectStream);
+    const auto* end = cur + desc->SizeInBytes;
+    while (cur + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) <= end) {
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st{}; std::memcpy(&st, cur, sizeof(st));
+        const size_t sz = SubobjPayloadSize(st); if (sz == 0u) break;
+        const uint8_t* pay = cur + 8u; if (pay + sz > end) break;
+        if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS) { D3D12_SHADER_BYTECODE sb{}; std::memcpy(&sb, pay, sz); pm.vsDig = ExtractDxbcDigestHex(sb.pShaderBytecode, sb.BytecodeLength); }
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS) { D3D12_SHADER_BYTECODE sb{}; std::memcpy(&sb, pay, sz); pm.psDig = ExtractDxbcDigestHex(sb.pShaderBytecode, sb.BytecodeLength); }
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) { D3D12_SHADER_BYTECODE sb{}; std::memcpy(&sb, pay, sz); pm.isCompute = true; pm.csDig = ExtractDxbcDigestHex(sb.pShaderBytecode, sb.BytecodeLength); }
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS) { D3D12_RT_FORMAT_ARRAY r{}; std::memcpy(&r, pay, sz); pm.numRtvs = r.NumRenderTargets; pm.rtv0 = (r.NumRenderTargets > 0u) ? r.RTFormats[0] : DXGI_FORMAT_UNKNOWN; }
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT) { std::memcpy(&pm.dsv, pay, sz); }
+        cur = pay + ((sz + 7u) & ~size_t(7u));
+    }
+    std::lock_guard<std::mutex> lock(mMutex); mPsoMeta[pso] = std::move(pm);
 }
 
 void RenderDragonDumper::RecordSetPipelineState(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso) noexcept {

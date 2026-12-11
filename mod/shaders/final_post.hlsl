@@ -708,7 +708,8 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     if (g_DebugView == 1u) {
         hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
     } else {
-        bool isHandPx = ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) && !IsFarSkyDepth(g_HandDepth.Load(int3(px, 0)));
+        float handD   = ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) ? g_HandDepth.Load(int3(px, 0)) : 1.0;
+        bool isHandPx = ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) && (handD > 1e-5 && handD < (1.0 - 1e-5));
         hdr = max(g_SrcColor5.SampleLevel(g_LinearClamp, isHandPx ? uv : sampleUv, 0).rgb, 0.0);
         if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && !isHandPx) {
             float c7a = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;

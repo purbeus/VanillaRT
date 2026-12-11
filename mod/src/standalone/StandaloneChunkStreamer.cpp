@@ -577,12 +577,14 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     const bool isWallBlk     = has("wall") && !has("sign") && !has("torch") && !has("banner") && !has("fan") && !has("coral");
     const bool isFenceBlk    = has("fence") && !has("fence_gate");
     const bool isBarsBlk     = has("_bars");
+    const bool isChainBlk    = has("chain") || has("lightning_rod");
+    const bool isGrateBlk    = has("grate");
 
     if (isWaterBlk) {
         info.voxelClass = 3u;
         info.matIdTop   = 2u;
         info.matIdSide  = 2u;
-    } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk) {
+    } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk || isGrateBlk) {
         DecodedBlockStates ds{};
         if (isStairBlk || isHalfSlabBlk || isWallBlk) {
             TryReadBlockStatesSafe(blkPtr, ds);
@@ -602,9 +604,12 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         } else if (isFenceBlk) {
             info.shapeKind = 4u;
             info.shapeMeta = 0u;
+        } else if (isBarsBlk) {
+            info.shapeKind = 5u; info.shapeMeta = 0u;
+        } else if (isChainBlk) {
+            info.shapeKind = 6u; info.shapeMeta = 0u;
         } else {
-            info.shapeKind = 5u;
-            info.shapeMeta = 0u;
+            info.shapeKind = 7u; info.shapeMeta = 0u;
         }
         static std::atomic<uint32_t> s_ShapeLogs{ 0u };
         if (s_ShapeLogs.fetch_add(1u, std::memory_order_relaxed) < 8u && g_LogFn != nullptr) {
@@ -1036,6 +1041,21 @@ bool BuildSubchunkMesh(
                             EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.453125f, 0.0f, 0.0f, 0.546875f, 0.09375f, 0.453125f, c.matIdTop, c.matIdSide, cullMask);
                             EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.453125f, 0.90625f, 0.0f, 0.546875f, 1.0f, 0.453125f, c.matIdTop, c.matIdSide, cullMask);
                         }
+                    } else if (c.shapeKind == 6u) {
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.40625f, 0.0f, 0.40625f, 0.59375f, 1.0f, 0.59375f, c.matIdTop, c.matIdSide, cullMask);
+                    } else if (c.shapeKind == 7u) {
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 0.125f, 1.0f, 0.125f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.0f, 1.0f, 1.0f, 0.125f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.875f, 0.125f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.875f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.125f, 0.0f, 0.0f, 0.875f, 0.125f, 0.125f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.125f, 0.875f, 0.0f, 0.875f, 1.0f, 0.125f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.125f, 0.0f, 0.875f, 0.875f, 0.125f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.125f, 0.875f, 0.875f, 0.875f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.125f, 0.125f, 0.125f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.875f, 0.125f, 0.125f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.125f, 1.0f, 0.125f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.875f, 0.125f, 1.0f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                     }
                     continue;
                 }

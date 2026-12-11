@@ -4,6 +4,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
 
 namespace vanillart::hook {
 
@@ -34,6 +38,45 @@ bool IsDeadVvFormat(DXGI_FORMAT fmt) noexcept {
 thread_local ID3D12GraphicsCommandList* tl_LastCmd = nullptr;
 thread_local uint8_t                    tl_OmSkip  = 0u;
 thread_local uint8_t                    tl_PsoSkip = 0u;
+std::unordered_set<std::string>         g_SkipMatDigests;
+std::atomic<bool>                       g_SkipDigestsLoaded{ false };
+std::string ExtractDxbcHex16(const void* bc, size_t len) {
+    if (bc == nullptr || len < 32u) return {};
+    const auto* b = static_cast<const uint8_t*>(bc);
+    if (b[0] != 0x44u || b[1] != 0x58u || b[2] != 0x42u || b[3] != 0x43u) return {};
+    char hex[33]{}; static constexpr char kH[] = "0123456789ABCDEF";
+    for (int i = 0; i < 16; ++i) { hex[i * 2] = kH[(b[4 + i] >> 4u) & 0xFu]; hex[i * 2 + 1] = kH[b[4 + i] & 0xFu]; }
+    return std::string(hex, 32u);
+}
+void EnsureSkipMaterialDigestsLoaded() noexcept {
+    if (g_SkipDigestsLoaded.exchange(true, std::memory_order_acq_rel)) return;
+    char exePath[MAX_PATH]{}; GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+    std::filesystem::path matDir = std::filesystem::path(exePath).parent_path() / "data" / "renderer" / "materials";
+    std::error_code ec;
+    if (!std::filesystem::exists(matDir, ec)) matDir = "C:\\XboxGames\\Minecraft for Windows\\Content\\data\\renderer\\materials";
+    if (!std::filesystem::exists(matDir, ec)) return;
+    static constexpr const char* kSkipFiles[] = { "Clouds.material.bin", "CloudsForwardPBR.material.bin" };
+    for (const char* fn : kSkipFiles) {
+        std::ifstream mf(matDir / fn, std::ios::binary); if (!mf.is_open()) continue;
+        std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+        for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
+            if (buf[o] == 0x44u && buf[o+1] == 0x58u && buf[o+2] == 0x42u && buf[o+3] == 0x43u) {
+                uint32_t sz = 0u; std::memcpy(&sz, buf.data() + o + 24u, 4u);
+                if (sz >= 64u && o + sz <= buf.size()) {
+                    std::string d = ExtractDxbcHex16(buf.data() + o, sz);
+                    if (!d.empty()) g_SkipMatDigests.insert(std::move(d));
+                    o += sz - 1u;
+                }
+            }
+        }
+    }
+}
+bool IsExactSkipShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
+    if (g_SkipMatDigests.empty()) return false;
+    if (ps.pShaderBytecode && ps.BytecodeLength >= 32u && g_SkipMatDigests.count(ExtractDxbcHex16(ps.pShaderBytecode, ps.BytecodeLength))) return true;
+    if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && g_SkipMatDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
+    return false;
+}
 
 } // namespace
 
@@ -104,7 +147,9 @@ void RenderDragonFrontend::ClearCmdSkipTable() noexcept {
 
 void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
     if (!mEnabled || desc == nullptr || pso == nullptr) return;
+    EnsureSkipMaterialDigestsLoaded();
     PsoClass cls = PsoClass::Unknown;
+    if (IsExactSkipShader(desc->VS, desc->PS)) { cls = PsoClass::ExactSkip; } else
     if (desc->NumRenderTargets == 0u &&
         (desc->DSVFormat == DXGI_FORMAT_D16_UNORM || desc->DSVFormat == DXGI_FORMAT_R16_TYPELESS)) {
         cls = PsoClass::ShadowMap;
@@ -139,9 +184,53 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PI
 
 void RenderDragonFrontend::OnCreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
     if (!mEnabled || desc == nullptr || pso == nullptr) return;
-    std::unique_lock<std::shared_mutex> lk(mPsoMutex);
-    mPsoClasses[pso] = PsoClass::VvCompute;
-    mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed);
+    std::unique_lock<std::shared_mutex> lk(mPsoMutex); mPsoClasses[pso] = PsoClass::VvCompute; mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed);
+}
+static size_t FeSubobjSize(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
+    switch (st) {
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE: return sizeof(ID3D12RootSignature*);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS: return sizeof(D3D12_SHADER_BYTECODE);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT: return sizeof(D3D12_STREAM_OUTPUT_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND: return sizeof(D3D12_BLEND_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK: return sizeof(UINT);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER: return sizeof(D3D12_RASTERIZER_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL: return sizeof(D3D12_DEPTH_STENCIL_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT: return sizeof(D3D12_INPUT_LAYOUT_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE: return sizeof(D3D12_INDEX_BUFFER_STRIP_CUT_VALUE);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY: return sizeof(D3D12_PRIMITIVE_TOPOLOGY_TYPE);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: return sizeof(D3D12_RT_FORMAT_ARRAY);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT: return sizeof(DXGI_FORMAT);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC: return sizeof(DXGI_SAMPLE_DESC);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO: return sizeof(D3D12_CACHED_PIPELINE_STATE);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS: return sizeof(D3D12_PIPELINE_STATE_FLAGS);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1: return sizeof(D3D12_DEPTH_STENCIL_DESC1);
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VIEW_INSTANCING: return sizeof(D3D12_VIEW_INSTANCING_DESC);
+    default: return 0u;
+    }
+}
+void RenderDragonFrontend::OnCreatePipelineStateStream(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept {
+    if (!mEnabled || desc == nullptr || desc->pPipelineStateSubobjectStream == nullptr || desc->SizeInBytes < 8u || pso == nullptr) return;
+    D3D12_SHADER_BYTECODE vs{}, ps{}; bool isCs = false; D3D12_RT_FORMAT_ARRAY rta{}; DXGI_FORMAT dsv = DXGI_FORMAT_UNKNOWN;
+    const auto* cur = static_cast<const uint8_t*>(desc->pPipelineStateSubobjectStream); const auto* end = cur + desc->SizeInBytes;
+    while (cur + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) <= end) {
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st{}; std::memcpy(&st, cur, sizeof(st));
+        const size_t sz = FeSubobjSize(st); if (sz == 0u) break;
+        const uint8_t* pay = cur + 8u; if (pay + sz > end) break;
+        if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS) std::memcpy(&vs, pay, sz);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS) std::memcpy(&ps, pay, sz);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) isCs = true;
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS) std::memcpy(&rta, pay, sz);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT) std::memcpy(&dsv, pay, sz);
+        cur = pay + ((sz + 7u) & ~size_t(7u));
+    }
+    if (isCs) { std::unique_lock<std::shared_mutex> lk(mPsoMutex); mPsoClasses[pso] = PsoClass::VvCompute; mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed); return; }
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC synth{}; synth.VS = vs; synth.PS = ps;
+    synth.NumRenderTargets = (rta.NumRenderTargets <= 8u) ? rta.NumRenderTargets : 8u;
+    for (UINT i = 0u; i < synth.NumRenderTargets; ++i) synth.RTVFormats[i] = rta.RTFormats[i];
+    synth.DSVFormat = dsv; OnCreateGraphicsPipelineState(&synth, pso);
 }
 
 void RenderDragonFrontend::OnCommandListReset(ID3D12GraphicsCommandList* cmdList) noexcept {
@@ -209,7 +298,9 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
 
     if (cmdList != nullptr && mLocked && mLastFrameSpliced.load(std::memory_order_relaxed)) {
         uint8_t skipKind = 0u;
-        if (numRTVs == 0u && dsv != nullptr) {
+        if (firstRtvIsBackbuffer) {
+            skipKind = 4u; // Swapchain HUD/Pause/EXP bar unconditionally allowed
+        } else if (numRTVs == 0u && dsv != nullptr) {
             if (mSkipShadowsActive.load(std::memory_order_relaxed)) {
                 const D3D12_RESOURCE_DESC dd = dsv->GetDesc();
                 if (dd.Width >= 1024u && dd.Height >= 1024u &&
@@ -230,7 +321,8 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                     ID3D12Resource* r = rtvs[ri];
                     if (r == nullptr) { allDeadVv = false; continue; }
                     const D3D12_RESOURCE_DESC rd = r->GetDesc();
-                    const bool isSquareProbe = ((rd.Width == rd.Height && rd.Width <= 256u) || (rd.DepthOrArraySize >= 6u));
+                    const bool isSmallNoDsv = ((rd.Width < 320u || rd.Height < 180u) && (dsv == nullptr));
+                    const bool isSquareProbe = ((rd.Width == rd.Height && rd.Width <= 256u) || (rd.DepthOrArraySize >= 6u) || isSmallNoDsv);
                     if (isSquareProbe) {
                         // w40-B2: Spare square/cubemap SkyProbe & IBL targets (128x128), while reclaiming 240x135 R16G16F & bloom mips!
                         hasSmallProbeRt = true;
@@ -510,7 +602,10 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
         om  = e->omSkip.load(std::memory_order_relaxed);
         pso = e->psoSkip.load(std::memory_order_relaxed);
     }
-    // Explicit whitelist: GBuffer MRT, ForwardPBR portals/glass/hand, or <320x180 SkyProbe/IBL RTs.
+    if (om == 4u) return false;
+    if (pso == static_cast<uint8_t>(PsoClass::ExactSkip) && mSkipVvActive.load(std::memory_order_relaxed)) {
+        mSkippedVvDraws.fetch_add(1u, std::memory_order_relaxed); return true;
+    }
     if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom)) {
         return false;
     }
