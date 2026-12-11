@@ -104,7 +104,7 @@ std::deque<PendingVoxelBlockIds> g_VoxelIdQueue;
 void RenderDragonUnpackPass::SubmitVoxelBlockIdSubchunk(int32_t cx, int32_t cy, int32_t cz, const uint8_t ids4096[4096]) noexcept {
     if (ids4096 == nullptr) return;
     std::lock_guard<std::mutex> lk(g_VoxelIdMutex);
-    if (g_VoxelIdQueue.size() >= 1024u) g_VoxelIdQueue.pop_front();
+    if (g_VoxelIdQueue.size() >= 8192u) g_VoxelIdQueue.pop_front();
     PendingVoxelBlockIds item{}; item.cx = cx; item.cy = cy; item.cz = cz; std::memcpy(item.data, ids4096, 4096u);
     g_VoxelIdQueue.push_back(item);
 }

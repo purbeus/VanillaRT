@@ -495,7 +495,7 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
         if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) {
             float hdB = g_HandDepth.SampleLevel(g_PointClamp, suv, 0);
             if (hdB > 1e-5 && hdB < (1.0 - 1e-5)) {
-                s *= 0.25;
+                s *= 0.12;
             }
         } else if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             // w47: Detect uncalibrated Mojang forward hand item when handDepth is unbound (suppress neon hand bloom)
@@ -503,7 +503,7 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
             if (c7h <= 0.10) {
                 float3 preH = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
                 float  dH   = dot(abs(s - preH), float3(1.0, 1.0, 1.0)) * rcp(dot(preH, float3(1.0, 1.0, 1.0)) + 0.08);
-                if (dH > 0.35 && suv.y > 0.38) { s *= 0.22; }
+                if (dH > 0.22 && suv.y > 0.28) { s *= 0.12; }
             }
         }
         float  lum   = Luminance(s);
@@ -757,10 +757,11 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             }
         }
         if (isFwdOverlayHand) {
-            // w47: Calibrate Mojang ItemInHandForwardPBR radiance (day and night) so held items never blow out neon-white/pink
+            // w48: Stronger Reinhard soft-knee calibration on Mojang ItemInHandForwardPBR (physical lux -> VanillaRT HDR scale)
             float hLum = Luminance(hdr);
-            if (hLum > 0.42) {
-                float targetL = 0.42 + (hLum - 0.42) * rcp(1.0 + (hLum - 0.42) * 1.45);
+            if (hLum > 0.30) {
+                float targetL = 0.30 + (hLum - 0.30) * rcp(1.0 + (hLum - 0.30) * 2.80);
+                targetL = min(targetL, 0.68);
                 hdr *= targetL * rcp(max(hLum, 1e-4));
             }
         } else if (g_DebugView != 2u) {

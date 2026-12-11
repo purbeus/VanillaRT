@@ -1146,12 +1146,12 @@ bool BuildSubchunkMesh(
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.125f, 1.0f, 0.125f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.875f, 0.125f, 1.0f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                     } else if (c.shapeKind == 8u) {
-                    // w45B: Attached torch stick micro-shadow (floor + 4 wall-mounted directions strictly below flame)
-                    if (c.shapeMeta == 0u)      EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.45f, 0.00f, 0.45f, 0.55f, 0.48f, 0.55f, c.matIdTop, c.matIdSide, 0u);
-                    else if (c.shapeMeta == 1u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.76f, 0.20f, 0.45f, 1.00f, 0.62f, 0.55f, c.matIdTop, c.matIdSide, 0u);
-                    else if (c.shapeMeta == 2u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.00f, 0.20f, 0.45f, 0.24f, 0.62f, 0.55f, c.matIdTop, c.matIdSide, 0u);
-                    else if (c.shapeMeta == 3u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.45f, 0.20f, 0.76f, 0.55f, 0.62f, 1.00f, c.matIdTop, c.matIdSide, 0u);
-                    else if (c.shapeMeta == 4u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.45f, 0.20f, 0.00f, 0.55f, 0.62f, 0.24f, c.matIdTop, c.matIdSide, 0u);
+                    // w48: Torch stick micro-shadow offset 0.04m off wall/floor so backface-culled shadow rays start outside box
+                    if (c.shapeMeta == 0u)      EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.44f, 0.04f, 0.44f, 0.56f, 0.50f, 0.56f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 1u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.72f, 0.20f, 0.44f, 0.96f, 0.64f, 0.56f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 2u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.04f, 0.20f, 0.44f, 0.28f, 0.64f, 0.56f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 3u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.44f, 0.20f, 0.72f, 0.56f, 0.64f, 0.96f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 4u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.44f, 0.20f, 0.04f, 0.56f, 0.64f, 0.28f, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 9u) {
                     // w44: Lantern iron cap and base micro-shadow (leaves mid glow core open)
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.3125f, 0.0f, 0.3125f, 0.6875f, 0.125f, 0.6875f, c.matIdTop, c.matIdSide, 0u);
@@ -1603,8 +1603,11 @@ std::string StandaloneChunkStreamer::SampleBiomeName(const float camPos[3]) noex
 
     char nameBuf[64]{};
     size_t nameLen = 0u;
-    if (TryReadBiomeNameFromChunk(lc.get(), bx, by, bz, mStructs, nameBuf, sizeof(nameBuf), nameLen) && nameLen > 0u) {
-        return std::string(nameBuf, nameLen);
+    const int32_t tryYs[3] = { by, 64, 80 };
+    for (int yi = 0; yi < 3; ++yi) {
+        if (TryReadBiomeNameFromChunk(lc.get(), bx, tryYs[yi], bz, mStructs, nameBuf, sizeof(nameBuf), nameLen) && nameLen > 0u) {
+            return std::string(nameBuf, nameLen);
+        }
     }
     return {};
 }
@@ -1679,7 +1682,6 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         sReseedTickCounter = 0u;
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         periodicRetry = (g_DirtyQueue.size() < 64u);
-        if (periodicRetry) { g_EmptyBuildCounts.clear(); }
     }
     if (movedChunk || periodicRetry) {
         if (movedChunk) {

@@ -204,7 +204,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float3 worldPos      = g_CameraPos.xyz + relP;
     float  maxRelAxis    = max(abs(relP.x), max(abs(relP.y), abs(relP.z)));
     uint   blkClass      = 0u;
-    bool   hasVoxelClass = (maxRelAxis < 116.0);
+    bool   hasVoxelClass = (entityMask < 0.5 && maxRelAxis < 116.0);
     if (hasVoxelClass) {
         uint3 vc1 = uint3(int3(floor(worldPos - origWorldN * 0.06))) & 255u;
         blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
@@ -216,23 +216,14 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             uint3 vc3 = uint3(int3(floor(worldPos + origWorldN * 0.03))) & 255u;
             blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
         }
-        // w47: Terrain writes 1..51 while air/entities/banners are 0u.
-        // Only keep entityMask on actual air voxels (never bleed smooth entity mask onto floor tiles around entity feet!).
-        if (blkClass != 0u) {
-            entityMask = 0.0;
-        } else if (maxRelAxis < 72.0) {
-            entityMask    = max(entityMask, 0.75);
-            worldN        = origWorldN;
-            hasVoxelClass = false;
-        }
     }
     if (blkClass == 1u) {
         matFlags |= MAT_FLAG_FOLIAGE_CUTOUT;
     }
     float3 s      = c0.rgb; float sPeak = max(s.r, max(s.g, s.b));
     float  albLum = dot(linearAlbedo, float3(0.2126, 0.7152, 0.0722));
-    float3 ipbrF0 = float3(0.04, 0.04, 0.04);
-    float  ipbrR  = clamp(0.72 - (albLum - 0.26) * 0.22, 0.56, 0.84);
+    float3 ipbrF0 = float3(0.035, 0.035, 0.035);
+    float  ipbrR  = clamp(0.84 - (albLum - 0.24) * 0.14, 0.72, 0.92);
     uint   ipbrEmT = 0u;
     if (blkClass == 1u 
 ||
@@ -366,14 +357,11 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             ipbrR  = clamp(0.38 - albLum * 0.12, 0.22, 0.46);
         }
     } else if (blkClass == 38u) { ipbrF0 = float3(0.030, 0.030, 0.030); ipbrR = clamp(0.86 - (albLum - 0.22) * 0.12, 0.78, 0.92); }
-    else if (blkClass == 39u) { ipbrF0 = float3(0.032, 0.032, 0.032); ipbrR = clamp(0.90 - albLum * 0.10, 0.80, 0.95); }
-    else if (!hasVoxelClass 
-||
- metalness > 0.25) {
-        float gM = smoothstep(0.66, 0.20, linearRoughness);
-        float3 dF = clamp(lerp(float3(0.04, 0.04, 0.04), float3(0.098, 0.098, 0.098), gM) * dielecGlossBoost, float3(0.03, 0.03, 0.03), float3(0.14, 0.14, 0.14));
-        float3 mF = clamp(lerp(float3(0.30, 0.30, 0.30), linearAlbedo * 0.96, 0.92) * metalReflBoost, float3(0.24, 0.24, 0.24), float3(0.95, 0.95, 0.95));
-        ipbrF0 = lerp(dF, mF, metalness); ipbrR = lerp(lerp(linearRoughness, clamp(linearRoughness * 0.68, 0.06, 0.42), gM), clamp(linearRoughness * 0.56, 0.05, 0.30), metalness);
+    else if (blkClass == 39u) { ipbrF0 = float3(0.032, 0.032, 0.032); ipbrR = clamp(0.90 - albLum * 0.10, 0.80, 0.95); }    else if (blkClass == 0u && metalness > 0.55) {
+        // w48: Only genuine metallic pack surfaces (metalness > 0.55) override matte default when unclassified;
+        // eliminates glossy clingfilm sheen on matte wood, leaves, grass, and stone!
+        ipbrF0 = clamp(lerp(float3(0.28, 0.28, 0.28), linearAlbedo * 0.96, 0.90) * metalReflBoost, float3(0.22, 0.22, 0.22), float3(0.94, 0.94, 0.94));
+        ipbrR  = clamp(linearRoughness * 0.62, 0.08, 0.34);
     }
     if (ipbrEmT > 0u 
 &&

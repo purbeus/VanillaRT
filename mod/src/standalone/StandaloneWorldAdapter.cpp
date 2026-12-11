@@ -386,6 +386,10 @@ void __fastcall DetourDimOnBlockChanged(
 std::atomic<uint32_t> g_ActorProbeAttempts{ 0u };
 std::atomic<const void*> g_LatestLrcPtr{ nullptr };
 std::atomic<float>       g_LatestCamYaw{ 0.0f };
+std::atomic<bool>        g_LatestTargetValid{ false };
+std::atomic<float>       g_LatestTargetX{ 0.0f };
+std::atomic<float>       g_LatestTargetY{ 0.0f };
+std::atomic<float>       g_LatestTargetZ{ 0.0f };
 std::atomic<int32_t>     g_LrcPlayerOff{ -1 };
 std::atomic<uint32_t>    g_LrcPlayerProbeTries{ 0u };
 
@@ -593,6 +597,15 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
     // w47: LocalPlayer yaw-rotated 4-part humanoid shadow (1st person + 3rd person via LevelRendererCamera LocalPlayer* probe)
     {
         float lpCx = camPos[0], lpFeetY = camPos[1] - 1.62f, lpCz = camPos[2];
+        if (g_LatestTargetValid.load(std::memory_order_acquire)) {
+            const float tx = g_LatestTargetX.load(std::memory_order_relaxed);
+            const float ty = g_LatestTargetY.load(std::memory_order_relaxed);
+            const float tz = g_LatestTargetZ.load(std::memory_order_relaxed);
+            const float dtx = tx - camPos[0], dty = ty - camPos[1], dtz = tz - camPos[2];
+            if ((dtx * dtx + dty * dty + dtz * dtz) <= 64.0f) {
+                lpCx = tx; lpFeetY = ty - 1.62f; lpCz = tz;
+            }
+        }
         float lpDy = 1.80f, lpYaw = g_LatestCamYaw.load(std::memory_order_relaxed);
         bool  lpFoundReal = false;
         const void* lrcP = g_LatestLrcPtr.load(std::memory_order_acquire);
@@ -971,6 +984,7 @@ void OnRenderCameraBegin(void* lrcSelf, const void* renderObj, CamExtract& outPr
                 outPreCe.view, outPreCe.proj, outPreCe.pos,
                 outPreCe.nearP, outPreCe.farP, outPreCe.fov, outPreCe.aspect, outPreCe.depthInverted
             );
+            g_LatestCamYaw.store(std::atan2(-outPreCe.view[2], -outPreCe.view[10]), std::memory_order_relaxed);
             g_RenderMatchActive.store(true, std::memory_order_release);
             return;
         }
@@ -1041,6 +1055,10 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
             ((tpos[0] * tpos[0] + tpos[1] * tpos[1] + tpos[2] * tpos[2]) > 1e-4f)) {
             entry.target[0] = tpos[0]; entry.target[1] = tpos[1]; entry.target[2] = tpos[2];
             entry.hasTarget = true;
+            g_LatestTargetX.store(tpos[0], std::memory_order_relaxed);
+            g_LatestTargetY.store(tpos[1], std::memory_order_relaxed);
+            g_LatestTargetZ.store(tpos[2], std::memory_order_relaxed);
+            g_LatestTargetValid.store(true, std::memory_order_release);
         }
         {
             std::lock_guard<std::mutex> lock(g_CamRingMutex);
@@ -1060,7 +1078,12 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         if (chunkSrc != nullptr) {
             StandaloneChunkStreamer::Instance().SetFallbackChunkSource(chunkSrc);
         }
-        const std::string liveBiome = StandaloneChunkStreamer::Instance().SampleBiomeName(ce.pos);
+        static std::string sLastValidBiome;
+        static int sLastBiomeDim = -999;
+        if (dimId != sLastBiomeDim) { sLastValidBiome.clear(); sLastBiomeDim = dimId; }
+        std::string liveBiome = StandaloneChunkStreamer::Instance().SampleBiomeName(ce.pos);
+        if (!liveBiome.empty()) { sLastValidBiome = liveBiome; }
+        else if (!sLastValidBiome.empty()) { liveBiome = sLastValidBiome; }
         PushEnvironmentToBridge(dimId, rain, thunder, tod, moon, liveBiome);
         SyncDynamicEntitiesStandalone(TryReadDimPtrSafe(lrcSelf, g_Structs.lrcDimension), g_Structs, ce.pos);
 
@@ -1123,7 +1146,8 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         float rain = 0.0f, thunder = 0.0f, tod = 0.25f, moon = 0.0f;
         void* chunkSrc = nullptr;
         TryReadEnvironment(self, g_Structs, dimId, rain, thunder, tod, moon, chunkSrc);
-        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon);
+        const std::string scBio = StandaloneChunkStreamer::Instance().SampleBiomeName(ce.pos);
+        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon, scBio);
 
         if ((g_CamFrameCount % 600u) == 0u && g_Log != nullptr) {
             char buf[224]{};

@@ -189,7 +189,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float3 V_spec       = (dot(snapRel, snapRel) > 1e-6) ? normalize(-snapRel) : V;
     uint   reflQ        = GetReflectionQuality();
     float  reflMaxDist  = (reflQ >= 2u) ? 72.0 : ((reflQ == 1u) ? 40.0 : 0.0);
-    float  reflRoughMax = (reflQ >= 2u) ? 0.50 : 0.42;
+    float  reflRoughMax = (reflQ >= 2u) ? 0.44 : 0.36;
     float  reflFadeW    = 0.14;
     float  reflActive   = 0.0;
     float3 specReflRad  = 0.0;

@@ -402,6 +402,9 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     }
                     mSubchunks.erase(it);
                     mGeometryPool.RemoveSubchunkEmissiveLights(ek);
+                    if (auto cb = g_SubchunkEvictedCb.load(std::memory_order_acquire); cb != nullptr) {
+                        cb(ek.cx, ek.cy, ek.cz);
+                    }
                     ++evicted;
                 }
             }
