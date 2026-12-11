@@ -127,7 +127,7 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
 
     bool hitGlass = false; float hitT = 0.0; uint hitInst = 0u; uint hitPrim = 0u; float2 hitBary = 0.0;
     if (inBounds && !isHand && stopDist > 0.08) {
-        RayDesc ray; ray.Origin = 0.0; ray.Direction = rayDir; ray.TMin = 0.02; ray.TMax = max(stopDist - 0.02, 0.025);
+        RayDesc ray; ray.Origin = 0.0; ray.Direction = rayDir; ray.TMin = 0.02; ray.TMax = min(stopDist + 0.06, 96.0);
         RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
         q.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, ray);
         while (q.Proceed()) {

@@ -384,6 +384,10 @@ void __fastcall DetourDimOnBlockChanged(
 }
 
 std::atomic<uint32_t> g_ActorProbeAttempts{ 0u };
+std::atomic<const void*> g_LatestLrcPtr{ nullptr };
+std::atomic<float>       g_LatestCamYaw{ 0.0f };
+std::atomic<int32_t>     g_LrcPlayerOff{ -1 };
+std::atomic<uint32_t>    g_LrcPlayerProbeTries{ 0u };
 
 bool CheckActorAtNoSeh(const uint8_t* a, int32_t off, bool validatePages, float outAabb[6], float outPos[3], float& outYaw) noexcept {
     if (validatePages && !vanillart::core::IsReadableUserMemory(a + off, 24u, 7u)) return false;
@@ -520,10 +524,11 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
             if (d2 <= 96.0f * 96.0f) {
                 // w45: Include stationary + moving entities so gbuffer_rd_unpack sets entityMask=0.75 (stops scrolling world-locked normals on players/mobs)
                 BridgeEntityMotionBox mb{};
-                mb.center[0] = cx; mb.center[1] = cy; mb.center[2] = cz;
-                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.55f;
+                const float mbBot = box[1] + 0.04f, mbTop = box[4] + 0.16f;
+                mb.center[0] = cx; mb.center[1] = 0.5f * (mbBot + mbTop); mb.center[2] = cz;
+                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.16f;
                 mb.delta[0] = moved ? mvx : 0.0f; mb.delta[1] = moved ? mvy : 0.0f; mb.delta[2] = moved ? mvz : 0.0f;
-                mb.halfExtentY = dy * 0.5f + 0.35f;
+                mb.halfExtentY = std::max(0.5f * (mbTop - mbBot), 0.10f);
                 mb.yawDelta = moved ? yd : 0.0f;
                 mots.push_back(MotCand{ d2, mb });
             }
@@ -532,9 +537,10 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
             sPrev.emplace(eid, PrevState{ cx, cy, cz, yaw });
             if (d2 <= 96.0f * 96.0f) {
                 BridgeEntityMotionBox mb{};
-                mb.center[0] = cx; mb.center[1] = cy; mb.center[2] = cz;
-                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.55f;
-                mb.halfExtentY = dy * 0.5f + 0.35f;
+                const float mbBot = box[1] + 0.04f, mbTop = box[4] + 0.16f;
+                mb.center[0] = cx; mb.center[1] = 0.5f * (mbBot + mbTop); mb.center[2] = cz;
+                mb.halfExtentXZ = std::max(dx, dz) * 0.5f + 0.16f;
+                mb.halfExtentY = std::max(0.5f * (mbTop - mbBot), 0.10f);
                 mots.push_back(MotCand{ d2, mb });
             }
         }
@@ -584,6 +590,75 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
     for (const auto& m : mots) upMots.push_back(m.mb);
     g_Bridge->UpdateEntityMotionBoxes(upMots.empty() ? nullptr : upMots.data(), static_cast<uint32_t>(upMots.size()));
 
+    // w47: LocalPlayer yaw-rotated 4-part humanoid shadow (1st person + 3rd person via LevelRendererCamera LocalPlayer* probe)
+    {
+        float lpCx = camPos[0], lpFeetY = camPos[1] - 1.62f, lpCz = camPos[2];
+        float lpDy = 1.80f, lpYaw = g_LatestCamYaw.load(std::memory_order_relaxed);
+        bool  lpFoundReal = false;
+        const void* lrcP = g_LatestLrcPtr.load(std::memory_order_acquire);
+        const int32_t compOff = g_ActorCompOff.load(std::memory_order_acquire);
+        if (lrcP != nullptr && compOff >= 0) {
+            int32_t lpOff = g_LrcPlayerOff.load(std::memory_order_acquire);
+            const auto* lrcB = static_cast<const uint8_t*>(lrcP);
+            auto tryPtrAsLocalPlayer = [&](const void* candPtr) noexcept -> bool {
+                if (!vanillart::core::IsLikelyUserPtr(candPtr, 7u)) return false;
+                float b[6]{}, p[3]{}, y = 0.0f;
+                if (!CheckActorAtNoSeh(static_cast<const uint8_t*>(candPtr), compOff, true, b, p, y)) return false;
+                const float adx = b[3] - b[0], ady = b[4] - b[1], adz = b[5] - b[2];
+                if (adx < 0.40f || adx > 0.90f || adz < 0.40f || adz > 0.90f || ady < 1.20f || ady > 2.20f) return false;
+                const float acx = 0.5f * (b[0] + b[3]), acz = 0.5f * (b[2] + b[5]);
+                const float ddx = acx - camPos[0], ddy = b[4] - camPos[1], ddz = acz - camPos[2];
+                if (ddx * ddx + ddy * ddy + ddz * ddz > 64.0f) return false;
+                lpCx = acx; lpFeetY = b[1]; lpCz = acz; lpDy = ady; lpYaw = y;
+                return true;
+            };
+            if (lpOff >= 0) {
+                if (vanillart::core::IsReadableUserMemory(lrcB + lpOff, 8u, 7u)) {
+                    lpFoundReal = tryPtrAsLocalPlayer(*reinterpret_cast<const void* const*>(lrcB + lpOff));
+                }
+            } else if (g_LrcPlayerProbeTries.fetch_add(1u, std::memory_order_relaxed) < 120u) {
+                if (vanillart::core::IsReadableUserMemory(lrcB, 0x400u, 7u)) {
+                    for (int32_t off = 0x08; off < 0x3F8; off += 8) {
+                        const void* p0 = *reinterpret_cast<const void* const*>(lrcB + off);
+                        if (tryPtrAsLocalPlayer(p0)) {
+                            g_LrcPlayerOff.store(off, std::memory_order_release);
+                            lpFoundReal = true;
+                            if (g_Log != nullptr) {
+                                char lbuf[160]{};
+                                std::snprintf(lbuf, sizeof(lbuf), "[STANDALONE_PLAYER] Auto-discovered LocalPlayer* at LevelRendererCamera+0x%X", off);
+                                g_Log(lbuf);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        bool alreadyHasSelf = false;
+        for (const auto& c : cands) {
+            const float ex = c.xf[3] - lpCx, ez = c.xf[11] - lpCz;
+            if (ex * ex + ez * ez < 0.35f) { alreadyHasSelf = true; break; }
+        }
+        if (!alreadyHasSelf) {
+            const float ddx = lpCx - camPos[0], ddz = lpCz - camPos[2];
+            const bool isFirstPerson = (ddx * ddx + ddz * ddz) < 0.64f;
+            const float cY = std::cos(lpYaw), sY = std::sin(lpYaw);
+            const float hScale = lpDy / 1.80f;
+            auto pushLp = [&](uint64_t pid, float lx, float ly, float lz, float sx, float sy, float sz) noexcept {
+                EntCand p{}; p.id = pid; p.d2 = 0.0f;
+                const float hx = -0.5f * sx + lx, hz = -0.5f * sz + lz;
+                p.xf[0] =  cY * sx; p.xf[1] = 0.0f; p.xf[2] =  sY * sz; p.xf[3] = lpCx + cY * hx + sY * hz;
+                p.xf[4] =  0.0f;    p.xf[5] = sy;   p.xf[6] =  0.0f;    p.xf[7] = lpFeetY + ly;
+                p.xf[8] = -sY * sx; p.xf[9] = 0.0f; p.xf[10] = cY * sz; p.xf[11] = lpCz - sY * hx + cY * hz;
+                cands.push_back(p);
+            };
+            pushLp(0xFFFFFFFE00000001ull, -0.11f, 0.00f,          0.0f, 0.20f, 0.72f * hScale, 0.22f);
+            pushLp(0xFFFFFFFE00000002ull,  0.11f, 0.00f,          0.0f, 0.20f, 0.72f * hScale, 0.22f);
+            pushLp(0xFFFFFFFE00000003ull,  0.00f, 0.72f * hScale, 0.0f, 0.70f, 0.66f * hScale, 0.24f);
+            pushLp(0xFFFFFFFE00000004ull,  0.00f, 1.38f * hScale, 0.0f, 0.42f, (isFirstPerson ? 0.14f : 0.42f) * hScale, 0.42f);
+            (void)lpFoundReal;
+        }
+    }
     if (cands.size() > 64u) {
         std::partial_sort(cands.begin(), cands.begin() + 64u, cands.end(), [](const EntCand& a, const EntCand& b) noexcept { return a.d2 < b.d2; });
         cands.resize(64u);
@@ -974,6 +1049,7 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         }
         if (!g_RenderMatchActive.load(std::memory_order_acquire)) {
             g_Bridge->UpdateCamera(ce.view, ce.proj, ce.pos, ce.nearP, ce.farP, ce.fov, ce.aspect, ce.depthInverted);
+        g_LatestCamYaw.store(std::atan2(-ce.view[2], -ce.view[10]), std::memory_order_relaxed);
         }
         g_WorldActive.store(true, std::memory_order_release);
 
@@ -1039,6 +1115,7 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
     CamExtract ce{};
     if (TryExtractCamera(fallbackPtr, camera, g_Structs, ce)) {
         g_Bridge->UpdateCamera(ce.view, ce.proj, ce.pos, ce.nearP, ce.farP, ce.fov, ce.aspect, ce.depthInverted);
+        g_LatestCamYaw.store(std::atan2(-ce.view[2], -ce.view[10]), std::memory_order_relaxed);
         g_SetupCameraActive.store(true, std::memory_order_relaxed);
         g_WorldActive.store(true, std::memory_order_release);
 
@@ -1072,6 +1149,7 @@ void __fastcall DetourPreRenderUpdate(void* self, void* screenContext, void* par
     if (g_Bridge == nullptr || self == nullptr) return;
     if (!g_SetupCameraActive.load(std::memory_order_relaxed)) {
         const auto* lrc = static_cast<const uint8_t*>(self);
+        g_LatestLrcPtr.store(self, std::memory_order_release);
         HandleCameraUpdate("preRenderUpdate", self, lrc + g_Structs.lrcCameraPos);
     }
 }

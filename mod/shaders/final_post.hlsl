@@ -365,15 +365,16 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             float3 outHdr     = baseHdr * lerp(1.0, lambertMod, saturate(strength * bevelMask));
 
             float rough = clamp(col2.a, 0.06, 0.96);
-            if (rough < 0.96 && bevelNdl > baseNdl) {
+            // w47: Only glossy/metallic blocks (rough < 0.55) get specular bevel highlights; matte wood/stone/leaves stay crisp matte
+            if (rough < 0.55 && bevelNdl > baseNdl) {
                 float3 H         = normalize(V + L_eff);
-                float  specExp   = lerp(46.0, 14.0, rough);
+                float  specExp   = lerp(52.0, 18.0, rough * 1.8);
                 float  specDelta = max(pow(max(dot(effN, H), 0.0), specExp) - pow(max(dot(geoN, H), 0.0), specExp), 0.0);
-                float3 f0        = max(col2.rgb, 0.045);
+                float3 f0        = max(col2.rgb, 0.040);
                 float3 F         = f0 + (1.0 - f0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
-                float  roughGain = (1.0 - smoothstep(0.54, 0.88, rough)) * 0.40 + 0.14;
+                float  roughGain = (1.0 - smoothstep(0.18, 0.55, rough)) * 0.42;
                 float3 specLight = lerp(irrHere, peakIrr, 0.45);
-                outHdr += min(F * (specDelta * roughGain * 1.15 * strength * bevelMask) * specLight, 0.95);
+                outHdr += min(F * (specDelta * roughGain * 1.15 * strength * bevelMask) * specLight, 0.75);
             }
             return outHdr;
         }
@@ -494,7 +495,15 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
         if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) {
             float hdB = g_HandDepth.SampleLevel(g_PointClamp, suv, 0);
             if (hdB > 1e-5 && hdB < (1.0 - 1e-5)) {
-                s *= 0.35;
+                s *= 0.25;
+            }
+        } else if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+            // w47: Detect uncalibrated Mojang forward hand item when handDepth is unbound (suppress neon hand bloom)
+            float c7h = g_Color7.SampleLevel(g_PointClamp, suv, 0).a;
+            if (c7h <= 0.10) {
+                float3 preH = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+                float  dH   = dot(abs(s - preH), float3(1.0, 1.0, 1.0)) * rcp(dot(preH, float3(1.0, 1.0, 1.0)) + 0.08);
+                if (dH > 0.35 && suv.y > 0.38) { s *= 0.22; }
             }
         }
         float  lum   = Luminance(s);
@@ -737,11 +746,21 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 }
             }
         }
-        if (isHandPx) {
-            // w46: Soft-knee rolloff on Mojang ItemInHandForwardPBR daytime over-bright glow (leaves caves/night untouched)
+        bool isFwdOverlayHand = isHandPx;
+        if (!isFwdOverlayHand && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+            float c7Chk = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
+            if (c7Chk <= 0.10 && sampleUv.y > 0.32) {
+                float3 preF = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+                float3 diffF = abs(hdr - preF);
+                float  relD = (diffF.r + diffF.g + diffF.b) * rcp(preF.r + preF.g + preF.b + 0.06);
+                if (relD > 0.28) { isFwdOverlayHand = true; }
+            }
+        }
+        if (isFwdOverlayHand) {
+            // w47: Calibrate Mojang ItemInHandForwardPBR radiance (day and night) so held items never blow out neon-white/pink
             float hLum = Luminance(hdr);
-            if (hLum > 0.65) {
-                float targetL = 0.65 + (hLum - 0.65) * rcp(1.0 + (hLum - 0.65) * 0.85);
+            if (hLum > 0.42) {
+                float targetL = 0.42 + (hLum - 0.42) * rcp(1.0 + (hLum - 0.42) * 1.45);
                 hdr *= targetL * rcp(max(hLum, 1e-4));
             }
         } else if (g_DebugView != 2u) {

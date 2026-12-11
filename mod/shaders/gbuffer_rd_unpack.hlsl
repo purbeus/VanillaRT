@@ -204,7 +204,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float3 worldPos      = g_CameraPos.xyz + relP;
     float  maxRelAxis    = max(abs(relP.x), max(abs(relP.y), abs(relP.z)));
     uint   blkClass      = 0u;
-    bool   hasVoxelClass = (entityMask < 0.5 && maxRelAxis < 116.0);
+    bool   hasVoxelClass = (maxRelAxis < 116.0);
     if (hasVoxelClass) {
         uint3 vc1 = uint3(int3(floor(worldPos - origWorldN * 0.06))) & 255u;
         blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
@@ -216,12 +216,18 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             uint3 vc3 = uint3(int3(floor(worldPos + origWorldN * 0.03))) & 255u;
             blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
         }
-        // w46: Terrain writes 1..51 while air/entities/banners are 0u -> restore smooth entity normal and mask out 16x16 bevels!
-        if (blkClass == 0u && maxRelAxis < 72.0) {
+        // w47: Terrain writes 1..51 while air/entities/banners are 0u.
+        // Only keep entityMask on actual air voxels (never bleed smooth entity mask onto floor tiles around entity feet!).
+        if (blkClass != 0u) {
+            entityMask = 0.0;
+        } else if (maxRelAxis < 72.0) {
             entityMask    = max(entityMask, 0.75);
             worldN        = origWorldN;
             hasVoxelClass = false;
         }
+    }
+    if (blkClass == 1u) {
+        matFlags |= MAT_FLAG_FOLIAGE_CUTOUT;
     }
     float3 s      = c0.rgb; float sPeak = max(s.r, max(s.g, s.b));
     float  albLum = dot(linearAlbedo, float3(0.2126, 0.7152, 0.0722));
@@ -328,15 +334,22 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     } else if (blkClass >= 11u && blkClass <= 25u) {
         uint bEm = blkClass - 10u;
         if (bEm == 4u || bEm == 7u || bEm == 9u || bEm == 10u) {
-            // Torches, candles, campfires: strictly matte wooden sticks (0.94 > 0.82 spec cutoff), only bright flame tip emits
-            ipbrF0 = float3(0.025, 0.025, 0.025);
-            ipbrR  = 0.94;
-            if (sPeak > 0.82 && s.r > 0.78 && s.g > 0.56) { ipbrEmT = bEm; }
+            // w47: Torches, candles, campfires: strictly matte wooden sticks, flame tip ONLY in upper block half
+            ipbrF0 = float3(0.022, 0.022, 0.022);
+            ipbrR  = 0.95;
+            float locY = frac(worldPos.y);
+            bool inFlameZone = (bEm == 10u || bEm == 9u) ? (locY > 0.47) : (locY > 0.30);
+            if (inFlameZone && sPeak > 0.78 && s.r > 0.72) {
+                ipbrEmT = bEm;
+            } else if (!inFlameZone) {
+                matFlags &= ~MAT_EMISSIVE_TIER_MASK;
+                emissive = 0.0;
+            }
         } else if (bEm == 6u) {
-            // Brewing stand blaze rod, glow berries, magma, lava cauldron: warm pixels emit directly, gray/green stays matte
-            ipbrF0 = float3(0.04, 0.04, 0.04);
-            ipbrR  = 0.84;
-            if (s.r > 0.50 && (s.r - s.b) > 0.20) { ipbrEmT = 8u; }
+            // w47: Brewing stand blaze rod, glow berries, magma, lava cauldron: full warm blaze/berry glow, matte stone/leaves
+            ipbrF0 = float3(0.032, 0.032, 0.032);
+            ipbrR  = 0.88;
+            if (s.r > 0.34 && (s.r - s.b) > 0.14 && s.r >= s.g * 0.92) { ipbrEmT = 10u; }
         } else if (bEm == 3u) {
             // Ender chest, end portal frame, firefly bush, eyeblossom
             ipbrF0 = float3(0.05, 0.05, 0.05);
@@ -352,7 +365,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             ipbrF0 = float3(0.055, 0.055, 0.055);
             ipbrR  = clamp(0.38 - albLum * 0.12, 0.22, 0.46);
         }
-    } else if (blkClass == 38u) { ipbrF0 = float3(0.04, 0.04, 0.04); ipbrR = clamp(0.70 - (albLum - 0.22) * 0.20, 0.58, 0.78); }
+    } else if (blkClass == 38u) { ipbrF0 = float3(0.030, 0.030, 0.030); ipbrR = clamp(0.86 - (albLum - 0.22) * 0.12, 0.78, 0.92); }
     else if (blkClass == 39u) { ipbrF0 = float3(0.032, 0.032, 0.032); ipbrR = clamp(0.90 - albLum * 0.10, 0.80, 0.95); }
     else if (!hasVoxelClass 
 ||

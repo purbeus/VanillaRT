@@ -1427,7 +1427,23 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         return false;
     }
 
-    if (hasForwardSplice) {
+    
+        // w47: F1 glass composite - run CSGlassComposite even when F1 hides hand/forward pass so glass panes stay visible
+        if (!hasForwardSplice && hasTranslucentSplice && mGlassCompositeCb && mRdOpaqueDepthCopy && mRdC7) {
+            D3D12_RESOURCE_BARRIER opqSrv{}; opqSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            opqSrv.Transition.pResource = mRdOpaqueDepthCopy.Get(); opqSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            opqSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; opqSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            mainList->ResourceBarrier(1u, &opqSrv);
+            abi::ArkeFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = targets.translucentDepth;
+            mGlassCompositeCb(mainList, glassRes, execRes.colortex1, mRdOpaqueDepthCopy.Get(), nullptr);
+            D3D12_RESOURCE_BARRIER pG[2]{};
+            pG[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; pG[0].UAV.pResource = hdrTarget;
+            pG[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; pG[1].Transition.pResource = mRdOpaqueDepthCopy.Get();
+            pG[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; pG[1].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            pG[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+            mainList->ResourceBarrier(2u, pG);
+        }
+if (hasForwardSplice) {
         // 5a. listCPre (before fwdBegIdx): Blit mHdrTarget (RGBA16F) -> deferredHdr (R11G11B10F)
         const D3D12_RESOURCE_STATES fwdPreState = static_cast<D3D12_RESOURCE_STATES>(targets.forwardBeginBeforeState);
         if (!finalPostReady ||

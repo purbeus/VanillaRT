@@ -642,6 +642,12 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     } else if (isTorchShadowBlk) {
         DecodedBlockStates tds{}; TryReadBlockStatesSafe(blkPtr, tds);
         info.voxelClass = 4u; info.shapeKind = 8u; info.shapeMeta = tds.torchFacing; info.matIdTop = 3u; info.matIdSide = 3u;
+        static std::atomic<uint32_t> sTorchLogs{ 0u };
+        if (sTorchLogs.fetch_add(1u, std::memory_order_relaxed) < 4u && g_LogFn != nullptr) {
+            char tbuf[192]{};
+            std::snprintf(tbuf, sizeof(tbuf), "[STANDALONE_TORCH] name=%s facing=%u valid=%d", nameBuf, static_cast<unsigned>(tds.torchFacing), tds.validStates ? 1 : 0);
+            g_LogFn(tbuf);
+        }
     } else if (isLanternShadowBlk) {
         info.voxelClass = 4u; info.shapeKind = 9u; info.matIdTop = 4u; info.matIdSide = 4u;
     } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk || isGrateBlk) {
@@ -1469,6 +1475,45 @@ bool TryReadBiomeNameFromChunk(
             const void* inner = *reinterpret_cast<const void* const*>(elemPtr);
             if (vanillart::core::IsLikelyUserPtr(inner, 7u)) candBases[1] = inner;
         }
+        // w47: Exact Biome name std::string at +0x198 (verified via 1.26.7003.0 Biome dtor RVA 0xC52B40)
+        if (vanillart::core::IsReadableUserMemory(elemPtr, 0x1C0u, 7u)) {
+            const auto* bpDirect = static_cast<const uint8_t*>(elemPtr) + 0x198u;
+            const size_t bSize = *reinterpret_cast<const size_t*>(bpDirect + 16u);
+            const size_t bRes  = *reinterpret_cast<const size_t*>(bpDirect + 24u);
+            if (bSize >= 3u && bSize <= 48u && bRes >= bSize && bRes <= 256u) {
+                const char* bChars = (bRes >= 16u) ? *reinterpret_cast<const char* const*>(bpDirect) : reinterpret_cast<const char*>(bpDirect);
+                if (vanillart::core::IsReadableUserMemory(bChars, bSize, 0u)) {
+                    char rawBio[64]{};
+                    std::memcpy(rawBio, bChars, bSize);
+                    rawBio[bSize] = 0;
+                    bool validName = true;
+                    for (size_t ci = 0u; ci < bSize; ++ci) {
+                        const char ch = rawBio[ci];
+                        const bool ok = (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || (ch == 95) || (ch == 58);
+                        if (!ok) { validName = false; break; }
+                    }
+                    if (validName) {
+                        const char* clean = rawBio;
+                        size_t cleanLen = bSize;
+                        if (cleanLen > 10u && std::strncmp(rawBio, "minecraft:", 10u) == 0) {
+                            clean += 10u;
+                            cleanLen -= 10u;
+                        }
+                        if (cleanLen > 0u && cleanLen < outCap) {
+                            std::memcpy(outBuf, clean, cleanLen + 1u);
+                            outLen = cleanLen;
+                            static std::atomic<bool> sBioLockedLog{ false };
+                            if (!sBioLockedLog.exchange(true, std::memory_order_acq_rel) && g_LogFn != nullptr) {
+                                char lbuf[160]{};
+                                std::snprintf(lbuf, sizeof(lbuf), "[STANDALONE_BIOME] Locked Biome+0x198 direct name=(%s)", outBuf);
+                                g_LogFn(lbuf);
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
         for (int deref = 0; deref < 2; ++deref) {
             if (candBases[deref] == nullptr) continue;
             const auto* bp = static_cast<const uint8_t*>(candBases[deref]);
@@ -1634,6 +1679,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         sReseedTickCounter = 0u;
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         periodicRetry = (g_DirtyQueue.size() < 64u);
+        if (periodicRetry) { g_EmptyBuildCounts.clear(); }
     }
     if (movedChunk || periodicRetry) {
         if (movedChunk) {
@@ -1664,15 +1710,19 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         const int32_t minSy = std::max(-4, std::min(camCy - 6, 2));
         const int32_t maxSy = std::min(19, camCy + 4);
         std::lock_guard<std::mutex> lk(g_QueueMutex);
+        auto emptyTries = [](const SubchunkKey& sk) noexcept -> uint8_t {
+            auto it = g_EmptyBuildCounts.find(sk);
+            return (it != g_EmptyBuildCounts.end()) ? it->second : 0u;
+        };
         for (int r = 2; r >= 0; --r) {
             for (int dx = -r; dx <= r; ++dx) {
                 for (int dz = -r; dz <= r; ++dz) {
                     if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
-                    for (int dy = -2; dy <= 2; ++dy) {
+                    for (int dy = -5; dy <= 2; ++dy) {
                         const int32_t sy = camCy + dy;
                         if (sy < -8 || sy > 24) continue;
                         const SubchunkKey k{ camCx + dx, sy, camCz + dz };
-                        if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() &&
+                        if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() && emptyTries(k) < 4u &&
                             g_DirtyQueue.size() < 8192u) {
                             g_QueuedSet.insert(k);
                             g_DirtyQueue.push_front(k);
@@ -1687,7 +1737,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                     if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
                     for (int32_t sy = minSy; sy <= maxSy; ++sy) {
                         const SubchunkKey k{ camCx + dx, sy, camCz + dz };
-                        if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() &&
+                        if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() && emptyTries(k) < 4u &&
                             g_DirtyQueue.size() < 8192u) {
                             g_QueuedSet.insert(k);
                             g_DirtyQueue.push_back(k);
@@ -1729,12 +1779,9 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                     g_BuiltSet.insert(key);
                     g_EmptyBuildCounts.erase(key);
                 } else {
-                    // w45: Allow 12 retries before sealing empty subchunk (RenderChunkBuilder::build always un-seals it when loaded).
+                    // w47: NEVER permanently seal empty subchunks in g_BuiltSet (prevents dark chunks during flight streaming race).
                     uint8_t& cnt = g_EmptyBuildCounts[key];
                     if (cnt < 250u) ++cnt;
-                    if (cnt >= 12u) {
-                        g_BuiltSet.insert(key);
-                    }
                 }
             }
             if (hasData) {

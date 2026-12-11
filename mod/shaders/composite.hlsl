@@ -578,7 +578,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
                                                 surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
                             if (all(cVox == surfVoxel) || isBeamCol) {
-                                if (isSolidSrc || isBeamCol || (albPeak > 0.74 && albLuma > 0.50)) {
+                                if (isSolidSrc || isBeamCol || (albPeak > 0.28 && albLuma > 0.12)) {
                                     float  peakC        = max(ecl.radiance.r, max(ecl.radiance.g, ecl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (ecl.radiance / peakC) : float3(1.0, 1.0, 1.0);
                                     float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
@@ -602,7 +602,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
                                                 surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
                             if (all(cVox == surfVoxel) || isBeamCol) {
-                                if (isSolidSrc || isBeamCol || (albPeak > 0.74 && albLuma > 0.50)) {
+                                if (isSolidSrc || isBeamCol || (albPeak > 0.28 && albLuma > 0.12)) {
                                     float  peakC        = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (cl.radiance / peakC) : float3(1.0, 1.0, 1.0);
                                     float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
@@ -729,9 +729,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         bool isBrightest = isTop && (bestSc[tk] >= bestSc[0] && bestSc[tk] >= bestSc[1] && bestSc[tk] >= bestSc[2] && bestSc[tk] >= bestSc[3]);
                         float3 vis = TraceEmitterVisPT(cl, directOrigin, (sDist > 1e-4) ? (toS / sDist) : L, sDist, hasAtlas, (isBrightest && distToCam <= 24.0), entMask);
                         irrad += contrib * vis;
-                        if (roughness < 0.82 && max(vis.r, max(vis.g, vis.b)) > 0.01) {
+                        if (roughness < 0.62 && max(vis.r, max(vis.g, vis.b)) > 0.01) {
                             float3 H = normalize(V + L); float ndh = saturate(dot(N, H));
-                            bool isMatte = (roughness >= 0.46); float specR = isMatte ? (roughness * 0.50) : roughness;
+                            bool isMatte = (roughness >= 0.46); float specR = roughness;
                             float a = max(specR * specR, 0.018); float a2 = a * a; float dn = ndh * ndh * (a2 - 1.0) + 1.0;
                             float D = a2 * rcp(3.14159265 * dn * dn + 1e-5);
                             float3 F = F_Schlick(saturate(dot(V, H)), isMatte ? float3(0.045, 0.045, 0.045) : F0);
@@ -934,9 +934,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     float3 tempContrib = EvalLocalEmitterContrib(l, directWorld, N, blScale);
                     float3 tempDiff    = min(tempContrib * (finalVis * finalW), float3(maxTailDiff, maxTailDiff, maxTailDiff)) * tailScale;
                     irrad += tempDiff;
-                    if (roughness < 0.82) {
+                    if (roughness < 0.62) {
                         float3 H = normalize(V + L); float ndh = saturate(dot(N, H));
-                        bool isMatte = (roughness >= 0.46); float specR = isMatte ? (roughness * 0.50) : roughness;
+                        bool isMatte = (roughness >= 0.46); float specR = roughness;
                         float a = max(specR * specR, 0.018); float a2 = a * a; float dn = ndh * ndh * (a2 - 1.0) + 1.0;
                         float D = a2 * rcp(3.14159265 * dn * dn + 1e-5);
                         float3 F = F_Schlick(saturate(dot(V, H)), isMatte ? float3(0.045, 0.045, 0.045) : F0);
@@ -961,9 +961,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     float3 contribB  = EvalLocalEmitterContrib(lB, directWorld, N, blScale);
                     float3 tempDiffB = min(contribB * (visB * tailWB), float3(maxTailDiff, maxTailDiff, maxTailDiff)) * ((finalW > 0.0) ? 0.5 : 1.0);
                     irrad += tempDiffB;
-                    if (roughness < 0.82) {
+                    if (roughness < 0.62) {
                         float3 H = normalize(V + LB); float ndh = saturate(dot(N, H));
-                        bool isMatte = (roughness >= 0.46); float specR = isMatte ? (roughness * 0.50) : roughness;
+                        bool isMatte = (roughness >= 0.46); float specR = roughness;
                         float a = max(specR * specR, 0.018); float a2 = a * a; float dn = ndh * ndh * (a2 - 1.0) + 1.0;
                         float D = a2 * rcp(3.14159265 * dn * dn + 1e-5);
                         float3 F = F_Schlick(saturate(dot(V, H)), isMatte ? float3(0.045, 0.045, 0.045) : F0);
@@ -1001,7 +1001,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.18));
                 }
             }
-            if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4 && skyExposed && roughness < 0.82) {
+            if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4 && skyExposed && roughness < 0.62) {
                 float3 snapRel  = directWorld - g_CameraPos.xyz;
                 float3 V_spec   = (dot(snapRel, snapRel) > 1e-6) ? normalize(-snapRel) : V;
                 float3 sL = normalize(g_SunDir.xyz);
@@ -1010,7 +1010,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     float3 H = normalize(V_spec + sL);
                     float ndh = saturate(dot(N, H));
                     bool isMatte = (roughness >= 0.46);
-                    float specR = isMatte ? (roughness * 0.50) : roughness;
+                    float specR = roughness;
                     float a = max(specR * specR, 0.018);
                     float a2 = a * a;
                     float dn = ndh * ndh * (a2 - 1.0) + 1.0;
