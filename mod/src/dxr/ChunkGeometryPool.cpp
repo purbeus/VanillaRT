@@ -187,6 +187,29 @@ bool ChunkGeometryPool::Initialize(
         mHasLastCamPos              = false;
         mEmissivesDirty             = true;
         mHasLightGridOrigin         = false;
+        // w51: Replay any emissives submitted before Initialize() so initial spawn/valley chunks NEVER lose their lights!
+        mSubchunkSlots.clear();
+        mDirtyEmitterSlots.clear();
+        mSlotHighWater = 0u;
+        for (const auto& [sk, lvec] : mSubchunkEmissives) {
+            if (lvec.empty()) continue;
+            auto& assigned = mSubchunkSlots[sk];
+            assigned.reserve(lvec.size());
+            for (const abi::EmissiveLight& l : lvec) {
+                if (mFreeSlots.empty()) break;
+                const uint32_t slot = mFreeSlots.back();
+                mFreeSlots.pop_back();
+                mSlotLights[slot] = l;
+                if (slot + 1u > mSlotHighWater) mSlotHighWater = slot + 1u;
+                assigned.push_back(slot);
+                mDirtyEmitterSlots.push_back(slot);
+            }
+        }
+        mActiveEmissiveCount = mSlotHighWater;
+        if (!mDirtyEmitterSlots.empty()) {
+            ++mEmissiveGeneration;
+            mEmissivesDirty = true;
+        }
         mOverflowLogged             = false;
     }
 

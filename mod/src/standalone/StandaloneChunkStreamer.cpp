@@ -406,10 +406,11 @@ bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcep
             char tbuf[32]{};
             size_t tlen = 0u;
             if (ReadStdStringRawNoSeh(tf + 8u, tbuf, sizeof(tbuf), tlen)) {
-                if (std::strcmp(tbuf, "west") == 0)       out.torchFacing = 1u;
-                else if (std::strcmp(tbuf, "east") == 0)  out.torchFacing = 2u;
-                else if (std::strcmp(tbuf, "north") == 0) out.torchFacing = 3u;
-                else if (std::strcmp(tbuf, "south") == 0) out.torchFacing = 4u;
+                // w51: Bedrock torch_facing_direction = supporting wall side (east=+X, west=-X, south=+Z, north=-Z)
+                if (std::strcmp(tbuf, "east") == 0)       out.torchFacing = 1u;
+                else if (std::strcmp(tbuf, "west") == 0)  out.torchFacing = 2u;
+                else if (std::strcmp(tbuf, "south") == 0) out.torchFacing = 3u;
+                else if (std::strcmp(tbuf, "north") == 0) out.torchFacing = 4u;
                 else                                              out.torchFacing = 0u;
                 out.validStates = true;
             }

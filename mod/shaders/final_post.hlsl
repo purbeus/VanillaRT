@@ -763,27 +763,29 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     float3 diffF = abs(hdr - preF);
                     float  relD  = (diffF.r + diffF.g + diffF.b) * rcp(preF.r + preF.g + preF.b + 0.06);
                     if (relD > 0.28) { isFwdOverlayHand = true; }
-                } else if (fLum > 0.03) {
-                    // w50B: Compress VV-lux forward rain/firefly overlays; in DitherTracer mode, pixel-snap + Bayer-dither particle halos
-                    float3 fwdScaled = fwdAdd * (0.58 * rcp(1.0 + fLum * 1.15));
+                } else if (fLum > 0.002) {
+                    // w51: Catch full particle halo down to 0.002 (eliminates smooth outer ring around fireflies!)
+                    float  outerTrim = smoothstep(0.014, 0.065, fLum);
+                    float3 fwdScaled = fwdAdd * (outerTrim * 0.58 * rcp(1.0 + fLum * 1.15));
                     if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
-                        float  pStep  = max(floor(float(g_OutSize.y) * (1.0 / 360.0) + 0.5), 2.0);
+                        float  pStep  = max(floor(float(g_OutSize.y) * (1.0 / 480.0) + 0.5), 2.0);
                         uint2  cellPx = uint2(floor(float2(px) / pStep));
                         float2 snapUv = clamp((float2(cellPx) + 0.5) * pStep * rcp(max(float2(g_OutSize), float2(1.0, 1.0))), 0.001, 0.999);
                         float3 sSrc   = max(g_SrcColor5.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
                         float3 sPre   = max(g_Color0.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
                         float3 sAdd   = max(sSrc - sPre, 0.0);
-                        float  sLum   = Luminance(sAdd);
-                        float  bIdx   = float(((cellPx.x & 3u) + (cellPx.y & 3u) * 4u));
+                        float  sLum   = Luminance(sAdd) * smoothstep(0.018, 0.075, Luminance(sAdd));
+                        uint   bIdx   = ((cellPx.x & 3u) + (cellPx.y & 3u) * 4u) & 15u;
                         static const float kB16[16] = {
                              0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
                             12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
                              3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
                             15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0
                         };
-                        float bThr = kB16[uint(bIdx) & 15u];
-                        float qLum = floor(sLum * 5.0 + bThr) * 0.20;
-                        fwdScaled  = (sLum > 1e-4) ? (sAdd * (qLum * rcp(sLum)) * (0.58 * rcp(1.0 + qLum * 1.15))) : float3(0.0, 0.0, 0.0);
+                        float bThr = kB16[bIdx];
+                        float qLum = floor(sLum * 8.0 + bThr) * 0.125;
+                        float rawS = Luminance(sAdd);
+                        fwdScaled  = (rawS > 1e-4) ? (sAdd * (qLum * rcp(rawS)) * (0.58 * rcp(1.0 + qLum * 1.15))) : float3(0.0, 0.0, 0.0);
                     }
                     hdr = preF + fwdScaled;
                 }
