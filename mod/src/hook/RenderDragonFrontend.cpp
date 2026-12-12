@@ -179,10 +179,15 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PI
     if (!mEnabled || desc == nullptr || pso == nullptr) return;
     EnsureSkipMaterialDigestsLoaded();
     PsoClass cls = PsoClass::Unknown;
-    if (IsExactSkipShader(desc->VS, desc->PS)) { cls = PsoClass::ExactSkip; } else if (IsActorPrepassShader(desc->VS, desc->PS)) { cls = PsoClass::ActorPrepass; mClassifiedActorPsos.fetch_add(1u, std::memory_order_relaxed); } else
-    if (desc->NumRenderTargets == 0u &&
-        (desc->DSVFormat == DXGI_FORMAT_D16_UNORM || desc->DSVFormat == DXGI_FORMAT_R16_TYPELESS)) {
+    if (IsExactSkipShader(desc->VS, desc->PS)) {
+        cls = PsoClass::ExactSkip;
+    } else if (desc->NumRenderTargets == 0u &&
+               (desc->DSVFormat == DXGI_FORMAT_D16_UNORM || desc->DSVFormat == DXGI_FORMAT_R16_TYPELESS)) {
+        // w56: Classify ShadowMap BEFORE ActorPrepass so 89 actor shadow-cascade draws/frame are skipped!
         cls = PsoClass::ShadowMap;
+    } else if (IsActorPrepassShader(desc->VS, desc->PS)) {
+        cls = PsoClass::ActorPrepass;
+        mClassifiedActorPsos.fetch_add(1u, std::memory_order_relaxed);
     } else if (desc->NumRenderTargets == 3u &&
                desc->RTVFormats[0] == DXGI_FORMAT_R16G16B16A16_UINT &&
                desc->RTVFormats[1] == DXGI_FORMAT_R8G8B8A8_UNORM &&
@@ -648,12 +653,13 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
     if (pso == static_cast<uint8_t>(PsoClass::ExactSkip) && mSkipVvActive.load(std::memory_order_relaxed)) {
         mSkippedVvDraws.fetch_add(1u, std::memory_order_relaxed); return true;
     }
-    if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom) || pso == static_cast<uint8_t>(PsoClass::ActorPrepass)) {
-        return false;
-    }
+    // w56: Always skip ShadowMap/om==1 BEFORE allowing ActorPrepass (cuts 89 wasted CPU/GPU actor shadow draws/frame)
     if ((pso == static_cast<uint8_t>(PsoClass::ShadowMap) || om == 1u) && mSkipShadowsActive.load(std::memory_order_relaxed)) {
         mSkippedShadowDraws.fetch_add(1u, std::memory_order_relaxed);
         return true;
+    }
+    if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom) || pso == static_cast<uint8_t>(PsoClass::ActorPrepass)) {
+        return false;
     }
     if ((pso == static_cast<uint8_t>(PsoClass::DeadVvPost) || om == 2u) && mSkipVvActive.load(std::memory_order_relaxed)) {
         mSkippedVvDraws.fetch_add(1u, std::memory_order_relaxed);

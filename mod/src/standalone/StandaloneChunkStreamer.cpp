@@ -1758,7 +1758,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     const bool movedChunk = (!g_HasSeededOnce || camCx != mLastSeedCx || camCy != g_LastSeedCy || camCz != mLastSeedCz);
     bool periodicRetry = false;
     static uint32_t sEmptyClearCycle = 0u;
-    if (!movedChunk && (++sReseedTickCounter >= 45u)) {
+    // w56: Throttle idle reseed/swap sweep to 90 ticks (~1.5s) to keep steady-state CPU usage low
+    if (!movedChunk && (++sReseedTickCounter >= 90u)) {
         sReseedTickCounter = 0u;
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         periodicRetry = (g_DirtyQueue.size() < 64u);
@@ -1778,8 +1779,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             {
                 std::lock_guard<std::mutex> lk(g_QueueMutex);
                 for (auto it = g_BuiltSet.begin(); it != g_BuiltSet.end(); ) {
-                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 15 ||
-                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 15) {
+                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 13 ||
+                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 13) {
                         farEvict.push_back(*it); g_EmptyBuildCounts.erase(*it);
                         it = g_BuiltSet.erase(it);
                     } else {
@@ -1792,22 +1793,37 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 g_BuiltStorPtr.erase(sk);
                 mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
             }
-            // w54: Refresh any cached local +/-7 voxel slices whose toroidal slot belonged to an older chunk
-            for (const auto& [vk, vslice] : g_VoxelSliceCache) {
-                TrySubmitLocalVoxelSlice(vk, vslice.data, false);
+            // w56: O(1) slot-owner check over local +/-7 (only hashes on actual toroidal slot miss, zero full-cache scan!)
+            for (int vx = -7; vx <= 7; ++vx) {
+                const int32_t cx = camCx + vx;
+                const uint32_t sx = static_cast<uint32_t>(cx) & 15u;
+                for (int vz = -7; vz <= 7; ++vz) {
+                    const int32_t cz = camCz + vz;
+                    const uint32_t sz = static_cast<uint32_t>(cz) & 15u;
+                    for (int vy = -3; vy <= 3; ++vy) {
+                        const int32_t cy = camCy + vy;
+                        if (cy < -4 || cy > 19) continue;
+                        const auto& own = g_VoxelSlotOwners[sx][static_cast<uint32_t>(cy) & 15u][sz];
+                        if (own.cx == cx && own.cy == cy && own.cz == cz) continue;
+                        auto vit = g_VoxelSliceCache.find(SubchunkKey{ cx, cy, cz });
+                        if (vit != g_VoxelSliceCache.end()) {
+                            TrySubmitLocalVoxelSlice(vit->first, vit->second.data, false);
+                        }
+                    }
+                }
             }
         }
         if (periodicRetry) {
-            // w55: Striped r<=11 storage-swap sweep (covers 22x22 chunks = 352m without hitch) so far towns light up on first load!
+            // w56: Lightweight 1/8-striped r<=10 storage-swap sweep (low CPU, still catches far deserialized chunks)
             static uint32_t sSwapStripe = 0u;
-            const uint32_t stripe = (sSwapStripe++) & 3u;
+            const uint32_t stripe = (sSwapStripe++) & 7u;
             int32_t dummyMinY = -64;
-            for (int dx = -11; dx <= 11; ++dx) {
-                if ((static_cast<uint32_t>(dx + 16) & 3u) != stripe) continue;
-                for (int dz = -11; dz <= 11; ++dz) {
+            for (int dx = -10; dx <= 10; ++dx) {
+                if ((static_cast<uint32_t>(dx + 16) & 7u) != stripe) continue;
+                for (int dz = -10; dz <= 10; ++dz) {
                     std::shared_ptr<void> lcChk = SafeGetExistingChunk(chunkSrc, camCx + dx, camCz + dz, mStructs.csGetExistingChunkVidx);
                     if (!lcChk) continue;
-                    for (int dy = -4; dy <= 3; ++dy) {
+                    for (int dy = -3; dy <= 2; ++dy) {
                         const int32_t sy = camCy + dy;
                         if (sy < -4 || sy > 19) continue;
                         const SubchunkKey ck{ camCx + dx, sy, camCz + dz };
@@ -1821,8 +1837,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 }
             }
         }
-        // w55: Seed spiral out to kRad=13 (208m) so distant villages & towers light up on initial world load.
-        constexpr int kRad = 13;
+        // w56: Balanced kRad=11 (176m) keeps distant villages lit while cutting subchunk work by ~28%.
+        constexpr int kRad = 11;
         const int32_t minSy = std::max(-4, std::min(camCy - 6, 2));
         const int32_t maxSy = std::min(19, camCy + 4);
         std::lock_guard<std::mutex> lk(g_QueueMutex);
@@ -1924,7 +1940,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         LARGE_INTEGER tNow{};
         QueryPerformanceCounter(&tNow);
         const double elapsedMs = static_cast<double>(tNow.QuadPart - t0.QuadPart) * mQpcToMs;
-        if (elapsedMs >= ((pendingDirty > 96u) ? 4.2 : 2.8)) break;
+        // w56: Tighter steady-state CPU budget (1.6ms) with 3.6ms initial-load burst
+        if (elapsedMs >= ((pendingDirty > 96u) ? 3.6 : 1.6)) break;
     }
 
     if (mStreamedCount.load(std::memory_order_relaxed) == 0u) {

@@ -160,9 +160,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         uint tier = uint(clamp(round(emissive * 15.0), 1.0, 15.0));
         matFlags |= (tier & MAT_EMISSIVE_TIER_MASK);
     }
-    if (subsurface > 0.15) {
-        matFlags |= MAT_FLAG_FOLIAGE_CUTOUT;
-    }
+    // w56: Only tag genuine foliage/cutout subsurface (deferred until after voxel class check so brewing stands aren't hijacked!)
 
     // 5. Analytical static + EntityMotionBox motion vectors
     float2 currUv = (float2(srcPx) + 0.5) / float2(g_SrcSize);
@@ -223,165 +221,56 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             }
         }
     }
-    if (blkClass == 1u) {
+    // w56: Systematic Native-MERS + 5-Tier Physical Material Model (replaces fragile per-block RGB heuristics!)
+    bool isFoliageMat = (blkClass == 1u) || (subsurface > 0.15 && blkClass != 26u && emissive <= 0.02 && (blkClass == 0u || blkClass == 39u));
+    if (isFoliageMat) {
         matFlags |= MAT_FLAG_FOLIAGE_CUTOUT;
     }
-    float3 s      = c0.rgb; float sPeak = max(s.r, max(s.g, s.b));
+    float3 s      = c0.rgb;
+    float  sPeak  = max(s.r, max(s.g, s.b));
+    float  sMin   = min(s.r, min(s.g, s.b));
+    float  sChrom = sPeak - sMin;
     float  albLum = dot(linearAlbedo, float3(0.2126, 0.7152, 0.0722));
-    float3 ipbrF0 = float3(0.035, 0.035, 0.035);
-    float  ipbrR  = clamp(0.84 - (albLum - 0.24) * 0.14, 0.72, 0.92);
+    float3 ipbrF0 = float3(0.032, 0.032, 0.032);
+    float  ipbrR  = clamp(0.86 - (albLum - 0.24) * 0.12, 0.78, 0.94);
     uint   ipbrEmT = 0u;
-    if (blkClass == 1u 
-||
- subsurface > 0.15) { ipbrF0 = float3(0.020, 0.020, 0.020); ipbrR = clamp(0.96 - albLum * 0.04, 0.90, 0.98); }
-    else if (blkClass == 3u) { ipbrF0 = float3(0.035, 0.035, 0.035); ipbrR = 0.06; }
-    else if (blkClass == 29u) {
-        // w50: Rails - matte wooden ties, brushed-metal iron/gold rails (no mirror-chrome bloom!), subtle redstone accent
-        bool isRedstoneRail = (s.r > 0.58 && s.g < 0.20 && s.b < 0.16 && s.r > s.g * 3.0);
-        bool isWoodTie      = (!isRedstoneRail && s.r > s.b * 1.18 && s.g > s.b * 1.05 && s.r < 0.72);
-        if (isRedstoneRail) {
-            ipbrF0 = float3(0.05, 0.05, 0.05); ipbrR = 0.42; ipbrEmT = 4u;
-        } else if (isWoodTie) {
-            ipbrF0 = float3(0.030, 0.030, 0.030); ipbrR = 0.86;
-            matFlags &= ~MAT_EMISSIVE_TIER_MASK; emissive = 0.0;
-        } else {
-            ipbrF0 = clamp(linearAlbedo * 0.36 * metalReflBoost, float3(0.08, 0.08, 0.08), float3(0.32, 0.32, 0.32));
-            ipbrR  = clamp(0.68 - albLum * 0.06, 0.64, 0.76);
-            matFlags &= ~MAT_EMISSIVE_TIER_MASK; emissive = 0.0;
-        }
-    } else if (blkClass == 30u) {
-        float patina = smoothstep(0.02, 0.14, s.g - s.r) * smoothstep(0.01, 0.08, s.g - s.b * 0.90);
-        float seamR  = (1.0 - smoothstep(0.04, 0.20, albLum)) * 0.14;
-        float3 mF0   = clamp(lerp(float3(0.22, 0.22, 0.22), linearAlbedo * 0.95, 0.88) * metalReflBoost, float3(0.22, 0.22, 0.22), float3(0.94, 0.94, 0.94));
-        ipbrF0 = lerp(mF0, float3(0.05, 0.05, 0.05), patina);
-        ipbrR  = lerp(clamp((0.28 - albLum * 0.12 + seamR) * rcp(max(metalReflBoost, 0.5)), 0.12, 0.38), clamp(0.62 - albLum * 0.10, 0.48, 0.68), patina);
-    } else if (blkClass == 31u) {
-        bool isDia = (s.b > 0.62 
-&&
- s.g > 0.62 
-&&
- (s.b - s.r) > 0.12);
-        ipbrF0 = isDia ? float3(0.16, 0.18, 0.19) : lerp(float3(0.065, 0.065, 0.065), clamp(linearAlbedo * 0.55, float3(0.065, 0.065, 0.065), float3(0.14, 0.14, 0.14)), 0.45);
-        ipbrF0 = clamp(ipbrF0 * dielecGlossBoost, float3(0.04, 0.04, 0.04), float3(0.22, 0.22, 0.22));
-        ipbrR  = isDia ? clamp(0.14 - albLum * 0.06, 0.08, 0.18) : clamp((0.24 - albLum * 0.10) * rcp(max(dielecGlossBoost, 0.5)), 0.10, 0.28);
-    } else if (blkClass == 32u) {
-        float tileSm = smoothstep(0.018, 0.10, albLum);
-        float f0S = clamp(lerp(0.065, 0.115, smoothstep(0.02, 0.45, albLum)) * dielecGlossBoost, 0.04, 0.15);
-        ipbrF0 = float3(f0S, f0S, f0S);
-        ipbrR  = lerp(0.36, clamp((0.22 - albLum * 0.08) * rcp(max(dielecGlossBoost, 0.5)), 0.11, 0.24), tileSm);
-    } else if (blkClass == 33u) { ipbrF0 = float3(0.09, 0.05, 0.05); ipbrR = clamp(0.26 - albLum * 0.10, 0.15, 0.32); if (s.r > 0.42) ipbrEmT = 7u; }
-    else if (blkClass == 34u) { ipbrF0 = float3(0.05, 0.06, 0.10); ipbrR = clamp(0.28 - albLum * 0.10, 0.16, 0.34); }
-    else if (blkClass == 35u) { ipbrF0 = float3(0.06, 0.14, 0.08); ipbrR = clamp(0.22 - albLum * 0.10, 0.12, 0.28); }
-    else if (blkClass == 36u) { ipbrF0 = float3(0.11, 0.08, 0.16); ipbrR = 0.16; if (sPeak > 0.62) ipbrEmT = 8u; else if (sPeak > 0.32) ipbrEmT = 4u; }
-    else if (blkClass == 37u) { ipbrF0 = float3(0.04, 0.04, 0.04); ipbrR = 0.68; if (sPeak > 0.52 
-&&
- s.g >= s.r * 0.90) ipbrEmT = 3u; }
-    else if (blkClass >= 40u 
-&&
- blkClass <= 50u) {
-        ipbrF0 = float3(0.04, 0.04, 0.04); ipbrR = clamp(0.74 - albLum * 0.16, 0.58, 0.84);
-        bool isF = false; bool isM = false; uint oT = 0u;
-        if (blkClass == 40u) { isF = ((s.r - s.b) > 0.085 
-&&
- s.r > 0.44); isM = true; oT = 3u; }
-        else if (blkClass == 41u 
-||
- blkClass == 48u 
-||
- blkClass == 49u) { isF = (s.r > 0.52 
-&&
- s.g > 0.36 
-&&
- (s.r - s.b) > 0.22 
-&&
- (s.g - s.b) > 0.12); isM = true; oT = 6u; }
-        else if (blkClass == 42u) { bool io = (s.r > 0.48 
-&&
- (s.r - s.b) > 0.16); bool it = ((s.g - s.r) > 0.085 
-&&
- s.g > 0.40); isF = io 
-||
- it; isM = io; oT = io ? 5u : 4u; }
-        else if (blkClass == 43u) { isF = (s.r > 0.40 
-&&
- s.r > s.g * 1.42 
-&&
- s.r > s.b * 1.42); oT = 8u; }
-        else if (blkClass == 44u) { isF = (s.b > 0.36 
-&&
- s.b > s.r * 1.32 
-&&
- s.b > s.g * 1.12); oT = 6u; }
-        else if (blkClass == 45u) { isF = (s.g > 0.40 
-&&
- s.g > s.r * 1.32 
-&&
- s.g > s.b * 1.22); oT = 7u; }
-        else if (blkClass == 46u) { isF = (s.g > 0.50 
-&&
- s.b > 0.50 
-&&
- (s.b - s.r) > 0.11); oT = 9u; }
-        else if (blkClass == 47u) { isF = (s.r > 0.60 
-&&
- s.g > 0.54 
-&&
- s.b > 0.46); oT = 4u; }
-        else if (blkClass == 50u) { isF = (s.r > 0.42 
-&&
- s.g > 0.28 
-&&
- (s.r - s.b) > 0.11); isM = true; oT = 5u; }
-        if (isF) { ipbrF0 = isM ? lerp(float3(0.08, 0.08, 0.08), clamp(linearAlbedo * 1.15, float3(0.08, 0.08, 0.08), float3(0.95, 0.95, 0.95)), 0.84) : lerp(float3(0.07, 0.07, 0.07), clamp(linearAlbedo * 0.90, float3(0.07, 0.07, 0.07), float3(0.32, 0.32, 0.32)), 0.50); ipbrR = isM ? 0.18 : 0.16; ipbrEmT = oT; }
-    } else if (blkClass == 26u) {
-        // w55: Dedicated brewing stand class — 100% of yellow-green/gold/orange blaze rod glows; gray stone & iron arms stay matte!
+
+    // 1. Brewing stand checked BEFORE subsurface so 100% of the yellow-green/gold/orange blaze rod glows (stone/arms stay neutral-gray matte)
+    if (blkClass == 26u) {
         ipbrF0 = float3(0.032, 0.032, 0.032);
         ipbrR  = 0.86;
-        float warmPeak = max(s.r, s.g);
-        if (warmPeak > 0.26 && (warmPeak - s.b) > 0.10 && s.r > 0.20) {
+        if (sChrom > 0.08 && max(s.r, s.g) > s.b + 0.08 && max(s.r, s.g) > 0.22) {
             ipbrEmT = 11u;
         }
+    } else if (isFoliageMat) {
+        // 2. Foliage & vegetation: strictly matte
+        ipbrF0 = float3(0.020, 0.020, 0.020);
+        ipbrR  = clamp(0.96 - albLum * 0.04, 0.90, 0.98);
+    } else if (blkClass == 3u) {
+        // 3. Glass / Ice: smooth dielectric
+        ipbrF0 = float3(0.035, 0.035, 0.035);
+        ipbrR  = 0.06;
+    } else if (blkClass == 30u || (metalness > 0.45 && blkClass != 38u && blkClass != 39u)) {
+        // 4. Native Metals (uses Mojang/pack MERS metalness + roughness; weathered copper patina auto-matte)
+        float patina = smoothstep(0.02, 0.14, s.g - s.r) * smoothstep(0.01, 0.08, s.g - s.b * 0.90);
+        float3 mF0   = clamp(lerp(float3(0.20, 0.20, 0.20), linearAlbedo * 0.88, 0.85) * metalReflBoost, float3(0.18, 0.18, 0.18), float3(0.88, 0.88, 0.88));
+        float  mR    = clamp(lerp(0.26, linearRoughness, 0.55) * rcp(max(metalReflBoost, 0.5)), 0.14, 0.48);
+        ipbrF0 = lerp(mF0, float3(0.045, 0.045, 0.045), patina);
+        ipbrR  = lerp(mR, clamp(0.64 - albLum * 0.08, 0.52, 0.72), patina);
+    } else if (blkClass >= 31u && blkClass <= 36u) {
+        // 5. Polished Stone, Gems, Amethyst: clean satin dielectric
+        float f0S = clamp(lerp(0.06, 0.13, smoothstep(0.04, 0.55, albLum)) * dielecGlossBoost, 0.04, 0.16);
+        ipbrF0 = float3(f0S, f0S, f0S);
+        ipbrR  = clamp((0.26 - albLum * 0.08) * rcp(max(dielecGlossBoost, 0.5)), 0.14, 0.34);
     } else if (blkClass >= 11u && blkClass <= 25u) {
+        // Emitter blocks: trust native MERS emissive from gbuf0Uint16.x; only suppress lower wooden torch sticks
         uint bEm = blkClass - 10u;
-        if (bEm == 4u || bEm == 7u || bEm == 9u || bEm == 10u) {
-            // w47: Torches, candles, campfires: strictly matte wooden sticks, flame tip ONLY in upper block half
-            ipbrF0 = float3(0.022, 0.022, 0.022);
-            ipbrR  = 0.95;
-            float locY = frac(worldPos.y);
-            bool inFlameZone = (bEm == 10u || bEm == 9u) ? (locY > 0.47) : (locY > 0.30);
-            if (inFlameZone && sPeak > 0.78 && s.r > 0.72) {
-                ipbrEmT = bEm;
-            } else if (!inFlameZone) {
-                matFlags &= ~MAT_EMISSIVE_TIER_MASK;
-                emissive = 0.0;
-            }
-        } else if (bEm == 6u) {
-            // w54: Brewing stand blaze rod (including bright yellow-gold top), glow berries, magma, lava cauldron
-            ipbrF0 = float3(0.032, 0.032, 0.032);
-            ipbrR  = 0.88;
-            float warmPeak = max(s.r, s.g);
-            if (warmPeak > 0.32 && (warmPeak - s.b) > 0.14 && s.r >= s.g * 0.72) { ipbrEmT = 11u; }
-        } else if (bEm == 3u) {
-            // Ender chest, end portal frame, firefly bush, eyeblossom
-            ipbrF0 = float3(0.05, 0.05, 0.05);
-            ipbrR  = 0.52;
-            float chroma = sPeak - min(s.r, min(s.g, s.b));
-            if (sPeak > 0.40 && chroma > 0.14) { ipbrEmT = 6u; }
-        } else if (bEm == 1u) {
-            // Enchanting table / sculk
-            ipbrF0 = float3(0.05, 0.05, 0.05);
-            ipbrR  = 0.45;
-            if (s.b > 0.42 && (s.b - s.r) > 0.12) { ipbrEmT = 5u; }
-        } else {
-            ipbrF0 = float3(0.055, 0.055, 0.055);
-            ipbrR  = clamp(0.38 - albLum * 0.12, 0.22, 0.46);
+        ipbrF0 = float3(0.032, 0.032, 0.032);
+        ipbrR  = (bEm == 4u || bEm == 7u || bEm == 9u || bEm == 10u) ? 0.94 : 0.62;
+        if ((bEm == 9u || bEm == 10u) && frac(worldPos.y) <= 0.47 && emissive <= 0.04) {
+            matFlags &= ~MAT_EMISSIVE_TIER_MASK;
+            emissive = 0.0;
         }
-    } else if (blkClass == 38u) { ipbrF0 = float3(0.030, 0.030, 0.030); ipbrR = clamp(0.86 - (albLum - 0.22) * 0.12, 0.78, 0.92); }
-    else if (blkClass == 39u) { ipbrF0 = float3(0.032, 0.032, 0.032); ipbrR = clamp(0.90 - albLum * 0.10, 0.80, 0.95); }    else if (blkClass == 0u && metalness > 0.55) {
-        // w48: Only genuine metallic pack surfaces (metalness > 0.55) override matte default when unclassified;
-        // eliminates glossy clingfilm sheen on matte wood, leaves, grass, and stone!
-        ipbrF0 = clamp(lerp(float3(0.18, 0.18, 0.18), linearAlbedo * 0.65, 0.85) * metalReflBoost, float3(0.14, 0.14, 0.14), float3(0.52, 0.52, 0.52));
-        ipbrR  = clamp(max(linearRoughness, 0.42), 0.40, 0.68);
     }
     if (ipbrEmT > 0u 
 &&

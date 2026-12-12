@@ -595,26 +595,19 @@ float3 AgxContrastApprox(float3 x) {
 }
 
 float3 ToneMapAgX(float3 color) {
-    // Matches GLSL column-major agxInset/agxOutset exactly (rows transposed for HLSL mul(M, v))
-    static const float3x3 agxInset = float3x3(
-        0.842479062253094, 0.0784335999999992, 0.0792237451477643,
-        0.0423282422610123, 0.878468636469772, 0.0791661274605434,
-        0.0423756549057051, 0.0784336,          0.879142973793104
-    );
-    static const float3x3 agxOutset = float3x3(
-         1.19687900512017,  -0.0980208811401368, -0.0990297440797205,
-        -0.0528968517574562, 1.15190312990417,   -0.0989611768448433,
-        -0.0529716355144438,-0.0980434501171241,  1.15107367264116
-    );
-    const float minEv = -12.47393;
-    const float maxEv =   4.026069;
-
-    float3 val = mul(agxInset, max(color, 1e-6));
-    val        = clamp(log2(val), minEv, maxEv);
-    val        = (val - minEv) / (maxEv - minEv);
-    val        = AgxContrastApprox(val);
-    val        = mul(agxOutset, val);
-    return saturate(val);
+    // w56: Clean Khronos PBR-Neutral tonemapper (removes AgX/Vibrant Visuals milky highlight sheen across all blocks!)
+    float3 col       = max(color, float3(0.0, 0.0, 0.0)) * 0.80;
+    const float sc   = 0.68;
+    const float dSat = 0.16;
+    float peak       = max(col.r, max(col.g, col.b));
+    if (peak >= sc) {
+        float d       = 1.0 - sc;
+        float newPeak = 1.0 - (d * d) * rcp(peak + d - sc);
+        col          *= newPeak * rcp(max(peak, 1e-5));
+        float g       = 1.0 - rcp(dSat * (peak - newPeak) + 1.0);
+        col           = lerp(col, float3(newPeak, newPeak, newPeak), g);
+    }
+    return saturate(LinearToSrgb(saturate(col)));
 }
 
 float InterleavedGradientNoise(float2 px) {
@@ -782,37 +775,53 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     float  relD  = (diffF.r + diffF.g + diffF.b) * rcp(preF.r + preF.g + preF.b + 0.06);
                     if (relD > 0.28) { isFwdOverlayHand = true; }
                 } else if (fLum > 0.002) {
-                    // w55: Relight unshadowed daytime forward blocks (rails) using local DXR irradiance underneath while keeping night fireflies & smoke intact
-                    float  outerTrim = smoothstep(0.048, 0.155, fLum);
-                    float3 albUnder  = clamp(g_Color1.SampleLevel(g_PointClamp, sampleUv, 0).rgb, 0.05, 0.99);
-                    float3 irrUnder  = preF * rcp(albUnder);
-                    float  irrULum   = Luminance(irrUnder);
-                    float3 irrTint   = (irrULum > 1e-4) ? lerp(float3(1.0, 1.0, 1.0), clamp(irrUnder * rcp(irrULum), 0.35, 1.85), 0.72) : float3(1.0, 1.0, 1.0);
-                    float  railMask  = dayFwdW * smoothstep(0.35, 1.40, fLum);
-                    float  shadeMul  = lerp(1.0, clamp(irrULum * 0.92 + 0.04, 0.05, 1.15), railMask);
-                    float  fwdGain   = lerp(0.54, 0.30, dayFwdW) * shadeMul;
-                    float3 fwdScaled = fwdAdd * lerp(float3(1.0, 1.0, 1.0), irrTint, railMask) * (outerTrim * fwdGain * rcp(1.0 + fLum * lerp(1.15, 2.20, dayFwdW)));
-                    if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
-                        float  pStep  = max(floor(float(g_OutSize.y) * (1.0 / 480.0) + 0.5), 2.0);
-                        uint2  cellPx = uint2(floor(float2(px) / pStep));
-                        float2 snapUv = clamp((float2(cellPx) + 0.5) * pStep * rcp(max(float2(g_OutSize), float2(1.0, 1.0))), 0.001, 0.999);
-                        float3 sSrc   = max(g_SrcColor5.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
-                        float3 sPre   = max(g_Color0.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
-                        float3 sAdd   = max(sSrc - sPre, 0.0);
-                        float  sLum   = Luminance(sAdd) * smoothstep(0.058, 0.175, Luminance(sAdd));
-                        uint   bIdx   = ((cellPx.x & 3u) + (cellPx.y & 3u) * 4u) & 15u;
-                        static const float kB16[16] = {
-                             0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
-                            12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
-                             3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
-                            15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0
-                        };
-                        float bThr = kB16[bIdx];
-                        float qLum = floor(sLum * 8.0 + bThr) * 0.125;
-                        float rawS = Luminance(sAdd);
-                        fwdScaled  = (rawS > 1e-4) ? (sAdd * (qLum * rcp(rawS)) * (fwdGain * rcp(1.0 + qLum * lerp(1.15, 2.40, dayFwdW)))) : float3(0.0, 0.0, 0.0);
+                    // w56: Clean 3-way forward-pass separation (emissive portals / daytime forward rails / soft firefly particles)
+                    bool isPortalFwd = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.08);
+                    if (isPortalFwd) {
+                        // Nether portal: never divide by background albedo or Bayer-snap -> ZERO movement flicker!
+                        hdr = preF + fwdAdd * (0.78 * rcp(1.0 + fLum * 0.45));
+                    } else if (dayFwdW > 0.12 && fLum >= 0.36) {
+                        // Daytime RenderChunkForwardPBR blocks (rails): relight by smooth 4-tap local DXR irradiance underneath (zero firefly overwrite!)
+                        float2 rStep = float2(10.0, 10.0) * rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
+                        float3 irrAcc = float3(0.0, 0.0, 0.0);
+                        static const float2 kROff[4] = { float2(-1.0, 0.0), float2(1.0, 0.0), float2(0.0, -1.0), float2(0.0, 1.0) };
+                        [unroll] for (uint ri = 0u; ri < 4u; ++ri) {
+                            float2 ruv = clamp(sampleUv + kROff[ri] * rStep, 0.002, 0.998);
+                            float3 rc0 = max(g_Color0.SampleLevel(g_LinearClamp, ruv, 0).rgb, 0.0);
+                            float3 rc1 = clamp(g_Color1.SampleLevel(g_LinearClamp, ruv, 0).rgb, 0.08, 0.99);
+                            irrAcc    += min(rc0 * rcp(rc1), float3(3.0, 3.0, 3.0));
+                        }
+                        float3 irrLoc   = irrAcc * 0.25;
+                        float3 fwdNorm  = fwdAdd * rcp(max(fLum, 1e-4));
+                        float  baseRefl = clamp(fLum * rcp(fLum + 2.2), 0.12, 0.82);
+                        hdr = lerp(preF, fwdNorm * irrLoc * (baseRefl * 0.95), 0.92);
+                    } else {
+                        // Soft particles (fireflies, campfire smoke, rain)
+                        float  outerTrim = smoothstep(0.048, 0.155, fLum);
+                        float  fwdGain   = lerp(0.54, 0.30, dayFwdW);
+                        float3 fwdScaled = fwdAdd * (outerTrim * fwdGain * rcp(1.0 + fLum * lerp(1.15, 2.20, dayFwdW)));
+                        if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u && fLum < 0.36) {
+                            float  pStep  = max(floor(float(g_OutSize.y) * (1.0 / 480.0) + 0.5), 2.0);
+                            uint2  cellPx = uint2(floor(float2(px) / pStep));
+                            float2 snapUv = clamp((float2(cellPx) + 0.5) * pStep * rcp(max(float2(g_OutSize), float2(1.0, 1.0))), 0.001, 0.999);
+                            float3 sSrc   = max(g_SrcColor5.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
+                            float3 sPre   = max(g_Color0.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
+                            float3 sAdd   = max(sSrc - sPre, 0.0);
+                            float  sLum   = Luminance(sAdd) * smoothstep(0.058, 0.175, Luminance(sAdd));
+                            uint   bIdx   = ((cellPx.x & 3u) + (cellPx.y & 3u) * 4u) & 15u;
+                            static const float kB16[16] = {
+                                 0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
+                                12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
+                                 3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
+                                15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0
+                            };
+                            float bThr = kB16[bIdx];
+                            float qLum = floor(sLum * 8.0 + bThr) * 0.125;
+                            float rawS = Luminance(sAdd);
+                            fwdScaled  = (rawS > 1e-4) ? (sAdd * (qLum * rcp(rawS)) * (fwdGain * rcp(1.0 + qLum * lerp(1.15, 2.20, dayFwdW)))) : float3(0.0, 0.0, 0.0);
+                        }
+                        hdr = preF + fwdScaled;
                     }
-                    hdr = preF + fwdScaled;
                 }
             }
         }
@@ -877,7 +886,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    if ((g_Flags & POST_FLAG_BLOOM) != 0u && g_BloomQuality > 0u) {
+    if (g_DebugView != 1u && (g_Flags & POST_FLAG_BLOOM) != 0u && g_BloomQuality > 0u) {
         hdr += max(g_BloomTex.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0) * (0.28 * g_BloomStrength);
         if (g_PostOpticsB.z > 0.01 && g_DebugView == 0u) {
             // Retro 4-axis cross-star highlight glare on ultra-bright beacons/glints/lanterns
@@ -924,7 +933,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         float lHdr = Luminance(hdr);
         hdr *= rcp(max(1.0 + lHdr * (rOff - 1.0) * 0.08, 0.25));
     }
-    float3 srgb    = pow(max(ToneMapAgX(hdr), 0.0), 1.14 * max(g_PostGradeA.y, 0.50));
+    float3 srgb    = pow(max(ToneMapAgX(hdr), 0.0), 1.08 * max(g_PostGradeA.y, 0.50));
     srgb           = saturate((srgb - 0.5) * g_PostGradeA.x + 0.5 + g_PostGradeB.x);
     float  postLum = Luminance(srgb);
     srgb          *= lerp(float3(1.0, 1.0, 1.0), float3(1.02, 1.005, 0.98), smoothstep(0.18, 0.72, postLum));
