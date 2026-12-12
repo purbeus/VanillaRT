@@ -204,21 +204,22 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     uint   blkClass      = 0u;
     bool   hasVoxelClass = (entityMask < 0.5 && maxRelAxis < 116.0);
     if (hasVoxelClass) {
-        uint3 vc3 = uint3(int3(floor(worldPos + origWorldN * 0.03))) & 255u;
+        uint3 vc3      = uint3(int3(floor(worldPos + origWorldN * 0.05))) & 255u;
         uint  blkAbove = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
-        // w52: Flat 1/16-block rails sit at y+0.0625; check voxel above first so rails never fall through to hopper (30u)!
-        if (origWorldN.y > 0.35 && blkAbove == 29u) {
-            blkClass = 29u;
-        } else {
-            uint3 vc1 = uint3(int3(floor(worldPos - origWorldN * 0.06))) & 255u;
-            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
-            if (blkClass == 0u) {
-                uint3 vc2 = uint3(int3(floor(worldPos - origWorldN * 0.22))) & 255u;
-                blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc2), 0));
-            }
-            if (blkClass == 0u) {
-                blkClass = blkAbove;
-            }
+        uint  blkUpY   = (origWorldN.y > 0.45) ? g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos + float3(0.0, 0.14, 0.0)))) & 255u), 0)) : 0u;
+        if (blkAbove == 29u || blkUpY == 29u) {
+            // w57: Exact hardware-aligned rail-underneath tag in col3.a (0.25) for unified day/night forward rail relighting
+            // while keeping the underlying grass/hopper block's true material class intact in transparent rail gaps!
+            entityMask = 0.25;
+        }
+        uint3 vc1 = uint3(int3(floor(worldPos - origWorldN * 0.06))) & 255u;
+        blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
+        if (blkClass == 0u) {
+            uint3 vc2 = uint3(int3(floor(worldPos - origWorldN * 0.22))) & 255u;
+            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc2), 0));
+        }
+        if (blkClass == 0u && blkAbove != 29u) {
+            blkClass = blkAbove;
         }
     }
     // w56: Systematic Native-MERS + 5-Tier Physical Material Model (replaces fragile per-block RGB heuristics!)

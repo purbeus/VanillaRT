@@ -38,6 +38,7 @@ bool IsDeadVvFormat(DXGI_FORMAT fmt) noexcept {
 thread_local ID3D12GraphicsCommandList* tl_LastCmd = nullptr;
 thread_local uint8_t                    tl_OmSkip  = 0u;
 thread_local uint8_t                    tl_PsoSkip = 0u;
+ID3D12GraphicsCommandList*              g_HandForwardCmdList = nullptr;
 std::unordered_set<std::string>         g_SkipMatDigests;
 std::unordered_set<std::string>         g_ActorPrepassDigests;
 std::atomic<bool>                       g_SkipDigestsLoaded{ false };
@@ -502,7 +503,8 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
         dsv != nullptr && dsv != mTargets.opaqueDepth && dsv != mTargets.translucentDepth) {
         const D3D12_RESOURCE_DESC dd = dsv->GetDesc();
         if (dd.Width == mTargets.width && dd.Height == mTargets.height) {
-            mTargets.handDepth = dsv;
+            mTargets.handDepth   = dsv;
+            g_HandForwardCmdList = cmdList;
         }
     }
 
@@ -596,12 +598,15 @@ void RenderDragonFrontend::OnResourceBarrier(
             mTargets.forwardBeginBeforeState = static_cast<uint32_t>(beforeState);
         } else if ((beforeState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0 &&
                    (afterState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0 &&
-                   afterState != kForwardPreState &&
-                   (mTargets.forwardBeginCmdList != nullptr || mTargets.ssrCompositeCmdList != nullptr) &&
-                   mTargets.forwardEndCmdList == nullptr) {
-            // w55: Ignore intermediate 0x4->0x8C0 pre-hand barrier so hand ALWAYS renders AND F1 particles stay visible!
-            mTargets.forwardEndCmdList    = cmdList;
-            mTargets.forwardEndAfterState = static_cast<uint32_t>(afterState);
+                   mTargets.preHudDoneCmdList == nullptr &&
+                   (mTargets.forwardBeginCmdList != nullptr || mTargets.ssrCompositeCmdList != nullptr)) {
+            // w57: Order-independent hand/F1 forward-end latch: always prefer g_HandForwardCmdList when present,
+            // and fall back to World Forward's 0x4->0x8C0 barrier under F1 so rails, portals & smoke NEVER disappear!
+            if (cmdList == g_HandForwardCmdList || mTargets.forwardEndCmdList == nullptr ||
+                (mTargets.forwardEndCmdList != g_HandForwardCmdList && afterState != kForwardPreState)) {
+                mTargets.forwardEndCmdList    = cmdList;
+                mTargets.forwardEndAfterState = static_cast<uint32_t>(afterState);
+            }
         }
     }
 }
@@ -727,6 +732,8 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mTargets.forwardBeginCmdList        = nullptr;
         mTargets.forwardEndCmdList          = nullptr;
         mTargets.ssrCompositeCmdList        = nullptr;
+        mTargets.handDepth                  = nullptr;
+        g_HandForwardCmdList                = nullptr;
         mTargets.forwardBeginBeforeState    = 0u;
         mTargets.forwardEndAfterState       = 0u;
         mGbufDoneCmdLists.clear();
@@ -774,6 +781,7 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
 void RenderDragonFrontend::OnBeforeResize() noexcept {
     std::lock_guard<std::mutex> lock(mMutex);
     mTargets                   = {};
+    g_HandForwardCmdList       = nullptr;
     mOpaqueDsvLockedThisFrame  = false;
     mDepthRolesLockedByBarrier = false;
     mPostRtLogCount            = 0u;

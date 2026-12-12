@@ -1031,6 +1031,19 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
     }
 
     if (!mRdOutputLdr || !mRdC6 || !mRdC7 || !mRdOpaqueDepthCopy || mRdOutputW != outW || mRdOutputH != outH) {
+        if (mRdOutputW != 0u && (mRdOutputW != outW || mRdOutputH != outH)) {
+            // w57: Bedrock resizes its deferred MRT 1-2 frames AFTER ResizeBuffers; flush GPU idle and reset DLSS-RR + scaled/post targets (eliminates resize flicker!)
+            FlushCommandQueueIdle(mDevice, mCommandQueue);
+            g_FinalPostPass.DeferReleaseSizedResources();
+            if (mStateTracker != nullptr) {
+                mStateTracker->DeferReleaseScaledResources();
+            }
+            if (mStreamline != nullptr) {
+                mStreamline->FreeViewportResources();
+            }
+            mResetDlssHistory = true;
+            mCamera.InvalidateHistory();
+        }
         mRdOutputLdr.Reset();
         mRdC6.Reset();
         mRdC7.Reset();
