@@ -916,11 +916,11 @@ bool BuildSubchunkMesh(
                         BridgeEmissiveLight l{};
                         float ox = 0.5f, oy = info.isSmallEmit ? 0.62f : 0.50f, oz = 0.5f;
                         if (info.voxelClass == 4u && info.shapeKind == 8u && info.shapeMeta >= 1u && info.shapeMeta <= 4u) {
-                            oy = 0.78f;
-                            if (info.shapeMeta == 1u) ox = 0.76f;
-                            else if (info.shapeMeta == 2u) ox = 0.24f;
-                            else if (info.shapeMeta == 3u) oz = 0.76f;
-                            else if (info.shapeMeta == 4u) oz = 0.24f;
+                            oy = 0.76f;
+                            if (info.shapeMeta == 1u) ox = 0.72f;
+                            else if (info.shapeMeta == 2u) ox = 0.28f;
+                            else if (info.shapeMeta == 3u) oz = 0.72f;
+                            else if (info.shapeMeta == 4u) oz = 0.28f;
                         } else if (info.voxelClass == 4u && info.shapeKind == 9u) {
                             oy = (info.shapeMeta != 0u) ? 0.34f : 0.28f;
                         }
@@ -1154,12 +1154,12 @@ bool BuildSubchunkMesh(
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.125f, 1.0f, 0.125f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.875f, 0.125f, 1.0f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, cullMask);
                     } else if (c.shapeKind == 8u) {
-                    // w50: Fuller attached torch stick micro-shadow so DLSS-RR preserves crisp stick shadows
+                    // w50B: Wall-torch stick pulled 0.08m off wall so wall rayOrigin starts strictly outside box (front-face hit!)
                     if (c.shapeMeta == 0u)      EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.42f, 0.02f, 0.42f, 0.58f, 0.50f, 0.58f, c.matIdTop, c.matIdSide, 0u);
-                    else if (c.shapeMeta == 1u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.70f, 0.18f, 0.42f, 0.98f, 0.64f, 0.58f, c.matIdTop, c.matIdSide, 0u);
-                    else if (c.shapeMeta == 2u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.02f, 0.18f, 0.42f, 0.30f, 0.64f, 0.58f, c.matIdTop, c.matIdSide, 0u);
-                    else if (c.shapeMeta == 3u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.42f, 0.18f, 0.70f, 0.58f, 0.64f, 0.98f, c.matIdTop, c.matIdSide, 0u);
-                    else if (c.shapeMeta == 4u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.42f, 0.18f, 0.02f, 0.58f, 0.64f, 0.30f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 1u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.72f, 0.24f, 0.43f, 0.92f, 0.62f, 0.57f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 2u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.08f, 0.24f, 0.43f, 0.28f, 0.62f, 0.57f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 3u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.43f, 0.24f, 0.72f, 0.57f, 0.62f, 0.92f, c.matIdTop, c.matIdSide, 0u);
+                    else if (c.shapeMeta == 4u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.43f, 0.24f, 0.08f, 0.57f, 0.62f, 0.28f, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 9u) {
                     // w50: Standing vs hanging lantern iron base + top cap (emitter at y=0.28 / 0.34 casts ceiling and floor shadows!)
                     const float yOff = (c.shapeMeta != 0u) ? 0.0625f : 0.0f;
@@ -1355,7 +1355,7 @@ void StandaloneChunkStreamer::NotifyBlockChanged(int32_t bx, int32_t by, int32_t
         const SubchunkKey k{ qx, qy, qz };
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         static std::atomic<uint32_t> sEditDiagLogs{ 0u };
-        if (sEditDiagLogs.fetch_add(1u, std::memory_order_relaxed) < 12u && g_LogFn != nullptr) {
+        if (g_HasSeededOnce && sEditDiagLogs.fetch_add(1u, std::memory_order_relaxed) < 16u && g_LogFn != nullptr) {
             const bool wb = (g_BuiltSet.find(k) != g_BuiltSet.end());
             const bool wq = (g_QueuedSet.find(k) != g_QueuedSet.end());
             auto eit = g_EmptyBuildCounts.find(k);

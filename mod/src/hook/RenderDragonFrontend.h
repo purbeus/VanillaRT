@@ -108,7 +108,8 @@ private:
         DeadVvPost = 2u,
         AllowGeom  = 3u, // GBuffer MRT, ForwardPBR, UI
         VvCompute  = 4u,
-        ExactSkip  = 5u, // Exact .material.bin digest skip (Clouds/CloudsForwardPBR)
+        ExactSkip    = 5u, // Exact .material.bin digest skip (Clouds/CloudsForwardPBR)
+        ActorPrepass = 6u, // Exact Actor*Prepass.material.bin digest (entities/players/banners)
     };
 
     static constexpr uint32_t kCmdSkipTableSize = 512u;
@@ -157,6 +158,7 @@ private:
     std::unordered_set<uint64_t>                   mLoggedDispatchShapes;
     std::atomic<uint32_t>                          mClassifiedGfxPsos{ 0u };
     std::atomic<uint32_t>                          mClassifiedCsPsos{ 0u };
+    std::atomic<uint32_t>                          mClassifiedActorPsos{ 0u };
 
     mutable std::shared_mutex                      mPsoMutex;
     std::unordered_map<ID3D12PipelineState*, PsoClass> mPsoClasses;

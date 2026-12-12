@@ -101,6 +101,12 @@ bool IsExactSkipShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTEC
     if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && g_SkipMatDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
     return false;
 }
+bool IsActorPrepassShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
+    if (g_ActorPrepassDigests.empty()) return false;
+    if (ps.pShaderBytecode && ps.BytecodeLength >= 32u && g_ActorPrepassDigests.count(ExtractDxbcHex16(ps.pShaderBytecode, ps.BytecodeLength))) return true;
+    if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && g_ActorPrepassDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
+    return false;
+}
 
 } // namespace
 
@@ -173,7 +179,7 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PI
     if (!mEnabled || desc == nullptr || pso == nullptr) return;
     EnsureSkipMaterialDigestsLoaded();
     PsoClass cls = PsoClass::Unknown;
-    if (IsExactSkipShader(desc->VS, desc->PS)) { cls = PsoClass::ExactSkip; } else
+    if (IsExactSkipShader(desc->VS, desc->PS)) { cls = PsoClass::ExactSkip; } else if (IsActorPrepassShader(desc->VS, desc->PS)) { cls = PsoClass::ActorPrepass; mClassifiedActorPsos.fetch_add(1u, std::memory_order_relaxed); } else
     if (desc->NumRenderTargets == 0u &&
         (desc->DSVFormat == DXGI_FORMAT_D16_UNORM || desc->DSVFormat == DXGI_FORMAT_R16_TYPELESS)) {
         cls = PsoClass::ShadowMap;
@@ -640,7 +646,7 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
     if (pso == static_cast<uint8_t>(PsoClass::ExactSkip) && mSkipVvActive.load(std::memory_order_relaxed)) {
         mSkippedVvDraws.fetch_add(1u, std::memory_order_relaxed); return true;
     }
-    if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom)) {
+    if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom) || pso == static_cast<uint8_t>(PsoClass::ActorPrepass)) {
         return false;
     }
     if ((pso == static_cast<uint8_t>(PsoClass::ShadowMap) || om == 1u) && mSkipShadowsActive.load(std::memory_order_relaxed)) {
@@ -733,8 +739,8 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
     if (!sLoggedDrawSkip && (sd > 0u || vd > 0u || vc > 0u)) {
         sLoggedDrawSkip = true;
         char dsBuf[192]{};
-        std::snprintf(dsBuf, sizeof(dsBuf), "[RD_VV_DRAW_SKIP] skippedShadowDraws=%u skippedVvDraws=%u skippedVvDispatches=%u gfxPso=%u csPso=%u",
-            sd, vd, vc, mClassifiedGfxPsos.load(std::memory_order_relaxed), mClassifiedCsPsos.load(std::memory_order_relaxed));
+        std::snprintf(dsBuf, sizeof(dsBuf), "[RD_VV_DRAW_SKIP] skippedShadowDraws=%u skippedVvDraws=%u skippedVvDispatches=%u gfxPso=%u csPso=%u actorPso=%u",
+            sd, vd, vc, mClassifiedGfxPsos.load(std::memory_order_relaxed), mClassifiedCsPsos.load(std::memory_order_relaxed), mClassifiedActorPsos.load(std::memory_order_relaxed));
         D3D12ArkeHook::LogCalibrationLine(dsBuf);
     }
 
