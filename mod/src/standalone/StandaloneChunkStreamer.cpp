@@ -81,6 +81,37 @@ std::unordered_set<SubchunkKey, SubchunkKeyHash>    g_QueuedSet;
 std::unordered_set<SubchunkKey, SubchunkKeyHash>    g_BuiltSet;
 std::unordered_map<SubchunkKey, uint8_t, SubchunkKeyHash> g_EmptyBuildCounts;
 
+// w54: Toroidal-safe 256^3 voxel-ID cache + SubChunk storage-pointer tracker + camera block pos
+struct VoxelSlice4K { uint8_t data[4096]; };
+struct VoxelSlotOwner { int32_t cx = 0x7FFFFFFF, cy = 0x7FFFFFFF, cz = 0x7FFFFFFF; };
+std::unordered_map<SubchunkKey, VoxelSlice4K, SubchunkKeyHash> g_VoxelSliceCache;
+VoxelSlotOwner                                                  g_VoxelSlotOwners[16][16][16]{};
+std::unordered_map<SubchunkKey, const void*, SubchunkKeyHash>   g_BuiltStorPtr;
+std::atomic<int32_t> g_CamSubX{ 0 }, g_CamSubY{ 4 }, g_CamSubZ{ 0 };
+std::atomic<int32_t> g_CamBlkX{ 0 }, g_CamBlkZ{ 0 };
+
+void TrySubmitLocalVoxelSlice(const SubchunkKey& k, const uint8_t ids4096[4096], bool forceUpload = false) noexcept {
+    const int32_t ccx = g_CamSubX.load(std::memory_order_relaxed);
+    const int32_t ccy = g_CamSubY.load(std::memory_order_relaxed);
+    const int32_t ccz = g_CamSubZ.load(std::memory_order_relaxed);
+    if (std::abs(k.cx - ccx) > 7 || std::abs(k.cy - ccy) > 7 || std::abs(k.cz - ccz) > 7) {
+        return; // Strictly outside +/-7 (15x15x15 < 16^3): NEVER wrap and corrupt local toroidal slots!
+    }
+    auto& own = g_VoxelSlotOwners[static_cast<uint32_t>(k.cx) & 15u][static_cast<uint32_t>(k.cy) & 15u][static_cast<uint32_t>(k.cz) & 15u];
+    if (!forceUpload && own.cx == k.cx && own.cy == k.cy && own.cz == k.cz) {
+        return;
+    }
+    own.cx = k.cx; own.cy = k.cy; own.cz = k.cz;
+    dxr::RenderDragonUnpackPass::SubmitVoxelBlockIdSubchunk(k.cx, k.cy, k.cz, ids4096);
+}
+
+void ResetVoxelOwnershipTable() noexcept {
+    for (int x = 0; x < 16; ++x)
+        for (int y = 0; y < 16; ++y)
+            for (int z = 0; z < 16; ++z)
+                g_VoxelSlotOwners[x][y][z] = VoxelSlotOwner{};
+}
+
 void OnSubchunkEvictedFromGpu(int32_t cx, int32_t cy, int32_t cz) noexcept {
     const SubchunkKey k{ cx, cy, cz };
     std::lock_guard<std::mutex> lk(g_QueueMutex);
@@ -953,7 +984,13 @@ bool BuildSubchunkMesh(
         }
     }
 
-    dxr::RenderDragonUnpackPass::SubmitVoxelBlockIdSubchunk(key.cx, key.cy, key.cz, ipbrSlice);
+    {
+        // w54: Cache slice on CPU and only upload to 256^3 GPU texture if within strict +/-7 local window
+        VoxelSlice4K& vs = g_VoxelSliceCache[key];
+        std::memcpy(vs.data, ipbrSlice, 4096u);
+        TrySubmitLocalVoxelSlice(key, vs.data, true);
+        g_BuiltStorPtr[key] = storC;
+    }
     if (!anySolid && outMesh.emissiveLights.empty()) {
         return true; // Empty subchunk (still valid, clears stale mesh if any)
     }
@@ -1358,11 +1395,14 @@ void StandaloneChunkStreamer::NotifyBlockChanged(int32_t bx, int32_t by, int32_t
     const int32_t cy = by >> 4;
     const int32_t cz = bz >> 4;
     const uint32_t curStreamed = mStreamedCount.load(std::memory_order_relaxed);
-    auto markDirty = [curStreamed](int32_t qx, int32_t qy, int32_t qz) noexcept {
+    const bool nearPlayerEdit =
+        (std::abs(bx - g_CamBlkX.load(std::memory_order_relaxed)) <= 10 &&
+         std::abs(bz - g_CamBlkZ.load(std::memory_order_relaxed)) <= 10);
+    auto markDirty = [curStreamed, nearPlayerEdit](int32_t qx, int32_t qy, int32_t qz) noexcept {
         if (qy < -8 || qy > 24) return;
         const SubchunkKey k{ qx, qy, qz };
         std::lock_guard<std::mutex> lk(g_QueueMutex);
-        if (g_HasSeededOnce && curStreamed >= 400u && g_DirtyQueue.size() < 32u && g_EditDiagLogs.fetch_add(1u, std::memory_order_relaxed) < 12u && g_LogFn != nullptr) {
+        if (nearPlayerEdit && g_HasSeededOnce && curStreamed >= 200u && g_EditDiagLogs.fetch_add(1u, std::memory_order_relaxed) < 12u && g_LogFn != nullptr) {
             const bool wb = (g_BuiltSet.find(k) != g_BuiltSet.end());
             const bool wq = (g_QueuedSet.find(k) != g_QueuedSet.end());
             auto eit = g_EmptyBuildCounts.find(k);
@@ -1672,6 +1712,11 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     const int32_t camCx = static_cast<int32_t>(std::floor(camPos[0] / 16.0f));
     const int32_t camCy = static_cast<int32_t>(std::floor(camPos[1] / 16.0f));
     const int32_t camCz = static_cast<int32_t>(std::floor(camPos[2] / 16.0f));
+    g_CamSubX.store(camCx, std::memory_order_relaxed);
+    g_CamSubY.store(camCy, std::memory_order_relaxed);
+    g_CamSubZ.store(camCz, std::memory_order_relaxed);
+    g_CamBlkX.store(static_cast<int32_t>(std::floor(camPos[0])), std::memory_order_relaxed);
+    g_CamBlkZ.store(static_cast<int32_t>(std::floor(camPos[2])), std::memory_order_relaxed);
 
     // w39: Reset stale subchunks from prior world/dimension immediately on chunkSource change or long teleport.
     const bool bigJump = g_HasSeededOnce &&
@@ -1689,6 +1734,9 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             g_EmptyBuildCounts.clear();
         }
         g_BlockCache.clear();
+        g_VoxelSliceCache.clear();
+        g_BuiltStorPtr.clear();
+        ResetVoxelOwnershipTable();
         dxr::RenderDragonUnpackPass::ClearVoxelBlockIdVolume();
         for (const auto& sk : stale) {
             mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
@@ -1740,7 +1788,34 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 }
             }
             for (const auto& sk : farEvict) {
+                g_VoxelSliceCache.erase(sk);
+                g_BuiltStorPtr.erase(sk);
                 mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
+            }
+            // w54: Refresh any cached local +/-7 voxel slices whose toroidal slot belonged to an older chunk
+            for (const auto& [vk, vslice] : g_VoxelSliceCache) {
+                TrySubmitLocalVoxelSlice(vk, vslice.data, false);
+            }
+        }
+        if (periodicRetry) {
+            // w54: Detect Bedrock SubChunkStorage pointer swaps (placeholder -> deserialized chunk) within r<=6
+            int32_t dummyMinY = -64;
+            for (int dx = -6; dx <= 6; ++dx) {
+                for (int dz = -6; dz <= 6; ++dz) {
+                    std::shared_ptr<void> lcChk = SafeGetExistingChunk(chunkSrc, camCx + dx, camCz + dz, mStructs.csGetExistingChunkVidx);
+                    if (!lcChk) continue;
+                    for (int dy = -3; dy <= 3; ++dy) {
+                        const int32_t sy = camCy + dy;
+                        if (sy < -4 || sy > 19) continue;
+                        const SubchunkKey ck{ camCx + dx, sy, camCz + dz };
+                        auto sit = g_BuiltStorPtr.find(ck);
+                        if (sit == g_BuiltStorPtr.end()) continue;
+                        const void* liveStor = ResolveSubChunkStorage(lcChk.get(), sy, mStructs, dummyMinY, 0u);
+                        if (liveStor != nullptr && liveStor != sit->second) {
+                            EnqueueSubchunk(ck.cx, ck.cy, ck.cz, true);
+                        }
+                    }
+                }
             }
         }
         // w39i: Prioritize inner ring (r=2..0 pushed to front so r=0 pops first), then outer ring (r=3..8 to back).

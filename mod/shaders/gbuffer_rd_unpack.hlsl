@@ -348,10 +348,11 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
                 emissive = 0.0;
             }
         } else if (bEm == 6u) {
-            // w47: Brewing stand blaze rod, glow berries, magma, lava cauldron: full warm blaze/berry glow, matte stone/leaves
+            // w54: Brewing stand blaze rod (including bright yellow-gold top), glow berries, magma, lava cauldron
             ipbrF0 = float3(0.032, 0.032, 0.032);
             ipbrR  = 0.88;
-            if (s.r > 0.34 && (s.r - s.b) > 0.14 && s.r >= s.g * 0.92) { ipbrEmT = 10u; }
+            float warmPeak = max(s.r, s.g);
+            if (warmPeak > 0.32 && (warmPeak - s.b) > 0.14 && s.r >= s.g * 0.72) { ipbrEmT = 11u; }
         } else if (bEm == 3u) {
             // Ender chest, end portal frame, firefly bush, eyeblossom
             ipbrF0 = float3(0.05, 0.05, 0.05);

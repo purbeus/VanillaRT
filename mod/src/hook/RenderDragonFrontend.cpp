@@ -591,8 +591,9 @@ void RenderDragonFrontend::OnResourceBarrier(
             mTargets.forwardBeginBeforeState = static_cast<uint32_t>(beforeState);
         } else if ((beforeState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0 &&
                    (afterState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0 &&
-                   mTargets.forwardBeginCmdList != nullptr &&
+                   (mTargets.forwardBeginCmdList != nullptr || mTargets.ssrCompositeCmdList != nullptr) &&
                    mTargets.forwardEndCmdList == nullptr) {
+            // w54: Also latch forwardEnd under F1 (no hand pass) so campfire smoke & particles stay visible!
             mTargets.forwardEndCmdList    = cmdList;
             mTargets.forwardEndAfterState = static_cast<uint32_t>(afterState);
         }
