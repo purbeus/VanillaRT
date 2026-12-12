@@ -333,6 +333,14 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
 &&
  (s.r - s.b) > 0.11); isM = true; oT = 5u; }
         if (isF) { ipbrF0 = isM ? lerp(float3(0.08, 0.08, 0.08), clamp(linearAlbedo * 1.15, float3(0.08, 0.08, 0.08), float3(0.95, 0.95, 0.95)), 0.84) : lerp(float3(0.07, 0.07, 0.07), clamp(linearAlbedo * 0.90, float3(0.07, 0.07, 0.07), float3(0.32, 0.32, 0.32)), 0.50); ipbrR = isM ? 0.18 : 0.16; ipbrEmT = oT; }
+    } else if (blkClass == 26u) {
+        // w55: Dedicated brewing stand class — 100% of yellow-green/gold/orange blaze rod glows; gray stone & iron arms stay matte!
+        ipbrF0 = float3(0.032, 0.032, 0.032);
+        ipbrR  = 0.86;
+        float warmPeak = max(s.r, s.g);
+        if (warmPeak > 0.26 && (warmPeak - s.b) > 0.10 && s.r > 0.20) {
+            ipbrEmT = 11u;
+        }
     } else if (blkClass >= 11u && blkClass <= 25u) {
         uint bEm = blkClass - 10u;
         if (bEm == 4u || bEm == 7u || bEm == 9u || bEm == 10u) {

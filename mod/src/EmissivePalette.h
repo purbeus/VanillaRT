@@ -30,10 +30,10 @@ inline RevoxEmitterSpec LookupRevoxEmitter(
     if (has("soul_fire"))     return { { 0.15f, 0.85f, 0.85f }, 18.0f, true  };
     if (has("soul_campfire")) return { { 0.15f, 0.85f, 0.85f }, 16.0f, true  };
 
-    // Froglights
-    if (has("ochre_froglight"))       return { { 1.00f, 0.60f, 0.10f }, 23.0f, false };
-    if (has("verdant_froglight"))     return { { 0.65f, 1.00f, 0.15f }, 23.0f, false };
-    if (has("pearlescent_froglight")) return { { 0.90f, 0.25f, 1.00f }, 23.0f, false };
+    // Froglights (w55: balanced 17.5 brightness so pastel faces keep rich detail without blinding bloom)
+    if (has("ochre_froglight"))       return { { 1.00f, 0.60f, 0.10f }, 17.5f, false };
+    if (has("verdant_froglight"))     return { { 0.65f, 1.00f, 0.15f }, 17.5f, false };
+    if (has("pearlescent_froglight")) return { { 0.90f, 0.25f, 1.00f }, 17.5f, false };
 
     // Redstone BEFORE generic lamp/torch
     if (has("redstone_lamp"))  return { { 1.00f, 0.70f, 0.40f }, 22.0f, false };

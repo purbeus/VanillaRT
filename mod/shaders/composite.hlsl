@@ -582,7 +582,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                 if (isSolidSrc || isBeamCol || (albPeak > 0.72 && albLuma > 0.48)) {
                                     float  peakC        = max(ecl.radiance.r, max(ecl.radiance.g, ecl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (ecl.radiance / peakC) : float3(1.0, 1.0, 1.0);
-                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
+                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : (isSolidSrc ? clamp(peakC * 0.40, 1.3, 4.4) : clamp(peakC * 0.62, 1.6, 8.5));
                                     emissive            = max(emissive, albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength);
                                     needSurfEmit        = false;
                                     break;
@@ -606,7 +606,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                                 if (isSolidSrc || isBeamCol || (albPeak > 0.72 && albLuma > 0.48)) {
                                     float  peakC        = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (cl.radiance / peakC) : float3(1.0, 1.0, 1.0);
-                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : clamp(peakC * 0.62, 1.6, 9.5);
+                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : (isSolidSrc ? clamp(peakC * 0.40, 1.3, 4.4) : clamp(peakC * 0.62, 1.6, 8.5));
                                     emissive            = max(emissive, albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength);
                                     needSurfEmit        = false;
                                 }
@@ -676,7 +676,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             if (((ce.blockTypeId & 0x80000000u) != 0u) && all(int3(floor(ce.position)) == surfVoxel)) {
                                 float  peakC        = max(ce.radiance.r, max(ce.radiance.g, ce.radiance.b));
                                 float3 emitTint     = (peakC > 1e-4) ? (ce.radiance / peakC) : float3(1.0, 1.0, 1.0);
-                                emissive            = albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * clamp(peakC * 0.62, 1.6, 9.5);
+                                emissive            = albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * clamp(peakC * 0.40, 1.3, 4.4);
                                 needSurfEmit        = false;
                                 break;
                             }

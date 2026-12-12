@@ -591,9 +591,10 @@ void RenderDragonFrontend::OnResourceBarrier(
             mTargets.forwardBeginBeforeState = static_cast<uint32_t>(beforeState);
         } else if ((beforeState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0 &&
                    (afterState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0 &&
+                   afterState != kForwardPreState &&
                    (mTargets.forwardBeginCmdList != nullptr || mTargets.ssrCompositeCmdList != nullptr) &&
                    mTargets.forwardEndCmdList == nullptr) {
-            // w54: Also latch forwardEnd under F1 (no hand pass) so campfire smoke & particles stay visible!
+            // w55: Ignore intermediate 0x4->0x8C0 pre-hand barrier so hand ALWAYS renders AND F1 particles stay visible!
             mTargets.forwardEndCmdList    = cmdList;
             mTargets.forwardEndAfterState = static_cast<uint32_t>(afterState);
         }

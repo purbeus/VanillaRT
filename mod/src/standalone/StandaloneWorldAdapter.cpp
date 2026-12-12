@@ -550,8 +550,20 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
         }
 
         if (d2 <= 64.0f * 64.0f) {
-            const bool isHumanoid = (dx >= 0.45f && dx <= 0.85f && dz >= 0.45f && dz <= 0.85f && dy >= 1.35f && dy <= 2.15f);
-            if (isHumanoid) {
+            // w55: Armor stands (0.50x1.975, baby 0.25x0.9875) used by Actions & Stuff for shelf plushies get compact shadows (no 2m human wall silhouette!)
+            const bool isArmorStand =
+                (std::fabs(dx - 0.50f) < 0.03f && std::fabs(dz - 0.50f) < 0.03f && dy >= 1.94f && dy <= 2.02f) ||
+                (std::fabs(dx - 0.25f) < 0.03f && std::fabs(dz - 0.25f) < 0.03f && dy >= 0.95f && dy <= 1.03f);
+            const bool isHumanoid = !isArmorStand && (dx >= 0.45f && dx <= 0.85f && dz >= 0.45f && dz <= 0.85f && dy >= 1.35f && dy <= 2.15f);
+            if (isArmorStand) {
+                const float sx = 0.30f, sy = 0.34f, sz = 0.30f;
+                EntCand c{};
+                c.id = eid; c.d2 = d2;
+                c.xf[0] = sx; c.xf[3] = cx - sx * 0.5f;
+                c.xf[5] = sy; c.xf[7] = box[1] + 0.02f;
+                c.xf[10] = sz; c.xf[11] = cz - sz * 0.5f;
+                cands.push_back(c);
+            } else if (isHumanoid) {
                 // w46: Yaw-rotated 4-part humanoid silhouette (legs, torso+arms, head) for 1st/3rd-person player and humanoid mobs
                 const float cY = std::cos(yaw), sY = std::sin(yaw);
                 const float feetY = box[1];

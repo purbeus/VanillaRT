@@ -758,14 +758,18 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             }
         }
         float skyProbeL = 0.0;
-        if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+        float midProbeL = 0.0;
+        {
             float skyV = ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? 0.12 : 0.88;
             [unroll] for (uint sp = 0u; sp < 4u; ++sp) {
-                skyProbeL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(0.20 + float(sp) * 0.20, skyV), 0).rgb, 0.0));
+                float sx = 0.20 + float(sp) * 0.20;
+                skyProbeL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(sx, skyV), 0).rgb, 0.0));
+                midProbeL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(sx, 0.45), 0).rgb, 0.0));
             }
             skyProbeL *= 0.25;
+            midProbeL *= 0.25;
         }
-        float dayFwdW = smoothstep(0.03, 0.16, skyProbeL);
+        float dayFwdW = smoothstep(0.03, 0.14, max(skyProbeL, midProbeL));
         bool isFwdOverlayHand = isHandPx;
         if (!isFwdOverlayHand && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             float c7Chk = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
@@ -778,10 +782,16 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     float  relD  = (diffF.r + diffF.g + diffF.b) * rcp(preF.r + preF.g + preF.b + 0.06);
                     if (relD > 0.28) { isFwdOverlayHand = true; }
                 } else if (fLum > 0.002) {
-                    // w53: Day/night-calibrated forward overlay compression (night unchanged; morning unshadowed VV lux damped)
+                    // w55: Relight unshadowed daytime forward blocks (rails) using local DXR irradiance underneath while keeping night fireflies & smoke intact
                     float  outerTrim = smoothstep(0.048, 0.155, fLum);
-                    float  fwdGain   = lerp(0.54, 0.24, dayFwdW);
-                    float3 fwdScaled = fwdAdd * (outerTrim * fwdGain * rcp(1.0 + fLum * lerp(1.15, 2.40, dayFwdW)));
+                    float3 albUnder  = clamp(g_Color1.SampleLevel(g_PointClamp, sampleUv, 0).rgb, 0.05, 0.99);
+                    float3 irrUnder  = preF * rcp(albUnder);
+                    float  irrULum   = Luminance(irrUnder);
+                    float3 irrTint   = (irrULum > 1e-4) ? lerp(float3(1.0, 1.0, 1.0), clamp(irrUnder * rcp(irrULum), 0.35, 1.85), 0.72) : float3(1.0, 1.0, 1.0);
+                    float  railMask  = dayFwdW * smoothstep(0.35, 1.40, fLum);
+                    float  shadeMul  = lerp(1.0, clamp(irrULum * 0.92 + 0.04, 0.05, 1.15), railMask);
+                    float  fwdGain   = lerp(0.54, 0.30, dayFwdW) * shadeMul;
+                    float3 fwdScaled = fwdAdd * lerp(float3(1.0, 1.0, 1.0), irrTint, railMask) * (outerTrim * fwdGain * rcp(1.0 + fLum * lerp(1.15, 2.20, dayFwdW)));
                     if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
                         float  pStep  = max(floor(float(g_OutSize.y) * (1.0 / 480.0) + 0.5), 2.0);
                         uint2  cellPx = uint2(floor(float2(px) / pStep));
@@ -885,14 +895,23 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     }
 
     hdr *= g_Exposure;
-    // Purkinje Shift (scotopic human night vision: cool blue-green rod shift strictly in dim shadows, warm torches stay vivid)
+    // w55: Scotopic Purkinje Shift strictly gated to true night/pitch-dark caves (eliminates daytime gray-blue shadow sheen!)
     if (g_PostOpticsA.z > 0.01 && g_DebugView == 0u) {
-        float pLum = Luminance(hdr);
-        float pThr = max(g_PostOpticsA.w, 0.01);
-        float rodW = (1.0 - smoothstep(pThr * 0.25, pThr * 2.4, pLum)) * saturate(g_PostOpticsA.z * 0.45);
-        float rodV = dot(hdr, float3(0.08, 0.56, 0.36));
-        float3 rodCol = float3(rodV * 0.68, rodV * 0.96, rodV * 1.38);
-        hdr = lerp(hdr, rodCol, rodW);
+        float pSkyV = ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? 0.12 : 0.88;
+        float pEnvL = 0.0;
+        [unroll] for (uint pi = 0u; pi < 4u; ++pi) {
+            float pxU = 0.20 + float(pi) * 0.20;
+            pEnvL = max(pEnvL, Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(pxU, pSkyV), 0).rgb, 0.0)));
+            pEnvL = max(pEnvL, Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(pxU, 0.45), 0).rgb, 0.0)));
+        }
+        float nightOnlyW = 1.0 - smoothstep(0.025, 0.095, pEnvL);
+        if (nightOnlyW > 0.01) {
+            float pLum = Luminance(hdr);
+            float pThr = clamp(g_PostOpticsA.w * 0.55, 0.008, 0.040);
+            float rodW = (1.0 - smoothstep(pThr * 0.25, pThr * 2.0, pLum)) * saturate(g_PostOpticsA.z * 0.30) * nightOnlyW;
+            float3 rodCol = float3(pLum * 0.84, pLum * 0.96, pLum * 1.14);
+            hdr = lerp(hdr, rodCol, rodW);
+        }
     }
     if (abs(g_BiomeGradeParams.x) > 1e-4 || abs(g_BiomeGradeParams.y - 1.0) > 1e-4) {
         float lumGrade = dot(hdr, float3(0.2126, 0.7152, 0.0722));
