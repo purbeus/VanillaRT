@@ -765,8 +765,8 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     if (relD > 0.28) { isFwdOverlayHand = true; }
                 } else if (fLum > 0.002) {
                     // w51: Catch full particle halo down to 0.002 (eliminates smooth outer ring around fireflies!)
-                    float  outerTrim = smoothstep(0.014, 0.065, fLum);
-                    float3 fwdScaled = fwdAdd * (outerTrim * 0.58 * rcp(1.0 + fLum * 1.15));
+                    float  outerTrim = smoothstep(0.048, 0.155, fLum);
+                    float3 fwdScaled = fwdAdd * (outerTrim * 0.54 * rcp(1.0 + fLum * 1.15));
                     if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
                         float  pStep  = max(floor(float(g_OutSize.y) * (1.0 / 480.0) + 0.5), 2.0);
                         uint2  cellPx = uint2(floor(float2(px) / pStep));
@@ -774,7 +774,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         float3 sSrc   = max(g_SrcColor5.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
                         float3 sPre   = max(g_Color0.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
                         float3 sAdd   = max(sSrc - sPre, 0.0);
-                        float  sLum   = Luminance(sAdd) * smoothstep(0.018, 0.075, Luminance(sAdd));
+                        float  sLum   = Luminance(sAdd) * smoothstep(0.058, 0.175, Luminance(sAdd));
                         uint   bIdx   = ((cellPx.x & 3u) + (cellPx.y & 3u) * 4u) & 15u;
                         static const float kB16[16] = {
                              0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
@@ -799,11 +799,12 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 envL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, euv, 0).rgb, 0.0));
             }
             envL *= 0.25;
-            float envGain = lerp(0.28, 0.78, saturate(envL * 1.45));
+            // w52: True VV-lux -> VanillaRT HDR hand exposure (stops glowing bare hand while preserving 3D shading)
+            float envGain = lerp(0.14, 0.38, saturate(envL * 1.45));
             hdr *= envGain;
             float hLum = Luminance(hdr);
-            if (hLum > 1.10) {
-                float targetL = 1.10 + (hLum - 1.10) * rcp(1.0 + (hLum - 1.10) * 0.85);
+            if (hLum > 0.72) {
+                float targetL = 0.72 + (hLum - 0.72) * rcp(1.0 + (hLum - 0.72) * 1.10);
                 hdr *= targetL * rcp(max(hLum, 1e-4));
             }
         } else if (g_DebugView != 2u) {

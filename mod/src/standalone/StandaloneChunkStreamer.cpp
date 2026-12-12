@@ -1351,12 +1351,13 @@ void StandaloneChunkStreamer::NotifyBlockChanged(int32_t bx, int32_t by, int32_t
     const int32_t cx = bx >> 4;
     const int32_t cy = by >> 4;
     const int32_t cz = bz >> 4;
-    auto markDirty = [](int32_t qx, int32_t qy, int32_t qz) noexcept {
+    const uint32_t curStreamed = mStreamedCount.load(std::memory_order_relaxed);
+    auto markDirty = [curStreamed](int32_t qx, int32_t qy, int32_t qz) noexcept {
         if (qy < -8 || qy > 24) return;
         const SubchunkKey k{ qx, qy, qz };
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         static std::atomic<uint32_t> sEditDiagLogs{ 0u };
-        if (g_HasSeededOnce && sEditDiagLogs.fetch_add(1u, std::memory_order_relaxed) < 16u && g_LogFn != nullptr) {
+        if (g_HasSeededOnce && curStreamed >= 600u && g_DirtyQueue.size() < 32u && sEditDiagLogs.fetch_add(1u, std::memory_order_relaxed) < 12u && g_LogFn != nullptr) {
             const bool wb = (g_BuiltSet.find(k) != g_BuiltSet.end());
             const bool wq = (g_QueuedSet.find(k) != g_QueuedSet.end());
             auto eit = g_EmptyBuildCounts.find(k);

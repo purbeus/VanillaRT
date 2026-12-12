@@ -206,15 +206,21 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     uint   blkClass      = 0u;
     bool   hasVoxelClass = (entityMask < 0.5 && maxRelAxis < 116.0);
     if (hasVoxelClass) {
-        uint3 vc1 = uint3(int3(floor(worldPos - origWorldN * 0.06))) & 255u;
-        blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
-        if (blkClass == 0u) {
-            uint3 vc2 = uint3(int3(floor(worldPos - origWorldN * 0.22))) & 255u;
-            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc2), 0));
-        }
-        if (blkClass == 0u) {
-            uint3 vc3 = uint3(int3(floor(worldPos + origWorldN * 0.03))) & 255u;
-            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
+        uint3 vc3 = uint3(int3(floor(worldPos + origWorldN * 0.03))) & 255u;
+        uint  blkAbove = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
+        // w52: Flat 1/16-block rails sit at y+0.0625; check voxel above first so rails never fall through to hopper (30u)!
+        if (origWorldN.y > 0.70 && blkAbove == 29u) {
+            blkClass = 29u;
+        } else {
+            uint3 vc1 = uint3(int3(floor(worldPos - origWorldN * 0.06))) & 255u;
+            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
+            if (blkClass == 0u) {
+                uint3 vc2 = uint3(int3(floor(worldPos - origWorldN * 0.22))) & 255u;
+                blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc2), 0));
+            }
+            if (blkClass == 0u) {
+                blkClass = blkAbove;
+            }
         }
     }
     if (blkClass == 1u) {
@@ -239,8 +245,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             ipbrF0 = float3(0.030, 0.030, 0.030); ipbrR = 0.86;
             matFlags &= ~MAT_EMISSIVE_TIER_MASK; emissive = 0.0;
         } else {
-            ipbrF0 = clamp(linearAlbedo * 0.62 * metalReflBoost, float3(0.16, 0.16, 0.16), float3(0.56, 0.56, 0.56));
-            ipbrR  = clamp(0.48 - albLum * 0.08, 0.38, 0.56);
+            ipbrF0 = clamp(linearAlbedo * 0.42 * metalReflBoost, float3(0.10, 0.10, 0.10), float3(0.36, 0.36, 0.36));
+            ipbrR  = clamp(0.56 - albLum * 0.06, 0.46, 0.62);
             matFlags &= ~MAT_EMISSIVE_TIER_MASK; emissive = 0.0;
         }
     } else if (blkClass == 30u) {
