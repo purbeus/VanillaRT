@@ -496,18 +496,23 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
         if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) {
             float hdB = g_HandDepth.SampleLevel(g_PointClamp, suv, 0);
             if (hdB > 1e-5 && hdB < (1.0 - 1e-5)) {
-                s *= 0.12;
+                // w53: Bounded Reinhard hand bloom cap (stops 20..100+ unshadowed morning VV lux from blooming hand/rockets)
+                float hL = Luminance(s);
+                float hCap = lerp(0.18, 0.55, nightBloomFogW);
+                s *= (hCap * rcp(1.0 + hL * 1.65));
                 isHandBloomPx = true;
             }
         }
         if (!isHandBloomPx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
-            // w50: Suppress uncalibrated Mojang VV-lux forward overlays (rain streaks, firefly particles) in bloom prefilter
+            // w53: Bounded Reinhard forward-overlay bloom cap (stops unshadowed morning *ForwardPBR overlays from blooming)
             float c7h = g_Color7.SampleLevel(g_PointClamp, suv, 0).a;
             if (c7h <= 0.10) {
                 float3 preH   = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
                 float3 fwdAdd = max(s - preH, 0.0);
-                if (Luminance(fwdAdd) > 0.04) {
-                    s = preH + fwdAdd * 0.16;
+                float  fL     = Luminance(fwdAdd);
+                if (fL > 0.03) {
+                    float fCap = lerp(0.14, 0.28, nightBloomFogW);
+                    s = preH + fwdAdd * (fCap * rcp(1.0 + fL * 1.10));
                 }
             }
         }
@@ -752,6 +757,15 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 }
             }
         }
+        float skyProbeL = 0.0;
+        if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+            float skyV = ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? 0.12 : 0.88;
+            [unroll] for (uint sp = 0u; sp < 4u; ++sp) {
+                skyProbeL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(0.20 + float(sp) * 0.20, skyV), 0).rgb, 0.0));
+            }
+            skyProbeL *= 0.25;
+        }
+        float dayFwdW = smoothstep(0.03, 0.16, skyProbeL);
         bool isFwdOverlayHand = isHandPx;
         if (!isFwdOverlayHand && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             float c7Chk = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
@@ -764,9 +778,10 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     float  relD  = (diffF.r + diffF.g + diffF.b) * rcp(preF.r + preF.g + preF.b + 0.06);
                     if (relD > 0.28) { isFwdOverlayHand = true; }
                 } else if (fLum > 0.002) {
-                    // w51: Catch full particle halo down to 0.002 (eliminates smooth outer ring around fireflies!)
+                    // w53: Day/night-calibrated forward overlay compression (night unchanged; morning unshadowed VV lux damped)
                     float  outerTrim = smoothstep(0.048, 0.155, fLum);
-                    float3 fwdScaled = fwdAdd * (outerTrim * 0.54 * rcp(1.0 + fLum * 1.15));
+                    float  fwdGain   = lerp(0.54, 0.24, dayFwdW);
+                    float3 fwdScaled = fwdAdd * (outerTrim * fwdGain * rcp(1.0 + fLum * lerp(1.15, 2.40, dayFwdW)));
                     if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
                         float  pStep  = max(floor(float(g_OutSize.y) * (1.0 / 480.0) + 0.5), 2.0);
                         uint2  cellPx = uint2(floor(float2(px) / pStep));
@@ -785,7 +800,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         float bThr = kB16[bIdx];
                         float qLum = floor(sLum * 8.0 + bThr) * 0.125;
                         float rawS = Luminance(sAdd);
-                        fwdScaled  = (rawS > 1e-4) ? (sAdd * (qLum * rcp(rawS)) * (0.58 * rcp(1.0 + qLum * 1.15))) : float3(0.0, 0.0, 0.0);
+                        fwdScaled  = (rawS > 1e-4) ? (sAdd * (qLum * rcp(rawS)) * (fwdGain * rcp(1.0 + qLum * lerp(1.15, 2.40, dayFwdW)))) : float3(0.0, 0.0, 0.0);
                     }
                     hdr = preF + fwdScaled;
                 }
@@ -799,12 +814,15 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 envL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, euv, 0).rgb, 0.0));
             }
             envL *= 0.25;
-            // w52: True VV-lux -> VanillaRT HDR hand exposure (stops glowing bare hand while preserving 3D shading)
-            float envGain = lerp(0.14, 0.38, saturate(envL * 1.45));
+            // w53: Day/night-calibrated ItemInHandForwardPBR exposure (night preserved, morning unshadowed VV sun damped!)
+            float nightHandGain = lerp(0.22, 0.42, saturate(envL * 1.45));
+            float dayHandGain   = lerp(0.042, 0.145, saturate(envL * 1.45));
+            float envGain       = lerp(nightHandGain, dayHandGain, dayFwdW);
             hdr *= envGain;
             float hLum = Luminance(hdr);
-            if (hLum > 0.72) {
-                float targetL = 0.72 + (hLum - 0.72) * rcp(1.0 + (hLum - 0.72) * 1.10);
+            if (hLum > 0.52) {
+                float targetL = 0.52 + (hLum - 0.52) * rcp(1.0 + (hLum - 0.52) * 1.85);
+                targetL = min(targetL, 0.88);
                 hdr *= targetL * rcp(max(hLum, 1e-4));
             }
         } else if (g_DebugView != 2u) {

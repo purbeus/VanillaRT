@@ -209,7 +209,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         uint3 vc3 = uint3(int3(floor(worldPos + origWorldN * 0.03))) & 255u;
         uint  blkAbove = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
         // w52: Flat 1/16-block rails sit at y+0.0625; check voxel above first so rails never fall through to hopper (30u)!
-        if (origWorldN.y > 0.70 && blkAbove == 29u) {
+        if (origWorldN.y > 0.35 && blkAbove == 29u) {
             blkClass = 29u;
         } else {
             uint3 vc1 = uint3(int3(floor(worldPos - origWorldN * 0.06))) & 255u;
@@ -245,8 +245,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             ipbrF0 = float3(0.030, 0.030, 0.030); ipbrR = 0.86;
             matFlags &= ~MAT_EMISSIVE_TIER_MASK; emissive = 0.0;
         } else {
-            ipbrF0 = clamp(linearAlbedo * 0.42 * metalReflBoost, float3(0.10, 0.10, 0.10), float3(0.36, 0.36, 0.36));
-            ipbrR  = clamp(0.56 - albLum * 0.06, 0.46, 0.62);
+            ipbrF0 = clamp(linearAlbedo * 0.36 * metalReflBoost, float3(0.08, 0.08, 0.08), float3(0.32, 0.32, 0.32));
+            ipbrR  = clamp(0.68 - albLum * 0.06, 0.64, 0.76);
             matFlags &= ~MAT_EMISSIVE_TIER_MASK; emissive = 0.0;
         }
     } else if (blkClass == 30u) {
@@ -371,8 +371,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     else if (blkClass == 39u) { ipbrF0 = float3(0.032, 0.032, 0.032); ipbrR = clamp(0.90 - albLum * 0.10, 0.80, 0.95); }    else if (blkClass == 0u && metalness > 0.55) {
         // w48: Only genuine metallic pack surfaces (metalness > 0.55) override matte default when unclassified;
         // eliminates glossy clingfilm sheen on matte wood, leaves, grass, and stone!
-        ipbrF0 = clamp(lerp(float3(0.28, 0.28, 0.28), linearAlbedo * 0.96, 0.90) * metalReflBoost, float3(0.22, 0.22, 0.22), float3(0.94, 0.94, 0.94));
-        ipbrR  = clamp(linearRoughness * 0.62, 0.08, 0.34);
+        ipbrF0 = clamp(lerp(float3(0.18, 0.18, 0.18), linearAlbedo * 0.65, 0.85) * metalReflBoost, float3(0.14, 0.14, 0.14), float3(0.52, 0.52, 0.52));
+        ipbrR  = clamp(max(linearRoughness, 0.42), 0.40, 0.68);
     }
     if (ipbrEmT > 0u 
 &&

@@ -69,6 +69,7 @@ std::atomic<void*>        g_LatestChunkSource{ nullptr };
 std::atomic<void*>        g_FallbackChunkSource{ nullptr };
 std::atomic<void*>        g_ActiveDimChunkSource{ nullptr };
 std::atomic<bool>         g_WorldResetPending{ false };
+std::atomic<uint32_t> g_EditDiagLogs{ 0u };
 bool                      g_HasSeededOnce = false;
 int32_t                   g_LastSeedCy    = 0x7FFFFFFF;
 std::atomic<uint32_t>     g_BuildHits{ 0u };
@@ -841,7 +842,12 @@ const void* ResolveSubChunkStorage(
         if (static_cast<size_t>(subIdx) >= count) return nullptr;
 
         const uint8_t* sc = begin + static_cast<size_t>(subIdx) * st.lcSubChunkSize;
-        return *reinterpret_cast<const void* const*>(sc + st.scBlocksReadPtr + static_cast<size_t>(layer) * 8u);
+        const void* readPtr = *reinterpret_cast<const void* const*>(sc + st.scBlocksReadPtr + static_cast<size_t>(layer) * 8u);
+        if (readPtr == nullptr && st.scBlocksReadPtr >= 16u) {
+            // w53: Fallback to SubChunk::mBlocks[layer] (unique_ptr at scBlocksReadPtr - 0x10) if mBlocksReadPtr not yet mirrored
+            readPtr = *reinterpret_cast<const void* const*>(sc + (st.scBlocksReadPtr - 16u) + static_cast<size_t>(layer) * 8u);
+        }
+        return readPtr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
@@ -1356,8 +1362,7 @@ void StandaloneChunkStreamer::NotifyBlockChanged(int32_t bx, int32_t by, int32_t
         if (qy < -8 || qy > 24) return;
         const SubchunkKey k{ qx, qy, qz };
         std::lock_guard<std::mutex> lk(g_QueueMutex);
-        static std::atomic<uint32_t> sEditDiagLogs{ 0u };
-        if (g_HasSeededOnce && curStreamed >= 600u && g_DirtyQueue.size() < 32u && sEditDiagLogs.fetch_add(1u, std::memory_order_relaxed) < 12u && g_LogFn != nullptr) {
+        if (g_HasSeededOnce && curStreamed >= 400u && g_DirtyQueue.size() < 32u && g_EditDiagLogs.fetch_add(1u, std::memory_order_relaxed) < 12u && g_LogFn != nullptr) {
             const bool wb = (g_BuiltSet.find(k) != g_BuiltSet.end());
             const bool wq = (g_QueuedSet.find(k) != g_QueuedSet.end());
             auto eit = g_EmptyBuildCounts.find(k);
@@ -1691,6 +1696,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         g_HasSeededOnce = false;
         g_LastSeedCy    = 0x7FFFFFFF;
         mStreamedCount.store(0u, std::memory_order_relaxed);
+        g_EditDiagLogs.store(0u, std::memory_order_relaxed);
         if (mLogFn != nullptr && !stale.empty()) {
             char rbuf[160]{};
             std::snprintf(rbuf, sizeof(rbuf), "[STANDALONE_CHUNKS] World/dimension reset: evicted %zu stale subchunks", stale.size());
