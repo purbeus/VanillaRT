@@ -230,14 +230,19 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
  subsurface > 0.15) { ipbrF0 = float3(0.020, 0.020, 0.020); ipbrR = clamp(0.96 - albLum * 0.04, 0.90, 0.98); }
     else if (blkClass == 3u) { ipbrF0 = float3(0.035, 0.035, 0.035); ipbrR = 0.06; }
     else if (blkClass == 29u) {
-        if (s.r > 0.58 
-&&
- s.g < 0.20 
-&&
- s.b < 0.16 
-&&
- s.r > s.g * 3.0) { ipbrF0 = float3(0.06, 0.06, 0.06); ipbrR = 0.34; ipbrEmT = 7u; }
-        else { ipbrF0 = clamp(linearAlbedo * 0.92 * metalReflBoost, float3(0.22, 0.22, 0.22), float3(0.92, 0.92, 0.92)); ipbrR = clamp((0.28 - albLum * 0.12) * rcp(max(metalReflBoost, 0.5)), 0.12, 0.38); }
+        // w50: Rails - matte wooden ties, brushed-metal iron/gold rails (no mirror-chrome bloom!), subtle redstone accent
+        bool isRedstoneRail = (s.r > 0.58 && s.g < 0.20 && s.b < 0.16 && s.r > s.g * 3.0);
+        bool isWoodTie      = (!isRedstoneRail && s.r > s.b * 1.18 && s.g > s.b * 1.05 && s.r < 0.72);
+        if (isRedstoneRail) {
+            ipbrF0 = float3(0.05, 0.05, 0.05); ipbrR = 0.42; ipbrEmT = 4u;
+        } else if (isWoodTie) {
+            ipbrF0 = float3(0.030, 0.030, 0.030); ipbrR = 0.86;
+            matFlags &= ~MAT_EMISSIVE_TIER_MASK; emissive = 0.0;
+        } else {
+            ipbrF0 = clamp(linearAlbedo * 0.62 * metalReflBoost, float3(0.16, 0.16, 0.16), float3(0.56, 0.56, 0.56));
+            ipbrR  = clamp(0.48 - albLum * 0.08, 0.38, 0.56);
+            matFlags &= ~MAT_EMISSIVE_TIER_MASK; emissive = 0.0;
+        }
     } else if (blkClass == 30u) {
         float patina = smoothstep(0.02, 0.14, s.g - s.r) * smoothstep(0.01, 0.08, s.g - s.b * 0.90);
         float seamR  = (1.0 - smoothstep(0.04, 0.20, albLum)) * 0.14;

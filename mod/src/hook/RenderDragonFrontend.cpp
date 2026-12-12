@@ -39,6 +39,7 @@ thread_local ID3D12GraphicsCommandList* tl_LastCmd = nullptr;
 thread_local uint8_t                    tl_OmSkip  = 0u;
 thread_local uint8_t                    tl_PsoSkip = 0u;
 std::unordered_set<std::string>         g_SkipMatDigests;
+std::unordered_set<std::string>         g_ActorPrepassDigests;
 std::atomic<bool>                       g_SkipDigestsLoaded{ false };
 std::string ExtractDxbcHex16(const void* bc, size_t len) {
     if (bc == nullptr || len < 32u) return {};
@@ -62,12 +63,19 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"
     };
-    std::unordered_set<std::string> skipCand, keepUsed;
+    static const std::unordered_set<std::string> kActorPrepassSet = {
+        "ActorPrepass.material.bin", "ActorBannerPrepass.material.bin",
+        "ActorGlintPrepass.material.bin", "ActorMultiTexturePrepass.material.bin",
+        "ActorPatternGlintPrepass.material.bin", "ActorPatternPrepass.material.bin",
+        "ActorTintPrepass.material.bin"
+    };
+    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed;
     for (const auto& ent : std::filesystem::directory_iterator(matDir, ec)) {
         if (!ent.is_regular_file()) continue;
         const std::string fn = ent.path().filename().string();
         if (fn.size() <= 13u || fn.substr(fn.size() - 13u) != ".material.bin") continue;
-        const bool isSkip = (kSkipSet.find(fn) != kSkipSet.end());
+        const bool isSkip  = (kSkipSet.find(fn) != kSkipSet.end());
+        const bool isActor = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
         std::ifstream mf(ent.path(), std::ios::binary); if (!mf.is_open()) continue;
         std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
         for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
@@ -75,13 +83,17 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
                 uint32_t sz = 0u; std::memcpy(&sz, buf.data() + o + 24u, 4u);
                 if (sz >= 64u && o + sz <= buf.size()) {
                     std::string d = ExtractDxbcHex16(buf.data() + o, sz);
-                    if (!d.empty()) { if (isSkip) skipCand.insert(std::move(d)); else keepUsed.insert(std::move(d)); }
+                    if (!d.empty()) {
+                        if (isSkip) skipCand.insert(d); else keepUsed.insert(d);
+                        if (isActor) actorCand.insert(std::move(d)); else nonActorUsed.insert(std::move(d));
+                    }
                     o += sz - 1u;
                 }
             }
         }
     }
-    for (const auto& d : skipCand) { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
+    for (const auto& d : skipCand)  { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
+    for (const auto& d : actorCand) { if (nonActorUsed.find(d) == nonActorUsed.end()) g_ActorPrepassDigests.insert(d); }
 }
 bool IsExactSkipShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
     if (g_SkipMatDigests.empty()) return false;

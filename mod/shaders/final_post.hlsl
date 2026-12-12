@@ -492,18 +492,23 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
                 s = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
             }
         }
+        bool isHandBloomPx = false;
         if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) {
             float hdB = g_HandDepth.SampleLevel(g_PointClamp, suv, 0);
             if (hdB > 1e-5 && hdB < (1.0 - 1e-5)) {
                 s *= 0.12;
+                isHandBloomPx = true;
             }
-        } else if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
-            // w47: Detect uncalibrated Mojang forward hand item when handDepth is unbound (suppress neon hand bloom)
+        }
+        if (!isHandBloomPx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+            // w50: Suppress uncalibrated Mojang VV-lux forward overlays (rain streaks, firefly particles) in bloom prefilter
             float c7h = g_Color7.SampleLevel(g_PointClamp, suv, 0).a;
             if (c7h <= 0.10) {
-                float3 preH = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
-                float  dH   = dot(abs(s - preH), float3(1.0, 1.0, 1.0)) * rcp(dot(preH, float3(1.0, 1.0, 1.0)) + 0.08);
-                if (dH > 0.22 && suv.y > 0.28) { s *= 0.12; }
+                float3 preH   = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+                float3 fwdAdd = max(s - preH, 0.0);
+                if (Luminance(fwdAdd) > 0.04) {
+                    s = preH + fwdAdd * 0.16;
+                }
             }
         }
         float  lum   = Luminance(s);
@@ -738,9 +743,10 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             if (c7a > 0.10 && c7a < 0.85) {
                 float3 vrtHdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
                 if (c7a < 0.37) {
-                    // w46: Preserve Mojang rain streaks IN FRONT of DXR water at clean translucent opacity
+                    // w50: Compress VV-lux rain streaks IN FRONT of DXR water (soft translucent, never glowing white)
                     float3 rainAdd = max(hdr - vrtHdr, 0.0);
-                    hdr = vrtHdr + rainAdd * (Luminance(rainAdd) > 0.01 ? 0.28 : 0.0);
+                    float  rLum    = Luminance(rainAdd);
+                    hdr = vrtHdr + rainAdd * ((rLum > 0.01) ? (0.24 * rcp(1.0 + rLum * 1.45)) : 0.0);
                 } else {
                     hdr = vrtHdr;
                 }
@@ -749,11 +755,18 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         bool isFwdOverlayHand = isHandPx;
         if (!isFwdOverlayHand && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             float c7Chk = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
-            if (c7Chk <= 0.10 && sampleUv.y > 0.32) {
-                float3 preF = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
-                float3 diffF = abs(hdr - preF);
-                float  relD = (diffF.r + diffF.g + diffF.b) * rcp(preF.r + preF.g + preF.b + 0.06);
-                if (relD > 0.28) { isFwdOverlayHand = true; }
+            if (c7Chk <= 0.10) {
+                float3 preF   = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+                float3 fwdAdd = max(hdr - preF, 0.0);
+                float  fLum   = Luminance(fwdAdd);
+                if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) == 0u && sampleUv.y > 0.32) {
+                    float3 diffF = abs(hdr - preF);
+                    float  relD  = (diffF.r + diffF.g + diffF.b) * rcp(preF.r + preF.g + preF.b + 0.06);
+                    if (relD > 0.28) { isFwdOverlayHand = true; }
+                } else if (fLum > 0.12) {
+                    // w50: Compress VV-lux forward rain streaks and firefly particles over terrain/sky
+                    hdr = preF + fwdAdd * (0.58 * rcp(1.0 + fLum * 1.15));
+                }
             }
         }
         if (isFwdOverlayHand) {
