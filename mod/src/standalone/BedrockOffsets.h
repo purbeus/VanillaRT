@@ -70,6 +70,7 @@ public:
     [[nodiscard]] uintptr_t ModuleBase() const noexcept { return mModuleBase; }
     [[nodiscard]] const std::string& HostPeKey() const noexcept { return mHostPeKey; }
     [[nodiscard]] bool AreOffsetsVerified() const noexcept { return mOffsetsVerified; }
+    [[nodiscard]] bool HasMinimumRequiredHooks() const noexcept;
     [[nodiscard]] const BedrockStructOffsets& Structs() const noexcept { return mStructs; }
 
     /// Returns resolved absolute VA for `symbolName` if matched uniquely (or verified in offsets.json), else 0.

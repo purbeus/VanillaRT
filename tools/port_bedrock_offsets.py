@@ -11,9 +11,95 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+
+def auto_locate_bedrock_exe() -> Optional[Path]:
+    cands: List[Path] = []
+    wa = Path(r"C:\Program Files\WindowsApps")
+    if wa.is_dir():
+        for d in sorted(wa.glob("Microsoft.MinecraftUWP_*_x64__*"), reverse=True):
+            p = d / "Minecraft.Windows.exe"
+            if p.is_file():
+                cands.append(p)
+    xb = Path(r"C:\XboxGames\Minecraft for Windows\Content\Minecraft.Windows.exe")
+    if xb.is_file():
+        cands.append(xb)
+    return cands[0] if cands else None
+
+
+def verify_actor_prepass_material(exe_path: Optional[Path] = None) -> int:
+    exe = exe_path or auto_locate_bedrock_exe()
+    if exe is None or not exe.is_file():
+        print("[ACTOR_PREPASS] ERROR: Could not locate Minecraft.Windows.exe", file=sys.stderr)
+        return 1
+    mat = exe.parent / "data" / "renderer" / "materials" / "ActorPrepass.material.bin"
+    if not mat.is_file():
+        print(f"[ACTOR_PREPASS] ERROR: Missing {mat}", file=sys.stderr)
+        return 1
+    dxc = Path(r"C:\VulkanSDK\1.4.363.0\Bin\dxc.exe")
+    if not dxc.is_file():
+        vk = os.environ.get("VULKAN_SDK", "")
+        if vk:
+            dxc = Path(vk) / "Bin" / "dxc.exe"
+    if not dxc.is_file():
+        print("[ACTOR_PREPASS] ERROR: dxc.exe not found", file=sys.stderr)
+        return 1
+
+    buf = mat.read_bytes()
+    o = 0
+    seen = set()
+    reg24 = 0
+    reg28 = 0
+    other = 0
+    while o < len(buf):
+        idx = buf.find(b"DXBC", o)
+        if idx < 0 or idx + 32 > len(buf):
+            break
+        sz = struct.unpack_from("<I", buf, idx + 24)[0]
+        if sz < 64 or idx + sz > len(buf):
+            o = idx + 4
+            continue
+        blob = buf[idx : idx + sz]
+        digest = blob[4:20].hex()
+        ccnt = struct.unpack_from("<I", blob, 28)[0]
+        has_dxil = any(
+            co + 4 <= len(blob) and blob[co : co + 4] == b"DXIL"
+            for co in (
+                struct.unpack_from("<I", blob, 32 + ci * 4)[0]
+                for ci in range(min(ccnt, 64))
+                if 32 + ci * 4 + 4 <= len(blob)
+            )
+        )
+        if has_dxil and digest not in seen:
+            seen.add(digest)
+            tf = Path(tempfile.gettempdir()) / f"ap_ver_{digest}.dxbc"
+            tf.write_bytes(blob)
+            try:
+                out = subprocess.check_output([str(dxc), "-dumpbin", str(tf)], text=True, errors="replace")
+            finally:
+                tf.unlink(missing_ok=True)
+            if "; Vertex Shader" in out[:3000]:
+                m_b = re.search(r"Bones;\s*;\s*Offset:\s*(\d+)", out)
+                if m_b:
+                    off = int(m_b.group(1))
+                    if off == 384:
+                        reg24 += 1
+                    elif off == 448:
+                        reg28 += 1
+                    else:
+                        other += 1
+                        print(f"[ACTOR_PREPASS] WARN: Unexpected Bones offset {off} in VS {digest[:12]}")
+        o = idx + sz
+
+    print(f"[ACTOR_PREPASS OK] {mat}: non-MV reg24(384)={reg24}, deferred-MV reg28(448)={reg28}, unexpected={other}")
+    if other > 0 or (reg24 + reg28) == 0:
+        return 1
+    return 0
 
 
 BINARIES = [
@@ -485,4 +571,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "--verify-actor-prepass" in sys.argv:
+        raise SystemExit(verify_actor_prepass_material())
     raise SystemExit(main())

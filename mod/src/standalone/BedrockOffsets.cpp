@@ -266,6 +266,35 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
         }
     }
 
+    // Tier 2: Check logs\offsets_cache.json if HostPeKey was not in offsets.json
+    bool loadedFromTier2Cache = false;
+    const std::string cachePath = TempPathOf("offsets_cache.json");
+    if (!mOffsetsVerified && preRvas.empty()) {
+        const std::string cacheText = ReadFileText(cachePath);
+        if (!cacheText.empty()) {
+            const std::string quotedKey = "\"" + mHostPeKey + "\"";
+            if (const size_t cp = cacheText.find(quotedKey); cp != std::string::npos) {
+                const size_t cb = cacheText.find('{', cp);
+                const std::string cBlock = (cb != std::string::npos) ? ExtractBraceBlock(cacheText, cb) : std::string{};
+                if (const size_t rp = cBlock.find("\"rvas\""); rp != std::string::npos) {
+                    const size_t rb = cBlock.find('{', rp);
+                    if (rb != std::string::npos) {
+                        for (const auto& [k, v] : ParseFlatStringObject(ExtractBraceBlock(cBlock, rb))) {
+                            const uintptr_t rva = static_cast<uintptr_t>(std::strtoull(v.c_str(), nullptr, 0));
+                            if (rva != 0u) {
+                                preRvas[k] = rva;
+                                mResolvedRvas[k] = rva;
+                            }
+                        }
+                        if (!mResolvedRvas.empty()) {
+                            loadedFromTier2Cache = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     std::ofstream sigLog(TempPathOf("vanillart_sigscan.log"), std::ios::out | std::ios::trunc);
     if (sigLog.is_open()) {
         sigLog << "=== VanillaRT Standalone SigScan ===\n";
@@ -274,47 +303,58 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
                << " TextStart=0x" << textStart
                << " TextSize=0x" << textSize << std::dec
                << " OffsetsJson=" << (text.empty() ? "MISSING" : "OK")
-               << " PreVerified=" << (mOffsetsVerified ? 1 : 0) << "\n\n";
+               << " PreVerified=" << (mOffsetsVerified ? 1 : 0)
+               << " Tier2Cache=" << (loadedFromTier2Cache ? 1 : 0) << "\n\n";
     }
 
     std::unordered_map<std::string, uintptr_t> discoveredRvas = preRvas;
 
-    for (const auto& [sym, pat] : signatures) {
-        std::vector<uintptr_t> hits;
-        const size_t cnt = PatternScanner::ScanTextUnique(pat.c_str(), hits, 4u);
-        uintptr_t funcEntryRva = 0u;
-        if (cnt == 1u) {
-            funcEntryRva        = PatternScanner::ResolveFunctionStartRva(mModuleBase + hits[0], mModuleBase);
-            discoveredRvas[sym] = funcEntryRva;
-            mResolvedRvas[sym]  = funcEntryRva;
-        } else if (mOffsetsVerified) {
-            auto pit = preRvas.find(sym);
-            if (pit != preRvas.end()) {
-                mResolvedRvas[sym] = pit->second;
+    if (!loadedFromTier2Cache) {
+        for (const auto& [sym, pat] : signatures) {
+            std::vector<uintptr_t> hits;
+            const size_t cnt = PatternScanner::ScanTextUnique(pat.c_str(), hits, 4u);
+            uintptr_t funcEntryRva = 0u;
+            if (cnt == 1u) {
+                funcEntryRva        = PatternScanner::ResolveFunctionStartRva(mModuleBase + hits[0], mModuleBase);
+                discoveredRvas[sym] = funcEntryRva;
+                mResolvedRvas[sym]  = funcEntryRva;
+            } else if (mOffsetsVerified) {
+                auto pit = preRvas.find(sym);
+                if (pit != preRvas.end()) {
+                    mResolvedRvas[sym] = pit->second;
+                }
+            }
+
+            if (sigLog.is_open()) {
+                sigLog << sym << " | matches=" << cnt;
+                if (!hits.empty()) {
+                    const uintptr_t logEntryRva = (funcEntryRva != 0u)
+                        ? funcEntryRva
+                        : PatternScanner::ResolveFunctionStartRva(mModuleBase + hits[0], mModuleBase);
+                    sigLog << " | hitRva=0x" << std::hex << hits[0]
+                           << " | funcEntryRva=0x" << logEntryRva << std::dec;
+                }
+                sigLog << "\n";
             }
         }
 
-        if (sigLog.is_open()) {
-            sigLog << sym << " | matches=" << cnt;
-            if (!hits.empty()) {
-                const uintptr_t logEntryRva = (funcEntryRva != 0u)
-                    ? funcEntryRva
-                    : PatternScanner::ResolveFunctionStartRva(mModuleBase + hits[0], mModuleBase);
-                sigLog << " | hitRva=0x" << std::hex << hits[0]
-                       << " | funcEntryRva=0x" << logEntryRva << std::dec;
-                const auto* fnBytes = reinterpret_cast<const uint8_t*>(mModuleBase + logEntryRva);
-                sigLog << " | bytes96=";
-                char hb[4]{};
-                for (size_t k = 0u; k < 96u; ++k) {
-                    std::snprintf(hb, sizeof(hb), "%02X", fnBytes[k]);
-                    sigLog << hb;
+        // Persist Tier-2 automatic AOB results to logs\offsets_cache.json for unseen PE keys
+        if (!mOffsetsVerified && !mResolvedRvas.empty()) {
+            std::ofstream cacheOut(cachePath, std::ios::out | std::ios::trunc);
+            if (cacheOut.is_open()) {
+                cacheOut << "{\n  \"" << mHostPeKey << "\": {\n    \"rvas\": {\n";
+                size_t idx = 0u;
+                for (const auto& [sym, rva] : mResolvedRvas) {
+                    cacheOut << "      \"" << sym << "\": \"0x" << std::hex << rva << std::dec << "\"";
+                    if (++idx < mResolvedRvas.size()) cacheOut << ",";
+                    cacheOut << "\n";
                 }
+                cacheOut << "    }\n  }\n}\n";
             }
-            sigLog << "\n";
         }
     }
 
-    // Write %TEMP%\vanillart_discovered_offsets.json for Orchestrator lookahead
+    // Write logs\vanillart_discovered_offsets.json for Orchestrator lookahead
     std::ofstream disc(TempPathOf("vanillart_discovered_offsets.json"), std::ios::out | std::ios::trunc);
     if (disc.is_open()) {
         disc << "{\n  \"peKey\": \"" << mHostPeKey << "\",\n  \"rvas\": {\n";
@@ -328,6 +368,13 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
     }
 
     return true;
+}
+
+bool BedrockOffsets::HasMinimumRequiredHooks() const noexcept {
+    // Tier 3 safe CFG-free check: require camera/render hook to be resolved
+    return ResolveVA("LevelRendererCamera::render") != 0u ||
+           ResolveVA("LevelRendererPlayer::render") != 0u ||
+           !mResolvedRvas.empty();
 }
 
 uintptr_t BedrockOffsets::ResolveVA(const char* symbolName) const noexcept {

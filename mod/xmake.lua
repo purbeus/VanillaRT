@@ -204,7 +204,7 @@ if has_config("with_legacy") then
         set_symbols("debug")
 
         add_headerfiles("src/**.h", "src/**.hpp")
-        add_files("src/**.cpp")
+        add_files("src/**.cpp", "../legacy/VanillaRTMod.cpp")
         remove_files("src/standalone/**.cpp")
         add_includedirs("src", "../build/generated/dxil")
     target_end()
@@ -263,7 +263,6 @@ target("vanillart-standalone")
 
     add_headerfiles("src/**.h", "src/**.hpp")
     add_files("src/**.cpp")
-    remove_files("src/VanillaRTMod.cpp")
     add_includedirs("src", "../build/generated/dxil")
 target_end()
 
@@ -277,4 +276,18 @@ target("vanillart-inject")
         add_syslinks("kernel32", "advapi32", "user32", "shell32", "ole32")
     end
     add_files("../tools/vanillart-inject.cpp")
+target_end()
+
+target("vibrantpt-launcher")
+    set_kind("binary")
+    set_basename("VibrantPT-Launcher")
+    set_languages("c++20")
+    set_symbols("debug")
+    if is_plat("windows") then
+        add_defines("NOMINMAX", "UNICODE", "_UNICODE")
+        set_toolchains("clang-cl")
+        add_ldflags("/SUBSYSTEM:WINDOWS", {force = true})
+        add_syslinks("user32", "gdi32", "comctl32", "shell32", "advapi32", "ole32", "version", "kernel32")
+    end
+    add_files("../tools/VibrantPTLauncher.cpp")
 target_end()
