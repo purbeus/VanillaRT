@@ -286,6 +286,9 @@ bool SettingsStore::Save() const {
     out << "  \"entityMotionVectors\": " << bStr(s.entityMotionVectors) << ",\n";
     out << "  \"gpuActorShadows\": " << bStr(s.gpuActorShadows) << ",\n";
     out << "  \"entitySelfShadow\": " << bStr(s.entitySelfShadow) << ",\n";
+    out << "  \"skipNativeVolumetrics\": " << bStr(s.skipNativeVolumetrics) << ",\n";
+    out << "  \"skipDuplicateWaterPrepass\": " << bStr(s.skipDuplicateWaterPrepass) << ",\n";
+    out << "  \"stripVanillaVertexAO\": " << bStr(s.stripVanillaVertexAO) << ",\n";
     out << "  \"skipNativeShadows\": " << bStr(s.skipNativeShadows) << ",\n";
     out << "  \"sunBrightness\": " << s.sunBrightness << ",\n";
     out << "  \"moonBrightness\": " << s.moonBrightness << ",\n";
@@ -456,6 +459,9 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getBool("entityMotionVectors", out.entityMotionVectors);
     getBool("gpuActorShadows", out.gpuActorShadows);
     getBool("entitySelfShadow", out.entitySelfShadow);
+    getBool("skipNativeVolumetrics", out.skipNativeVolumetrics);
+    getBool("skipDuplicateWaterPrepass", out.skipDuplicateWaterPrepass);
+    getBool("stripVanillaVertexAO", out.stripVanillaVertexAO);
     getBool("skipNativeShadows", out.skipNativeShadows);
     getFloat("sunBrightness", out.sunBrightness);
     getFloat("moonBrightness", out.moonBrightness);

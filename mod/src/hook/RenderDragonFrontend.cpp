@@ -1,4 +1,5 @@
 #include "hook/RenderDragonFrontend.h"
+#include "core/SettingsStore.h"
 #include "dxr/ActorGeometryCapture.h"
 #include "hook/D3D12ArkeHook.h"
 
@@ -42,6 +43,7 @@ thread_local uint8_t                    tl_PsoSkip = 0u;
 ID3D12GraphicsCommandList*              g_HandForwardCmdList = nullptr;
 std::unordered_set<std::string>         g_SkipMatDigests;
 std::unordered_set<std::string>         g_ActorPrepassDigests;
+std::unordered_set<std::string>         g_WaterPrepassDigests;
 std::atomic<bool>                       g_SkipDigestsLoaded{ false };
 std::string ExtractDxbcHex16(const void* bc, size_t len) {
     if (bc == nullptr || len < 32u) return {};
@@ -71,13 +73,14 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "ActorPatternGlintPrepass.material.bin", "ActorPatternPrepass.material.bin",
         "ActorTintPrepass.material.bin"
     };
-    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed;
+    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed, waterCand, nonWaterUsed;
     for (const auto& ent : std::filesystem::directory_iterator(matDir, ec)) {
         if (!ent.is_regular_file()) continue;
         const std::string fn = ent.path().filename().string();
         if (fn.size() <= 13u || fn.substr(fn.size() - 13u) != ".material.bin") continue;
         const bool isSkip  = (kSkipSet.find(fn) != kSkipSet.end());
         const bool isActor = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
+        const bool isWater = (fn == "WaterPrepass.material.bin");
         std::ifstream mf(ent.path(), std::ios::binary); if (!mf.is_open()) continue;
         std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
         for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
@@ -87,6 +90,7 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
                     std::string d = ExtractDxbcHex16(buf.data() + o, sz);
                     if (!d.empty()) {
                         if (isSkip) skipCand.insert(d); else keepUsed.insert(d);
+                        if (isWater) waterCand.insert(d); else nonWaterUsed.insert(d);
                         if (isActor) actorCand.insert(std::move(d)); else nonActorUsed.insert(std::move(d));
                     }
                     o += sz - 1u;
@@ -96,6 +100,7 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
     }
     for (const auto& d : skipCand)  { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
     for (const auto& d : actorCand) { if (nonActorUsed.find(d) == nonActorUsed.end()) g_ActorPrepassDigests.insert(d); }
+    for (const auto& d : waterCand) { if (nonWaterUsed.find(d) == nonWaterUsed.end()) g_WaterPrepassDigests.insert(d); }
 }
 bool IsExactSkipShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
     if (g_SkipMatDigests.empty()) return false;
@@ -107,6 +112,12 @@ bool IsActorPrepassShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BY
     if (g_ActorPrepassDigests.empty()) return false;
     if (ps.pShaderBytecode && ps.BytecodeLength >= 32u && g_ActorPrepassDigests.count(ExtractDxbcHex16(ps.pShaderBytecode, ps.BytecodeLength))) return true;
     if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && g_ActorPrepassDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
+    return false;
+}
+bool IsWaterPrepassShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
+    if (g_WaterPrepassDigests.empty()) return false;
+    if (ps.pShaderBytecode && ps.BytecodeLength >= 32u && g_WaterPrepassDigests.count(ExtractDxbcHex16(ps.pShaderBytecode, ps.BytecodeLength))) return true;
+    if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && g_WaterPrepassDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
     return false;
 }
 
@@ -191,6 +202,8 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PI
         cls = PsoClass::ActorPrepass;
         mClassifiedActorPsos.fetch_add(1u, std::memory_order_relaxed);
         dxr::ActorGeometryCapture::Instance().RegisterActorPso(pso, desc->InputLayout, desc->VS);
+    } else if (IsWaterPrepassShader(desc->VS, desc->PS)) {
+        cls = PsoClass::WaterPrepass;
     } else if (desc->NumRenderTargets == 3u &&
                desc->RTVFormats[0] == DXGI_FORMAT_R16G16B16A16_UINT &&
                desc->RTVFormats[1] == DXGI_FORMAT_R8G8B8A8_UNORM &&
@@ -580,6 +593,7 @@ void RenderDragonFrontend::OnResourceBarrier(
             } else if (cmdList != mTargets.opaqueGbufDoneCmdList &&
                        mTargets.translucentGbufDoneCmdList == nullptr) {
                 mTargets.translucentGbufDoneCmdList = cmdList;
+            mTranslucentGbufReadyThisFrame.store(true, std::memory_order_release);
             }
         } else if (res == mTargets.preHudLdr &&
                    mTargets.preHudDoneCmdList == nullptr) {
@@ -665,6 +679,13 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
         mSkippedShadowDraws.fetch_add(1u, std::memory_order_relaxed);
         return true;
     }
+    if (pso == static_cast<uint8_t>(PsoClass::WaterPrepass) &&
+        mSkipDupWaterActive.load(std::memory_order_relaxed) &&
+        mTranslucentGbufReadyThisFrame.load(std::memory_order_relaxed) &&
+        mSkipVvActive.load(std::memory_order_relaxed)) {
+        mSkippedVvDraws.fetch_add(1u, std::memory_order_relaxed);
+        return true;
+    }
     if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom) || pso == static_cast<uint8_t>(PsoClass::ActorPrepass)) {
         return false;
     }
@@ -681,9 +702,12 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
         !mSkipVvActive.load(std::memory_order_relaxed)) {
         return false;
     }
-    // w39k-2: Spare 3D froxel volume dispatches (gz > 1u: ClearVolume/PopulateVolume/VolumeScattering)
-    // so ItemInHandForwardPBR reads valid transmittance=1.0 in s_ScatteringBuffer.a; only skip heavy 2D VV screen passes.
-    if (gz > 1u || gx < 40u || gy < 20u) {
+    // w62: Allow skipping 3D froxel CS:Volumetrics* (CMD[53..55], gz > 1u) when skipNativeVolumetrics is enabled
+    if (gz > 1u) {
+        if (!mSkipVolumetricsActive.load(std::memory_order_relaxed) || gx < 8u || gy < 8u) {
+            return false;
+        }
+    } else if (gx < 40u || gy < 20u) {
         return false;
     }
     if (mLoggedDispatchShapeCount.load(std::memory_order_relaxed) < 32u) {
@@ -730,6 +754,10 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mOpaqueDsvLockedThisFrame           = false;
         mTargets.opaqueGbufDoneCmdList      = nullptr;
         mTargets.translucentGbufDoneCmdList = nullptr;
+        mTranslucentGbufReadyThisFrame.store(false, std::memory_order_release);
+        const auto curS = core::SettingsStore::Instance().Snapshot();
+        mSkipVolumetricsActive.store(curS.skipNativeVolumetrics, std::memory_order_relaxed);
+        mSkipDupWaterActive.store(curS.skipDuplicateWaterPrepass, std::memory_order_relaxed);
         mTargets.preHudDoneCmdList          = nullptr;
         mTargets.forwardBeginCmdList        = nullptr;
         mTargets.forwardEndCmdList          = nullptr;

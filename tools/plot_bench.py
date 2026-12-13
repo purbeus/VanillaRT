@@ -57,15 +57,12 @@ def main() -> int:
         default=str(Path("docs") / "audits" / "bench_charts"),
         help="Output directory for PNG charts (default: docs/audits/bench_charts)",
     )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print a Markdown summary table (Median/P95/P99/1%%-low/stages & delta vs 15.19 ms Legacy Arke) without requiring matplotlib",
+    )
     args = parser.parse_args()
-
-    try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError:
-        print("Error: matplotlib is required. Install it with: pip install matplotlib", file=sys.stderr)
-        return 1
 
     csv_path = Path(args.csv_path)
     if not csv_path.is_file():
@@ -75,6 +72,33 @@ def main() -> int:
     rows = load_csv(csv_path)
     if not rows:
         print(f"Error: CSV file is empty: {csv_path}", file=sys.stderr)
+        return 1
+
+    if args.summary:
+        def med(col: str) -> float:
+            return percentile(sorted(r.get(col, 0.0) for r in rows), 50.0)
+        s_pres = sorted(r.get("present_ms", 0.0) for r in rows)
+        p50 = percentile(s_pres, 50.0)
+        p95 = percentile(s_pres, 95.0)
+        p99 = percentile(s_pres, 99.0)
+        one_pct = (1000.0 / p99) if p99 > 0.05 else 0.0
+        delta = p50 - 15.19
+        print(f"### VibrantPT Benchmark Summary ({len(rows)} frames) — `{csv_path.name}`")
+        print("| Metric | Value |")
+        print("| :--- | ---: |")
+        print(f"| **Median (`present_ms`)** | **{p50:.2f} ms** ({delta:+.2f} ms vs 15.19 ms Legacy Arke) |")
+        print(f"| P95 / P99 (`present_ms`) | {p95:.2f} ms / {p99:.2f} ms |")
+        print(f"| 1% Low FPS | {one_pct:.1f} FPS |")
+        for col in ("total_vpt_gpu_ms", "actor_skin_ms", "rayquery_ms", "dlss_rr_ms", "c2_trans_ms", "glass_ms", "post_ms", "mojang_pre_ms", "mojang_fwd_ms"):
+            print(f"| `{col}` (median) | {med(col):.2f} ms |")
+        return 0
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("Error: matplotlib is required. Install it with: pip install matplotlib", file=sys.stderr)
         return 1
 
     base_rows = None

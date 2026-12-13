@@ -27,6 +27,9 @@ struct VanillaRTSettings {
     bool  gpuActorShadows     = true;  // w60: pixel-perfect GPU ActorPrepass entity shadows
     bool  entitySelfShadow    = true;  // w60: allow dynamic actors to self-shadow (limbs/hats/capes)
     bool  skipNativeShadows   = true;  // w39h: omit Mojang's redundant RenderDragon shadow-map worker lists by default
+    bool  skipNativeVolumetrics = true; // w62: skip Mojang CS:Volumetrics* (CMD[53..55])
+    bool  skipDuplicateWaterPrepass = true; // w62: skip redundant post-listA2 WaterPrepass (CMD[59..62], 1,230 draws)
+    bool  stripVanillaVertexAO = true; // w62: CPU toggle placeholder for Bedrock Smooth Lighting AO strip
     // --- Direct & Indirect Lighting ---
     float sunBrightness       = 1.00f;
     float moonBrightness      = 0.35f;

@@ -401,6 +401,9 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::Checkbox("Distant Entity Motion Vectors", &s.entityMotionVectors);
                 changed |= ImGui::Checkbox("GPU ActorPrepass Entity Shadows", &s.gpuActorShadows);
                 changed |= ImGui::Checkbox("Entity Self-Shadowing (Limbs/Hats/Capes)", &s.entitySelfShadow);
+                changed |= ImGui::Checkbox("Skip Mojang CS:Volumetrics* (CMD[53..55])", &s.skipNativeVolumetrics);
+                changed |= ImGui::Checkbox("Skip Redundant Mojang WaterPrepass (1,230 draws)", &s.skipDuplicateWaterPrepass);
+                changed |= ImGui::Checkbox("Strip Bedrock Smooth Lighting AO (Rebuild Chunks)", &s.stripVanillaVertexAO);
 
                 if (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
                     changed |= ImGui::Checkbox("Skip Native RenderDragon Shadows (Perf Boost)", &s.skipNativeShadows);

@@ -110,6 +110,7 @@ private:
         VvCompute  = 4u,
         ExactSkip    = 5u, // Exact .material.bin digest skip (Clouds/CloudsForwardPBR)
         ActorPrepass = 6u, // Exact Actor*Prepass.material.bin digest (entities/players/banners)
+        WaterPrepass = 7u, // Exact WaterPrepass.material.bin digest (CMD[20..21] kept; CMD[59..62] skipped)
     };
 
     static constexpr uint32_t kCmdSkipTableSize = 512u;
@@ -149,6 +150,9 @@ private:
     std::atomic<bool>                              mLastFrameSpliced{ false };
     std::atomic<bool>                              mSkipShadowsActive{ false };
     std::atomic<bool>                              mSkipVvActive{ false };
+    std::atomic<bool>                              mSkipVolumetricsActive{ true };
+    std::atomic<bool>                              mSkipDupWaterActive{ true };
+    std::atomic<bool>                              mTranslucentGbufReadyThisFrame{ false };
     std::atomic<bool>                              mForwardSpliceActive{ false };
     mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };
