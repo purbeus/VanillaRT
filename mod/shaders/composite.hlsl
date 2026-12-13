@@ -415,8 +415,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             float farLodW = smoothstep(112.0, 148.0, distToCam);
             // Dynamic entities (c3.a in 0.60..0.88) exclude RAY_MASK_ENTITY so rotated mobs/ghasts NEVER self-intersect
             // their own coarse axis-aligned shadow box (entities still receive full terrain/tree shadows & cast shadows onto terrain!).
-            bool isDynEntity = (c3.a > 0.60 && c3.a < 0.88);
-            uint entMask     = isDynEntity ? 0u : RAY_MASK_ENTITY;
+            bool isDynEntity     = (c3.a > 0.60 && c3.a < 0.88);
+            bool allowEntSelfShd = ((g_CacheFlags & TEXEL_CACHE_FLAG_ENTITY_SELF_SHADOW) != 0u);
+            uint entMask         = (isDynEntity && !allowEntSelfShd) ? 0u : RAY_MASK_ENTITY;
             uint sunMask     = RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask;
             uint   dimId        = uint(round(g_BiomeSkyHorizonTint.w));
             bool   isEndFlash   = (dimId == 2u) && (g_EndFlashDirAndIntensity.w > 0.005);
@@ -435,13 +436,14 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 float  ndotl  = dot(N, sunDir);
                 float  cScale = isEndFlash ? 1.0 : ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z);
                 if (ndotl > 0.001 || isFoliage) {
-                    // For foliage, offset tMin to 0.24 so a leaf face never self-acnes while neighboring leaves & canopies cast shadows
-                    float sunTMin = isFoliage ? 0.24 : 0.002;
+                    // For foliage, offset tMin to 0.24 so a leaf face never self-acnes; for self-shadowing actors, raise bias slightly
+                    float3 sunOrigin = (isDynEntity && allowEntSelfShd) ? (directOrigin + geoN * 0.020) : directOrigin;
+                    float  sunTMin   = isFoliage ? 0.24 : ((isDynEntity && allowEntSelfShd) ? 0.032 : 0.002);
                     float3 vis = 1.0;
                     if (farLodW < 0.99) {
                         vis = ((g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u && distToCam <= 48.0)
-                            ? TraceTintedShadowVisibility(directOrigin, sunDir, sunTMin, 512.0, sunMask, hasAtlas)
-                            : TraceShadowVisibility(directOrigin, sunDir, sunTMin, 512.0, sunMask, hasAtlas).xxx;
+                            ? TraceTintedShadowVisibility(sunOrigin, sunDir, sunTMin, 512.0, sunMask, hasAtlas)
+                            : TraceShadowVisibility(sunOrigin, sunDir, sunTMin, 512.0, sunMask, hasAtlas).xxx;
                     }
                     if (farLodW > 0.01 && !isEndFlash) {
                         float ssVis = TraceScreenSpaceSunVis(relPos, sunDir, distToCam, rng);

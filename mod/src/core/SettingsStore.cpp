@@ -284,6 +284,8 @@ bool SettingsStore::Save() const {
     out << "  \"sharcUpdateRate\": " << s.sharcUpdateRate << ",\n";
     out << "  \"bloomQuality\": " << s.bloomQuality << ",\n";
     out << "  \"entityMotionVectors\": " << bStr(s.entityMotionVectors) << ",\n";
+    out << "  \"gpuActorShadows\": " << bStr(s.gpuActorShadows) << ",\n";
+    out << "  \"entitySelfShadow\": " << bStr(s.entitySelfShadow) << ",\n";
     out << "  \"skipNativeShadows\": " << bStr(s.skipNativeShadows) << ",\n";
     out << "  \"sunBrightness\": " << s.sunBrightness << ",\n";
     out << "  \"moonBrightness\": " << s.moonBrightness << ",\n";
@@ -450,6 +452,8 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getInt("sharcUpdateRate", out.sharcUpdateRate);
     getInt("bloomQuality", out.bloomQuality);
     getBool("entityMotionVectors", out.entityMotionVectors);
+    getBool("gpuActorShadows", out.gpuActorShadows);
+    getBool("entitySelfShadow", out.entitySelfShadow);
     getBool("skipNativeShadows", out.skipNativeShadows);
     getFloat("sunBrightness", out.sunBrightness);
     getFloat("moonBrightness", out.moonBrightness);

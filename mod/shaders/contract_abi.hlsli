@@ -49,6 +49,7 @@ static const uint TEXEL_CACHE_FLAG_EYE_IN_WATER     = (1u << 9u);
 static const uint TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP = (1u << 10u);
 static const uint TEXEL_CACHE_FLAG_D3D12_Y_DOWN         = (1u << 11u);
 static const uint TEXEL_CACHE_FLAG_SMOOTH_PT       = (1u << 15u);
+static const uint TEXEL_CACHE_FLAG_ENTITY_SELF_SHADOW = (1u << 16u);
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)
@@ -208,6 +209,11 @@ void FetchHitTriangle(
     out float3 outNormal
 ) {
     InstanceMetadata meta = g_InstanceMetadata[instanceId];
+    if (meta.vertexStrideBytes == 0u) {
+        outUv     = float2(-1.0, -1.0);
+        outNormal = float3(0.0, 1.0, 0.0);
+        return;
+    }
     uint idxBase = meta.indexByteOffset + primIndex * 12u;
     uint3 idx = g_ChunkIndices.Load3(idxBase);
 
@@ -232,6 +238,9 @@ void FetchHitTriangle(
 
 float2 FetchHitUV(uint instanceId, uint primIndex, float2 bary) {
     InstanceMetadata meta = g_InstanceMetadata[instanceId];
+    if (meta.vertexStrideBytes == 0u) {
+        return float2(-1.0, -1.0);
+    }
     uint3 idx   = g_ChunkIndices.Load3(meta.indexByteOffset + primIndex * 12u);
     uint stride = max(meta.vertexStrideBytes, 24u);
     float2 uv0  = asfloat(g_ChunkVertices.Load2(meta.vertexByteOffset + idx.x * stride + 12u));
@@ -243,6 +252,9 @@ float2 FetchHitUV(uint instanceId, uint primIndex, float2 bary) {
 
 uint FetchHitMaterialId(uint instanceId, uint primIndex) {
     InstanceMetadata meta = g_InstanceMetadata[instanceId];
+    if (meta.vertexStrideBytes == 0u) {
+        return 0u;
+    }
     uint idx0   = g_ChunkIndices.Load(meta.indexByteOffset + primIndex * 12u);
     uint stride = max(meta.vertexStrideBytes, 24u);
     uint v0Off  = meta.vertexByteOffset + idx0 * stride;

@@ -1,4 +1,5 @@
 #include "hook/RenderDragonFrontend.h"
+#include "dxr/ActorGeometryCapture.h"
 #include "hook/D3D12ArkeHook.h"
 
 #include <cstdio>
@@ -189,6 +190,7 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PI
     } else if (IsActorPrepassShader(desc->VS, desc->PS)) {
         cls = PsoClass::ActorPrepass;
         mClassifiedActorPsos.fetch_add(1u, std::memory_order_relaxed);
+        dxr::ActorGeometryCapture::Instance().RegisterActorPso(pso, desc->InputLayout);
     } else if (desc->NumRenderTargets == 3u &&
                desc->RTVFormats[0] == DXGI_FORMAT_R16G16B16A16_UINT &&
                desc->RTVFormats[1] == DXGI_FORMAT_R8G8B8A8_UNORM &&

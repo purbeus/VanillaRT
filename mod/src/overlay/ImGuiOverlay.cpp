@@ -354,6 +354,8 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::Combo("Bloom Quality", &s.bloomQuality, bloomQual, 3);
 
                 changed |= ImGui::Checkbox("Distant Entity Motion Vectors", &s.entityMotionVectors);
+                changed |= ImGui::Checkbox("GPU ActorPrepass Entity Shadows", &s.gpuActorShadows);
+                changed |= ImGui::Checkbox("Entity Self-Shadowing (Limbs/Hats/Capes)", &s.entitySelfShadow);
 
                 if (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
                     changed |= ImGui::Checkbox("Skip Native RenderDragon Shadows (Perf Boost)", &s.skipNativeShadows);

@@ -49,6 +49,8 @@ public:
     /// Thread-safe ingestion of dynamic entity meshes/transforms (kRayMaskEntity).
     void UpdateDynamicEntity(const DynamicEntityInstance& entity);
     void RemoveDynamicEntity(uint64_t entityId);
+    void SetGpuActorBlas(D3D12_GPU_VIRTUAL_ADDRESS blasVa, uint32_t triCount) noexcept;
+    static void SetActiveGpuActorBlas(D3D12_GPU_VIRTUAL_ADDRESS blasVa, uint32_t triCount) noexcept;
 
     /// Builds budgeted pending BLASes, g_SceneTLAS, and g_InstanceMetadata on the direct command list.
     void BuildTLASOnDirectList(ID3D12GraphicsCommandList* cmdList, const float cameraPos[3]);
@@ -173,6 +175,8 @@ private:
     uint64_t                                                                  mBlasFreePoolBytes    = 0ull;
     uint32_t                                                                  mBlasFreePoolMaxCount = 256u;
     uint64_t                                                                  mBlasFreePoolMaxBytes = 48ull * 1024ull * 1024ull;
+    D3D12_GPU_VIRTUAL_ADDRESS                                                 mGpuActorBlasVa       = 0ull;
+    uint32_t                                                                  mGpuActorTriCount     = 0u;
 };
 
 } // namespace vanillart::dxr

@@ -145,10 +145,17 @@ private:
 
     struct CommandListState {
         std::vector<ID3D12DescriptorHeap*>                   descriptorHeaps;
+        ID3D12DescriptorHeap*                                cbvSrvUavHeap   = nullptr;
         ID3D12RootSignature*                                 graphicsRootSig = nullptr;
         ID3D12PipelineState*                                 pipelineState   = nullptr;
         std::unordered_map<UINT, D3D12_GPU_DESCRIPTOR_HANDLE> graphicsRootTables;
         std::unordered_map<UINT, D3D12_GPU_VIRTUAL_ADDRESS>   graphicsRootCbvs;
+        D3D12_VERTEX_BUFFER_VIEW                             vbViews[8]{};
+        uint32_t                                             vbValidMask     = 0u;
+        D3D12_INDEX_BUFFER_VIEW                              ibView{};
+        bool                                                 ibValid         = false;
+        D3D12_GPU_VIRTUAL_ADDRESS                            rootCbvs[16]{};
+        D3D12_GPU_DESCRIPTOR_HANDLE                          rootTables[16]{};
     };
 
     struct PerfSampleRow {
@@ -476,18 +483,31 @@ private:
     using CreateGraphicsPsoFn    = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**);
     using CreateComputePsoFn     = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**);
     using CreatePipelineStateFn  = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device2*, const D3D12_PIPELINE_STATE_STREAM_DESC*, REFIID, void**);
+    using CreateCbvFn            = void(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_CONSTANT_BUFFER_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
+    using CopyDescriptorsSimpleFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_TYPE);
+    using IASetIndexBufferFn     = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, const D3D12_INDEX_BUFFER_VIEW*);
+    using IASetVertexBuffersFn   = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, const D3D12_VERTEX_BUFFER_VIEW*);
     DrawInstancedFn        mOrigDrawInstanced        = nullptr;
     DrawIndexedInstancedFn mOrigDrawIndexedInstanced = nullptr;
     CmdListResetFn         mOrigCmdListReset         = nullptr;
     CreateGraphicsPsoFn    mOrigCreateGraphicsPso    = nullptr;
     CreateComputePsoFn     mOrigCreateComputePso     = nullptr;
     CreatePipelineStateFn  mOrigCreatePipelineState  = nullptr;
+    CreateCbvFn            mOrigCreateCbv            = nullptr;
+    CopyDescriptorsSimpleFn mOrigCopyDescriptorsSimple = nullptr;
+    IASetIndexBufferFn     mOrigIASetIndexBuffer     = nullptr;
+    IASetVertexBuffersFn   mOrigIASetVertexBuffers   = nullptr;
+    UINT                   mCbvDescriptorSize        = 0u;
     static void STDMETHODCALLTYPE HookDrawInstanced(ID3D12GraphicsCommandList* self, UINT VertexCountPerInstance, UINT InstanceCount, UINT StartVertexLocation, UINT StartInstanceLocation);
     static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D12GraphicsCommandList* self, UINT IndexCountPerInstance, UINT InstanceCount, UINT StartIndexLocation, INT BaseVertexLocation, UINT StartInstanceLocation);
     static HRESULT STDMETHODCALLTYPE HookCmdListReset(ID3D12GraphicsCommandList* self, ID3D12CommandAllocator* pAllocator, ID3D12PipelineState* pInitialState);
     static HRESULT STDMETHODCALLTYPE HookCreateGraphicsPipelineState(ID3D12Device* self, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pDesc, REFIID riid, void** ppPipelineState);
     static HRESULT STDMETHODCALLTYPE HookCreateComputePipelineState(ID3D12Device* self, const D3D12_COMPUTE_PIPELINE_STATE_DESC* pDesc, REFIID riid, void** ppPipelineState);
     static HRESULT STDMETHODCALLTYPE HookCreatePipelineState(ID3D12Device2* self, const D3D12_PIPELINE_STATE_STREAM_DESC* pDesc, REFIID riid, void** ppPipelineState);
+    static void STDMETHODCALLTYPE HookCreateConstantBufferView(ID3D12Device* self, const D3D12_CONSTANT_BUFFER_VIEW_DESC* pDesc, D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor);
+    static void STDMETHODCALLTYPE HookCopyDescriptorsSimple(ID3D12Device* self, UINT NumDescriptors, D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptorRangeStart, D3D12_CPU_DESCRIPTOR_HANDLE SrcDescriptorRangeStart, D3D12_DESCRIPTOR_HEAP_TYPE DescriptorHeapsType);
+    static void STDMETHODCALLTYPE HookIASetIndexBuffer(ID3D12GraphicsCommandList* self, const D3D12_INDEX_BUFFER_VIEW* pView);
+    static void STDMETHODCALLTYPE HookIASetVertexBuffers(ID3D12GraphicsCommandList* self, UINT StartSlot, UINT NumViews, const D3D12_VERTEX_BUFFER_VIEW* pViews);
 
     RdSpliceSlot                           mRdSpliceRing[kRdSpliceSlots]{};
     Microsoft::WRL::ComPtr<ID3D12Fence>    mRdSpliceFence;

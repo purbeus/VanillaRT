@@ -583,6 +583,9 @@ void RayQueryLightingPass::Dispatch(
             tcParams.weatherOpticsA[1]  = vs.rainRippleStrength;
             tcParams.weatherOpticsA[2]  = vs.rainRippleSpeed;
             tcParams.weatherOpticsA[3]  = vs.snowSandSparkleStrength;
+            if (vs.entitySelfShadow) {
+                tcParams.flags |= abi::kTexelCacheFlagEntitySelfShadow;
+            }
             if (vs.renderType == 1) {
         tcParams.flags |= abi::kTexelCacheFlagSmoothPt;
         tcParams.flags &= ~abi::kTexelCacheFlagBayerBlend;

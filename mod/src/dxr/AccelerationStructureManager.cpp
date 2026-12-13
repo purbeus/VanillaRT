@@ -16,6 +16,9 @@ void AccelerationStructureManager::SetSubchunkEvictedCallback(void (*fn)(int32_t
 
 namespace {
 
+std::atomic<uint64_t> g_ActiveGpuActorBlasVa{ 0ull };
+std::atomic<uint32_t> g_ActiveGpuActorTriCount{ 0u };
+
 uint64_t AlignUp64(uint64_t value, uint64_t alignment) noexcept {
     return (value + alignment - 1ull) & ~(alignment - 1ull);
 }
@@ -310,6 +313,7 @@ void AccelerationStructureManager::RetireBlasEntry(BlasEntry& entry) {
 }
 
 namespace {
+
 thread_local std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> sBlasDestroyQueue;
 thread_local std::vector<D3D12_RAYTRACING_INSTANCE_DESC>         sInstStaging;
 thread_local std::vector<abi::InstanceMetadata>                  sMetaStaging;
@@ -840,16 +844,39 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             }
         }
 
-        for (const auto& [eid, ent] : mEntities) {
-            (void)eid;
-            if (ent.hasMesh) {
-                float relXform[12]{};
-                std::memcpy(relXform, ent.transform3x4, sizeof(relXform));
-                relXform[3]  -= camX;
-                relXform[7]  -= camY;
-                relXform[11] -= camZ;
-                const float relOrigin[3] = { relXform[3], relXform[7], relXform[11] };
-                appendInstance(ent.blas, relXform, relOrigin);
+        const uint64_t gpuActorVa   = mGpuActorBlasVa ? mGpuActorBlasVa : g_ActiveGpuActorBlasVa.load(std::memory_order_acquire);
+        const uint32_t gpuActorTris = mGpuActorBlasVa ? mGpuActorTriCount : g_ActiveGpuActorTriCount.load(std::memory_order_acquire);
+        if (gpuActorVa != 0ull && gpuActorTris > 0u && instCount < mConfig.maxTlasInstances) {
+            D3D12_RAYTRACING_INSTANCE_DESC desc{};
+            desc.Transform[0][0] = 1.0f;
+            desc.Transform[1][1] = 1.0f;
+            desc.Transform[2][2] = 1.0f;
+            desc.InstanceID                          = instCount;
+            desc.InstanceMask                        = abi::kRayMaskEntity;
+            desc.InstanceContributionToHitGroupIndex = 0u;
+            desc.Flags                               = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+            desc.AccelerationStructure               = gpuActorVa;
+            sInstStaging.push_back(desc);
+
+            abi::InstanceMetadata meta{};
+            meta.vertexByteOffset  = 0u;
+            meta.indexByteOffset   = 0u;
+            meta.vertexStrideBytes = 0u; // Guarded in contract_abi.hlsli so reflections never index g_ChunkVertices
+            meta.instanceFlags     = 1u << 2;
+            sMetaStaging.push_back(meta);
+            ++instCount;
+        } else {
+            for (const auto& [eid, ent] : mEntities) {
+                (void)eid;
+                if (ent.hasMesh) {
+                    float relXform[12]{};
+                    std::memcpy(relXform, ent.transform3x4, sizeof(relXform));
+                    relXform[3]  -= camX;
+                    relXform[7]  -= camY;
+                    relXform[11] -= camZ;
+                    const float relOrigin[3] = { relXform[3], relXform[7], relXform[11] };
+                    appendInstance(ent.blas, relXform, relOrigin);
+                }
             }
         }
     }
@@ -942,6 +969,16 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
         tlasDesc.ScratchAccelerationStructureData = mTlasScratch->GetGPUVirtualAddress();
         cmdList4->BuildRaytracingAccelerationStructure(&tlasDesc, 0, nullptr);
     }
+}
+
+void AccelerationStructureManager::SetGpuActorBlas(D3D12_GPU_VIRTUAL_ADDRESS blasVa, uint32_t triCount) noexcept {
+    mGpuActorBlasVa   = blasVa;
+    mGpuActorTriCount = triCount;
+}
+
+void AccelerationStructureManager::SetActiveGpuActorBlas(D3D12_GPU_VIRTUAL_ADDRESS blasVa, uint32_t triCount) noexcept {
+    g_ActiveGpuActorBlasVa.store(blasVa, std::memory_order_release);
+    g_ActiveGpuActorTriCount.store(triCount, std::memory_order_release);
 }
 
 } // namespace vanillart::dxr

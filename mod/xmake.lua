@@ -112,6 +112,7 @@ rule("vanillart.dxil")
             { "texel_visibility.hlsl",           "CSClearWorkMeta",   "cs_6_5", "TexelClearMetaDXIL.h",              "kTexelClearMetaDXIL" },
             { "texel_visibility.hlsl",           "CSBuildTraceArgs",  "cs_6_5", "TexelBuildArgsDXIL.h",              "kTexelBuildArgsDXIL" },
             { "texel_visibility.hlsl",           "CSVisibility",      "cs_6_5", "TexelVisibilityDXIL.h",             "kTexelVisibilityDXIL" },
+            { "actor_skin.hlsl",                 "CSActorSkin",       "cs_6_5", "ActorSkinDXIL.h",                   "kActorSkinDXIL" },
         }
 
         local compiled = 0

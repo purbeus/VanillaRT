@@ -1,5 +1,6 @@
 #include "hook/D3D12Hook.h"
 #include "hook/RenderDragonSplice.h"
+#include "dxr/ActorGeometryCapture.h"
 #include "core/AsyncLogger.h"
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
@@ -32,8 +33,10 @@ constexpr size_t kIdxDeviceCreateGraphicsPso           = 10;
 constexpr size_t kIdxDeviceCreateComputePso            = 11;
 constexpr size_t kIdxDevice2CreatePipelineState        = 47;
 constexpr size_t kIdxDeviceCreateCommandList           = 12;
+constexpr size_t kIdxDeviceCreateCBV                   = 17;
 constexpr size_t kIdxDeviceCreateRTV                   = 20;
 constexpr size_t kIdxDeviceCreateDSV                   = 21;
+constexpr size_t kIdxDeviceCopyDescriptorsSimple       = 24;
 constexpr size_t kIdxDeviceCreateCommitted             = 27;
 
 constexpr size_t kIdxCmdQueueExecuteCommandLists       = 10;
@@ -48,6 +51,8 @@ constexpr size_t kIdxCmdListSetDescriptorHeaps         = 28;
 constexpr size_t kIdxCmdListSetGraphicsRootSig         = 30;
 constexpr size_t kIdxCmdListSetGraphicsRootDescTable   = 32;
 constexpr size_t kIdxCmdListSetGraphicsRootCbv         = 38;
+constexpr size_t kIdxCmdListIASetIndexBuffer           = 43;
+constexpr size_t kIdxCmdListIASetVertexBuffers         = 44;
 constexpr size_t kIdxCmdListOMSetRenderTargets         = 46;
 
 constexpr size_t kIdxSwapChainPresent                  = 8;
@@ -309,13 +314,16 @@ void D3D12ArkeHook::LazyHookDevice(ID3D12Device* device) {
     }
 
     mRtvDescriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    mCbvDescriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     void** vtbl = *reinterpret_cast<void***>(device);
     InstallSingleHook(vtbl[kIdxDeviceCreateGraphicsPso], reinterpret_cast<void*>(&HookCreateGraphicsPipelineState), reinterpret_cast<void**>(&mOrigCreateGraphicsPso));
     InstallSingleHook(vtbl[kIdxDeviceCreateComputePso], reinterpret_cast<void*>(&HookCreateComputePipelineState), reinterpret_cast<void**>(&mOrigCreateComputePso));
     InstallSingleHook(vtbl[kIdxDeviceCreateCommandList], reinterpret_cast<void*>(&HookCreateCommandList), reinterpret_cast<void**>(&mOrigCreateCommandList));
+    InstallSingleHook(vtbl[kIdxDeviceCreateCBV], reinterpret_cast<void*>(&HookCreateConstantBufferView), reinterpret_cast<void**>(&mOrigCreateCbv));
     InstallSingleHook(vtbl[kIdxDeviceCreateRTV], reinterpret_cast<void*>(&HookCreateRenderTargetView), reinterpret_cast<void**>(&mOrigCreateRenderTargetView));
     InstallSingleHook(vtbl[kIdxDeviceCreateDSV], reinterpret_cast<void*>(&HookCreateDepthStencilView), reinterpret_cast<void**>(&mOrigCreateDepthStencilView));
+    InstallSingleHook(vtbl[kIdxDeviceCopyDescriptorsSimple], reinterpret_cast<void*>(&HookCopyDescriptorsSimple), reinterpret_cast<void**>(&mOrigCopyDescriptorsSimple));
     InstallSingleHook(vtbl[kIdxDeviceCreateCommitted], reinterpret_cast<void*>(&HookCreateCommittedResource), reinterpret_cast<void**>(&mOrigCreateCommittedResource));
     Microsoft::WRL::ComPtr<ID3D12Device2> dev2;
     if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dev2))) && dev2 != nullptr) {
@@ -359,6 +367,8 @@ void D3D12ArkeHook::LazyHookCommandList(ID3D12GraphicsCommandList* cmdList) {
     InstallSingleHook(vtbl[kIdxCmdListSetGraphicsRootSig], reinterpret_cast<void*>(&HookSetGraphicsRootSignature), reinterpret_cast<void**>(&mOrigSetGraphicsRootSignature));
     InstallSingleHook(vtbl[kIdxCmdListSetGraphicsRootDescTable], reinterpret_cast<void*>(&HookSetGraphicsRootDescriptorTable), reinterpret_cast<void**>(&mOrigSetGraphicsRootDescriptorTable));
     InstallSingleHook(vtbl[kIdxCmdListSetGraphicsRootCbv], reinterpret_cast<void*>(&HookSetGraphicsRootConstantBufferView), reinterpret_cast<void**>(&mOrigSetGraphicsRootConstantBufferView));
+    InstallSingleHook(vtbl[kIdxCmdListIASetIndexBuffer], reinterpret_cast<void*>(&HookIASetIndexBuffer), reinterpret_cast<void**>(&mOrigIASetIndexBuffer));
+    InstallSingleHook(vtbl[kIdxCmdListIASetVertexBuffers], reinterpret_cast<void*>(&HookIASetVertexBuffers), reinterpret_cast<void**>(&mOrigIASetVertexBuffers));
     InstallSingleHook(vtbl[kIdxCmdListOMSetRenderTargets], reinterpret_cast<void*>(&HookOMSetRenderTargets), reinterpret_cast<void**>(&mOrigOMSetRenderTargets));
 
     if (mServices.logInfo != nullptr) {
@@ -1737,6 +1747,79 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCmdListReset(
     return hook.mOrigCmdListReset(self, pAllocator, pInitialState);
 }
 
+void STDMETHODCALLTYPE D3D12ArkeHook::HookCreateConstantBufferView(
+    ID3D12Device*                         self,
+    const D3D12_CONSTANT_BUFFER_VIEW_DESC* pDesc,
+    D3D12_CPU_DESCRIPTOR_HANDLE           DestDescriptor
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0 && pDesc != nullptr && pDesc->BufferLocation != 0ull) {
+        dxr::ActorGeometryCapture::Instance().RecordCbvDescriptor(DestDescriptor.ptr, pDesc->BufferLocation);
+    }
+    hook.mOrigCreateCbv(self, pDesc, DestDescriptor);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookCopyDescriptorsSimple(
+    ID3D12Device*               self,
+    UINT                        NumDescriptors,
+    D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptorRangeStart,
+    D3D12_CPU_DESCRIPTOR_HANDLE SrcDescriptorRangeStart,
+    D3D12_DESCRIPTOR_HEAP_TYPE  DescriptorHeapsType
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0 && DescriptorHeapsType == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && NumDescriptors > 0u) {
+        dxr::ActorGeometryCapture::Instance().CopyCbvDescriptors(
+            DestDescriptorRangeStart.ptr, SrcDescriptorRangeStart.ptr, NumDescriptors, hook.mCbvDescriptorSize
+        );
+    }
+    hook.mOrigCopyDescriptorsSimple(self, NumDescriptors, DestDescriptorRangeStart, SrcDescriptorRangeStart, DescriptorHeapsType);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookIASetIndexBuffer(
+    ID3D12GraphicsCommandList*     self,
+    const D3D12_INDEX_BUFFER_VIEW* pView
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0) {
+        auto& shard = hook.GetCmdListShard(self);
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        auto& st = shard.map[self];
+        if (pView != nullptr && pView->BufferLocation != 0ull) {
+            st.ibView  = *pView;
+            st.ibValid = true;
+        } else {
+            st.ibValid = false;
+        }
+    }
+    hook.mOrigIASetIndexBuffer(self, pView);
+}
+
+void STDMETHODCALLTYPE D3D12ArkeHook::HookIASetVertexBuffers(
+    ID3D12GraphicsCommandList*      self,
+    UINT                            StartSlot,
+    UINT                            NumViews,
+    const D3D12_VERTEX_BUFFER_VIEW* pViews
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth == 0 && pViews != nullptr) {
+        auto& shard = hook.GetCmdListShard(self);
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        auto& st = shard.map[self];
+        for (UINT i = 0u; i < NumViews; ++i) {
+            const UINT slot = StartSlot + i;
+            if (slot < 8u) {
+                st.vbViews[slot] = pViews[i];
+                if (pViews[i].BufferLocation != 0ull && pViews[i].StrideInBytes > 0u) {
+                    st.vbValidMask |= (1u << slot);
+                } else {
+                    st.vbValidMask &= ~(1u << slot);
+                }
+            }
+        }
+    }
+    hook.mOrigIASetVertexBuffers(self, StartSlot, NumViews, pViews);
+}
+
 void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawInstanced(
     ID3D12GraphicsCommandList* self,
     UINT                       VertexCountPerInstance,
@@ -1749,6 +1832,48 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawInstanced(
         const bool skip = RenderDragonFrontend::Instance().ShouldSkipDraw(self);
         if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordDraw(self, skip);
         if (skip) return;
+        auto& shard = hook.GetCmdListShard(self);
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        auto it = shard.map.find(self);
+        if (it != shard.map.end()) {
+            const auto& st = it->second;
+            dxr::ActorPsoLayout layout{};
+            if (dxr::ActorGeometryCapture::Instance().LookupActorPsoLayout(st.pipelineState, layout) &&
+                layout.posSlot < 8u && ((st.vbValidMask & (1u << layout.posSlot)) != 0u)) {
+                dxr::CapturedActorDraw draw{};
+                draw.layout            = layout;
+                draw.isIndexed         = false;
+                draw.indexCountPerInst = VertexCountPerInstance;
+                draw.instanceCount     = InstanceCount;
+                draw.startIndex        = StartVertexLocation;
+                draw.startInstance     = StartInstanceLocation;
+                draw.vbGpuVa           = st.vbViews[layout.posSlot].BufferLocation;
+                draw.vbStride          = st.vbViews[layout.posSlot].StrideInBytes;
+                draw.vbSizeBytes       = st.vbViews[layout.posSlot].SizeInBytes;
+                if (layout.isInstanced && layout.instSlot < 8u && ((st.vbValidMask & (1u << layout.instSlot)) != 0u)) {
+                    draw.instVbGpuVa     = st.vbViews[layout.instSlot].BufferLocation;
+                    draw.instVbStride    = st.vbViews[layout.instSlot].StrideInBytes;
+                    draw.instVbSizeBytes = st.vbViews[layout.instSlot].SizeInBytes;
+                }
+                for (UINT rp = 0u; rp < 16u; ++rp) {
+                    if (st.rootCbvs[rp] != 0ull) { draw.cb0GpuVa = st.rootCbvs[rp]; break; }
+                }
+                if (draw.cb0GpuVa == 0ull && st.cbvSrvUavHeap != nullptr) {
+                    const D3D12_GPU_DESCRIPTOR_HANDLE gStart = st.cbvSrvUavHeap->GetGPUDescriptorHandleForHeapStart();
+                    const D3D12_CPU_DESCRIPTOR_HANDLE cStart = st.cbvSrvUavHeap->GetCPUDescriptorHandleForHeapStart();
+                    for (UINT rp = 0u; rp < 16u; ++rp) {
+                        if (st.rootTables[rp].ptr >= gStart.ptr) {
+                            const SIZE_T cpuPtr = cStart.ptr + static_cast<SIZE_T>(st.rootTables[rp].ptr - gStart.ptr);
+                            const D3D12_GPU_VIRTUAL_ADDRESS va = dxr::ActorGeometryCapture::Instance().LookupCbvDescriptor(cpuPtr);
+                            if (va != 0ull) { draw.cb0GpuVa = va; draw.cbvFromTable = true; break; }
+                        }
+                    }
+                }
+                if (draw.cb0GpuVa != 0ull) {
+                    dxr::ActorGeometryCapture::Instance().CaptureDraw(draw);
+                }
+            }
+        }
     }
     hook.mOrigDrawInstanced(self, VertexCountPerInstance, InstanceCount, StartVertexLocation, StartInstanceLocation);
 }
@@ -1766,6 +1891,52 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawIndexedInstanced(
         const bool skip = RenderDragonFrontend::Instance().ShouldSkipDraw(self);
         if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordDraw(self, skip);
         if (skip) return;
+        auto& shard = hook.GetCmdListShard(self);
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        auto it = shard.map.find(self);
+        if (it != shard.map.end()) {
+            const auto& st = it->second;
+            dxr::ActorPsoLayout layout{};
+            if (st.ibValid && dxr::ActorGeometryCapture::Instance().LookupActorPsoLayout(st.pipelineState, layout) &&
+                layout.posSlot < 8u && ((st.vbValidMask & (1u << layout.posSlot)) != 0u)) {
+                dxr::CapturedActorDraw draw{};
+                draw.layout            = layout;
+                draw.isIndexed         = true;
+                draw.indexCountPerInst = IndexCountPerInstance;
+                draw.instanceCount     = InstanceCount;
+                draw.startIndex        = StartIndexLocation;
+                draw.baseVertex        = BaseVertexLocation;
+                draw.startInstance     = StartInstanceLocation;
+                draw.vbGpuVa           = st.vbViews[layout.posSlot].BufferLocation;
+                draw.vbStride          = st.vbViews[layout.posSlot].StrideInBytes;
+                draw.vbSizeBytes       = st.vbViews[layout.posSlot].SizeInBytes;
+                draw.ibGpuVa           = st.ibView.BufferLocation;
+                draw.ibSizeBytes       = st.ibView.SizeInBytes;
+                draw.is16BitIndex      = (st.ibView.Format == DXGI_FORMAT_R16_UINT);
+                if (layout.isInstanced && layout.instSlot < 8u && ((st.vbValidMask & (1u << layout.instSlot)) != 0u)) {
+                    draw.instVbGpuVa     = st.vbViews[layout.instSlot].BufferLocation;
+                    draw.instVbStride    = st.vbViews[layout.instSlot].StrideInBytes;
+                    draw.instVbSizeBytes = st.vbViews[layout.instSlot].SizeInBytes;
+                }
+                for (UINT rp = 0u; rp < 16u; ++rp) {
+                    if (st.rootCbvs[rp] != 0ull) { draw.cb0GpuVa = st.rootCbvs[rp]; break; }
+                }
+                if (draw.cb0GpuVa == 0ull && st.cbvSrvUavHeap != nullptr) {
+                    const D3D12_GPU_DESCRIPTOR_HANDLE gStart = st.cbvSrvUavHeap->GetGPUDescriptorHandleForHeapStart();
+                    const D3D12_CPU_DESCRIPTOR_HANDLE cStart = st.cbvSrvUavHeap->GetCPUDescriptorHandleForHeapStart();
+                    for (UINT rp = 0u; rp < 16u; ++rp) {
+                        if (st.rootTables[rp].ptr >= gStart.ptr) {
+                            const SIZE_T cpuPtr = cStart.ptr + static_cast<SIZE_T>(st.rootTables[rp].ptr - gStart.ptr);
+                            const D3D12_GPU_VIRTUAL_ADDRESS va = dxr::ActorGeometryCapture::Instance().LookupCbvDescriptor(cpuPtr);
+                            if (va != 0ull) { draw.cb0GpuVa = va; draw.cbvFromTable = true; break; }
+                        }
+                    }
+                }
+                if (draw.cb0GpuVa != 0ull) {
+                    dxr::ActorGeometryCapture::Instance().CaptureDraw(draw);
+                }
+            }
+        }
     }
     hook.mOrigDrawIndexedInstanced(self, IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation);
 }
@@ -1802,8 +1973,15 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetDescriptorHeaps(
         std::lock_guard<std::mutex> lock(shard.mutex);
         auto& state = shard.map[self];
         state.descriptorHeaps.clear();
+        state.cbvSrvUavHeap = nullptr;
         if (ppDescriptorHeaps != nullptr && NumDescriptorHeaps > 0u) {
             state.descriptorHeaps.assign(ppDescriptorHeaps, ppDescriptorHeaps + NumDescriptorHeaps);
+            for (UINT i = 0u; i < NumDescriptorHeaps; ++i) {
+                if (ppDescriptorHeaps[i] != nullptr &&
+                    ppDescriptorHeaps[i]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) {
+                    state.cbvSrvUavHeap = ppDescriptorHeaps[i];
+                }
+            }
         }
     }
     hook.mOrigSetDescriptorHeaps(self, NumDescriptorHeaps, ppDescriptorHeaps);
@@ -1821,6 +1999,8 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetGraphicsRootSignature(
         st.graphicsRootSig = pRootSignature;
         st.graphicsRootTables.clear();
         st.graphicsRootCbvs.clear();
+        std::memset(st.rootCbvs, 0, sizeof(st.rootCbvs));
+        std::memset(st.rootTables, 0, sizeof(st.rootTables));
     }
     hook.mOrigSetGraphicsRootSignature(self, pRootSignature);
 }
@@ -1834,7 +2014,9 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetGraphicsRootDescriptorTable(
     if (g_InternalCallDepth == 0) {
         auto& shard = hook.GetCmdListShard(self);
         std::lock_guard<std::mutex> lock(shard.mutex);
-        shard.map[self].graphicsRootTables[RootParameterIndex] = BaseDescriptor;
+        auto& st = shard.map[self];
+        st.graphicsRootTables[RootParameterIndex] = BaseDescriptor;
+        if (RootParameterIndex < 16u) st.rootTables[RootParameterIndex] = BaseDescriptor;
     }
     hook.mOrigSetGraphicsRootDescriptorTable(self, RootParameterIndex, BaseDescriptor);
 }
@@ -1848,7 +2030,9 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetGraphicsRootConstantBufferView(
     if (g_InternalCallDepth == 0) {
         auto& shard = hook.GetCmdListShard(self);
         std::lock_guard<std::mutex> lock(shard.mutex);
-        shard.map[self].graphicsRootCbvs[RootParameterIndex] = BufferLocation;
+        auto& st = shard.map[self];
+        st.graphicsRootCbvs[RootParameterIndex] = BufferLocation;
+        if (RootParameterIndex < 16u) st.rootCbvs[RootParameterIndex] = BufferLocation;
     }
     hook.mOrigSetGraphicsRootConstantBufferView(self, RootParameterIndex, BufferLocation);
 }
@@ -2356,6 +2540,8 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                 hook.mResetDlssHistory  = true;
                 g_PendingCamQueue.clear();
                 hook.PurgeTrackedResourceMapsLocked();
+                dxr::ActorGeometryCapture::Instance().ResetFrameCaptures();
+                dxr::ActorGeometryCapture::Instance().ClearCbvDescriptorMap();
                 RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false, false);
                 RenderDragonFrontend::Instance().OnBeforeResize();
                 if (hook.mServices.logInfo != nullptr) {

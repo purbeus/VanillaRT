@@ -1,4 +1,6 @@
 #include "hook/RenderDragonSplice.h"
+#include "dxr/AccelerationStructureManager.h"
+#include "dxr/ActorGeometryCapture.h"
 #include "core/AsyncLogger.h"
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
@@ -328,9 +330,18 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             return false;
         }
 
-        // On listA2 (at translucentIdx): actor_skin placeholder (2->3), TLAS (3->4), trans_unpack (4->5), B0..C2 (5->14)
+        // On listA2 (at translucentIdx): actor_skin (2->3), TLAS (3->4), trans_unpack (4->5), B0..C2 (5->14)
         if (doTel) {
             tel.WriteTimestamp(mainList, telSlot, core::FrameTelemetry::kQ_A2Start);
+        }
+        {
+            auto& actorCap = dxr::ActorGeometryCapture::Instance();
+            actorCap.Initialize(mDevice);
+            const auto actorRes = actorCap.DispatchAndBuildBlas(mainList, latchedSnap.cameraPos, frameIdx);
+            dxr::AccelerationStructureManager::SetActiveGpuActorBlas(actorRes.blasVa, actorRes.triCount);
+            tel.RecordSceneCounts(mActiveTlasInstances, mActiveEmissiveCount, actorRes.drawCount, actorRes.triCount);
+        }
+        if (doTel) {
             tel.WriteTimestamp(mainList, telSlot, core::FrameTelemetry::kQ_PostActorSkin);
         }
         if (mPreDxrCb) {
