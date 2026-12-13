@@ -1,5 +1,6 @@
 // VanillaRT Native-Res DXR Glass / Ice / Gel Composite (cs_6_5)
 #include "texel_key.hlsli"
+#include "dithertracer.hlsli"
 #include "ray_helpers.hlsli"
 #include "sky.hlsli"
 
@@ -150,7 +151,8 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
 
     float3 relPos = rayDir * hitT; float3 worldPos = g_CameraPos.xyz + relPos;
     float3 V = -rayDir; float3 gN = (dot(rawN, V) < 0.0) ? -rawN : rawN;
-    float ndotv = max(dot(gN, V), 0.001);
+    float3 reflOriginRel, R; float ndotv;
+    ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.008, reflOriginRel, R, ndotv);
     float3 behindCol = max(g_OutColor0[px].rgb, 0.0);
     float3 fwdCol = max(g_Colortex1.Load(int3(px, 0)).rgb, 0.0);
     bool hasAtlas = HasRealBlockAtlas();
@@ -159,17 +161,17 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
 
     uint reflQ = GetReflectionQuality();
     float glassReflMax = (reflQ >= 2u) ? 64.0 : ((reflQ == 1u) ? 44.0 : 0.0);
-    float3 R = reflect(-V, gN); float3 reflCol = 0.0; float rSky = 0.0;
+    float3 reflCol = 0.0; float rSky = 0.0;
     if (glassReflMax > 0.0 && hitT <= glassReflMax) {
         HitInfo rHit;
-        if (TraceClosestHitOpaque(relPos + gN * 0.008, R, 0.005, glassReflMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
-            float3 rw = g_CameraPos.xyz + rHit.worldPos;
+        if (TraceClosestHitOpaque(reflOriginRel, R, 0.005, glassReflMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelG(rw, rHit.worldNormal));
             reflCol = rAlb * ShadeHitG(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmitG(rHit.instanceFlags);
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
     } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
 
-    float pSky = 0.0; float3 pIrr = ShadeHitG(worldPos, gN, hitT, pSky);
+    float pSky = 0.0; float3 pIrr = ShadeHitG(SnapHitWorldDT(worldPos, gN), gN, hitT, pSky);
     float transSkyVis = max(rSky, pSky);
     float3 tintCol = DecodeTransmissiveTint(tintId);
     // Neutral physical dielectric Fresnel (no water thin-film rainbow on glass/tinted glass)

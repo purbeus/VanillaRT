@@ -778,7 +778,9 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             desc.InstanceID                          = instCount;
             desc.InstanceMask                        = MaskForClass(entry.geomClass);
             desc.InstanceContributionToHitGroupIndex = 0u;
-            desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
+            desc.Flags = (entry.geomClass == GeometryClass::Cutout || entry.geomClass == GeometryClass::Entity)
+                ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE
+                : D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
             desc.AccelerationStructure               = entry.gpuVa ? entry.gpuVa : entry.blasResource->GetGPUVirtualAddress();
             sInstStaging.push_back(desc);
 

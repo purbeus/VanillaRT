@@ -1,5 +1,6 @@
 // VanillaRT Native-Res Translucent Composite (cs_6_5): Revox Textured Glass & Context-Aware Water
 #include "texel_key.hlsli"
+#include "dithertracer.hlsli"
 #include "ray_helpers.hlsli"
 #include "sky.hlsli"
 
@@ -342,23 +343,24 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 portalCore = albedo * float3(1.45, 0.55, 1.65) * 4.4 + float3(0.32, 0.02, 0.62) * (0.45 + 0.85 * swirlLum);
         radiance = behindCol * (1.0 - saturate(alpha * 0.78)) + portalCore * saturate(alpha * 1.15);
     } else if (c7.a > 0.62) {
-        // 0.75: Crisp reflective glass & ice
+        // 0.75: Crisp reflective glass & ice (w59: 16x16 texel-locked in DitherTracer, smooth in VibrantPT)
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
-        float ndotv = max(dot(gN, V), 0.001);
+        float3 reflOriginRel, R; float ndotv;
+        ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.03, reflOriginRel, R, ndotv);
         float3 glassF0 = float3(0.055, 0.055, 0.055);
         if (g_WaterOpticsA.w > 0.01) {
             float3 iridG = 0.5 + 0.5 * cos(6.2831853 * (ndotv * 2.1 + float3(0.0, 0.33, 0.67)));
             glassF0 = lerp(glassF0, iridG * 0.20 + 0.04, saturate(g_WaterOpticsA.w * 0.45));
         }
         float3 F = F_SchlickT(ndotv, glassF0);
-        float3 R = reflect(-V, gN), reflCol = 0.0; float rSky = 0.0;
+        float3 reflCol = 0.0; float rSky = 0.0;
         HitInfo rHit;
-        if (TraceClosestHit(relPos + gN * 0.03, R, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
-            float3 rw = g_CameraPos.xyz + rHit.worldPos;
+        if (TraceClosestHit(reflOriginRel, R, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
             reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
-        float pSky; float3 pIrr = ShadeReflHitT(worldPos, gN, distToCam, hasAtlas, pSky);
+        float pSky; float3 pIrr = ShadeReflHitT(SnapHitWorldDT(worldPos, gN), gN, distToCam, hasAtlas, pSky);
         transSkyVis = max(rSky, pSky);
         float glassOpac = saturate(alpha * g_MaterialParams.z);
         float isTinted = smoothstep(0.14, 0.34, alpha);
@@ -389,7 +391,8 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 transMix = lerp(behindCol * gelTint, litBody, bodyAlpha * 0.72) + litBody * (0.14 * (1.0 - bodyAlpha * 0.72));
         volMissFrac = saturate(bodyAlpha * 0.55 + F.r * 0.45); radiance = ApplyFogT(transMix * (1.0 - F * 0.65) + reflCol * (F * 0.65), worldPos, distToCam, transSkyVis);
     } else {
-        // 0.25: True Water ONLY (w39j: full 16x16 world-texel-snapped waves/V/R/glints + quad-shared opaque reflections)
+        // 0.25: True Water ONLY (w59: 16x16 world-texel-snapped in DitherTracer, smooth continuous in VibrantPT)
+        bool   useWaterTexelSnap = IsDitherTracerTexelSnap();
         float3 wN = (dot(N, V) < 0.0) ? -N : N;
         bool   isTopWater = (wN.y > 0.45);
         float2 camIntW    = floor(g_CameraPos.xz);
@@ -397,18 +400,22 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         int2   texId      = int2(floor((camFracW + relPos.xz) * 16.0));
         float2 snapRelXZ  = (float2(texId) + 0.5) * (1.0 / 16.0) - camFracW;
         float2 snapWXZ    = camIntW + (float2(texId) + 0.5) * (1.0 / 16.0);
-        float3 snapRelPos = isTopWater ? float3(snapRelXZ.x, relPos.y, snapRelXZ.y) : relPos;
-        float3 snapWorld  = isTopWater ? float3(snapWXZ.x, worldPos.y, snapWXZ.y) : worldPos;
+        float3 snapRelPos = (useWaterTexelSnap && isTopWater) ? float3(snapRelXZ.x, relPos.y, snapRelXZ.y) : relPos;
+        float3 snapWorld  = (useWaterTexelSnap && isTopWater) ? float3(snapWXZ.x, worldPos.y, snapWXZ.y) : worldPos;
         float  snapDist   = length(snapRelPos);
-        float3 V_w        = isTopWater ? (-snapRelPos * rcp(max(snapDist, 1e-5))) : V;
+        float3 V_w        = (useWaterTexelSnap && isTopWater) ? (-snapRelPos * rcp(max(snapDist, 1e-5))) : V;
         if (isTopWater) {
-            float2 wt  = snapWXZ - floor(snapWXZ * (1.0 / 64.0)) * 64.0;
+            float2 wCoord = useWaterTexelSnap ? snapWXZ : worldPos.xz;
+            float2 wt  = wCoord - floor(wCoord * (1.0 / 64.0)) * 64.0;
             float  tW  = float(g_FrameIndex & 0xFFFFu) * (0.045 * max(g_WaterTuningA.y, 0.0));
             float  h1  = sin(wt.x * 2.45 + wt.y * 1.15 + tW * 1.10) * 0.55 + cos(wt.x * 1.20 - wt.y * 2.75 + tW * 0.85) * 0.45;
             float  h2  = sin(wt.x * 5.20 - wt.y * 3.80 - tW * 1.45) * 0.35 + cos(wt.x * 3.90 + wt.y * 5.60 + tW * 1.25) * 0.35;
-            uint   fh  = (uint(texId.x) * 374761393u) ^ (uint(texId.y) * 668265263u);
-            fh = (fh ^ (fh >> 13u)) * 1274126177u;
-            float2 fJit = float2(float((fh >> 8u) & 255u), float((fh >> 16u) & 255u)) * (1.0 / 255.0) - 0.5;
+            float2 fJit = float2(0.0, 0.0);
+            if (useWaterTexelSnap) {
+                uint fh = (uint(texId.x) * 374761393u) ^ (uint(texId.y) * 668265263u);
+                fh = (fh ^ (fh >> 13u)) * 1274126177u;
+                fJit = float2(float((fh >> 8u) & 255u), float((fh >> 16u) & 255u)) * (1.0 / 255.0) - 0.5;
+            }
             float  dx  = (cos(wt.x * 2.45 + wt.y * 1.15 + tW * 1.10) * 0.55 - sin(wt.x * 1.20 - wt.y * 2.75 + tW * 0.85) * 0.22) + (h2 * 0.35) + (fJit.x * 0.24);
             float  dz  = (sin(wt.x * 1.20 - wt.y * 2.75 + tW * 0.85) * 0.45 + cos(wt.x * 2.45 + wt.y * 1.15 + tW * 1.10) * 0.25) - (h1 * 0.28) + (fJit.y * 0.24);
             float  amp = 0.042 * clamp(g_WaterTuningA.z, 0.0, 2.5) * (1.0 - smoothstep(28.0, 96.0, distToCam) * 0.65);
@@ -424,7 +431,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         uint   reflQ   = GetReflectionQuality();
         float  waterReflMaxDist = (reflQ >= 2u) ? 96.0 : ((reflQ == 1u) ? 56.0 : 0.0);
         bool   doTrace = true;
-        if (quadAllTopWater) {
+        if (useWaterTexelSnap && quadAllTopWater) {
             int  l0x = QuadReadLaneAt(texId.x, 0u);
             int  l0y = QuadReadLaneAt(texId.y, 0u);
             bool sameAsL0 = (texId.x == l0x && texId.y == l0y);
@@ -449,7 +456,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
                 }
             }
         }
-        if (quadAllTopWater) {
+        if (useWaterTexelSnap && quadAllTopWater) {
             float3 l0Refl = QuadReadLaneAt(reflCol, 0u);
             float  l0Sky  = QuadReadLaneAt(rSky, 0u);
             if (!doTrace) { reflCol = l0Refl; rSky = l0Sky; }
@@ -528,7 +535,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
                                          + 0.22 * sin(tFoam * 2.15 - snapWorld.x * 1.55 + snapWorld.z * 1.25);
                 float  dynWidth   = baseWidth * max(lapWave, 0.28);
                 if (shoreDepth < dynWidth * 1.35) {
-                    float2 fPos    = float2(texId) * 0.28;
+                    float2 fPos    = useWaterTexelSnap ? (float2(texId) * 0.28) : (worldPos.xz * 4.48);
                     float  fN1     = CloudValueNoise(fPos + float2(tFoam * 0.55, -tFoam * 0.35));
                     float  fN2     = CloudValueNoise(fPos * 2.15 - float2(tFoam * 0.85, tFoam * 0.60) + float2(13.7, -9.2));
                     float  cellN   = fN1 * 0.60 + fN2 * 0.40;

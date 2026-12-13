@@ -1,4 +1,5 @@
 #include "composite_shared.hlsli"
+#include "dithertracer.hlsli"
 #include "brdf.hlsli"
 #include "emissive_palette.hlsli"
 
@@ -275,10 +276,12 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
     } else if (isGlass) {
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
         float glassAlpha = saturate((c3.a / 0.45) * g_MaterialParams.z);
-        float3 F = F_Schlick(max(dot(gN, V), 0.001), float3(0.04, 0.04, 0.04)), R = reflect(-V, gN), reflCol = 0.0, transCol = 0.0;
+        float3 reflOriginRel, R; float ndotv;
+        ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.03, reflOriginRel, R, ndotv);
+        float3 F = F_Schlick(ndotv, float3(0.04, 0.04, 0.04)), reflCol = 0.0, transCol = 0.0;
         HitInfo rHit, tHit; float rDist = 64.0, tDist = 96.0;
-        if (TraceClosestHit(relPos + gN * 0.03, R, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
-            float3 rw = g_CameraPos.xyz + rHit.worldPos; float rSky;
+        if (TraceClosestHit(reflOriginRel, R, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal); float rSky;
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProceduralTexelDetail(rw, rHit.worldNormal));
             reflCol = rAlb * LookupCacheAtWorldHit(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmissive(rHit.instanceFlags); rDist = rHit.t;
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); }

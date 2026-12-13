@@ -290,6 +290,60 @@ void EmitCubeFaceUv(std::vector<BridgeChunkVertex>& v, std::vector<uint32_t>& id
 void EmitSubBoxUv(std::vector<BridgeChunkVertex>& v, std::vector<uint32_t>& idx, int bx, int by, int bz, float x0, float y0, float z0, float x1, float y1, float z1, uint8_t mt, uint8_t ms, uint8_t cm, float u) {
     const size_t s = v.size(); EmitSubBox(v, idx, bx, by, bz, x0, y0, z0, x1, y1, z1, mt, ms, cm); for (size_t i = s; i < v.size(); ++i) v[i].uv[0] = u;
 }
+
+void EmitCrossQuadFlora(
+    std::vector<BridgeChunkVertex>& v,
+    std::vector<uint32_t>&          idx,
+    int                             bx,
+    int                             by,
+    int                             bz,
+    float                           height,
+    uint8_t                         matId,
+    float                           uBase
+) noexcept {
+    constexpr float kLo = 0.15f;
+    constexpr float kHi = 0.85f;
+    const float fx = static_cast<float>(bx);
+    const float fy = static_cast<float>(by);
+    const float fz = static_cast<float>(bz);
+    const uint8_t m = static_cast<uint8_t>(matId & 0x3Fu);
+
+    auto emitQuad = [&](float x0, float z0, float x1, float z1, float nx, float nz) {
+        const uint32_t base = static_cast<uint32_t>(v.size());
+        const uint32_t pnf  = PackNormal24(nx, 0.0f, nz, m);
+        const float pos[4][3] = {
+            { fx + x0, fy,          fz + z0 },
+            { fx + x1, fy,          fz + z1 },
+            { fx + x1, fy + height, fz + z1 },
+            { fx + x0, fy + height, fz + z0 },
+        };
+        const float uvs[4][2] = {
+            { uBase,        0.0f },
+            { uBase + 1.0f, 0.0f },
+            { uBase + 1.0f, 1.0f },
+            { uBase,        1.0f },
+        };
+        for (int k = 0; k < 4; ++k) {
+            BridgeChunkVertex vert{};
+            vert.position[0]       = pos[k][0];
+            vert.position[1]       = pos[k][1];
+            vert.position[2]       = pos[k][2];
+            vert.uv[0]             = uvs[k][0];
+            vert.uv[1]             = uvs[k][1];
+            vert.packedNormalFlags = pnf;
+            v.push_back(vert);
+        }
+        idx.push_back(base + 0u);
+        idx.push_back(base + 1u);
+        idx.push_back(base + 2u);
+        idx.push_back(base + 0u);
+        idx.push_back(base + 2u);
+        idx.push_back(base + 3u);
+    };
+
+    emitQuad(kLo, kLo, kHi, kHi, 0.70710678f, -0.70710678f);
+    emitQuad(kLo, kHi, kHi, kLo, 0.70710678f,  0.70710678f);
+}
 bool ReadStdStringRawNoSeh(const uint8_t* base, char* outBuf, size_t outCap, size_t& outLen) noexcept {
     outLen = 0u;
     if (base == nullptr || outBuf == nullptr || outCap == 0u) return false;
@@ -726,6 +780,40 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.voxelClass = 1u;
         info.matIdTop   = resolveMat64(0);
         info.matIdSide  = resolveMat64(2);
+    } else if (
+        !has("wildflowers") &&
+        (has("flower") || has("dandelion") || has("poppy") || has("orchid") || has("allium") ||
+         has("bluet") || has("tulip") || has("daisy") || has("cornflower") || has("wither_rose") ||
+         has("lily_of_the_valley") || has("torchflower") || has("pitcher_plant") || has("eyeblossom") ||
+         has("sunflower") || has("lilac") || has("rose_bush") || has("peony"))
+    ) {
+        info.voxelClass = 6u;
+        info.shapeKind  = 2u; // Flowers / Stems (uBase = 4.0)
+        info.shapeMeta  = (has("sunflower") || has("lilac") || has("rose_bush") || has("peony") || has("pitcher_plant")) ? 1u : 0u;
+        const uint8_t m = resolveMat64(0);
+        info.matIdTop   = (m != 0u && m != 8u) ? m : 1u;
+        info.matIdSide  = info.matIdTop;
+    } else if (
+        has("crop") || has("wheat") || has("carrots") || has("potatoes") || has("beetroot") ||
+        has("sapling") || has("cane") || has("reeds") || has("sugar_cane") || has("nether_wart")
+    ) {
+        info.voxelClass = 6u;
+        info.shapeKind  = 3u; // Crops / Saplings / Reeds (uBase = 6.0)
+        info.shapeMeta  = 1u;
+        const uint8_t m = resolveMat64(0);
+        info.matIdTop   = (m != 0u && m != 8u) ? m : 1u;
+        info.matIdSide  = info.matIdTop;
+    } else if (
+        has("short_grass") || has("tall_grass") || has("tallgrass") || has("fern") ||
+        has("dead_bush") || has("sweet_berry_bush") || has("firefly_bush") || has("bush") ||
+        has("sprouts") || has("roots") || has("seagrass")
+    ) {
+        info.voxelClass = 6u;
+        info.shapeKind  = 1u; // Grass / Ferns / Bushes (uBase = 2.0)
+        info.shapeMeta  = (has("tall_grass") || has("tallgrass") || has("large_fern") || has("sweet_berry_bush") || has("firefly_bush")) ? 1u : 0u;
+        const uint8_t m = resolveMat64(0);
+        info.matIdTop   = (m != 0u && m != 8u) ? m : 1u;
+        info.matIdSide  = info.matIdTop;
     } else if (isNonOccludingOrThin) {
         info.voxelClass = 0u;
         info.matIdTop   = 0u;
@@ -1039,6 +1127,19 @@ bool BuildSubchunkMesh(
             for (int z = 0; z < 16; ++z) {
                 const CachedBlockInfo& c = grid[x][y][z];
                 if (c.voxelClass == 0u) continue;
+                if (c.voxelClass == 6u) {
+                    const float uBase = (c.shapeKind == 2u) ? 4.0f : ((c.shapeKind == 3u) ? 6.0f : 2.0f);
+                    const float fHeight = (c.shapeMeta != 0u) ? 0.95f : 0.65f;
+                    const uint8_t fMat = (c.matIdSide != 0u) ? c.matIdSide : 1u;
+                    EmitCrossQuadFlora(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, fHeight, fMat, uBase);
+                    if (waterloggedGrid[x][y][z]) {
+                        for (int d = 0; d < 6; ++d) {
+                            const CachedBlockInfo nbI = sampleNeighborInfo(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
+                            if (nbI.voxelClass == 0u) EmitCubeFace(outMesh.waterVerts, outMesh.waterIdx, x, y, z, d, 2u);
+                        }
+                    }
+                    continue;
+                }
                 if (c.voxelClass == 4u) {
                     uint8_t cullMask = 0u;
                     for (int d = 0; d < 6; ++d) {
@@ -1238,7 +1339,7 @@ bool BuildSubchunkMesh(
                     const uint8_t nb = nbI.voxelClass;
                     bool emit = false;
                     if (c.voxelClass == 1u)      emit = (nb != 1u);
-                    else if (c.voxelClass == 2u) emit = (nb == 0u || nb == 3u || nb == 4u || nb == 5u);
+                    else if (c.voxelClass == 2u) emit = (nb == 0u || nb == 3u || nb == 4u || nb == 5u || nb == 6u);
                     else if (c.transTintId > 0u) emit = (nb != 1u && !(nb == 3u && nbI.transTintId == c.transTintId));
                     else                         emit = (nb == 0u);
                     if (emit) {

@@ -129,10 +129,47 @@ float TraceOpaqueShadowVisibility(
     return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
 }
 
-// Procedural 16x16 texel-locked alpha cutout for upright foliage cards (uv.x >= 1.5 -> local [0..1] + 2.0)
-// and porous 3D tree leaf blocks (uv.x <= -2.5), producing crisp blade & dappled canopy shadows without atlas UVs.
+// Procedural 16x16 texel-locked alpha cutout for upright 3-class flora cards:
+//   uv.x >= 5.5 -> Class 3: Crops / Saplings / Reeds (uBase = 6.0)
+//   uv.x >= 3.5 -> Class 2: Flowers / Stems (uBase = 4.0)
+//   uv.x >= 1.5 -> Class 1: Grass / Ferns / Bushes (uBase = 2.0)
+// and porous 3D tree leaf blocks (uv.x <= -2.5), producing crisp silhouettes without atlas UVs.
 float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas) {
-    if (uv.x >= 1.5) {
+    if (uv.x >= 5.5) {
+        float2 luv = saturate(float2(uv.x - 6.0, uv.y));
+        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
+        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
+        int3   blk = int3(floor(hitWorldPos));
+        uint   sh  = uint(blk.x * 374761393 + blk.y * 668265263 + blk.z * 2147483647);
+        sh         = (sh ^ (sh >> 13u)) * 1274126177u;
+        uint s0 = 4u + (sh & 3u);
+        uint s1 = 9u + ((sh >> 3u) & 3u);
+        bool stalk = (iy <= 13u) && (abs(int(ix) - int(s0)) <= 0 || abs(int(ix) - int(s1)) <= 0 ||
+                                     (iy <= 5u && abs(int(ix) - int(s0)) <= 1));
+        bool crown = false;
+        if (iy >= 5u && iy <= 14u && ix >= 2u && ix <= 13u) {
+            bool corner = ((ix == 2u || ix == 13u) && (iy == 5u || iy == 14u));
+            uint ch = (sh ^ (ix * 2654435761u) ^ (iy * 2246822519u));
+            ch = (ch ^ (ch >> 13u)) * 1274126177u;
+            crown = (!corner) && (((ch >> 16u) & 0xFFu) < 174u); // ~68% fill
+        }
+        return (stalk || crown) ? 1.0 : 0.0;
+    } else if (uv.x >= 3.5) {
+        float2 luv = saturate(float2(uv.x - 4.0, uv.y));
+        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
+        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
+        int3   blk = int3(floor(hitWorldPos));
+        uint   sh  = uint(blk.x * 374761393 + blk.y * 668265263 + blk.z * 2147483647);
+        sh         = (sh ^ (sh >> 13u)) * 1274126177u;
+        uint sc    = 6u + (sh & 3u);
+        uint stemH = 8u + ((sh >> 3u) & 3u);
+        bool stem  = (iy <= stemH) && (abs(int(ix) - int(sc)) == 0);
+        bool leaf  = (iy == (stemH >> 1u)) && (abs(int(ix) - int(sc)) <= 2);
+        int  dx    = abs(int(ix) - int(sc));
+        int  dy    = abs(int(iy) - int(stemH + 2u));
+        bool petal = ((dx + dy) <= 3) && (dx <= 2) && (dy <= 2);
+        return (stem || leaf || petal) ? 1.0 : 0.0;
+    } else if (uv.x >= 1.5) {
         float2 luv = saturate(float2(uv.x - 2.0, uv.y));
         uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
         uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
@@ -191,6 +228,10 @@ float TraceShadowVisibility(
                 q.CandidatePrimitiveIndex(),
                 q.CandidateTriangleBarycentrics()
             );
+            // w59: Distant upright cross-quad flora (>26m) is sub-pixel: skip without committing to keep meadows fast & clean
+            if (uv.x >= 1.5 && candT > 26.0) {
+                continue;
+            }
             // Far porous canopy leaves (>44m) are sub-pixel: commit immediately to avoid forest Proceed() stalls
             if (uv.x <= -2.5 && candT > 44.0) {
                 q.CommitNonOpaqueTriangleHit();
@@ -359,6 +400,9 @@ bool TraceClosestHit(
                 q.CandidatePrimitiveIndex(),
                 q.CandidateTriangleBarycentrics()
             );
+            if (uv.x >= 1.5 && candT > 26.0) {
+                continue;
+            }
             if (uv.x <= -2.5 && candT > 44.0) {
                 q.CommitNonOpaqueTriangleHit();
             } else {
