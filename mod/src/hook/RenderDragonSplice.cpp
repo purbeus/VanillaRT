@@ -1,6 +1,7 @@
 #include "hook/RenderDragonSplice.h"
 #include "dxr/AccelerationStructureManager.h"
 #include "dxr/ActorGeometryCapture.h"
+#include "style/StylePackManager.h"
 #include "core/AsyncLogger.h"
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
@@ -501,6 +502,35 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     // w39f: When RenderChunkForwardPBR is active on deferredHdr, defer Stage D FinalPost until
     // listC (after fwdEndIdx) and blit mHdrTarget -> deferredHdr in listCPre (before fwdBegIdx).
     const bool finalPostReady = g_FinalPostPass.Initialize(mDevice);
+    // w61: Live Tier 2 Style Pack PSO hot-swap with 4-frame deferred release
+    if (finalPostReady) {
+        static uint64_t sAppliedShaderGen = 0ull;
+        static Microsoft::WRL::ComPtr<ID3D12PipelineState> sActiveStyleFinalPostPso;
+        static std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12PipelineState>, uint32_t>> sRetiredStylePsos;
+        for (auto it = sRetiredStylePsos.begin(); it != sRetiredStylePsos.end(); ) {
+            if (it->second <= 1u) it = sRetiredStylePsos.erase(it);
+            else { --it->second; ++it; }
+        }
+        auto& spm = style::StylePackManager::Instance();
+        const uint64_t curGen = spm.ShaderGeneration();
+        if (curGen != sAppliedShaderGen) {
+            sAppliedShaderGen = curGen;
+            if (sActiveStyleFinalPostPso) {
+                sRetiredStylePsos.emplace_back(std::move(sActiveStyleFinalPostPso), 4u);
+            }
+            const auto bc = spm.GetShaderBytecode(style::StyleShaderSlot::FinalPost);
+            if (!bc.empty() && g_FinalPostPass.RootSignature() != nullptr) {
+                D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+                pd.pRootSignature = g_FinalPostPass.RootSignature();
+                pd.CS             = { bc.data(), bc.size() };
+                if (FAILED(mDevice->CreateComputePipelineState(&pd, IID_PPV_ARGS(&sActiveStyleFinalPostPso)))) {
+                    sActiveStyleFinalPostPso.Reset();
+                    spm.SetSlotError("FinalPost custom PSO failed CreateComputePipelineState (root signature mismatch); reverted to core.");
+                }
+            }
+            g_FinalPostPass.SetStyleOverridePso(sActiveStyleFinalPostPso.Get());
+        }
+    }
     abi::ArkeFrameResources postRes = execRes;
     postRes.colortex5 = mRdOutputLdr.Get();
     if (hasTranslucentSplice) { postRes.colortex6 = mRdC6.Get(); postRes.colortex7 = mRdC7.Get(); }

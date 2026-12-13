@@ -52,6 +52,8 @@ public:
     );
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
+    [[nodiscard]] ID3D12RootSignature* RootSignature() const noexcept { return mRootSignature.Get(); }
+    void SetStyleOverridePso(ID3D12PipelineState* customPso) noexcept { mStyleOverridePso = customPso; }
 
 private:
     static constexpr uint32_t kFrameSlots         = 4u;
@@ -65,6 +67,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>  mRootSignature;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mPipelineState;
+    ID3D12PipelineState*                         mStyleOverridePso = nullptr;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomPrefilterPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomDownsamplePSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomUpsamplePSO;

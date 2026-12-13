@@ -716,7 +716,7 @@ void FinalPostPass::Dispatch(
                  handDepthInput ? ResolveDepthSrvFmt(handDepthInput->GetDesc().Format) : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 11u));
     CreateTexUAV(mDevice.Get(), nativeRes.colortex5, nativeRes.colortex5->GetDesc().Format, cpuAt(3u, 12u));
 
-    cmdList->SetPipelineState(mPipelineState.Get());
+    cmdList->SetPipelineState(mStyleOverridePso ? mStyleOverridePso : mPipelineState.Get());
     cmdList->SetComputeRootDescriptorTable(1u, gpuAt(3u, 0u));
     cmdList->SetComputeRootDescriptorTable(2u, gpuAt(3u, 12u));
     cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);

@@ -23,6 +23,7 @@ struct ActorPsoLayout {
     uint32_t instOff0   = 0u;  // TEXCOORD7
     uint32_t instOff1   = 16u; // TEXCOORD6
     uint32_t instOff2   = 32u; // TEXCOORD5
+    uint32_t bonesRegBase = 28u; // 28 (PrevWorld at 384, Bones at 448) or 24 (Bones at 384)
     bool     valid      = false;
 };
 
@@ -65,7 +66,7 @@ public:
     bool Initialize(ID3D12Device* device) noexcept;
     void Shutdown() noexcept;
 
-    void RegisterActorPso(ID3D12PipelineState* pso, const D3D12_INPUT_LAYOUT_DESC& inputLayout) noexcept;
+    void RegisterActorPso(ID3D12PipelineState* pso, const D3D12_INPUT_LAYOUT_DESC& inputLayout, const D3D12_SHADER_BYTECODE& vsBytecode) noexcept;
     bool LookupActorPsoLayout(ID3D12PipelineState* pso, ActorPsoLayout& outLayout) const noexcept;
 
     /// Lightweight CPU descriptor -> CBV GPU VA map for descriptor-table cb0 fallback.

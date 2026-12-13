@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "retro_amber",
+  "name": "Retro Amber (Sample Pack)",
+  "version": "1.0.0",
+  "author": "VibrantPT Samples",
+  "description": "Warm amber CRT-inspired look pack with coarse 5-level Bayer dithering and stepped 12-band sunset sky.",
+  "stylization": {
+    "texelLocked": true,
+    "preDlssShadowSnap": false,
+    "postDlssTexelSnap": true,
+    "generatedNormals": true,
+    "generatedNormalMult": 1.15,
+    "generatedNormalSharpness": 0.90,
+    "generatedNormalCrevice": 0.45,
+    "bayerCrush": true,
+    "bayerLevels": 4.0,
+    "skySteps": 12.0,
+    "skyDitherSize": 320.0
+  },
+  "overrides": {
+    "sunsetWarmth": 2.20,
+    "saturation": 1.25,
+    "contrast": 1.08,
+    "bloomStrength": 1.45,
+    "blocklightWarmth": 1.20
+  }
+}

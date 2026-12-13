@@ -329,6 +329,8 @@ bool SettingsStore::Save() const {
     out << "  \"exposurePct\": " << s.exposurePct << ",\n";
     out << "  \"saturationPct\": " << s.saturationPct << ",\n";
     out << "  \"showVersionBadge\": " << bStr(s.showVersionBadge) << ",\n";
+    out << "  \"renderType\": " << s.renderType << ",\n";
+    out << "  \"activeStylePack\": \"" << s.activeStylePack << "\",\n";
     out << "  \"debugView\": " << s.debugView << ",\n";
     out << "  \"foliageSssStrength\": " << s.foliageSssStrength << ",\n";
     out << "  \"emissiveCoreDesat\": " << s.emissiveCoreDesat << ",\n";
@@ -499,6 +501,11 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getBool("showVersionBadge", out.showVersionBadge);
     getInt("debugView", out.debugView);
     getInt("renderType", out.renderType);
+    if (auto it = kv.find("activeStylePack"); it != kv.end() && !it->second.empty()) {
+        std::snprintf(out.activeStylePack, sizeof(out.activeStylePack), "%s", it->second.c_str());
+    } else {
+        std::snprintf(out.activeStylePack, sizeof(out.activeStylePack), "%s", (out.renderType == 0) ? "dithertracer" : "vibrantpt_core");
+    }
     getFloat("foliageSssStrength", out.foliageSssStrength);
     getFloat("emissiveCoreDesat", out.emissiveCoreDesat);
     getFloat("ambientFloorScale", out.ambientFloorScale);

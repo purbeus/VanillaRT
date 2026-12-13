@@ -74,6 +74,7 @@ struct VanillaRTSettings {
     float saturationPct           = 1.15f;
     bool  showVersionBadge        = true;
     int   renderType              = 0; // 0=DitherTracer (Texel-Locked PT), 1=VibrantPT (Non-Texel-Locked PT)
+    char  activeStylePack[64]     = "dithertracer";
     int   debugView               = 0; // 0=Final, 1=Raw HDR, 2=No Snap, 3=MotionVec, 4=Normals, 5=Albedo, 6=F0/Rough, 7=SpecAlbedo
 
     // --- Direct, Indirect & Emissive Tuning (WO-019) ---

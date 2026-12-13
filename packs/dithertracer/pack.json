@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "dithertracer",
+  "name": "DitherTracer",
+  "version": "1.0.0",
+  "author": "VibrantPT Team",
+  "description": "16x16 world-texel-locked path tracing with Bayer lighting crush, extruded normal bevels, and stepped retro sky.",
+  "stylization": {
+    "texelLocked": true,
+    "preDlssShadowSnap": false,
+    "postDlssTexelSnap": true,
+    "generatedNormals": true,
+    "generatedNormalMult": 1.00,
+    "generatedNormalSharpness": 0.85,
+    "generatedNormalCrevice": 0.35,
+    "bayerCrush": true,
+    "bayerLevels": 31.0,
+    "skySteps": 32.0,
+    "skyDitherSize": 560.0
+  },
+  "overrides": {
+    "saturation": 1.15,
+    "bloomStrength": 1.25
+  }
+}

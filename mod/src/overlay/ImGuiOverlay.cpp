@@ -1,5 +1,6 @@
 #include "overlay/ImGuiOverlay.h"
 #include "core/FrameTelemetry.h"
+#include "style/StylePackManager.h"
 
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
@@ -300,11 +301,55 @@ void ImGuiOverlay::DrawSettingsWindow() {
         ImGui::ProgressBar(vramFrac, ImVec2(-1.0f, 0.0f), vramLbl);
         ImGui::Separator();
 
-        static const char* kRenderTypes[] = { "DitherTracer (Texel-Locked PT)", "VibrantPT (Non-Texel-Locked PT)" };
-        ImGui::SetNextItemWidth(270.0f);
-        if (ImGui::Combo("Render Type", &s.renderType, kRenderTypes, 2)) { changed = true; }
-        ImGui::SameLine();
-        ImGui::TextDisabled(s.renderType == 0 ? "(16x16 Snap + Bayer)" : "(Smooth Path-Traced)");
+        {
+            auto& spm = style::StylePackManager::Instance();
+            if (spm.PackGeneration() == 0ull) {
+                spm.ScanPacks();
+                spm.ActivatePack(s.activeStylePack, s);
+            }
+            const auto packs = spm.Packs();
+            const std::string activeId = spm.ActivePackId();
+            int curIdx = 0;
+            for (int i = 0; i < static_cast<int>(packs.size()); ++i) {
+                if (packs[static_cast<size_t>(i)].id == activeId) { curIdx = i; break; }
+            }
+            const char* preview = packs.empty() ? "VibrantPT (Pure PT)" : packs[static_cast<size_t>(curIdx)].name.c_str();
+            ImGui::SetNextItemWidth(270.0f);
+            if (ImGui::BeginCombo("Style Pack", preview)) {
+                for (int i = 0; i < static_cast<int>(packs.size()); ++i) {
+                    const bool isSel = (i == curIdx);
+                    if (ImGui::Selectable(packs[static_cast<size_t>(i)].name.c_str(), isSel)) {
+                        if (spm.ActivatePack(packs[static_cast<size_t>(i)].id, s)) {
+                            changed = true;
+                        }
+                    }
+                    if (isSel) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Rescan Packs")) {
+                spm.ScanPacks();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Reload Pack")) {
+                if (spm.ReloadActivePack(s)) changed = true;
+            }
+            if (!packs.empty()) {
+                const auto& ap = packs[static_cast<size_t>(curIdx)];
+                const char* tierStr = (ap.tier == style::StylePackTier::Core) ? "Core"
+                    : ((ap.tier == style::StylePackTier::ShaderPack) ? "Shader Pack" : "Data Pack");
+                ImGui::TextDisabled("%s | v%s | [%s] — %s",
+                    ap.author.empty() ? "Unknown" : ap.author.c_str(),
+                    ap.version.empty() ? "1.0" : ap.version.c_str(),
+                    tierStr,
+                    ap.description.c_str());
+            }
+            const std::string spErr = spm.LastError();
+            if (!spErr.empty()) {
+                ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "[StylePack] %s", spErr.c_str());
+            }
+        }
         if (ImGui::BeginTabBar("##vrt_tabs")) {
             // ---------------- PERFORMANCE ----------------
             if (ImGui::BeginTabItem("Performance")) {

@@ -225,10 +225,29 @@ void ActorGeometryCapture::Shutdown() noexcept {
     ResetFrameCaptures();
 }
 
-void ActorGeometryCapture::RegisterActorPso(ID3D12PipelineState* pso, const D3D12_INPUT_LAYOUT_DESC& inputLayout) noexcept {
+void ActorGeometryCapture::RegisterActorPso(
+    ID3D12PipelineState*           pso,
+    const D3D12_INPUT_LAYOUT_DESC& inputLayout,
+    const D3D12_SHADER_BYTECODE&   vsBytecode
+) noexcept {
     if (pso == nullptr || inputLayout.pInputElementDescs == nullptr || inputLayout.NumElements == 0u) return;
 
     ActorPsoLayout layout{};
+    // Verified across all ActorPrepass.material.bin VS variants:
+    //   - Deferred MV variants (PrevWorld at 384, Bones at 448 -> reg 28): BytecodeLength 8956..9448 (>= 8000 B)
+    //   - Non-MV variants (no PrevWorld, Bones at 384 -> reg 24): BytecodeLength 7296..7424 (< 8000 B)
+    layout.bonesRegBase = 28u;
+    if (vsBytecode.pShaderBytecode != nullptr && vsBytecode.BytecodeLength > 0u) {
+        bool hasPrevWorld = false;
+        const auto* bytes = static_cast<const uint8_t*>(vsBytecode.pShaderBytecode);
+        static constexpr char kNeedle[] = "PrevWorld";
+        if (vsBytecode.BytecodeLength >= 9u) {
+            for (size_t i = 0u; i + 9u <= vsBytecode.BytecodeLength; ++i) {
+                if (std::memcmp(bytes + i, kNeedle, 9u) == 0) { hasPrevWorld = true; break; }
+            }
+        }
+        layout.bonesRegBase = (hasPrevWorld || vsBytecode.BytecodeLength >= 8000u) ? 28u : 24u;
+    }
     uint32_t slotRunningOff[16]{};
     bool hasPos = false;
     bool hasT5 = false, hasT6 = false, hasT7 = false;
@@ -348,7 +367,7 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
     uint32_t nonInstCnt = 0u;
     uint32_t rootCbvCnt = 0u;
     uint32_t tblCbvCnt  = 0u;
-    uint32_t firstPosFmt = 0u, firstBoneFmt = 0u, firstStride = 0u;
+    uint32_t firstPosFmt = 0u, firstBoneFmt = 0u, firstStride = 0u, firstBonesBase = 28u;
 
     uint32_t validIndices[kMaxActorDraws]{};
     uint32_t triOffsets[kMaxActorDraws]{};
@@ -369,9 +388,10 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
             continue;
         }
         if (validDraws == 0u) {
-            firstPosFmt  = d.layout.posFmt;
-            firstBoneFmt = d.layout.boneFmt;
-            firstStride  = d.vbStride;
+            firstPosFmt    = d.layout.posFmt;
+            firstBoneFmt   = d.layout.boneFmt;
+            firstStride    = d.vbStride;
+            firstBonesBase = d.layout.bonesRegBase;
         }
         if (d.layout.isInstanced) ++instCount; else ++nonInstCnt;
         if (d.cbvFromTable) ++tblCbvCnt; else ++rootCbvCnt;
@@ -427,7 +447,7 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
         c.instOff2          = d.layout.instOff2;
         c.outTriOffset      = triOffsets[k];
         c.coordMode         = 0u; // RenderDragon ActorPrepass u_model[0] is camera-relative
-        c.bonesRegOff       = 24u; // Verified from ActorPrepass.material.bin DXIL (Offset 384 = reg 24)
+        c.bonesRegOff       = d.layout.bonesRegBase;
         c.camPosX           = cameraPos[0];
         c.camPosY           = cameraPos[1];
         c.camPosZ           = cameraPos[2];
@@ -476,9 +496,9 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
         char buf[256]{};
         std::snprintf(
             buf, sizeof(buf),
-            "[ACTOR_CAP] draws=%u valid=%u tris=%u inst=%u nonInst=%u cbvSrc=(root:%u tbl:%u) posFmt=%u boneFmt=%u stride=%u",
+            "[ACTOR_CAP] draws=%u valid=%u tris=%u inst=%u nonInst=%u cbvSrc=(root:%u tbl:%u) posFmt=%u boneFmt=%u stride=%u bonesBase=%u",
             drawCount, validDraws, totalTris, instCount, nonInstCnt, rootCbvCnt, tblCbvCnt,
-            firstPosFmt, firstBoneFmt, firstStride
+            firstPosFmt, firstBoneFmt, firstStride, firstBonesBase
         );
         core::AsyncLogger::Instance().LogCalibration(buf);
     }
