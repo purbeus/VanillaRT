@@ -1,4 +1,5 @@
 #include "overlay/ImGuiOverlay.h"
+#include "core/FrameTelemetry.h"
 
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
@@ -362,27 +363,88 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 }
 
                 ImGui::Spacing();
-                if (ImGui::CollapsingHeader("Live GPU Per-Pass Timings (ms)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (ImGui::CollapsingHeader("Live GPU Per-Pass Timings & Graphs (24-Query)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                    // 1. Rolling Statistics Row
+                    ImGui::Text(
+                        "P50: %.2fms | P95: %.2fms | P99: %.2fms | 1%% Low: %.1f FPS | VRAM: %u/%u MB | TLAS: %u | Emit: %u",
+                        t.p50Ms, t.p95Ms, t.p99Ms, t.onePctLowFps,
+                        t.vramUsageMb, t.vramBudgetMb, t.activeTlas, t.activeEmit
+                    );
+
+                    // 2. Stacked Horizontal Stage Bar proportional to present_ms
+                    {
+                        const double denom = std::max(t.presentMs, 0.01);
+                        struct BarSeg { const char* name; double ms; ImU32 col; };
+                        const BarSeg segs[] = {
+                            { "RayQuery (B0..B4b)", t.rayqueryMs,                                    IM_COL32(235, 110, 60, 255) },
+                            { "DLSS-RR",            t.dlssMs,                                        IM_COL32(90, 195, 95, 255) },
+                            { "Water+Glass+Post",   t.c2TransMs + t.hdrBlitMs + t.glassMs + t.postMs + t.prehudMs, IM_COL32(80, 165, 235, 255) },
+                            { "TLAS+Unpack+Skin",   t.unpackMs + t.actorSkinMs + t.tlasMs + t.transUnpackMs,       IM_COL32(225, 190, 65, 255) },
+                            { "Mojang Pre/Fwd",     t.mojangPreMs + t.mojangFwdMs,                   IM_COL32(180, 110, 220, 255) },
+                            { "Present Wait",       t.presentWaitMs,                                 IM_COL32(110, 115, 125, 255) },
+                        };
+                        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                        const float barW = std::max(ImGui::GetContentRegionAvail().x, 120.0f);
+                        const float barH = 18.0f;
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        dl->AddRectFilled(p0, ImVec2(p0.x + barW, p0.y + barH), IM_COL32(35, 38, 44, 255), 3.0f);
+                        float xCur = p0.x;
+                        const ImVec2 mouse = ImGui::GetIO().MousePos;
+                        for (const auto& seg : segs) {
+                            const float frac = static_cast<float>(std::clamp(seg.ms / denom, 0.0, 1.0));
+                            const float w = frac * barW;
+                            if (w >= 1.0f) {
+                                const float xNext = std::min(p0.x + barW, xCur + w);
+                                dl->AddRectFilled(ImVec2(xCur, p0.y), ImVec2(xNext, p0.y + barH), seg.col);
+                                if (mouse.x >= xCur && mouse.x <= xNext && mouse.y >= p0.y && mouse.y <= p0.y + barH) {
+                                    ImGui::SetTooltip("%s: %.2f ms (%.1f%%)", seg.name, seg.ms, (seg.ms / denom) * 100.0);
+                                }
+                                xCur = xNext;
+                            }
+                        }
+                        ImGui::Dummy(ImVec2(barW, barH + 4.0f));
+                    }
+
+                    // 3. Per-Pass Breakdown Table
                     ImGui::Columns(2, "gpu_cols", false);
+                    ImGui::Text("Unpack (A1):    %.2f ms", t.unpackMs);
+                    ImGui::Text("Actor Skin:     %.2f ms", t.actorSkinMs);
                     ImGui::Text("TLAS / BLAS:    %.2f ms", t.tlasMs);
-                    ImGui::Text("Downsample+MV:  %.2f ms", t.dsMs);
+                    ImGui::Text("Trans Unpack:   %.2f ms", t.transUnpackMs);
                     ImGui::Text("B0 Light Grid:  %.2f ms", t.b0Ms);
-                    ImGui::Text("B1 SHaRC Vis:   %.2f ms", t.b1VisMs);
-                    ImGui::Text("B2 SHaRC Trace: %.2f ms", t.b2TraceMs);
-                    ImGui::Text("B3 SHaRC Res:   %.2f ms", t.b3ResMs);
+                    ImGui::Text("B1-B3 SHaRC:    %.2f ms", t.b1B3Ms);
+                    ImGui::Text("B4v/B4a/B4b:    %.2f / %.2f / %.2f", t.b4vMs, t.b4aMs, t.b4bMs);
                     ImGui::NextColumn();
-                    ImGui::Text("B4 Composite:   %.2f ms", t.b4CompMs);
                     ImGui::Text("DLSS-RR:        %.2f ms", t.dlssMs);
-                    ImGui::Text("C2 Translucent: %.2f ms", t.c2TransMs);
-                    ImGui::Text("D HLSL Post:    %.2f ms", t.postMs);
-                    ImGui::Text("Arke Final:     %.2f ms", t.finalMs);
+                    ImGui::Text("C2 Water:       %.2f ms", t.c2TransMs);
+                    ImGui::Text("HDR Blit:       %.2f ms", t.hdrBlitMs);
+                    ImGui::Text("Glass / Post:   %.2f / %.2f ms", t.glassMs, t.postMs);
+                    ImGui::Text("PreHUD Copy:    %.2f ms", t.prehudMs);
+                    ImGui::Text("Mojang Pre/Fwd: %.2f / %.2f ms", t.mojangPreMs, t.mojangFwdMs);
                     ImGui::Text("CPU Streamer:   %.2f ms", t.streamerMs);
                     ImGui::Columns(1);
-                    if (ImGui::Button("Capture 300-Frame CSV Benchmark")) {
-                        store.RequestBenchmark(300u);
+
+                    // 4. 240-Frame Rolling Sparklines
+                    const auto hist = core::FrameTelemetry::Instance().GetHistory();
+                    if (hist.count > 0u) {
+                        const int n = static_cast<int>(hist.count);
+                        const int off = static_cast<int>(hist.count < core::FrameTelemetry::kHistorySize ? 0u : hist.offset);
+                        ImGui::Columns(2, "spark_cols", false);
+                        ImGui::PlotLines("Present (ms)",   hist.presentMs.data(),     n, off, nullptr, 0.0f, 33.3f, ImVec2(0, 36));
+                        ImGui::PlotLines("VPT GPU (ms)",   hist.totalVptGpuMs.data(), n, off, nullptr, 0.0f, 25.0f, ImVec2(0, 36));
+                        ImGui::PlotLines("RayQuery (ms)",  hist.rayqueryMs.data(),    n, off, nullptr, 0.0f, 16.0f, ImVec2(0, 36));
+                        ImGui::NextColumn();
+                        ImGui::PlotLines("DLSS-RR (ms)",   hist.dlssRrMs.data(),      n, off, nullptr, 0.0f, 10.0f, ImVec2(0, 36));
+                        ImGui::PlotLines("MojangFwd (ms)", hist.mojangFwdMs.data(),   n, off, nullptr, 0.0f, 10.0f, ImVec2(0, 36));
+                        ImGui::PlotLines("Streamer (ms)",  hist.cpuStreamerMs.data(), n, off, nullptr, 0.0f, 10.0f, ImVec2(0, 36));
+                        ImGui::Columns(1);
+                    }
+
+                    if (ImGui::Button("Capture 600-Frame CSV Benchmark")) {
+                        store.RequestBenchmark(600u);
                     }
                     ImGui::SameLine();
-                    ImGui::TextDisabled("-> %%TEMP%%\\vanillart_bench.csv");
+                    ImGui::TextDisabled("-> build\\standalone\\logs\\vanillart_bench.csv");
                 }
                 ImGui::EndTabItem();
             }

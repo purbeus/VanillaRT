@@ -1,6 +1,7 @@
 # Build artifacts & caches
 .xmake/
 build/
+build/generated/
 bin/
 out/
 .vs/

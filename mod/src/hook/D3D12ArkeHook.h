@@ -7,6 +7,7 @@
 #include "dlss/StreamlineManager.h"
 #include "hook/ResourceStateTracker.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <d3d12.h>
@@ -426,7 +427,17 @@ private:
     std::unordered_map<SIZE_T, ID3D12Resource*>                      mRtvToResource;
     std::unordered_map<SIZE_T, ID3D12Resource*>                      mDsvToResource;
     std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES>       mTrackedResourceStates;
-    std::unordered_map<ID3D12GraphicsCommandList*, CommandListState> mCmdListStates;
+    struct CmdListShard {
+        std::mutex mutex;
+        std::unordered_map<ID3D12GraphicsCommandList*, CommandListState> map;
+    };
+    static constexpr size_t kCmdListShardCount = 16u;
+    std::array<CmdListShard, kCmdListShardCount> mCmdListShards;
+    [[nodiscard]] CmdListShard& GetCmdListShard(ID3D12GraphicsCommandList* cmdList) noexcept {
+        return mCmdListShards[(reinterpret_cast<uintptr_t>(cmdList) >> 6u) & (kCmdListShardCount - 1u)];
+    }
+    void ClearAllCmdListShards() noexcept;
+    void PurgeTrackedResourceMapsLocked() noexcept;
     std::vector<ID3D12Resource*>                                     mSwapchainBackbuffers;
     std::vector<ID3D12Resource*>                                     mArkeRgba16fTargets;
     TranslucentCallback                                              mTranslucentCb;
