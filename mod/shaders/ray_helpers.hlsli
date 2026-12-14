@@ -490,4 +490,83 @@ bool TraceClosestHit(
     return true;
 }
 
+// w69: Shared solid-cube emitter helpers (eliminates diagonal corner blocklight leaks cleanly across PT + TexelCache + Glass/Water).
+float3 SampleJitteredEmitterTarget(EmissiveLight l, float3 originWorld, float3 geoN, float3 xi01) {
+    bool isSolidEm = ((l.blockTypeId & EMITTER_FLAG_SOLID_CUBE) != 0u);
+    float3 toL     = l.position - originWorld;
+    float  dist    = length(toL);
+    float3 L       = (dist > 1e-5) ? (toL * rcp(dist)) : float3(0.0, 1.0, 0.0);
+    float  area    = (isSolidEm ? 0.14 : 0.09) * max(g_ShadowSoftness, 0.0) * saturate(dot(geoN, L) * 3.0);
+    float3 jOff    = (xi01 - 0.5) * area;
+    jOff          -= geoN * min(dot(jOff, geoN), 0.0);
+    float3 bMin    = floor(l.position);
+    return clamp(l.position + jOff, bMin + 0.08, bMin + 0.92);
+}
+
+bool ResolveSolidEmitterSlabTMax(EmissiveLight l, float3 originRel, float3 L, out float outTMax, out bool outInsideExposed) {
+    outTMax          = 0.0;
+    outInsideExposed = false;
+    float3 bMinRel = floor(l.position) - g_CameraPos.xyz;
+    float3 bMaxRel = bMinRel + 1.0;
+    float3 invD    = rcp(select(abs(L) < 1e-6, select(L >= 0.0, 1e-6, -1e-6), L));
+    float3 t0      = (bMinRel - originRel) * invD;
+    float3 t1      = (bMaxRel - originRel) * invD;
+    float3 tmn     = min(t0, t1);
+    float  tEnter;
+    uint   faceBit;
+    if (tmn.x >= tmn.y && tmn.x >= tmn.z) {
+        tEnter  = tmn.x;
+        faceBit = (L.x > 0.0) ? 3u : 2u; // ray enters -X (3) or +X (2)
+    } else if (tmn.y >= tmn.z) {
+        tEnter  = tmn.y;
+        faceBit = (L.y > 0.0) ? 1u : 0u; // ray enters -Y (1) or +Y (0)
+    } else {
+        tEnter  = tmn.z;
+        faceBit = (L.z > 0.0) ? 5u : 4u; // ray enters -Z (5) or +Z (4)
+    }
+    uint openMask = l.blockTypeId & EMITTER_OPEN_FACE_MASK;
+    if (openMask == 0u || ((openMask >> faceBit) & 1u) == 0u) {
+        return false; // Sealed face or completely encased solid block: zero light leak!
+    }
+    if (tEnter <= 0.004) {
+        outInsideExposed = true;
+        return true;
+    }
+    outTMax = max(tEnter - 0.004, 0.005);
+    return true;
+}
+
+float3 TraceEmitterBlockVis(EmissiveLight l, float3 originRel, float3 L, float dist, uint instanceMask, bool hasRealAtlas, bool allowTinted) {
+    bool isSolidEm = ((l.blockTypeId & EMITTER_FLAG_SOLID_CUBE) != 0u);
+    float tMax = max(dist - 0.08, 0.01);
+    if (isSolidEm) {
+        bool insideExposed = false;
+        if (!ResolveSolidEmitterSlabTMax(l, originRel, L, tMax, insideExposed)) {
+            return float3(0.0, 0.0, 0.0);
+        }
+        if (insideExposed) return float3(1.0, 1.0, 1.0);
+    } else if (dist <= 0.08) {
+        return float3(1.0, 1.0, 1.0);
+    }
+    if (allowTinted && (g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u) {
+        return TraceTintedShadowVisibility(originRel, L, 0.01, tMax, instanceMask, hasRealAtlas);
+    }
+    return TraceLocalShadowVisibility(originRel, L, 0.01, tMax, instanceMask, hasRealAtlas).xxx;
+}
+
+float TraceEmitterBlockOpaqueVis(EmissiveLight l, float3 originRel, float3 L, float dist, uint instanceMask) {
+    bool isSolidEm = ((l.blockTypeId & EMITTER_FLAG_SOLID_CUBE) != 0u);
+    float tMax = max(dist - 0.14, 0.015);
+    if (isSolidEm) {
+        bool insideExposed = false;
+        if (!ResolveSolidEmitterSlabTMax(l, originRel, L, tMax, insideExposed)) {
+            return 0.0;
+        }
+        if (insideExposed) return 1.0;
+    } else if (dist <= 0.14) {
+        return 1.0;
+    }
+    return TraceOpaqueShadowVisibility(originRel, L, 0.01, tMax, instanceMask);
+}
+
 #endif // VANILLART_RAY_HELPERS_HLSLI

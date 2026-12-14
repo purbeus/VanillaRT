@@ -1,5 +1,8 @@
 #include "dxr/CutoutAlphaAtlas.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -58,15 +61,86 @@ bool DecodePngBytesTo16x16AlphaMask(
     std::memset(outWords, 0, sizeof(uint32_t) * 8u);
     uint32_t solidCount = 0u;
     for (uint32_t iy = 0u; iy < 16u; ++iy) {
-        const uint32_t py = std::min(sampleH - 1u, ((15u - iy) * sampleH) / 16u);
+        const uint32_t py = (std::min)(sampleH - 1u, ((15u - iy) * sampleH) / 16u);
         for (uint32_t ix = 0u; ix < 16u; ++ix) {
-            const uint32_t px = std::min(w - 1u, (ix * w) / 16u);
+            const uint32_t px = (std::min)(w - 1u, (ix * w) / 16u);
             const uint8_t alpha = pixels[static_cast<size_t>(py) * stride + static_cast<size_t>(px) * 4u + 3u];
             if (alpha >= 128u) {
                 ++solidCount;
                 const uint32_t wordIdx = iy >> 1u;
                 const uint32_t bitIdx  = ((iy & 1u) * 16u) + ix;
                 outWords[wordIdx] |= (1u << bitIdx);
+            }
+        }
+    }
+    outHasTransparency = (solidCount > 0u && solidCount < 256u);
+    return true;
+}
+
+bool DecodeTgaBytesTo16x16AlphaMask(
+    const uint8_t* tgaData,
+    uint32_t       tgaSize,
+    uint32_t       outWords[8],
+    bool&          outHasTransparency
+) noexcept {
+    outHasTransparency = false;
+    if (tgaData == nullptr || tgaSize < 18u) return false;
+    const uint8_t idLen        = tgaData[0];
+    const uint8_t colorMapType = tgaData[1];
+    const uint8_t imgType      = tgaData[2];
+    const uint32_t w           = static_cast<uint32_t>(tgaData[12]) | (static_cast<uint32_t>(tgaData[13]) << 8u);
+    const uint32_t h           = static_cast<uint32_t>(tgaData[14]) | (static_cast<uint32_t>(tgaData[15]) << 8u);
+    const uint8_t  bpp         = tgaData[16];
+    const bool     topDown     = (tgaData[17] & 0x20u) != 0u;
+    if (colorMapType != 0u || (imgType != 2u && imgType != 10u) || w == 0u || h == 0u || w > 1024u || h > 8192u) {
+        return false;
+    }
+    if (bpp == 24u) {
+        return true; // 24-bit TGA has no alpha channel -> solid
+    }
+    if (bpp != 32u) return false;
+
+    const size_t totalPx = static_cast<size_t>(w) * static_cast<size_t>(h);
+    size_t cursor = 18u + static_cast<size_t>(idLen);
+    if (cursor > tgaSize) return false;
+    std::vector<uint8_t> alphaBuf(totalPx, 255u);
+    if (imgType == 2u) {
+        if (cursor + totalPx * 4u > tgaSize) return false;
+        for (size_t p = 0u; p < totalPx; ++p) {
+            alphaBuf[p] = tgaData[cursor + p * 4u + 3u];
+        }
+    } else {
+        size_t pxIdx = 0u;
+        while (pxIdx < totalPx && cursor < tgaSize) {
+            const uint8_t hdr = tgaData[cursor++];
+            const uint32_t cnt = static_cast<uint32_t>(hdr & 0x7Fu) + 1u;
+            if ((hdr & 0x80u) != 0u) {
+                if (cursor + 4u > tgaSize) return false;
+                const uint8_t a = tgaData[cursor + 3u];
+                cursor += 4u;
+                for (uint32_t k = 0u; k < cnt && pxIdx < totalPx; ++k) alphaBuf[pxIdx++] = a;
+            } else {
+                if (cursor + static_cast<size_t>(cnt) * 4u > tgaSize) return false;
+                for (uint32_t k = 0u; k < cnt && pxIdx < totalPx; ++k) {
+                    alphaBuf[pxIdx++] = tgaData[cursor + static_cast<size_t>(k) * 4u + 3u];
+                }
+                cursor += static_cast<size_t>(cnt) * 4u;
+            }
+        }
+        if (pxIdx < totalPx) return false;
+    }
+
+    std::memset(outWords, 0, sizeof(uint32_t) * 8u);
+    const uint32_t sampleH = (h > w) ? w : h;
+    uint32_t solidCount = 0u;
+    for (uint32_t iy = 0u; iy < 16u; ++iy) {
+        const uint32_t pyTop = (std::min)(sampleH - 1u, ((15u - iy) * sampleH) / 16u);
+        const uint32_t row   = topDown ? pyTop : (h - 1u - pyTop);
+        for (uint32_t ix = 0u; ix < 16u; ++ix) {
+            const uint32_t px = (std::min)(w - 1u, (ix * w) / 16u);
+            if (alphaBuf[static_cast<size_t>(row) * w + px] >= 128u) {
+                ++solidCount;
+                outWords[iy >> 1u] |= (1u << (((iy & 1u) * 16u) + ix));
             }
         }
     }
@@ -170,9 +244,17 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
         return parseVer(a) < parseVer(b);
     });
 
-    // Collect latest PNG bytes per block texture stem across packs:
-    // Bedrock 1.26 stores block PNGs in <pack>/__brarchive/textures/blocks.brarchive + subdirectories (huge_fungus.brarchive, etc.).
-    std::unordered_map<std::string, std::vector<uint8_t>> stemToPngBytes;
+    // Collect latest PNG/TGA bytes per block texture stem across packs:
+    // Bedrock 1.26 stores block PNGs/TGAs in <pack>/__brarchive/textures/blocks.brarchive + subdirectories.
+    struct RawTexBytes {
+        std::vector<uint8_t> bytes;
+        bool                 isTga = false;
+    };
+    auto isIgnoredStem = [](std::string_view s) noexcept {
+        return s.ends_with("_mer") || s.ends_with("_mers") || s.ends_with("_normal") ||
+               s.ends_with("_heightmap") || s.ends_with("_carried") || s.ends_with("_colormap");
+    };
+    std::unordered_map<std::string, RawTexBytes> stemToTexBytes;
     auto loadBrarchive = [&](const std::filesystem::path& brPath) {
         std::vector<uint8_t> ar;
         HRESULT arHr = S_OK;
@@ -187,7 +269,9 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
                     const uint8_t nameLen = ent[0];
                     if (nameLen < 5u || nameLen > 240u) continue;
                     std::string fname(reinterpret_cast<const char*>(ent + 1u), nameLen);
-                    if (!fname.ends_with(".png")) continue;
+                    const bool isPng = fname.ends_with(".png");
+                    const bool isTga = !isPng && fname.ends_with(".tga");
+                    if (!isPng && !isTga) continue;
                     uint32_t relOff = 0u, sz = 0u;
                     std::memcpy(&relOff, ent + 248u, sizeof(uint32_t));
                     std::memcpy(&sz, ent + 252u, sizeof(uint32_t));
@@ -197,7 +281,10 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
                     if (const size_t slash = stem.find_last_of("/\\"); slash != std::string::npos) {
                         stem.erase(0, slash + 1u);
                     }
-                    stemToPngBytes[stem].assign(ar.data() + absOff, ar.data() + absOff + sz);
+                    if (isIgnoredStem(stem)) continue;
+                    auto& dst = stemToTexBytes[stem];
+                    dst.bytes.assign(ar.data() + absOff, ar.data() + absOff + sz);
+                    dst.isTga = isTga;
                 }
             }
         }
@@ -215,15 +302,21 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
                 }
             }
         }
-        // 2. Also read any loose PNGs under textures/blocks/
+        // 2. Also read any loose PNGs/TGAs under textures/blocks/
         const std::filesystem::path blkDir = pack / L"textures" / L"blocks";
         if (std::filesystem::is_directory(blkDir, ec)) {
             for (const auto& f : std::filesystem::recursive_directory_iterator(blkDir, ec)) {
-                if (!f.is_regular_file(ec) || f.path().extension() != L".png") continue;
+                if (!f.is_regular_file(ec)) continue;
+                const auto ext = f.path().extension();
+                const bool isPng = (ext == L".png");
+                const bool isTga = !isPng && (ext == L".tga");
+                if (!isPng && !isTga) continue;
+                const std::string stem = f.path().stem().string();
+                if (isIgnoredStem(stem)) continue;
                 std::vector<uint8_t> bytes;
                 HRESULT fHr = S_OK;
                 if (ReadFileBytes(f.path().wstring(), bytes, fHr)) {
-                    stemToPngBytes[f.path().stem().string()] = std::move(bytes);
+                    stemToTexBytes[stem] = RawTexBytes{ std::move(bytes), isTga };
                 }
             }
         }
@@ -239,23 +332,27 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
     }
     HRESULT firstErrHr = S_OK;
     uint32_t opaqueSkipped = 0u;
-    if (SUCCEEDED(hrFactory) && factory) {
-        for (const auto& [stem, pngBytes] : stemToPngBytes) {
-            if (mMaskCount >= kMaxMasks) break;
-            uint32_t words[kWordsPerMask]{};
-            bool hasTrans = false;
-            HRESULT errHr = S_OK;
-            if (DecodePngBytesTo16x16AlphaMask(factory.Get(), pngBytes.data(), static_cast<uint32_t>(pngBytes.size()), words, hasTrans, errHr)) {
-                if (hasTrans) {
-                    const uint32_t id = mMaskCount++;
-                    mNameToMaskId[stem] = id;
-                    mPackedMasks.insert(mPackedMasks.end(), words, words + kWordsPerMask);
-                } else {
-                    ++opaqueSkipped;
-                }
-            } else if (firstErrHr == S_OK && FAILED(errHr)) {
-                firstErrHr = errHr;
+    for (const auto& [stem, tex] : stemToTexBytes) {
+        if (mMaskCount >= kMaxMasks) break;
+        uint32_t words[kWordsPerMask]{};
+        bool hasTrans = false;
+        HRESULT errHr = S_OK;
+        bool ok = false;
+        if (tex.isTga) {
+            ok = DecodeTgaBytesTo16x16AlphaMask(tex.bytes.data(), static_cast<uint32_t>(tex.bytes.size()), words, hasTrans);
+        } else if (SUCCEEDED(hrFactory) && factory) {
+            ok = DecodePngBytesTo16x16AlphaMask(factory.Get(), tex.bytes.data(), static_cast<uint32_t>(tex.bytes.size()), words, hasTrans, errHr);
+        }
+        if (ok) {
+            if (hasTrans) {
+                const uint32_t id = mMaskCount++;
+                mNameToMaskId[stem] = id;
+                mPackedMasks.insert(mPackedMasks.end(), words, words + kWordsPerMask);
+            } else {
+                ++opaqueSkipped;
             }
+        } else if (firstErrHr == S_OK && FAILED(errHr)) {
+            firstErrHr = errHr;
         }
     }
 
@@ -268,20 +365,22 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
             auto it = mNameToMaskId.find(k);
             return (it != mNameToMaskId.end()) ? it->second : 0u;
         };
-        char buf[384]{};
+        char buf[448]{};
         std::snprintf(
             buf, sizeof(buf),
-            "[CUTOUT_ATLAS] Loaded %u masks (%u KB) from %zu packs (pngs=%zu opaque=%u facHr=0x%08X errHr=0x%08X): grass=%u poppy=%u wheat7=%u warped_trapdoor=%u mangrove_trapdoor=%u copper_door_top=%u copper_grate=%u",
+            "[CUTOUT_ATLAS] Loaded %u masks (%u KB) from %zu packs (tex=%zu opaque=%u facHr=0x%08X errHr=0x%08X): grass=%u tallB=%u tallT=%u fernT=%u poppy=%u warped_trap=%u mangrove_trap=%u copper_doorT=%u grate=%u",
             mMaskCount > 0u ? (mMaskCount - 1u) : 0u,
             static_cast<uint32_t>((mPackedMasks.size() * sizeof(uint32_t) + 1023u) / 1024u),
             packs.size(),
-            stemToPngBytes.size(),
+            stemToTexBytes.size(),
             opaqueSkipped,
             static_cast<unsigned>(hrFactory),
             static_cast<unsigned>(firstErrHr),
             LookupMaskId("short_grass"),
+            LookupMaskId("tall_grass_bottom"),
+            LookupMaskId("tall_grass_top"),
+            LookupMaskId("large_fern_top"),
             LookupMaskId("poppy"),
-            LookupMaskId("wheat_stage_7"),
             LookupMaskId("warped_trapdoor"),
             idOf("mangrove_trapdoor"),
             idOf("copper_door_top"),

@@ -111,8 +111,7 @@ float3 ShadeReflHitT(float3 hitWorld, float3 hitN, float hitDist, bool hasAtlas,
             if (bestId != 0xFFFFFFFFu) {
                 EmissiveLight cl = g_EmissiveLights[bestId];
                 float3 toL = cl.position - hitWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
-                float clr = ((cl.blockTypeId & 0x80000000u) != 0u) ? 0.55 : 0.18;
-                float vis = (dist <= clr + 0.05) ? 1.0 : TraceOpaqueShadowVisibility(hitRel, L, 0.01, max(dist - clr, 0.02), RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                float vis = TraceEmitterBlockOpaqueVis(cl, hitRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
                 irrad += bestC * vis;
             }
         }
@@ -279,8 +278,7 @@ float3 EvalVolumetricBlocklightT(float3 viewDir, float maxDist, float skyVis, fl
         if (bestSlot != 0xFFFFFFFFu && bestW > 1e-5) {
             EmissiveLight l = g_EmissiveLights[bestSlot];
             float3 toL = l.position - pWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
-            float clr = ((l.blockTypeId & 0x80000000u) != 0u) ? 0.60 : 0.20;
-            float vis = (dist <= clr + 0.05 || t > 48.0) ? 1.0 : TraceOpaqueShadowVisibility(pRel, L, 0.02, max(dist - clr, 0.02), RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+            float vis = (t > 48.0) ? 1.0 : TraceEmitterBlockOpaqueVis(l, pRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
             if (vis > 0.0) {
                 float rnRamp   = saturate(t * (1.0 / 30.0));
                 float nearRamp = rnRamp * rnRamp;
@@ -534,23 +532,43 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             if (isTopWater && g_WaterOpticsA.x > 0.01 && !opqIsSky) {
                 float3 opqRelW    = ReconstructOutRelPos(px, opqDepth);
                 float  vertDepth  = max(worldPos.y - (g_CameraPos.y + opqRelW.y), 0.0);
-                float  shoreDepth = min(waterThick, vertDepth * 1.35 + 0.04);
-                float  baseWidth  = max(g_WaterOpticsA.y, 0.05);
                 float  tFoam      = float(g_FrameIndex & 0xFFFFu) * (0.045 * max(g_WaterTuningA.y, 0.15));
-                float  lapWave    = 0.72 + 0.38 * sin(tFoam * 1.35 + snapWorld.x * 0.95 + snapWorld.z * 0.75)
-                                         + 0.22 * sin(tFoam * 2.15 - snapWorld.x * 1.55 + snapWorld.z * 1.25);
-                float  dynWidth   = baseWidth * max(lapWave, 0.28);
-                if (shoreDepth < dynWidth * 1.35) {
-                    float2 fPos    = useWaterTexelSnap ? (float2(texId) * 0.28) : (worldPos.xz * 4.48);
-                    float  fN1     = CloudValueNoise(fPos + float2(tFoam * 0.55, -tFoam * 0.35));
-                    float  fN2     = CloudValueNoise(fPos * 2.15 - float2(tFoam * 0.85, tFoam * 0.60) + float2(13.7, -9.2));
-                    float  cellN   = fN1 * 0.60 + fN2 * 0.40;
-                    float  fProx   = smoothstep(dynWidth * 1.25, 0.015, shoreDepth);
-                    float  crestW  = step(0.54, cellN + fProx * 0.34) * smoothstep(dynWidth * 0.48, 0.01, shoreDepth);
-                    float  laceW   = step(0.62, cellN + fProx * 0.22) * fProx * (1.0 - smoothstep(0.76, 0.90, cellN));
-                    float  foamAmt = saturate((crestW * 0.82 + laceW * 0.42) * min(g_WaterOpticsA.x, 2.0) * 0.78);
-                    float3 foamCol = max(bodyLight * 1.05, float3(0.05, 0.07, 0.09)) * float3(0.92, 0.97, 1.00);
-                    waterOut       = lerp(waterOut, foamCol, foamAmt);
+                if (useWaterTexelSnap) {
+                    // w69: 16x16 world-texel-snapped shoreline foam, discrete 1/16 steps bounded strictly between 1..3 texels
+                    int2  fTex  = texId;
+                    float wave  = 0.5 + 0.5 * sin(tFoam * 1.25 + float(fTex.x) * 0.14 + float(fTex.y) * 0.11)
+                                            * cos(tFoam * 0.85 - float(fTex.x) * 0.09 + float(fTex.y) * 0.15);
+                    float fN1   = CloudValueNoise(float2(fTex) * 0.28 + float2(tFoam * 0.45, -tFoam * 0.30));
+                    float fN2   = CloudValueNoise(float2(fTex) * 0.58 - float2(tFoam * 0.70, tFoam * 0.50) + float2(13.7, -9.2));
+                    float cellN = fN1 * 0.60 + fN2 * 0.40;
+                    float shoreTexels   = floor(min(waterThick, vertDepth * 1.15) * 16.0);
+                    float maxFoamTexels = clamp(floor(1.0 + saturate(wave * 0.55 + cellN * 0.55) * 2.95), 1.0, 3.0);
+                    if (shoreTexels < maxFoamTexels) {
+                        float crestW   = step(shoreTexels, 0.5);
+                        float midW     = step(0.5, shoreTexels) * step(shoreTexels, 1.5) * step(0.40, cellN + wave * 0.25);
+                        float tipW     = step(1.5, shoreTexels) * step(0.58, cellN + wave * 0.15);
+                        float foamAmt  = saturate((crestW * 0.86 + midW * 0.62 + tipW * 0.38) * min(g_WaterOpticsA.x, 2.0) * 0.78);
+                        float3 foamCol = max(bodyLight * 1.05, float3(0.05, 0.07, 0.09)) * float3(0.92, 0.97, 1.00);
+                        waterOut       = lerp(waterOut, foamCol, foamAmt);
+                    }
+                } else {
+                    float shoreDepth = min(waterThick, vertDepth * 1.35 + 0.04);
+                    float baseWidth  = max(g_WaterOpticsA.y, 0.05);
+                    float lapWave    = 0.72 + 0.38 * sin(tFoam * 1.35 + snapWorld.x * 0.95 + snapWorld.z * 0.75)
+                                            + 0.22 * sin(tFoam * 2.15 - snapWorld.x * 1.55 + snapWorld.z * 1.25);
+                    float dynWidth   = baseWidth * max(lapWave, 0.28);
+                    if (shoreDepth < dynWidth * 1.35) {
+                        float2 fPos    = worldPos.xz * 4.48;
+                        float  fN1     = CloudValueNoise(fPos + float2(tFoam * 0.55, -tFoam * 0.35));
+                        float  fN2     = CloudValueNoise(fPos * 2.15 - float2(tFoam * 0.85, tFoam * 0.60) + float2(13.7, -9.2));
+                        float  cellN   = fN1 * 0.60 + fN2 * 0.40;
+                        float  fProx   = smoothstep(dynWidth * 1.25, 0.015, shoreDepth);
+                        float  crestW  = step(0.54, cellN + fProx * 0.34) * smoothstep(dynWidth * 0.48, 0.01, shoreDepth);
+                        float  laceW   = step(0.62, cellN + fProx * 0.22) * fProx * (1.0 - smoothstep(0.76, 0.90, cellN));
+                        float  foamAmt = saturate((crestW * 0.82 + laceW * 0.42) * min(g_WaterOpticsA.x, 2.0) * 0.78);
+                        float3 foamCol = max(bodyLight * 1.05, float3(0.05, 0.07, 0.09)) * float3(0.92, 0.97, 1.00);
+                        waterOut       = lerp(waterOut, foamCol, foamAmt);
+                    }
                 }
             }
             radiance = ApplyFogT(waterOut, snapWorld, distToCam, transSkyVis);

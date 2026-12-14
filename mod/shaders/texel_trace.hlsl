@@ -31,19 +31,7 @@ bool SampleLightTree(float3 worldPos, float3 N, inout uint rng, out uint outSlot
 }
 
 float3 TraceEmitterVisibilityTexel(EmissiveLight l, float3 originRel, float3 L, float dist, bool hasRealAtlas) {
-    if (dist <= 0.19) return float3(1.0, 1.0, 1.0);
-    float tMax = max(dist - 0.14, 0.02);
-    if ((l.blockTypeId & 0x80000000u) != 0u) {
-        float3 bMin = (l.position - g_CameraPos.xyz) - 0.51, bMax = (l.position - g_CameraPos.xyz) + 0.51;
-        float3 invD = rcp(select(abs(L) > 1e-6, L, float3(1e-6, 1e-6, 1e-6)));
-        float3 tS   = min((bMin - originRel) * invD, (bMax - originRel) * invD);
-        float  tEnt = max(tS.x, max(tS.y, tS.z));
-        if (tEnt <= 0.03) return float3(1.0, 1.0, 1.0);
-        tMax = min(tMax, max(tEnt - 0.015, 0.02));
-    }
-    return ((g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u)
-        ? TraceTintedShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas)
-        : TraceShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas).xxx;
+    return TraceEmitterBlockVis(l, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas, true);
 }
 
 float3 EstimateColdHitIrradianceTexel(float3 hWorld, float3 hN, float3 blScale, bool hasRealAtlas) {
@@ -227,15 +215,13 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                 topIds[m] = lSlot;
                 EmissiveLight cl = g_EmissiveLights[lSlot];
                 float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
-                float tMax = max(dist - (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.54 : 0.16), 0.02);
-                float vis = (dist <= 0.22) ? 1.0 : TraceOpaqueShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                float vis = TraceEmitterBlockOpaqueVis(cl, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
                 irrad += bestC[m] * vis;
             }
             if (tailSlot != 0xFFFFFFFFu && tailTarget > 1e-5 && distToCam <= 72.0) {
                 EmissiveLight cl = g_EmissiveLights[tailSlot];
                 float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
-                float tMax = max(dist - (((cl.blockTypeId & 0x80000000u) != 0u) ? 0.54 : 0.16), 0.02);
-                float vis = (dist <= 0.22) ? 1.0 : TraceOpaqueShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                float vis = TraceEmitterBlockOpaqueVis(cl, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
                 irrad += min(tailC * (vis * min(tailWSum * rcp(tailTarget), 8.0)), float3(3.0, 3.0, 3.0));
             }
         }
@@ -275,8 +261,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
         if (bestSlot != 0xFFFFFFFFu && bestTarget > 1e-6 && distToCam <= 80.0) {
             EmissiveLight l = g_EmissiveLights[bestSlot];
             float3 toL = l.position - snappedWorld; float dist = length(toL);
-            float tMax = max(dist - (((l.blockTypeId & 0x80000000u) != 0u) ? 0.54 : 0.16), 0.02);
-            float vis = (dist <= 0.22) ? 1.0 : TraceOpaqueShadowVisibility(originRel, bestL, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+            float vis = TraceEmitterBlockOpaqueVis(l, originRel, bestL, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
             float3 tailIrr = bestContrib * (vis * min((wSum * rcp(float(risCands))) * rcp(max(bestTarget, 1e-6)), 2.5));
             irrad += min(tailIrr, float3(2.0, 2.0, 2.0));
         }

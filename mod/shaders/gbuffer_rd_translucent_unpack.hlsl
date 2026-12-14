@@ -79,21 +79,24 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float3 relP   = relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
     float3 worldPos = g_CameraPos.xyz + relP;
     float  maxRelAxis = max(abs(relP.x), max(abs(relP.y), abs(relP.z)));
-    uint   blkClass = 0u;
+    uint   blkClass   = 0u;
+    bool   isGrate    = false;
     if (maxRelAxis < 116.0) {
-        uint3 vc1 = uint3(int3(floor(worldPos - worldN * 0.06))) & 255u;
-        blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
-        if (blkClass == 0u) {
-            uint3 vc2 = uint3(int3(floor(worldPos + worldN * 0.06))) & 255u;
-            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc2), 0));
-        }
-        if (blkClass == 0u) {
-            uint3 vc3 = uint3(int3(floor(worldPos - worldN * 0.22))) & 255u;
-            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
-        }
+        // w69: Step strictly INWARD along camera view ray (+inDir), -worldN, and -Y so +X/+Y/+Z faces (coord == b + 1.000)
+        // never overshoot into adjacent air and fall through to translucent glass classification.
+        float3 inDir = (dot(relP, relP) > 1e-8) ? normalize(relP) : -worldN;
+        uint cIn1 = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos + inDir  * 0.07))) & 255u), 0));
+        uint cIn2 = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos + inDir  * 0.18))) & 255u), 0));
+        uint cN1  = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos - worldN * 0.08))) & 255u), 0));
+        uint cN2  = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos - worldN * 0.22))) & 255u), 0));
+        uint cTop = (inDir.y < -0.10 || worldN.y > 0.25)
+            ? g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos - float3(0.0, 0.08, 0.0)))) & 255u), 0))
+            : 0u;
+        isGrate  = (cIn1 == 28u || cIn2 == 28u || cN1 == 28u || cN2 == 28u || cTop == 28u);
+        blkClass = (cN1 != 0u) ? cN1 : ((cIn1 != 0u) ? cIn1 : cN2);
     }
-    // w66/w68: Metallic/weathered alpha-test copper grates (ipbrClass=28) are 100% opaque cutout metal, NOT translucent glass!
-    if (blkClass == 28u || (metalness >= 0.35 && emissive <= 0.35)) {
+    // w66/w69: Metallic/weathered alpha-test copper grates (ipbrClass=28) are 100% opaque cutout metal, NOT translucent glass!
+    if (isGrate || blkClass == 28u || (metalness >= 0.35 && emissive <= 0.35)) {
         g_OutC6[px] = float4(0.0, 0.0, 0.0, 0.0);
         g_OutC7[px] = float4(0.0, 0.0, 0.0, 0.0);
         return;

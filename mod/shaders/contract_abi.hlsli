@@ -10,6 +10,10 @@ static const uint MAT_FLAG_WATER_TRANSMISSIVE = 0x20u;
 static const uint MAT_FLAG_FIRST_PERSON_HAND  = 0x40u;
 static const uint MAT_FLAG_SKY_UNLIT          = 0x80u;
 
+static const uint EMITTER_FLAG_SOLID_CUBE     = 0x80000000u;
+static const uint EMITTER_FLAG_BEACON_BEAM    = 0x08000000u;
+static const uint EMITTER_OPEN_FACE_MASK      = 0x0000003Fu; // Bits 0..5 = +Y,-Y,+X,-X,+Z,-Z exposed faces
+
 // ============================================================================
 // CONTRACT.md §4.3 DXR 1.1 Instance Masks
 // ============================================================================

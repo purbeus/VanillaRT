@@ -482,9 +482,10 @@ struct DecodedBlockStates {
     bool    openBit        = false;
     bool    doorHingeBit   = false;
     bool    upperBlock     = false;
-    uint8_t snowHeight     = 0u;
-    uint8_t growth         = 7u;
-    bool    upsideDown     = false;
+    uint8_t snowHeight      = 0u;
+    uint8_t growth          = 7u;
+    uint8_t doublePlantKind = 0u; // 0=grass, 1=fern, 2=sunflower, 3=syringa(lilac), 4=rose, 5=paeonia(peony)
+    bool    upsideDown      = false;
     bool    topSlab        = false;
     bool    wallPost       = true;
     bool    validStates    = false;
@@ -650,6 +651,19 @@ bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcep
         if (const uint8_t* gr = FindCompoundMapValueNoSeh(statesVar, "growth"); gr != nullptr) {
             const int32_t v = *reinterpret_cast<const int32_t*>(gr + 8u);
             if (v >= 0 && v <= 7) { out.growth = static_cast<uint8_t>(v); out.validStates = true; }
+        }
+        if (const uint8_t* dp = FindCompoundMapValueNoSeh(statesVar, "double_plant_type"); dp != nullptr) {
+            char dbuf[32]{};
+            size_t dlen = 0u;
+            if (ReadStdStringRawNoSeh(dp + 8u, dbuf, sizeof(dbuf), dlen)) {
+                if (std::strcmp(dbuf, "fern") == 0)           out.doublePlantKind = 1u;
+                else if (std::strcmp(dbuf, "sunflower") == 0) out.doublePlantKind = 2u;
+                else if (std::strcmp(dbuf, "syringa") == 0)   out.doublePlantKind = 3u;
+                else if (std::strcmp(dbuf, "rose") == 0)      out.doublePlantKind = 4u;
+                else if (std::strcmp(dbuf, "paeonia") == 0)   out.doublePlantKind = 5u;
+                else                                          out.doublePlantKind = 0u;
+                out.validStates = true;
+            }
         }
         if (const uint8_t* cd = FindCompoundMapValueNoSeh(statesVar, "minecraft:cardinal_direction"); cd != nullptr) {
             char cbuf[32]{};
@@ -1009,8 +1023,10 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.matIdSide = resolveMat64(2);
         int effDir = dds.direction & 3;
         if (!dds.hasDirection && dds.hasCardinalDir) {
-            // cardinalDir: 0=north, 1=south, 2=west, 3=east -> legacy CW (0=east, 1=south, 2=west, 3=north)
-            static constexpr int kCardToCw[4] = { 3, 1, 2, 0 };
+            // w69: Verified 1:1 against Minecraft.Windows.exe 1.26.7003.0 DoorBlock::getVisualShapeInWorld (0x14884D370)
+            // & MinecraftCardinalDirection (0x144DC186D):
+            // cardinalDir {0=north, 1=south, 2=west, 3=east} -> closed cw {2(E), 0(W), 1(N), 3(S)}
+            static constexpr int kCardToCw[4] = { 2, 0, 1, 3 };
             effDir = kCardToCw[dds.cardinalDir & 3u];
         }
         // Raw door bits synced with companion upper/lower half in BuildSubchunkMesh (kind=21):
@@ -1144,19 +1160,27 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.matIdSide  = info.matIdTop;
     } else if (
         has("short_grass") || has("tall_grass") || has("tallgrass") || has("fern") ||
-        has("dead_bush") || has("sweet_berry_bush") || has("firefly_bush") || has("bush") ||
-        has("sprouts") || has("roots") || has("seagrass")
+        has("double_plant") || has("dead_bush") || has("sweet_berry_bush") || has("firefly_bush") ||
+        has("bush") || has("sprouts") || has("roots") || has("seagrass")
     ) {
         info.voxelClass = 6u;
-        info.shapeKind  = 1u; // Grass / Ferns / Bushes
-        info.shapeMeta  = (has("tall_grass") || has("tallgrass") || has("large_fern") || has("sweet_berry_bush") || has("firefly_bush")) ? 1u : 0u;
+        info.shapeKind  = 1u; // Grass / Ferns / Bushes / Legacy double_plant
+        info.shapeMeta  = (has("double_plant") || has("tall_grass") || has("tallgrass") || has("large_fern") || has("sweet_berry_bush") || has("firefly_bush")) ? 1u : 0u;
         const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
+        std::string floraKey(shortName);
         DecodedBlockStates gds{};
         if (info.shapeMeta != 0u) TryReadBlockStatesSafe(blkPtr, gds);
+        if (has("double_plant")) {
+            static constexpr const char* kDoublePlantNames[6] = {
+                "tall_grass", "large_fern", "sunflower", "lilac", "rose_bush", "peony"
+            };
+            floraKey = kDoublePlantNames[gds.doublePlantKind < 6u ? gds.doublePlantKind : 0u];
+            if (gds.doublePlantKind >= 2u) info.shapeKind = 2u;
+        }
         uint32_t gMask = (info.shapeMeta != 0u)
-            ? dxr::CutoutAlphaAtlas::Instance().LookupMaskId(std::string(shortName) + (gds.upperBlock ? "_top" : "_bottom"))
+            ? dxr::CutoutAlphaAtlas::Instance().LookupMaskId(floraKey + (gds.upperBlock ? "_top" : "_bottom"))
             : 0u;
-        if (gMask == 0u) gMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName);
+        if (gMask == 0u) gMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(floraKey);
         info.cutoutMaskId = static_cast<uint16_t>(gMask);
         const uint8_t m = resolveMat64(0);
         info.matIdTop   = (m != 0u && m != 8u) ? m : 1u;
@@ -1371,6 +1395,13 @@ bool BuildSubchunkMesh(
     CachedBlockInfo grid[16][16][16]{};
     uint8_t ipbrSlice[4096]{};
     bool waterloggedGrid[16][16][16]{};
+    struct PendingEmitterVoxel {
+        int             x;
+        int             y;
+        int             z;
+        CachedBlockInfo info;
+    };
+    std::vector<PendingEmitterVoxel> pendingEmitters;
     bool anySolid = false;
 
     for (int x = 0; x < 16; ++x) {
@@ -1381,33 +1412,10 @@ bool BuildSubchunkMesh(
                 if (blk != nullptr) {
                     const CachedBlockInfo info = ClassifyBlockRaw(blk, st);
                     grid[x][y][z] = info;
-                    ipbrSlice[(z << 8) 
-|
- (y << 4) 
-|
- x] = info.ipbrClass;
+                    ipbrSlice[(z << 8) | (y << 4) | x] = info.ipbrClass;
                     if (info.voxelClass != 0u) anySolid = true;
                     if (info.isEmissive != 0u) {
-                        BridgeEmissiveLight l{};
-                        float ox = 0.5f, oy = info.isSmallEmit ? 0.62f : 0.50f, oz = 0.5f;
-                        if (info.voxelClass == 4u && info.shapeKind == 8u && info.shapeMeta >= 1u && info.shapeMeta <= 4u) {
-                            oy = 0.76f;
-                            if (info.shapeMeta == 1u) ox = 0.72f;
-                            else if (info.shapeMeta == 2u) ox = 0.28f;
-                            else if (info.shapeMeta == 3u) oz = 0.72f;
-                            else if (info.shapeMeta == 4u) oz = 0.28f;
-                        } else if (info.voxelClass == 4u && info.shapeKind == 9u) {
-                            oy = (info.shapeMeta != 0u) ? 0.34f : 0.28f;
-                        }
-                        l.position[0] = outMesh.origin[0] + static_cast<float>(x) + ox;
-                        l.position[1] = outMesh.origin[1] + static_cast<float>(y) + oy;
-                        l.position[2] = outMesh.origin[2] + static_cast<float>(z) + oz;
-                        l.radius      = info.radius;
-                        l.radiance[0] = info.radiance[0];
-                        l.radiance[1] = info.radiance[1];
-                        l.radiance[2] = info.radiance[2];
-                        l.blockTypeId = info.blockTypeId;
-                        outMesh.emissiveLights.push_back(l);
+                        pendingEmitters.push_back(PendingEmitterVoxel{ x, y, z, info });
                     }
                 }
                 if (storCExtra != nullptr && grid[x][y][z].voxelClass != 3u) {
@@ -1427,9 +1435,6 @@ bool BuildSubchunkMesh(
         std::memcpy(vs.data, ipbrSlice, 4096u);
         TrySubmitLocalVoxelSlice(key, vs.data, true);
         g_BuiltStorPtr[key] = storC;
-    }
-    if (!anySolid && outMesh.emissiveLights.empty()) {
-        return true; // Empty subchunk (still valid, clears stale mesh if any)
     }
 
     auto sampleNeighborInfo = [&](int nx, int ny, int nz) noexcept -> CachedBlockInfo {
@@ -1463,6 +1468,55 @@ bool BuildSubchunkMesh(
     auto sampleNeighborClass = [&](int nx, int ny, int nz) noexcept -> uint8_t {
         return sampleNeighborInfo(nx, ny, nz).voxelClass;
     };
+
+    static constexpr int kDirs[6][3] = {
+        { 0,  1,  0 }, { 0, -1,  0 },
+        { 1,  0,  0 }, {-1,  0,  0 },
+        { 0,  0,  1 }, { 0,  0, -1 },
+    };
+    static constexpr int kStairBack[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
+
+    for (const auto& pe : pendingEmitters) {
+        const int x = pe.x, y = pe.y, z = pe.z;
+        const CachedBlockInfo& info = pe.info;
+        uint32_t packedId = info.blockTypeId;
+        if ((packedId & abi::kEmitterFlagSolidCube) != 0u) {
+            uint8_t openFaceMask = 0u;
+            for (int d = 0; d < 6; ++d) {
+                if (sampleNeighborClass(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]) != 1u) {
+                    openFaceMask |= static_cast<uint8_t>(1u << d);
+                }
+            }
+            if (openFaceMask == 0u) {
+                continue; // Skip completely encased solid emitter (zero corner leaks + fewer wasted emitters)
+            }
+            packedId = (packedId & ~abi::kEmitterOpenFaceMaskBits) | static_cast<uint32_t>(openFaceMask & 0x3Fu);
+        }
+        BridgeEmissiveLight l{};
+        float ox = 0.5f, oy = info.isSmallEmit ? 0.62f : 0.50f, oz = 0.5f;
+        if (info.voxelClass == 4u && info.shapeKind == 8u && info.shapeMeta >= 1u && info.shapeMeta <= 4u) {
+            oy = 0.76f;
+            if (info.shapeMeta == 1u) ox = 0.72f;
+            else if (info.shapeMeta == 2u) ox = 0.28f;
+            else if (info.shapeMeta == 3u) oz = 0.72f;
+            else if (info.shapeMeta == 4u) oz = 0.28f;
+        } else if (info.voxelClass == 4u && info.shapeKind == 9u) {
+            oy = (info.shapeMeta != 0u) ? 0.34f : 0.28f;
+        }
+        l.position[0] = outMesh.origin[0] + static_cast<float>(x) + ox;
+        l.position[1] = outMesh.origin[1] + static_cast<float>(y) + oy;
+        l.position[2] = outMesh.origin[2] + static_cast<float>(z) + oz;
+        l.radius      = info.radius;
+        l.radiance[0] = info.radiance[0];
+        l.radiance[1] = info.radiance[1];
+        l.radiance[2] = info.radiance[2];
+        l.blockTypeId = packedId;
+        outMesh.emissiveLights.push_back(l);
+    }
+    if (!anySolid && outMesh.emissiveLights.empty()) {
+        return true; // Empty subchunk (still valid, clears stale mesh if any)
+    }
+
     auto resolveDoorBoundsMeta = [&](int x, int y, int z, uint8_t rawMeta) noexcept -> uint8_t {
         const bool isUpper = (rawMeta & 16u) != 0u;
         const CachedBlockInfo comp = sampleNeighborInfo(x, isUpper ? (y - 1) : (y + 1), z);
@@ -1479,13 +1533,6 @@ bool BuildSubchunkMesh(
         static constexpr uint8_t kCwToBounds[4] = { 0u, 2u, 1u, 3u };
         return static_cast<uint8_t>(8u | kCwToBounds[cw]);
     };
-
-    static constexpr int kDirs[6][3] = {
-        { 0,  1,  0 }, { 0, -1,  0 },
-        { 1,  0,  0 }, {-1,  0,  0 },
-        { 0,  0,  1 }, { 0,  0, -1 },
-    };
-    static constexpr int kStairBack[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
 
     for (int x = 0; x < 16; ++x) {
         for (int y = 0; y < 16; ++y) {

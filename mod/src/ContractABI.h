@@ -118,6 +118,9 @@ struct EmissiveLight {              // 32 bytes
     float    radiance[3];           // Linear HDR emission color * power
     uint32_t blockTypeId;           // Material / emitter classification
 };
+inline constexpr uint32_t kEmitterFlagSolidCube    = 0x80000000u;
+inline constexpr uint32_t kEmitterFlagBeaconBeam   = 0x08000000u;
+inline constexpr uint32_t kEmitterOpenFaceMaskBits = 0x0000003Fu; // kDirs[0..5]: +Y,-Y,+X,-X,+Z,-Z
 static_assert(sizeof(EmissiveLight) == 32, "EmissiveLight ABI mismatch with CONTRACT.md §4.2");
 
 struct alignas(16) LightTreeNode {

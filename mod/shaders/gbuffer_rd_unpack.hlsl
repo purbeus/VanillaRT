@@ -238,8 +238,13 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             // while keeping the underlying grass/hopper block's true material class intact in transparent rail gaps!
             entityMask = 0.25;
         }
+        float3 inDir = (dot(relP, relP) > 1e-8) ? normalize(relP) : -origWorldN;
         uint3 vc1 = uint3(int3(floor(worldPos - origWorldN * 0.06))) & 255u;
         blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
+        if (blkClass == 0u) {
+            uint3 vcIn = uint3(int3(floor(worldPos + inDir * 0.07))) & 255u;
+            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vcIn), 0));
+        }
         if (blkClass == 0u) {
             uint3 vc2 = uint3(int3(floor(worldPos - origWorldN * 0.22))) & 255u;
             blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc2), 0));

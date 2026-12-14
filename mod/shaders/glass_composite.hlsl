@@ -76,8 +76,7 @@ float3 ShadeHitG(float3 hitWorld, float3 hitN, float hitDist, out float outSkyVi
             }
             if (bestId != 0xFFFFFFFFu) {
                 EmissiveLight bl = g_EmissiveLights[bestId]; float3 toB = bl.position - hitWorld; float bDist = length(toB);
-                float clr = ((bl.blockTypeId & 0x80000000u) != 0u) ? 0.58 : 0.16;
-                float bVis = (bDist <= clr + 0.04) ? 1.0 : TraceOpaqueShadowVisibility(hitRel, toB * rcp(max(bDist, 1e-5)), 0.02, max(bDist - clr, 0.02), RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                float bVis = TraceEmitterBlockOpaqueVis(bl, hitRel, toB * rcp(max(bDist, 1e-5)), bDist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
                 irrad += bestC * bVis;
             }
         }
