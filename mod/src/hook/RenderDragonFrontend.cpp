@@ -664,7 +664,7 @@ void RenderDragonFrontend::SetLastFrameSpliced(bool spliced, bool skipShadows, b
 }
 
 bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept {
-    if (!mEnabled || cmdList == nullptr || !mLastFrameSpliced.load(std::memory_order_relaxed)) {
+    if (!mEnabled || cmdList == nullptr) {
         return false;
     }
     uint8_t om  = 0u;
@@ -677,6 +677,14 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
         if (e == nullptr) return false;
         om  = e->omSkip.load(std::memory_order_relaxed);
         pso = e->psoSkip.load(std::memory_order_relaxed);
+    }
+    // w67b: Count opaque prepass draws UNCONDITIONALLY before !mLastFrameSpliced early return
+    // (fixes frame-0 chicken-and-egg deadlock while keeping menu-flicker suppression intact!).
+    if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom)) {
+        mOpaquePrepassDraws.fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (!mLastFrameSpliced.load(std::memory_order_relaxed)) {
+        return false;
     }
     if (om == 4u) return false;
     if (pso == static_cast<uint8_t>(PsoClass::ExactSkip) && mSkipVvActive.load(std::memory_order_relaxed)) {
@@ -695,9 +703,6 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
         return true;
     }
     if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom) || pso == static_cast<uint8_t>(PsoClass::ActorPrepass)) {
-        if (pso == static_cast<uint8_t>(PsoClass::AllowGeom) || om == 3u) {
-            mOpaquePrepassDraws.fetch_add(1u, std::memory_order_relaxed);
-        }
         return false;
     }
     if ((pso == static_cast<uint8_t>(PsoClass::DeadVvPost) || om == 2u) && mSkipVvActive.load(std::memory_order_relaxed)) {

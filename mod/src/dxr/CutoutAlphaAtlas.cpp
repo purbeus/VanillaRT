@@ -11,44 +11,53 @@ namespace vanillart::dxr {
 
 namespace {
 
-bool DecodePngTo16x16AlphaMask(IWICImagingFactory* factory, const std::wstring& path, uint32_t outWords[8], bool& outHasTransparency) noexcept {
+bool DecodePngBytesTo16x16AlphaMask(
+    IWICImagingFactory* factory,
+    const uint8_t*      pngData,
+    uint32_t            pngSize,
+    uint32_t            outWords[8],
+    bool&               outHasTransparency,
+    HRESULT&            outErrHr
+) noexcept {
     outHasTransparency = false;
-    if (factory == nullptr) return false;
+    outErrHr           = S_OK;
+    if (factory == nullptr || pngData == nullptr || pngSize < 8u) return false;
+
+    Microsoft::WRL::ComPtr<IWICStream> stream;
+    HRESULT hr = factory->CreateStream(&stream);
+    if (FAILED(hr)) { outErrHr = hr; return false; }
+    hr = stream->InitializeFromMemory(const_cast<BYTE*>(pngData), pngSize);
+    if (FAILED(hr)) { outErrHr = hr; return false; }
 
     Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder))) {
-        return false;
-    }
+    hr = factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder);
+    if (FAILED(hr)) { outErrHr = hr; return false; }
+
     Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
-    if (FAILED(decoder->GetFrame(0u, &frame))) {
-        return false;
-    }
+    hr = decoder->GetFrame(0u, &frame);
+    if (FAILED(hr)) { outErrHr = hr; return false; }
+
     UINT w = 0u, h = 0u;
     if (FAILED(frame->GetSize(&w, &h)) || w == 0u || h == 0u || w > 1024u || h > 8192u) {
         return false;
     }
 
     Microsoft::WRL::ComPtr<IWICFormatConverter> conv;
-    if (FAILED(factory->CreateFormatConverter(&conv))) {
-        return false;
-    }
-    if (FAILED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
-        return false;
-    }
+    hr = factory->CreateFormatConverter(&conv);
+    if (FAILED(hr)) { outErrHr = hr; return false; }
+    hr = conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) { outErrHr = hr; return false; }
 
-    // For animated vertical strips (h > w), sample strictly from the top w x w square frame
     const UINT sampleH = (h > w) ? w : h;
     const UINT stride  = w * 4u;
     std::vector<uint8_t> pixels(static_cast<size_t>(stride) * sampleH);
     WICRect rc{ 0, 0, static_cast<INT>(w), static_cast<INT>(sampleH) };
-    if (FAILED(conv->CopyPixels(&rc, stride, static_cast<UINT>(pixels.size()), pixels.data()))) {
-        return false;
-    }
+    hr = conv->CopyPixels(&rc, stride, static_cast<UINT>(pixels.size()), pixels.data());
+    if (FAILED(hr)) { outErrHr = hr; return false; }
 
     std::memset(outWords, 0, sizeof(uint32_t) * 8u);
     uint32_t solidCount = 0u;
     for (uint32_t iy = 0u; iy < 16u; ++iy) {
-        // Row iy=0 is bottom of PNG (v=0), iy=15 is top of PNG (v=1)
         const uint32_t py = std::min(sampleH - 1u, ((15u - iy) * sampleH) / 16u);
         for (uint32_t ix = 0u; ix < 16u; ++ix) {
             const uint32_t px = std::min(w - 1u, (ix * w) / 16u);
@@ -62,6 +71,36 @@ bool DecodePngTo16x16AlphaMask(IWICImagingFactory* factory, const std::wstring& 
         }
     }
     outHasTransparency = (solidCount > 0u && solidCount < 256u);
+    return true;
+}
+
+bool ReadFileBytes(const std::wstring& path, std::vector<uint8_t>& outBytes, HRESULT& outErrHr) noexcept {
+    outBytes.clear();
+    outErrHr = S_OK;
+    HANDLE hFile = CreateFileW(
+        path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr
+    );
+    if (hFile == INVALID_HANDLE_VALUE) {
+        outErrHr = HRESULT_FROM_WIN32(GetLastError());
+        return false;
+    }
+    LARGE_INTEGER fsz{};
+    if (!GetFileSizeEx(hFile, &fsz) || fsz.QuadPart <= 0 || fsz.QuadPart > 64 * 1024 * 1024) {
+        CloseHandle(hFile);
+        return false;
+    }
+    outBytes.resize(static_cast<size_t>(fsz.QuadPart));
+    DWORD bytesRead = 0u;
+    const BOOL ok = ReadFile(hFile, outBytes.data(), static_cast<DWORD>(outBytes.size()), &bytesRead, nullptr);
+    CloseHandle(hFile);
+    if (!ok || bytesRead == 0u) {
+        outErrHr = HRESULT_FROM_WIN32(GetLastError());
+        outBytes.clear();
+        return false;
+    }
+    outBytes.resize(bytesRead);
     return true;
 }
 
@@ -108,16 +147,52 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
     }
     std::sort(packs.begin(), packs.end());
 
-    // Collect latest PNG path per block texture stem across packs (newer packs override older)
-    std::unordered_map<std::string, std::wstring> stemToPng;
+    // Collect latest PNG bytes per block texture stem across packs:
+    // Bedrock 1.26 stores block PNGs in <pack>/__brarchive/textures/blocks.brarchive (plus optional loose PNGs).
+    std::unordered_map<std::string, std::vector<uint8_t>> stemToPngBytes;
     for (const auto& pack : packs) {
+        // 1. Read __brarchive/textures/blocks.brarchive (16B header + 256B/entry table + uncompressed PNG payloads)
+        const std::filesystem::path brPath = pack / L"__brarchive" / L"textures" / L"blocks.brarchive";
+        if (std::filesystem::is_regular_file(brPath, ec)) {
+            std::vector<uint8_t> ar;
+            HRESULT arHr = S_OK;
+            if (ReadFileBytes(brPath.wstring(), ar, arHr) && ar.size() >= 16u) {
+                uint32_t entryCount = 0u, version = 0u;
+                std::memcpy(&entryCount, ar.data() + 8u, sizeof(uint32_t));
+                std::memcpy(&version, ar.data() + 12u, sizeof(uint32_t));
+                const uint64_t dataBase = 16ull + static_cast<uint64_t>(entryCount) * 256ull;
+                if (version == 1u && entryCount > 0u && entryCount <= 32768u && dataBase <= ar.size()) {
+                    for (uint32_t ei = 0u; ei < entryCount; ++ei) {
+                        const uint8_t* ent = ar.data() + 16u + static_cast<size_t>(ei) * 256u;
+                        const uint8_t nameLen = ent[0];
+                        if (nameLen < 5u || nameLen > 240u) continue;
+                        std::string fname(reinterpret_cast<const char*>(ent + 1u), nameLen);
+                        if (!fname.ends_with(".png")) continue;
+                        uint32_t relOff = 0u, sz = 0u;
+                        std::memcpy(&relOff, ent + 248u, sizeof(uint32_t));
+                        std::memcpy(&sz, ent + 252u, sizeof(uint32_t));
+                        const uint64_t absOff = dataBase + relOff;
+                        if (sz < 8u || absOff + sz > ar.size()) continue;
+                        std::string stem = fname.substr(0, fname.size() - 4u);
+                        if (const size_t slash = stem.find_last_of("/\\"); slash != std::string::npos) {
+                            stem.erase(0, slash + 1u);
+                        }
+                        stemToPngBytes[stem].assign(ar.data() + absOff, ar.data() + absOff + sz);
+                    }
+                }
+            }
+        }
+        // 2. Also read any loose PNGs under textures/blocks/
         const std::filesystem::path blkDir = pack / L"textures" / L"blocks";
-        if (!std::filesystem::is_directory(blkDir, ec)) continue;
-        for (const auto& f : std::filesystem::directory_iterator(blkDir, ec)) {
-            if (!f.is_regular_file(ec)) continue;
-            if (f.path().extension() != L".png") continue;
-            std::string stem = f.path().stem().string();
-            stemToPng[stem] = f.path().wstring();
+        if (std::filesystem::is_directory(blkDir, ec)) {
+            for (const auto& f : std::filesystem::recursive_directory_iterator(blkDir, ec)) {
+                if (!f.is_regular_file(ec) || f.path().extension() != L".png") continue;
+                std::vector<uint8_t> bytes;
+                HRESULT fHr = S_OK;
+                if (ReadFileBytes(f.path().wstring(), bytes, fHr)) {
+                    stemToPngBytes[f.path().stem().string()] = std::move(bytes);
+                }
+            }
         }
     }
 
@@ -125,15 +200,28 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
     const bool didInitCom = SUCCEEDED(hrCom);
 
     Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
-    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
-        for (const auto& [stem, pngPath] : stemToPng) {
+    HRESULT hrFactory = CoCreateInstance(CLSID_WICImagingFactory2, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    if (FAILED(hrFactory)) {
+        hrFactory = CoCreateInstance(CLSID_WICImagingFactory1, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    }
+    HRESULT firstErrHr = S_OK;
+    uint32_t opaqueSkipped = 0u;
+    if (SUCCEEDED(hrFactory) && factory) {
+        for (const auto& [stem, pngBytes] : stemToPngBytes) {
             if (mMaskCount >= kMaxMasks) break;
             uint32_t words[kWordsPerMask]{};
             bool hasTrans = false;
-            if (DecodePngTo16x16AlphaMask(factory.Get(), pngPath, words, hasTrans) && hasTrans) {
-                const uint32_t id = mMaskCount++;
-                mNameToMaskId[stem] = id;
-                mPackedMasks.insert(mPackedMasks.end(), words, words + kWordsPerMask);
+            HRESULT errHr = S_OK;
+            if (DecodePngBytesTo16x16AlphaMask(factory.Get(), pngBytes.data(), static_cast<uint32_t>(pngBytes.size()), words, hasTrans, errHr)) {
+                if (hasTrans) {
+                    const uint32_t id = mMaskCount++;
+                    mNameToMaskId[stem] = id;
+                    mPackedMasks.insert(mPackedMasks.end(), words, words + kWordsPerMask);
+                } else {
+                    ++opaqueSkipped;
+                }
+            } else if (firstErrHr == S_OK && FAILED(errHr)) {
+                firstErrHr = errHr;
             }
         }
     }
@@ -147,13 +235,17 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
             auto it = mNameToMaskId.find(k);
             return (it != mNameToMaskId.end()) ? it->second : 0u;
         };
-        char buf[320]{};
+        char buf[384]{};
         std::snprintf(
             buf, sizeof(buf),
-            "[CUTOUT_ATLAS] Loaded %u masks (%u KB) from %zu packs: grass=%u poppy=%u wheat7=%u oak_leaves=%u mangrove_trapdoor=%u copper_door_top=%u copper_grate=%u",
+            "[CUTOUT_ATLAS] Loaded %u masks (%u KB) from %zu packs (pngs=%zu opaque=%u facHr=0x%08X errHr=0x%08X): grass=%u poppy=%u wheat7=%u oak_leaves=%u mangrove_trapdoor=%u copper_door_top=%u copper_grate=%u",
             mMaskCount > 0u ? (mMaskCount - 1u) : 0u,
             static_cast<uint32_t>((mPackedMasks.size() * sizeof(uint32_t) + 1023u) / 1024u),
             packs.size(),
+            stemToPngBytes.size(),
+            opaqueSkipped,
+            static_cast<unsigned>(hrFactory),
+            static_cast<unsigned>(firstErrHr),
             LookupMaskId("short_grass"),
             LookupMaskId("poppy"),
             LookupMaskId("wheat_stage_7"),
