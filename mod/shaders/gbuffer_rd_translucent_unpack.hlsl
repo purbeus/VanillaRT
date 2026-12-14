@@ -72,6 +72,12 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float3 worldN = (wnLen2 > 1e-8) ? (wn * rsqrt(wnLen2)) : float3(0.0, 1.0, 0.0);
 
     float metalness = saturate((c0.a - (128.0 / 255.0)) * (255.0 / 127.0));
+    // w66: Metallic alpha-test blocks (e.g. copper grates) are 100% opaque metal, NOT translucent glass!
+    if (metalness >= 0.35 && emissive <= 0.35) {
+        g_OutC6[px] = float4(0.0, 0.0, 0.0, 0.0);
+        g_OutC7[px] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
     float classId   = 0.75; // Default: glass / ice
     float alpha     = 0.45;
     if (emissive > 0.35) {

@@ -74,7 +74,7 @@ struct VanillaRTSettings {
     bool  enableBloom             = true;
     float bloomStrength           = 1.25f;
     float exposurePct             = 1.00f;
-    float saturationPct           = 1.15f;
+    float saturationPct           = 0.98f;
     bool  showVersionBadge        = true;
     int   renderType              = 0; // 0=DitherTracer (Texel-Locked PT), 1=VibrantPT (Non-Texel-Locked PT)
     char  activeStylePack[64]     = "dithertracer";
@@ -107,9 +107,17 @@ struct VanillaRTSettings {
     float contrastPct             = 1.00f; // [0.70..1.40]
     float agxPunch                = 1.00f; // [0.50..1.60]
     float bloomThreshold          = 1.00f; // [0.20..3.00]
-    float shadowLift              = 0.00f; // [-0.08..0.08]
-    float highlightRolloff        = 1.00f; // [0.50..2.00]
-    float vignetteStrength        = 0.00f; // [0.00..0.60]
+    float shadowLift              = 0.008f; // [-0.08..0.08]
+    float highlightRolloff        = 1.00f;  // [0.50..2.00]
+    float vignetteStrength        = 0.05f;  // [0.00..0.60]
+    // w66: Vibrant Reimagined & Complementary Color Grading Suite
+    float vibrance                = 0.20f;  // [-0.50..0.80]
+    float lowerCurve              = 0.98f;  // [0.60..1.50]
+    float upperCurve              = 1.00f;  // [0.60..1.50]
+    float colorTint               = 0.00f;  // [-0.30..0.30]
+    float colorTemp               = 0.00f;  // [-0.30..0.30]
+    float highlightDesat          = 0.26f;  // [0.00..0.80]
+    int   toneMapMode             = 1;      // 0=Khronos PBR-Neutral, 1=Soft Filmic Reimagined, 2=AgX Filmic
 
     // --- WO-021 Vibrant Visuals Parity ---
     bool  enableEndLightFlash     = true;

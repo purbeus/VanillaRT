@@ -45,6 +45,8 @@ cbuffer FinalPostCB : register(b0) {
     float4             g_PostGradeB;       // x=shadowLift, y=highlightRolloff, z=underwaterTintStrength, w=bayerLevels
     float4             g_PostOpticsA;      // x=genNormSharpness, y=genNormCrevice, z=purkinjeStr, w=purkinjeThresh
     float4             g_PostOpticsB;      // x=heatShimmerStr, y=heatShimmerSpd, z=starGlareStr, w=starGlareThresh
+    float4             g_PostGradeC;       // x=vibrance, y=lowerCurve, z=upperCurve, w=colorTint
+    float4             g_PostGradeD;       // x=colorTemp, y=highlightDesat, z=toneMapMode, w=pad
 };
 
 Texture2D<float4> g_SrcColor5      : register(t0);
@@ -594,12 +596,9 @@ float3 AgxContrastApprox(float3 x) {
            - 0.00232;
 }
 
-float3 ToneMapAgX(float3 color) {
-    // w56: Clean Khronos PBR-Neutral tonemapper (removes AgX/Vibrant Visuals milky highlight sheen across all blocks!)
-    float3 col       = max(color, float3(0.0, 0.0, 0.0)) * 0.80;
-    const float sc   = 0.68;
-    const float dSat = 0.16;
-    float peak       = max(col.r, max(col.g, col.b));
+float3 ToneMapKhronos(float3 color, float sc, float dSat) {
+    float3 col = max(color, float3(0.0, 0.0, 0.0)) * 0.80;
+    float peak = max(col.r, max(col.g, col.b));
     if (peak >= sc) {
         float d       = 1.0 - sc;
         float newPeak = 1.0 - (d * d) * rcp(peak + d - sc);
@@ -608,6 +607,51 @@ float3 ToneMapAgX(float3 color) {
         col           = lerp(col, float3(newPeak, newPeak, newPeak), g);
     }
     return saturate(LinearToSrgb(saturate(col)));
+}
+
+float3 ToneMapAgXClassic(float3 color) {
+    float3 col = max(color, float3(0.0, 0.0, 0.0)) * 0.78;
+    const float3x3 agxMat = float3x3(
+        0.84247906, 0.04232824, 0.04237565,
+        0.07843360, 0.87846864, 0.07843360,
+        0.07922375, 0.07916613, 0.87914297
+    );
+    const float3x3 agxInv = float3x3(
+        1.19687900, -0.05289685, -0.05297163,
+        -0.09802088, 1.15190313, -0.09804345,
+        -0.09902974, -0.09896118, 1.15107367
+    );
+    col = mul(col, agxMat);
+    col = clamp(log2(max(col, 1e-5)), -12.47393, 4.026069);
+    col = (col + 12.47393) / 16.5;
+    float3 x2 = col * col;
+    float3 x4 = x2 * x2;
+    col = + 15.5 * x4 * x2 - 40.14 * x4 * col + 31.96 * x4 - 6.868 * x2 * col + 0.4298 * x2 + 0.1191 * col - 0.00232;
+    col = mul(col, agxInv);
+    return saturate(col);
+}
+
+float3 ToneMapSelect(float3 color) {
+    uint tmMode = uint(round(g_PostGradeD.z));
+    float dSat  = clamp(g_PostGradeD.y, 0.0, 0.80);
+    if (tmMode == 0u) {
+        return ToneMapKhronos(color, 0.68, dSat);
+    } else if (tmMode == 2u) {
+        return ToneMapAgXClassic(color);
+    }
+    // Mode 1 (Default): Soft Filmic Reimagined (Vibrant Visuals + Complementary Reimagined)
+    float lHdr = Luminance(color);
+    if (lHdr > 1.15) {
+        float hiW = saturate((lHdr - 1.15) * 0.45) * dSat;
+        color = lerp(color, lHdr.xxx, hiW * 0.65);
+    }
+    float3 s = ToneMapKhronos(color, 0.62, dSat);
+    float up = clamp(g_PostGradeC.z, 0.60, 1.50);
+    if (abs(up - 1.0) > 1e-3) {
+        float hiMask = smoothstep(0.50, 1.0, Luminance(s));
+        s = lerp(s, pow(max(s, 1e-5), up), hiMask);
+    }
+    return saturate(s);
 }
 
 float InterleavedGradientNoise(float2 px) {
@@ -955,24 +999,38 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             hdr = lerp(hdr, rodCol, rodW);
         }
     }
-    if (abs(g_BiomeGradeParams.x) > 1e-4 || abs(g_BiomeGradeParams.y - 1.0) > 1e-4) {
+    float tGrade = g_BiomeGradeParams.x + g_PostGradeD.x;
+    float gTint  = g_PostGradeC.w;
+    if (abs(tGrade) > 1e-4 || abs(gTint) > 1e-4 || abs(g_BiomeGradeParams.y - 1.0) > 1e-4) {
         float lumGrade = dot(hdr, float3(0.2126, 0.7152, 0.0722));
         hdr = max(lerp(float3(lumGrade, lumGrade, lumGrade), hdr, g_BiomeGradeParams.y), 0.0);
-        float tGrade = g_BiomeGradeParams.x;
-        hdr *= float3(1.0 + tGrade * 0.25, 1.0 + tGrade * 0.03, 1.0 - tGrade * 0.28);
+        hdr *= float3(
+            max(1.0 + tGrade * 0.25 - gTint * 0.12, 0.5),
+            max(1.0 + tGrade * 0.03 + gTint * 0.22, 0.5),
+            max(1.0 - tGrade * 0.28 - gTint * 0.12, 0.5)
+        );
     }
     float  rOff    = max(g_PostGradeB.y, 0.50);
     if (abs(rOff - 1.0) > 1e-4) {
         float lHdr = Luminance(hdr);
         hdr *= rcp(max(1.0 + lHdr * (rOff - 1.0) * 0.08, 0.25));
     }
-    float3 srgb    = pow(max(ToneMapAgX(hdr), 0.0), 1.08 * max(g_PostGradeA.y, 0.50));
+    float3 srgb    = pow(max(ToneMapSelect(hdr), 0.0), 1.04 * max(g_PostGradeA.y, 0.50));
+    float  lowC    = clamp(g_PostGradeC.y, 0.60, 1.50);
+    if (abs(lowC - 1.0) > 1e-3) {
+        float loMask = 1.0 - smoothstep(0.0, 0.55, Luminance(srgb));
+        srgb = lerp(srgb, pow(max(srgb, 1e-5), lowC), loMask);
+    }
     srgb           = saturate((srgb - 0.5) * g_PostGradeA.x + 0.5 + g_PostGradeB.x);
-    float  postLum = Luminance(srgb);
-    srgb          *= lerp(float3(1.0, 1.0, 1.0), float3(1.02, 1.005, 0.98), smoothstep(0.18, 0.72, postLum));
-    float  vib     = g_Saturation * 1.02;
-    srgb           = saturate(lerp(Luminance(srgb).xxx, srgb, vib));
-    float  vig     = 1.0 - smoothstep(0.48, 1.18, length(uv - 0.5)) * saturate(0.14 + g_PostGradeA.w);
+    // w66: Selective Vibrance (boosts muted stone/grass/sky without blowing out copper/torches)
+    float  maxC    = max(srgb.r, max(srgb.g, srgb.b));
+    float  minC    = min(srgb.r, min(srgb.g, srgb.b));
+    float  curSat  = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+    float  vibAmt  = g_PostGradeC.x * (1.0 - curSat) * (1.0 - curSat * 0.35);
+    float  vLum    = Luminance(srgb);
+    srgb           = saturate(lerp(vLum.xxx, srgb, max(1.0 + vibAmt, 0.0)));
+    srgb           = saturate(lerp(Luminance(srgb).xxx, srgb, g_Saturation));
+    float  vig     = 1.0 - smoothstep(0.48, 1.18, length(uv - 0.5)) * saturate(0.08 + g_PostGradeA.w);
     srgb          *= vig;
 
     float  dither   = (InterleavedGradientNoise(fragCoord) - 0.5) / 255.0;

@@ -221,7 +221,9 @@ void CSVolumetrics(uint3 dtid : SV_DispatchThreadID) {
     float2 currUv   = (float2(fullPx) + 0.5) / float2(g_RenderSize);
     bool   histValid = false;
     float3 blended  = curVol;
-    if ((g_CacheFlags & TEXEL_CACHE_FLAG_RESET_VOLUMETRIC) == 0u) {
+    // w66: Bypass g_PrevVolumetric temporal history on sky pixels (sky march is already deterministic,
+    // so bypassing temporal reprojection eliminates sky ghosting & erratic movement flashes).
+    if (!isSky && (g_CacheFlags & TEXEL_CACHE_FLAG_RESET_VOLUMETRIC) == 0u) {
         float2 prevUv = float2(-1.0, -1.0);
         bool   hasUv  = false;
         if (!isSky) {

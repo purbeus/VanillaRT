@@ -127,10 +127,24 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float depth = g_RdDepth.Load(int3(srcPx, 0));
     bool  isSky = (g_DepthInverted == 0u) ? (depth >= 0.99999) : (depth <= 1e-5);
     if (isSky) {
+        // w66: Analytical infinite-distance rotational sky motion vectors (eliminates DLSS-RR sky ghosting on pan!)
+        float2 currUv = (float2(srcPx) + 0.5) / float2(g_SrcSize);
+        float2 ndc    = float2(currUv.x * 2.0 - 1.0, 1.0 - currUv.y * 2.0);
+        float  farZ   = (g_DepthInverted == 0u) ? 0.999 : 0.001;
+        float4 relH   = mul(float4(ndc, farZ, 1.0), g_InvViewProj);
+        float3 skyDir = normalize(relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0));
+        float4 prevC  = mul(float4(skyDir, 0.0), g_PrevViewProj);
+        float2 skyMv  = float2(0.0, 0.0);
+        if (prevC.w > 1e-5) {
+            float2 prevNdc = prevC.xy * rcp(prevC.w);
+            float2 prevUv  = float2(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+            float2 candMv  = prevUv - currUv;
+            if (!any(isnan(candMv)) && !any(isinf(candMv))) skyMv = candMv;
+        }
         g_DstC1[dstPx]    = float4(0.0, 0.0, 0.0, 0.0);
         g_DstC2[dstPx]    = float4(0.04, 0.04, 0.04, 1.0);
         g_DstC3[dstPx]    = float4(0.0, 1.0, 0.0, 0.0);
-        g_DstC4[dstPx]    = float2(0.0, 0.0);
+        g_DstC4[dstPx]    = skyMv;
         g_DstDepth[dstPx] = (g_DepthInverted == 0u) ? 1.0 : 0.0;
         return;
     }

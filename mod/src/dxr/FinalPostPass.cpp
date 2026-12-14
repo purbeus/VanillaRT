@@ -41,8 +41,10 @@ struct alignas(16) FinalPostCBData {
     float    postGradeB[4]{ 0.00f, 1.00f, 1.00f, 0.00f }; // x=shadowLift, y=highlightRolloff, z=underwaterTintStrength, w=bayerLevels
     float    postOpticsA[4]{ 0.85f, 0.35f, 0.75f, 0.06f }; // x=genNormSharpness, y=genNormCrevice, z=purkinjeStr, w=purkinjeThresh
     float    postOpticsB[4]{ 0.80f, 1.00f, 0.65f, 3.50f }; // x=heatShimmerStr, y=heatShimmerSpd, z=starGlareStr, w=starGlareThresh
+    float    postGradeC[4]{ 0.20f, 0.98f, 1.00f, 0.00f };  // x=vibrance, y=lowerCurve, z=upperCurve, w=colorTint
+    float    postGradeD[4]{ 0.00f, 0.26f, 1.00f, 0.00f };  // x=colorTemp, y=highlightDesat, z=toneMapMode, w=pad
 };
-static_assert(sizeof(FinalPostCBData) == 336u, "FinalPostCBData ABI mismatch");
+static_assert(sizeof(FinalPostCBData) == 368u, "FinalPostCBData ABI mismatch");
 static_assert(sizeof(FinalPostCBData) <= 512u, "FinalPostCBData must fit within 512-byte CB slice");
 static_assert(sizeof(FinalPostCBData) % 16u == 0u, "FinalPostCBData must be 16-byte aligned");
 
@@ -603,6 +605,14 @@ void FinalPostPass::Dispatch(
     cb.postGradeB[1] = settings.highlightRolloff;
     cb.postGradeB[2] = settings.underwaterTintStrength;
     cb.postGradeB[3] = settings.bayerLevels; // WO-020: Stage D Bayer crush levels (N-1)
+    cb.postGradeC[0] = settings.vibrance;
+    cb.postGradeC[1] = settings.lowerCurve;
+    cb.postGradeC[2] = settings.upperCurve;
+    cb.postGradeC[3] = settings.colorTint;
+    cb.postGradeD[0] = settings.colorTemp;
+    cb.postGradeD[1] = settings.highlightDesat;
+    cb.postGradeD[2] = static_cast<float>(settings.toneMapMode);
+    cb.postGradeD[3] = 0.0f;
     cb.postOpticsA[0] = settings.generatedNormalSharpness;
     cb.postOpticsA[1] = settings.generatedNormalCrevice;
     cb.postOpticsA[2] = settings.purkinjeStrength;

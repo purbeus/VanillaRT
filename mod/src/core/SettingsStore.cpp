@@ -82,6 +82,13 @@ void ClampSettings(VanillaRTSettings& s) noexcept {
     s.shadowLift           = std::clamp(s.shadowLift, -0.08f, 0.08f);
     s.highlightRolloff     = std::clamp(s.highlightRolloff, 0.50f, 2.00f);
     s.vignetteStrength     = std::clamp(s.vignetteStrength, 0.00f, 0.60f);
+    s.vibrance             = std::clamp(s.vibrance, -0.50f, 0.80f);
+    s.lowerCurve           = std::clamp(s.lowerCurve, 0.60f, 1.50f);
+    s.upperCurve           = std::clamp(s.upperCurve, 0.60f, 1.50f);
+    s.colorTint            = std::clamp(s.colorTint, -0.30f, 0.30f);
+    s.colorTemp            = std::clamp(s.colorTemp, -0.30f, 0.30f);
+    s.highlightDesat       = std::clamp(s.highlightDesat, 0.00f, 0.80f);
+    s.toneMapMode          = std::clamp(s.toneMapMode, 0, 2);
     s.cloudShadowStrength     = std::clamp(s.cloudShadowStrength, 0.0f, 1.0f);
     s.mersSssStrength         = std::clamp(s.mersSssStrength, 0.0f, 2.0f);
     s.underwaterShaftStrength = std::clamp(s.underwaterShaftStrength, 0.0f, 2.5f);
@@ -209,7 +216,13 @@ void SettingsStore::Initialize(const std::filesystem::path& modDirectory) {
         if (mInitialized) {
             return;
         }
-        mJsonPath = modDirectory / L"vanillart_settings.json";
+        std::error_code ecLog;
+        std::filesystem::create_directories(modDirectory / L"logs", ecLog);
+        mJsonPath = modDirectory / L"logs" / L"vanillart_settings.json";
+        if (!std::filesystem::exists(mJsonPath, ecLog) &&
+            std::filesystem::exists(modDirectory / L"vanillart_settings.json", ecLog)) {
+            std::filesystem::copy_file(modDirectory / L"vanillart_settings.json", mJsonPath, ecLog);
+        }
         VanillaRTSettings loaded = MakeDefaultVanillaRTSettings();
 
         std::error_code ec;
@@ -359,6 +372,13 @@ bool SettingsStore::Save() const {
     out << "  \"shadowLift\": " << s.shadowLift << ",\n";
     out << "  \"highlightRolloff\": " << s.highlightRolloff << ",\n";
     out << "  \"vignetteStrength\": " << s.vignetteStrength << ",\n";
+    out << "  \"vibrance\": " << s.vibrance << ",\n";
+    out << "  \"lowerCurve\": " << s.lowerCurve << ",\n";
+    out << "  \"upperCurve\": " << s.upperCurve << ",\n";
+    out << "  \"colorTint\": " << s.colorTint << ",\n";
+    out << "  \"colorTemp\": " << s.colorTemp << ",\n";
+    out << "  \"highlightDesat\": " << s.highlightDesat << ",\n";
+    out << "  \"toneMapMode\": " << s.toneMapMode << ",\n";
     out << "  \"enableEndLightFlash\": " << bStr(s.enableEndLightFlash) << ",\n";
     out << "  \"cloudShadowStrength\": " << s.cloudShadowStrength << ",\n";
     out << "  \"mersSssStrength\": " << s.mersSssStrength << ",\n";
@@ -536,6 +556,13 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getFloat("shadowLift", out.shadowLift);
     getFloat("highlightRolloff", out.highlightRolloff);
     getFloat("vignetteStrength", out.vignetteStrength);
+    getFloat("vibrance", out.vibrance);
+    getFloat("lowerCurve", out.lowerCurve);
+    getFloat("upperCurve", out.upperCurve);
+    getFloat("colorTint", out.colorTint);
+    getFloat("colorTemp", out.colorTemp);
+    getFloat("highlightDesat", out.highlightDesat);
+    getInt("toneMapMode", out.toneMapMode);
     getBool("enableEndLightFlash", out.enableEndLightFlash);
     getFloat("cloudShadowStrength", out.cloudShadowStrength);
     getFloat("mersSssStrength", out.mersSssStrength);

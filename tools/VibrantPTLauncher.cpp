@@ -421,7 +421,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int nCmdShow) {
     g_State.exeDir       = std::filesystem::path(exePath).parent_path();
     g_State.packsDir     = g_State.exeDir / L"packs";
     g_State.logsDir      = g_State.exeDir / L"logs";
-    g_State.settingsPath = g_State.exeDir / L"vanillart_settings.json";
+    std::error_code ecLog;
+    std::filesystem::create_directories(g_State.exeDir / L"logs", ecLog);
+    g_State.settingsPath = g_State.exeDir / L"logs" / L"vanillart_settings.json";
+    if (!std::filesystem::exists(g_State.settingsPath, ecLog) &&
+        std::filesystem::exists(g_State.exeDir / L"vanillart_settings.json", ecLog)) {
+        std::filesystem::copy_file(g_State.exeDir / L"vanillart_settings.json", g_State.settingsPath, ecLog);
+    }
 
     ScanState();
 

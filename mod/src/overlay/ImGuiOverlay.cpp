@@ -1016,12 +1016,43 @@ void ImGuiOverlay::DrawSettingsWindow() {
                     changed |= ImGui::SliderFloat("Bloom Strength", &s.bloomStrength, 0.00f, 2.50f, "%.2fx");
                     changed |= ImGui::SliderFloat("Bloom Threshold", &s.bloomThreshold, 0.20f, 3.00f, "%.2fx");
                 }
+                ImGui::Separator();
+                ImGui::TextUnformatted("Color Grading Presets:");
+                if (ImGui::Button("Vibrant Reimagined")) {
+                    s.toneMapMode = 1; s.exposurePct = 1.00f; s.contrastPct = 0.98f; s.lowerCurve = 0.98f; s.upperCurve = 1.00f;
+                    s.shadowLift = 0.008f; s.highlightDesat = 0.26f; s.saturationPct = 0.98f; s.vibrance = 0.20f;
+                    s.colorTemp = 0.00f; s.colorTint = 0.00f; s.vignetteStrength = 0.05f; changed = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Complementary")) {
+                    s.toneMapMode = 1; s.exposurePct = 1.00f; s.contrastPct = 0.95f; s.lowerCurve = 0.94f; s.upperCurve = 1.02f;
+                    s.shadowLift = 0.014f; s.highlightDesat = 0.30f; s.saturationPct = 0.94f; s.vibrance = 0.22f;
+                    s.colorTemp = 0.02f; s.colorTint = 0.00f; s.vignetteStrength = 0.05f; changed = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Vibrant Visuals")) {
+                    s.toneMapMode = 0; s.exposurePct = 1.00f; s.contrastPct = 1.04f; s.lowerCurve = 1.02f; s.upperCurve = 0.98f;
+                    s.shadowLift = 0.004f; s.highlightDesat = 0.18f; s.saturationPct = 1.04f; s.vibrance = 0.15f;
+                    s.colorTemp = 0.03f; s.colorTint = 0.00f; s.vignetteStrength = 0.04f; changed = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Neutral Filmic")) {
+                    s.toneMapMode = 2; s.exposurePct = 1.00f; s.contrastPct = 1.00f; s.lowerCurve = 1.00f; s.upperCurve = 1.00f;
+                    s.shadowLift = 0.005f; s.highlightDesat = 0.22f; s.saturationPct = 0.96f; s.vibrance = 0.08f;
+                    s.colorTemp = 0.00f; s.colorTint = 0.00f; s.vignetteStrength = 0.04f; changed = true;
+                }
+                const char* tmModes[] = { "0: Khronos PBR-Neutral", "1: Soft Filmic Reimagined", "2: AgX Filmic" };
+                changed |= ImGui::Combo("Tonemapper", &s.toneMapMode, tmModes, 3);
                 changed |= ImGui::SliderFloat("Exposure", &s.exposurePct, 0.50f, 1.80f, "%.2fx");
-                changed |= ImGui::SliderFloat("Saturation / Vibrance", &s.saturationPct, 0.60f, 1.50f, "%.2fx");
                 changed |= ImGui::SliderFloat("Contrast", &s.contrastPct, 0.70f, 1.40f, "%.2fx");
-                changed |= ImGui::SliderFloat("AgX Punch", &s.agxPunch, 0.50f, 1.60f, "%.2fx");
+                changed |= ImGui::SliderFloat("Shadow Curve (Lower)", &s.lowerCurve, 0.60f, 1.50f, "%.2f");
+                changed |= ImGui::SliderFloat("Highlight Curve (Upper)", &s.upperCurve, 0.60f, 1.50f, "%.2f");
                 changed |= ImGui::SliderFloat("Shadow Lift", &s.shadowLift, -0.08f, 0.08f, "%.3f");
-                changed |= ImGui::SliderFloat("Highlight Rolloff", &s.highlightRolloff, 0.50f, 2.00f, "%.2fx");
+                changed |= ImGui::SliderFloat("Highlight Desat", &s.highlightDesat, 0.00f, 0.80f, "%.2f");
+                changed |= ImGui::SliderFloat("Saturation", &s.saturationPct, 0.60f, 1.50f, "%.2fx");
+                changed |= ImGui::SliderFloat("Vibrance (Selective)", &s.vibrance, -0.50f, 0.80f, "%.2f");
+                changed |= ImGui::SliderFloat("Temperature", &s.colorTemp, -0.30f, 0.30f, "%.2f");
+                changed |= ImGui::SliderFloat("Tint (G/M)", &s.colorTint, -0.30f, 0.30f, "%.2f");
                 changed |= ImGui::SliderFloat("Vignette Strength", &s.vignetteStrength, 0.00f, 0.60f, "%.2f");
                 if (ImGui::CollapsingHeader("Perceptual & Camera Optics")) {
                     changed |= ImGui::SliderFloat("Purkinje Night Shift", &s.purkinjeStrength, 0.00f, 2.00f, "%.2fx");

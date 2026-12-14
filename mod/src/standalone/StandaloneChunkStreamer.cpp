@@ -86,6 +86,7 @@ std::unordered_set<SubchunkKey, SubchunkKeyHash>    g_QueuedSet;
 std::unordered_set<SubchunkKey, SubchunkKeyHash>    g_BuiltSet;
 std::unordered_map<SubchunkKey, uint8_t, SubchunkKeyHash> g_EmptyBuildCounts;
 std::unordered_map<SubchunkKey, uint32_t, SubchunkKeyHash> g_EmptyRetryFrame;
+std::unordered_set<SubchunkKey, SubchunkKeyHash>           g_SettledEmptySet;
 uint32_t                                                   g_EmptyRetryTick = 0u;
 
 // w54: Toroidal-safe 256^3 voxel-ID cache + SubChunk storage-pointer tracker + camera block pos
@@ -125,6 +126,7 @@ void OnSubchunkEvictedFromGpu(int32_t cx, int32_t cy, int32_t cz) noexcept {
     g_BuiltSet.erase(k);
     g_EmptyBuildCounts.erase(k);
     g_EmptyRetryFrame.erase(k);
+    g_SettledEmptySet.erase(k);
 }
 std::unordered_map<const void*, CachedBlockInfo>    g_BlockCache;
 
@@ -135,6 +137,7 @@ void EnqueueSubchunk(int32_t cx, int32_t cy, int32_t cz, bool urgent) noexcept {
     g_BuiltSet.erase(k);
     g_EmptyBuildCounts.erase(k);
     g_EmptyRetryFrame.erase(k);
+    g_SettledEmptySet.erase(k);
     if (g_QueuedSet.find(k) != g_QueuedSet.end()) return;
     if (g_DirtyQueue.size() >= 8192u) return;
     g_QueuedSet.insert(k);
@@ -895,7 +898,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         DecodedBlockStates trds{}; TryReadBlockStatesSafe(blkPtr, trds);
         const bool isSolidTrapdoor =
             has("spruce_trapdoor") || has("dark_oak_trapdoor") || has("crimson_trapdoor") ||
-            has("warped_trapdoor") || has("mangrove_trapdoor");
+            has("warped_trapdoor");
         info.matIdTop  = resolveMat64(0);
         info.matIdSide = resolveMat64(2);
         info.shapeMeta = static_cast<uint8_t>((trds.openBit ? 8u : 0u) | (trds.upsideDown ? 4u : 0u) | (trds.direction & 3));
@@ -925,12 +928,22 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
                                  has("warped_door") || has("mangrove_door") || has("pale_oak_door");
         info.matIdTop  = resolveMat64(0);
         info.matIdSide = resolveMat64(2);
-        // Compute effective wall side (0=-X, 1=+X, 2=-Z, 3=+Z) from direction + open_bit + hinge
-        uint8_t wallDir = static_cast<uint8_t>(dds.direction & 3);
+        // w66: Bedrock door direction is CW (0=West, 1=North, 2=East, 3=South).
+        // Map CW -> GetTrapdoorBounds (0=West, 1=East, 2=North, 3=South) so North/East are never swapped!
+        uint8_t cw = static_cast<uint8_t>(dds.direction & 3);
         if (dds.openBit) {
-            wallDir = static_cast<uint8_t>((wallDir + (dds.doorHingeBit ? 3u : 1u)) & 3u);
+            cw = static_cast<uint8_t>((cw + (dds.doorHingeBit ? 3u : 1u)) & 3u);
         }
-        info.shapeMeta = static_cast<uint8_t>(8u | wallDir); // open=1 vertical panel
+        static constexpr uint8_t kCwToBounds[4] = { 0u, 2u, 1u, 3u };
+        info.shapeMeta = static_cast<uint8_t>(8u | kCwToBounds[cw]); // open=1 vertical panel
+        static std::atomic<uint32_t> sDoorLogs{ 0u };
+        if (sDoorLogs.fetch_add(1u, std::memory_order_relaxed) < 4u && g_LogFn != nullptr) {
+            char dbuf[192]{};
+            std::snprintf(dbuf, sizeof(dbuf), "[STANDALONE_DOOR] name=%s dir=%d open=%d hinge=%d upper=%d wall=%u",
+                nameBuf, dds.direction, dds.openBit ? 1 : 0, dds.doorHingeBit ? 1 : 0, dds.upperBlock ? 1 : 0,
+                static_cast<unsigned>(kCwToBounds[cw]));
+            g_LogFn(dbuf);
+        }
         if (!isSolidDoor && dds.upperBlock) {
             info.voxelClass = 7u;
             info.shapeKind  = has("copper") ? 1u : 2u;
@@ -1354,7 +1367,7 @@ bool BuildSubchunkMesh(
                 if (c.voxelClass == 0u) continue;
                 if (c.voxelClass == 7u) {
                     if (c.shapeKind == 3u) {
-                        // w65: Full-cube copper 4-window grate (uBase = 8.0 on all 6 faces)
+                        // w66: Full-cube copper 16x16 lattice grate (uBase = 12.0 on all 6 faces)
                         const size_t s = outMesh.cutoutVerts.size();
                         EmitSubBox(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
                         for (size_t i = 0u; i < 24u && (s + i) < outMesh.cutoutVerts.size(); ++i) {
@@ -1362,9 +1375,9 @@ bool BuildSubchunkMesh(
                             const float lx = vert.position[0] - static_cast<float>(x);
                             const float ly = vert.position[1] - static_cast<float>(y);
                             const float lz = vert.position[2] - static_cast<float>(z);
-                            if (i < 8u)       { vert.uv[0] = 8.0f + lx; vert.uv[1] = lz; }
-                            else if (i < 16u) { vert.uv[0] = 8.0f + lz; vert.uv[1] = ly; }
-                            else              { vert.uv[0] = 8.0f + lx; vert.uv[1] = ly; }
+                            if (i < 8u)       { vert.uv[0] = 12.0f + lx; vert.uv[1] = lz; }
+                            else if (i < 16u) { vert.uv[0] = 12.0f + lz; vert.uv[1] = ly; }
+                            else              { vert.uv[0] = 12.0f + lx; vert.uv[1] = ly; }
                         }
                     } else {
                         const float uBase = (c.shapeKind == 1u) ? 8.0f : 10.0f;
@@ -1600,7 +1613,16 @@ bool BuildSubchunkMesh(
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.875f, 0.125f, 0.875f, 1.0f, c.matIdTop, c.matIdSide, 0u);
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.875f, 1.0f, 0.875f, 1.0f, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 15u) {
-                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0625f, 0.0f, 0.0625f, 0.9375f, 0.875f, 0.9375f, c.matIdTop, c.matIdSide, 0u);
+                    // w66: Expand chests slightly (+0.004m) and connect adjacent double-chests seamlessly (zero Z-fighting with ActorPrepass!)
+                    auto isAdjChest = [&](int qx, int qy, int qz) noexcept {
+                        const CachedBlockInfo ni = sampleNeighborInfo(qx, qy, qz);
+                        return ni.voxelClass == 4u && ni.shapeKind == 15u;
+                    };
+                    const float x0 = isAdjChest(x - 1, y, z) ? 0.0f : 0.0585f;
+                    const float x1 = isAdjChest(x + 1, y, z) ? 1.0f : 0.9415f;
+                    const float z0 = isAdjChest(x, y, z - 1) ? 0.0f : 0.0585f;
+                    const float z1 = isAdjChest(x, y, z + 1) ? 1.0f : 0.9415f;
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, x0, 0.0f, z0, x1, 0.879f, z1, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 16u) {
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 0.5625f, 1.0f, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 17u) {
@@ -1846,6 +1868,7 @@ void StandaloneChunkStreamer::NotifyBlockChanged(int32_t bx, int32_t by, int32_t
         g_BuiltSet.erase(k);
         g_EmptyBuildCounts.erase(k);
     g_EmptyRetryFrame.erase(k);
+    g_SettledEmptySet.erase(k);
         if (g_QueuedSet.find(k) == g_QueuedSet.end() && g_DirtyQueue.size() < 8192u) {
             g_QueuedSet.insert(k);
             g_DirtyQueue.push_front(k);
@@ -2165,6 +2188,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             g_BuiltSet.clear();
             g_EmptyBuildCounts.clear();
             g_EmptyRetryFrame.clear();
+            g_SettledEmptySet.clear();
         }
         g_BlockCache.clear();
         g_VoxelSliceCache.clear();
@@ -2200,6 +2224,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             sEmptyClearCycle = 0u;
             g_EmptyBuildCounts.clear();
             g_EmptyRetryFrame.clear();
+            g_SettledEmptySet.clear();
         }
     }
     if (movedChunk || periodicRetry) {
@@ -2278,7 +2303,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         ++g_EmptyRetryTick;
         auto canQueue = [&](const SubchunkKey& sk) noexcept -> bool {
-            if (g_BuiltSet.find(sk) != g_BuiltSet.end() || g_QueuedSet.find(sk) != g_QueuedSet.end()) return false;
+            if (g_BuiltSet.find(sk) != g_BuiltSet.end() || g_QueuedSet.find(sk) != g_QueuedSet.end() ||
+                g_SettledEmptySet.find(sk) != g_SettledEmptySet.end()) return false;
             auto eit = g_EmptyBuildCounts.find(sk);
             if (eit != g_EmptyBuildCounts.end() && eit->second >= 4u) return false;
             auto rit = g_EmptyRetryFrame.find(sk);
@@ -2352,6 +2378,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                     // w47/w64: Exponential cooldown for empty subchunks (prevents 3.6ms idle CPU burn while keeping flight streaming instant).
                     uint8_t& cnt = g_EmptyBuildCounts[key];
                     if (cnt < 250u) ++cnt;
+                    if (cnt >= 4u) g_SettledEmptySet.insert(key);
                     const uint32_t jitter = (static_cast<uint32_t>(key.cx * 73856093 ^ key.cy * 19349663 ^ key.cz * 83492791)) & 63u;
             g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u)) + jitter;
                 }

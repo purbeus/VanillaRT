@@ -129,15 +129,24 @@ float TraceOpaqueShadowVisibility(
     return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
 }
 
-// Procedural 16x16 texel-locked alpha cutout for trapdoors & upright 3-class flora cards:
-//   uv.x >= 9.5 -> Oak/Iron/Wood 6-Window Trapdoor (uBase = 10.0)
-//   uv.x >= 7.5 -> Copper 4-Window Grate Trapdoor (uBase = 8.0)
-//   uv.x >= 5.5 -> Class 3: Crops / Saplings / Reeds (uBase = 6.0)
-//   uv.x >= 3.5 -> Class 2: Flowers / Stems (uBase = 4.0)
-//   uv.x >= 1.5 -> Class 1: Grass / Ferns / Bushes (uBase = 2.0)
+// Procedural 16x16 texel-locked alpha cutout for grates, trapdoors, doors & upright 3-class flora cards:
+//   uv.x >= 11.5 -> Copper Grate 16x16 Lattice (uBase = 12.0, exact 2px border + 4x4 grid bars)
+//   uv.x >= 9.5  -> Oak/Iron/Wood/Mangrove 6-Window Trapdoor/Door (uBase = 10.0)
+//   uv.x >= 7.5  -> Copper 4-Window Grate Trapdoor/Door (uBase = 8.0)
+//   uv.x >= 5.5  -> Class 3: Crops / Saplings / Reeds (uBase = 6.0)
+//   uv.x >= 3.5  -> Class 2: Flowers / Stems (uBase = 4.0)
+//   uv.x >= 1.5  -> Class 1: Grass / Ferns / Bushes (uBase = 2.0)
 // and porous 3D tree leaf blocks (uv.x <= -2.5), producing crisp silhouettes without atlas UVs.
 float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas) {
-    if (uv.x >= 9.5) {
+    if (uv.x >= 11.5) {
+        float2 luv = saturate(float2(uv.x - 12.0, uv.y));
+        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
+        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
+        bool border = (ix == 0u || ix == 15u || iy == 0u || iy == 15u);
+        bool barX   = (ix == 3u || ix == 4u || ix == 7u || ix == 8u || ix == 11u || ix == 12u);
+        bool barY   = (iy == 3u || iy == 4u || iy == 7u || iy == 8u || iy == 11u || iy == 12u);
+        return (border || barX || barY) ? 1.0 : 0.0;
+    } else if (uv.x >= 9.5) {
         float2 luv = saturate(float2(uv.x - 10.0, uv.y));
         uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
         uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
@@ -252,6 +261,53 @@ float TraceShadowVisibility(
                 continue;
             }
             // Far porous canopy leaves (>44m) are sub-pixel: commit immediately to avoid forest Proceed() stalls
+            if (uv.x <= -2.5 && candT > 44.0) {
+                q.CommitNonOpaqueTriangleHit();
+                break;
+            }
+            float3 candW = g_CameraPos.xyz + origin + dir * candT;
+            if (EvalProceduralCutoutAlpha(uv, candW, hasRealAtlas) >= 0.5) {
+                q.CommitNonOpaqueTriangleHit();
+                break;
+            }
+        }
+    }
+
+    return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
+}
+
+// w66: Local emitter shadow ray WITHOUT RAY_FLAG_CULL_BACK_FACING_TRIANGLES
+// Eliminates 1-texel diagonal blocklight leaks through 90-degree interior block corners.
+float TraceLocalShadowVisibility(
+    float3 origin,
+    float3 dir,
+    float  tMin,
+    float  tMax,
+    uint   instanceMask,
+    bool   hasRealAtlas
+) {
+    RayDesc ray;
+    ray.Origin    = origin;
+    ray.Direction = dir;
+    ray.TMin      = tMin;
+    ray.TMax      = tMax;
+
+    const uint flags = RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+                       RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(g_SceneTLAS, flags, instanceMask, ray);
+
+    while (q.Proceed()) {
+        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+            float  candT = q.CandidateTriangleRayT();
+            float2 uv    = FetchHitUV(
+                q.CandidateInstanceID(),
+                q.CandidatePrimitiveIndex(),
+                q.CandidateTriangleBarycentrics()
+            );
+            if (uv.x >= 1.5 && uv.x < 7.5 && candT > 26.0) {
+                continue;
+            }
             if (uv.x <= -2.5 && candT > 44.0) {
                 q.CommitNonOpaqueTriangleHit();
                 break;
