@@ -2592,6 +2592,8 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                     hook.mResetDlssHistory         = true;
                     hook.mPendingResizeResetFrames = 6u;
                     hook.mResizeDiagLogFrames      = 10u;
+                    hook.mResizeSkipLogFrames      = 30u;
+                    SetResizeResetFramesRemaining(6u);
                     g_PendingCamQueue.clear();
                     g_RdNeedsCamDrain.store(true, std::memory_order_release);
                     hook.mCamera.InvalidateHistory();
@@ -3261,6 +3263,7 @@ void D3D12ArkeHook::PrepareForSwapChainResize() noexcept {
         g_FinalPostPass.DeferReleaseSizedResources();
         if (mStateTracker != nullptr) {
             mStateTracker->DeferReleaseScaledResources();
+            mStateTracker->DeferReleaseResources();
         }
         if (mStreamline != nullptr) {
             mStreamline->FreeViewportResources();
@@ -3289,6 +3292,7 @@ void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT
         mPendingResizeResetFrames = 6u;
         mResizeDiagLogFrames      = 10u;
         mResizeSkipLogFrames      = 30u;
+        SetResizeResetFramesRemaining(6u);
         mRdSplicedThisFrame       = false;
         mFrameRes.colortex0       = nullptr;
         mFrameRes.colortex1       = nullptr;
@@ -3349,6 +3353,7 @@ void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT
         g_PendingCamQueue.clear();
         if (mStateTracker != nullptr) {
             mStateTracker->DeferReleaseScaledResources();
+            mStateTracker->DeferReleaseResources();
         }
         mCaptureReadback.Reset();
         mCaptureReadbackBytes  = 0ull;
@@ -3417,7 +3422,16 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers1(
 
 namespace {
 std::atomic<uint64_t> g_WorldResetEpoch{ 0ull };
+std::atomic<uint32_t> g_ResizeResetFramesMirror{ 0u };
 } // namespace
+
+uint32_t D3D12ArkeHook::ResizeResetFramesRemaining() noexcept {
+    return g_ResizeResetFramesMirror.load(std::memory_order_acquire);
+}
+
+void D3D12ArkeHook::SetResizeResetFramesRemaining(uint32_t frames) noexcept {
+    g_ResizeResetFramesMirror.store(frames, std::memory_order_release);
+}
 
 uint64_t D3D12ArkeHook::WorldResetEpoch() noexcept {
     return g_WorldResetEpoch.load(std::memory_order_acquire);

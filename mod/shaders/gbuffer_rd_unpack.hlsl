@@ -255,7 +255,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         }
     }
     // w56: Systematic Native-MERS + 5-Tier Physical Material Model (replaces fragile per-block RGB heuristics!)
-    bool isFoliageMat = (blkClass == 1u) || (subsurface > 0.15 && blkClass != 26u && emissive <= 0.02 && (blkClass == 0u || blkClass == 39u));
+    bool isFoliageMat = (blkClass == 1u) || (subsurface > 0.15 && blkClass != 26u && emissive <= 0.02 && blkClass == 0u);
     if (isFoliageMat) {
         matFlags |= MAT_FLAG_FOLIAGE_CUTOUT;
     }

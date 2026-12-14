@@ -754,9 +754,10 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
     if (sy >= -0.06f) {
         const float sunT = smoothstepf(-0.06f, 0.28f, sy);
         const float riseFade = smoothstepf(-0.06f, 0.10f, sy);
-        sunRad[0] = lerpf(5.2f, 5.1f, sunT) * riseFade;
-        sunRad[1] = lerpf(2.4f, 4.25f, sunT) * riseFade;
-        sunRad[2] = lerpf(0.95f, 3.25f, sunT) * riseFade;
+        const float noonTrim = lerpf(1.0f, 0.82f, smoothstepf(0.32f, 0.72f, sy));
+        sunRad[0] = lerpf(5.2f, 5.1f, sunT) * riseFade * noonTrim;
+        sunRad[1] = lerpf(2.4f, 4.25f, sunT) * riseFade * noonTrim;
+        sunRad[2] = lerpf(0.95f, 3.25f, sunT) * riseFade * noonTrim;
     } else {
         sunDir[0] = -sx;
         sunDir[1] = -sy;

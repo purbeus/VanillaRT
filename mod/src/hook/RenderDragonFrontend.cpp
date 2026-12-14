@@ -96,14 +96,13 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"
     };
-    // w77: Skip PopulateVolume, VolumetricsShadows & VolumeScattering together after 3 clean unspliced
-    // world-entry warmup frames so multi-buffered ping-pong s_ScatteringBuffer0 never oscillates/drifts.
-    // ClearVolume stays unskipped so the clean buffer stays at transmittance 1.0.
+    // w78: Skip ClearVolume, PopulateVolume, VolumetricsShadows & VolumeScattering together after 3 clean unspliced
+    // world-entry warmup frames so ALL ping-pong s_ScatteringBuffer0 slots initialize identically and freeze cleanly together.
     static const std::unordered_set<std::string> kSkipExposureComputeSet = {
         "BilateralGrid.material.bin", "LuminanceHistogram.material.bin"
     };
     static const std::unordered_set<std::string> kSkipVolumeComputeSet = {
-        "PopulateVolume.material.bin", "VolumetricsShadows.material.bin", "VolumeScattering.material.bin"
+        "ClearVolume.material.bin", "PopulateVolume.material.bin", "VolumetricsShadows.material.bin", "VolumeScattering.material.bin"
     };
     static const std::unordered_set<std::string> kUiKeepSet = {
         "UIBase.material.bin", "UIBlit.material.bin", "UIFill.material.bin",

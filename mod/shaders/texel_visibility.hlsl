@@ -27,6 +27,11 @@ void CSVisibility(uint3 dtid : SV_DispatchThreadID) {
     float3 worldPos = g_CameraPos.xyz + ReconstructRelPosTexel(px, depth);
     uint   lod      = 2u;
     TexelKey key    = BuildTexelKeyFromWorld(worldPos, N, lod);
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_FREEZE_SHARC_WRITES) != 0u) {
+        uint slot = TexelCacheLookup(g_TexelCache, key, g_TableMask, g_MaxProbes);
+        g_OutTexelSlot[px] = (slot != TEXEL_SLOT_INVALID) ? PackSlotLod(slot, lod) : TEXEL_SLOT_INVALID;
+        return;
+    }
     uint   slot     = TexelCacheInsert(g_TexelCache, key, g_TableMask, g_MaxProbes, g_FrameIndex, g_EvictFrames);
     uint   packed   = PackSlotLod(slot, lod);
     g_OutTexelSlot[px] = packed;

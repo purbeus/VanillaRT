@@ -197,10 +197,11 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                         float  sIsZ     = 1.0 - sIsX - sIsY;
                         float3 geoNSnap = float3(sIsX * sign(NSnap.x), sIsY * sign(NSnap.y), sIsZ * sign(NSnap.z));
                         if (max(absNSnap.x, max(absNSnap.y, absNSnap.z)) > 0.78 && dot(geoNSnap, geoN) >= 0.98) {
-                            float3 feetSnapActual = ReconstructRelPos(snapUv, depthSnap);
+                            float2 snapGbufUv     = (float2(snapGbufPx) + 0.5) / float2(g_GbufSize);
+                            float3 feetSnapActual = ReconstructRelPos(snapGbufUv, depthSnap);
                             float  planeErr       = abs(dot(feetSnapActual - feetPos, geoN));
                             float  centerErr      = length(feetSnapActual - snappedFeet);
-                            if (planeErr <= 0.035 && centerErr <= 0.09) {
+                            if (planeErr <= 0.055 && centerErr <= 0.12) {
                                 float  f0Max      = max(col2.r, max(col2.g, col2.b));
                                 float  glossyMask = max(1.0 - smoothstep(0.24, 0.44, col2.a), smoothstep(0.14, 0.30, f0Max));
                                 float3 albedoHere = clamp(col1.rgb, 0.02, 0.99);
@@ -877,15 +878,18 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         if (!isPortalSkip && sampleUv.x > 0.45 && fLum > 0.35) { isFwdOverlayHand = true; }
                     }
                     if (!isFwdOverlayHand && fwdMag > 0.002) {
-                        bool  isPortalFwd = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.015);
-                        bool  isActorFwd  = (c3Mask.a > 0.60 && c3Mask.a < 0.88);
-                        float preLum      = Luminance(preF);
-                        float hdrLum      = Luminance(hdr);
+                        bool  isPortalFwd      = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.015);
+                        bool  isActorFwd       = (c3Mask.a > 0.60 && c3Mask.a < 0.88);
+                        float preLum           = Luminance(preF);
+                        float hdrLum           = Luminance(hdr);
+                        float minChanDrop      = min(fwdSigned.r, min(fwdSigned.g, fwdSigned.b));
+                        float hdrChroma        = max(hdr.r, max(hdr.g, hdr.b)) - min(hdr.r, min(hdr.g, hdr.b));
+                        bool  isOpaqueOverDark = (preLum < 0.18) && (hdrLum > preLum * 1.30 + 0.020);
                         if (isPortalFwd) {
                             hdr = preF + fwdAdd * (1.10 * rcp(1.0 + fLum * 0.35));
-                        } else if (isActorFwd || (hdrLum + 0.004 < preLum)) {
-                            // w77: Opaque forward patterns (ActorForwardPBR banner stripes/emblems): keep opaque hdr directly
-                            // with a proportional minFloor so dark stripes never wash out to background wood/stone or #000000.
+                        } else if (isActorFwd || (hdrLum + 0.004 < preLum) || (minChanDrop < -0.004) || (hdrChroma > 0.030) || isOpaqueOverDark) {
+                            // w78: ActorBannerForwardPBR cloth renders only into deferredHdr (c3Mask.a == 0.0).
+                            // Preserve 100% opaque colored/grey/black stripes against background wood/cauldron with zero Bayer holes.
                             float minFloor = clamp(preLum * 0.14, 0.015, 0.18);
                             if (hdrLum < minFloor && hdrLum > 1e-4) {
                                 hdr *= (minFloor * rcp(hdrLum));
@@ -1032,14 +1036,21 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         srgb = lerp(srgb, pow(max(srgb, 1e-5), lowC), loMask);
     }
     srgb           = saturate((srgb - 0.5) * g_PostGradeA.x + 0.5 + g_PostGradeB.x);
-    // w66: Selective Vibrance (boosts muted stone/grass/sky without blowing out copper/torches)
-    float  maxC    = max(srgb.r, max(srgb.g, srgb.b));
-    float  minC    = min(srgb.r, min(srgb.g, srgb.b));
-    float  curSat  = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
-    float  vibAmt  = g_PostGradeC.x * (1.0 - curSat) * (1.0 - curSat * 0.35);
-    float  vLum    = Luminance(srgb);
-    srgb           = saturate(lerp(vLum.xxx, srgb, max(1.0 + vibAmt, 0.0)));
-    srgb           = saturate(lerp(Luminance(srgb).xxx, srgb, g_Saturation));
+    // w78: Highlight-tapered selective vibrance + midday chartreuse-to-emerald balance (natural lush grass)
+    float  maxC     = max(srgb.r, max(srgb.g, srgb.b));
+    float  minC     = min(srgb.r, min(srgb.g, srgb.b));
+    float  curSat   = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+    float  vLum     = Luminance(srgb);
+    float  hiTaper  = 1.0 - 0.55 * smoothstep(0.42, 0.82, vLum);
+    float  vibAmt   = g_PostGradeC.x * (1.0 - curSat) * (1.0 - curSat * 0.35) * hiTaper;
+    srgb            = saturate(lerp(vLum.xxx, srgb, max(1.0 + vibAmt, 0.0)));
+    if (srgb.g > srgb.b * 1.45 && srgb.r > srgb.b * 1.25 && vLum > 0.38) {
+        float ygW = smoothstep(0.38, 0.72, vLum) * saturate((srgb.g - srgb.b * 1.45) * 3.0) * saturate((srgb.r - srgb.b * 1.25) * 3.0);
+        srgb.r    = lerp(srgb.r, srgb.r * 0.84 + srgb.b * 0.16, ygW * 0.85);
+        srgb.g    = lerp(srgb.g, srgb.g * 0.90 + srgb.b * 0.10, ygW * 0.65);
+    }
+    float  satTaper = (g_Saturation > 1.0) ? (1.0 + (g_Saturation - 1.0) * hiTaper) : g_Saturation;
+    srgb            = saturate(lerp(Luminance(srgb).xxx, srgb, satTaper));
     float  vig     = 1.0 - smoothstep(0.48, 1.18, length(uv - 0.5)) * saturate(0.08 + g_PostGradeA.w);
     srgb          *= vig;
 

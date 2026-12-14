@@ -108,6 +108,8 @@ public:
     void SetEntityMotionBoxes(const abi::EntityMotionBox* boxes, uint32_t count) noexcept;
 
     static void LogCalibrationLine(const char* line) noexcept;
+    [[nodiscard]] static uint32_t ResizeResetFramesRemaining() noexcept;
+    static void SetResizeResetFramesRemaining(uint32_t frames) noexcept;
 
     [[nodiscard]] const char* FrontendName() const noexcept override { return "Arke-D3D12-MinHook"; }
     [[nodiscard]] bool IsInstalled() const noexcept override { return mInstalled; }

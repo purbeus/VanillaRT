@@ -277,12 +277,16 @@ void RayQueryLightingPass::Dispatch(
     const float cdx = fc.cameraPos[0] - fc.prevCameraPos[0];
     const float cdy = fc.cameraPos[1] - fc.prevCameraPos[1];
     const float cdz = fc.cameraPos[2] - fc.prevCameraPos[2];
-    const bool  teleported = (cdx * cdx + cdy * cdy + cdz * cdz) > 256.0f;
-    if (frameIndex == 0u ||
-        arkeRes.renderWidth != mPrevRenderWidth ||
-        arkeRes.renderHeight != mPrevRenderHeight ||
-        teleported) {
+    const bool  teleported       = (cdx * cdx + cdy * cdy + cdz * cdz) > 256.0f;
+    const bool  resizeDimChanged = (arkeRes.renderWidth != mPrevRenderWidth || arkeRes.renderHeight != mPrevRenderHeight);
+    const uint32_t resizeFramesLeft = hook::D3D12ArkeHook::ResizeResetFramesRemaining();
+    if (frameIndex == 0u || resizeDimChanged || teleported || (resizeFramesLeft > 0u)) {
         fc.flags |= abi::kFeatureFlagResetReservoirs;
+    }
+    if (resizeDimChanged && mLastSortedEmissiveGen != UINT64_MAX) {
+        // w78: Force one clean Stage B0 LightTree + Top4Grid rebuild after resize without wiping SHaRC.
+        mLastSortedEmissiveGen = 0u;
+        mTop4GridValid         = false;
     }
     mPrevRenderWidth  = arkeRes.renderWidth;
     mPrevRenderHeight = arkeRes.renderHeight;
@@ -513,7 +517,8 @@ void RayQueryLightingPass::Dispatch(
                          ((tuning.preDlssShadowSnap && tuning.debugView != 2) ? abi::kTexelCacheFlagPreDlssShadowSnap : 0u) |
                          (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kTexelCacheFlagD3D12YDown : 0u) |
                          ((tuning.halfRateGi && tuning.enableDlssRr) ? abi::kTexelCacheFlagHalfRateGi : 0u) |
-                         (hook::RenderDragonFrontend::Instance().CurrentFrameHasForwardSplice() ? abi::kTexelCacheFlagHasForwardHdr : 0u);
+                         (hook::RenderDragonFrontend::Instance().CurrentFrameHasForwardSplice() ? abi::kTexelCacheFlagHasForwardHdr : 0u) |
+                         ((resizeFramesLeft >= 3u) ? abi::kTexelCacheFlagFreezeSharcWrites : 0u);
         tcParams.perfFlags =
             ((static_cast<uint32_t>(std::clamp(tuning.directLightSamples, 0, 2)) & 3u) << 0u) |
             ((static_cast<uint32_t>(std::clamp(tuning.volumetricQuality,  0, 2)) & 3u) << 2u) |

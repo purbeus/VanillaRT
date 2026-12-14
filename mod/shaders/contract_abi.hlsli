@@ -56,6 +56,7 @@ static const uint TEXEL_CACHE_FLAG_SMOOTH_PT       = (1u << 15u);
 static const uint TEXEL_CACHE_FLAG_ENTITY_SELF_SHADOW = (1u << 16u);
 static const uint TEXEL_CACHE_FLAG_HALF_RATE_GI     = (1u << 17u);
 static const uint TEXEL_CACHE_FLAG_HAS_FORWARD_HDR  = (1u << 18u);
+static const uint TEXEL_CACHE_FLAG_FREEZE_SHARC_WRITES = (1u << 19u);
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)

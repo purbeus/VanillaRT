@@ -516,6 +516,8 @@ void TexelCache::Dispatch(
     const uint32_t groupsX = (arkeRes.renderWidth + 7u) / 8u;
     const uint32_t groupsY = (arkeRes.renderHeight + 7u) / 8u;
 
+    const bool freezeSharcWrites = (effectiveParams.flags & abi::kTexelCacheFlagFreezeSharcWrites) != 0u;
+
     // Stage B1a: Reset unique-cell work count
     cmdList->SetPipelineState(mClearMetaPSO.Get());
     cmdList->Dispatch(1u, 1u, 1u);
@@ -524,7 +526,7 @@ void TexelCache::Dispatch(
     uavWorkList.UAV.pResource = mWorkListBuffer.Get();
     cmdList->ResourceBarrier(1u, &uavWorkList);
 
-    // Stage B1b: CSVisibility -> writes mod_texel_slot (u5), inserts keys (u6), claims unique cells into g_SharcWorkList (u7)
+    // Stage B1b: CSVisibility -> writes mod_texel_slot (u5) (read-only lookup when FREEZE_SHARC_WRITES is active)
     cmdList->SetPipelineState(mVisibilityPSO.Get());
     cmdList->Dispatch(groupsX, groupsY, 1u);
 
@@ -540,45 +542,51 @@ void TexelCache::Dispatch(
     bVis[2].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     cmdList->ResourceBarrier(3u, bVis);
 
-    // Stage B1c: Build DispatchIndirect args from unique cell count
-    cmdList->SetPipelineState(mBuildArgsPSO.Get());
-    cmdList->Dispatch(1u, 1u, 1u);
+    if (!freezeSharcWrites) {
+        // Stage B1c: Build DispatchIndirect args from unique cell count
+        cmdList->SetPipelineState(mBuildArgsPSO.Get());
+        cmdList->Dispatch(1u, 1u, 1u);
 
-    D3D12_RESOURCE_BARRIER bPreTrace[2]{};
-    bPreTrace[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    bPreTrace[0].UAV.pResource          = mWorkListBuffer.Get();
-    bPreTrace[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    bPreTrace[1].Transition.pResource   = mIndirectArgsBuffer.Get();
-    bPreTrace[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    bPreTrace[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    bPreTrace[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-    cmdList->ResourceBarrier(2u, bPreTrace);
-    if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 4u);
+        D3D12_RESOURCE_BARRIER bPreTrace[2]{};
+        bPreTrace[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        bPreTrace[0].UAV.pResource          = mWorkListBuffer.Get();
+        bPreTrace[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        bPreTrace[1].Transition.pResource   = mIndirectArgsBuffer.Get();
+        bPreTrace[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        bPreTrace[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        bPreTrace[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+        cmdList->ResourceBarrier(2u, bPreTrace);
+        if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 4u);
 
-    // Stage B2: CSTrace -> 1 thread per unique visible world cell via ExecuteIndirect (zero atomic contention)
-    cmdList->SetPipelineState(mTracePSO.Get());
-    cmdList->ExecuteIndirect(mDispatchCmdSig.Get(), 1u, mIndirectArgsBuffer.Get(), 0ull, nullptr, 0ull);
-    if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 5u);
+        // Stage B2: CSTrace -> 1 thread per unique visible world cell via ExecuteIndirect (zero atomic contention)
+        cmdList->SetPipelineState(mTracePSO.Get());
+        cmdList->ExecuteIndirect(mDispatchCmdSig.Get(), 1u, mIndirectArgsBuffer.Get(), 0ull, nullptr, 0ull);
+        if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 5u);
 
-    D3D12_RESOURCE_BARRIER bPostTrace[2]{};
-    bPostTrace[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    bPostTrace[0].UAV.pResource          = mCacheTable.Get();
-    bPostTrace[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    bPostTrace[1].Transition.pResource   = mIndirectArgsBuffer.Get();
-    bPostTrace[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    bPostTrace[1].Transition.StateBefore = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-    bPostTrace[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-    cmdList->ResourceBarrier(2u, bPostTrace);
+        D3D12_RESOURCE_BARRIER bPostTrace[2]{};
+        bPostTrace[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        bPostTrace[0].UAV.pResource          = mCacheTable.Get();
+        bPostTrace[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        bPostTrace[1].Transition.pResource   = mIndirectArgsBuffer.Get();
+        bPostTrace[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        bPostTrace[1].Transition.StateBefore = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+        bPostTrace[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        cmdList->ResourceBarrier(2u, bPostTrace);
 
-    D3D12_RESOURCE_BARRIER uavCache{};
-    uavCache.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    uavCache.UAV.pResource = mCacheTable.Get();
+        D3D12_RESOURCE_BARRIER uavCache{};
+        uavCache.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uavCache.UAV.pResource = mCacheTable.Get();
 
-    // Stage B3: CSResolve -> temporal history blend + accumulator reset
-    cmdList->SetPipelineState(mResolvePSO.Get());
-    cmdList->Dispatch(abi::kTexelCacheCapacity / 256u, 1u, 1u);
-    if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 6u);
-    cmdList->ResourceBarrier(1u, &uavCache);
+        // Stage B3: CSResolve -> temporal history blend + accumulator reset
+        cmdList->SetPipelineState(mResolvePSO.Get());
+        cmdList->Dispatch(abi::kTexelCacheCapacity / 256u, 1u, 1u);
+        if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 6u);
+        cmdList->ResourceBarrier(1u, &uavCache);
+    } else if (tsHeap != nullptr) {
+        cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 4u);
+        cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 5u);
+        cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 6u);
+    }
 
     // Stage B4v: CSVolumetrics -> half-res temporal volumetric buffer (u9)
     if (currVolumetric != nullptr && mVolumetricsPSO) {

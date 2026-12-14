@@ -154,6 +154,7 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
                 mPendingResizeResetFrames = 6u;
                 mResizeDiagLogFrames      = 10u;
                 mResizeSkipLogFrames      = 30u;
+                SetResizeResetFramesRemaining(6u);
                 mCamera.InvalidateHistory();
             }
             {
@@ -326,6 +327,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
                 if (mPendingResizeResetFrames < 4u) {
                     mPendingResizeResetFrames = 4u;
                 }
+                SetResizeResetFramesRemaining(mPendingResizeResetFrames);
             }
             if (mResizeDiagLogFrames > 0u) {
                 --mResizeDiagLogFrames;
@@ -874,6 +876,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         if (mPendingResizeResetFrames > 0u) {
             --mPendingResizeResetFrames;
         }
+        SetResizeResetFramesRemaining(mPendingResizeResetFrames);
         if (!mRdSpliceLogged) {
             mRdSpliceLogged = true;
             char sb[224]{};
@@ -1314,6 +1317,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         if (mPendingResizeResetFrames > 0u) {
             --mPendingResizeResetFrames;
         }
+        SetResizeResetFramesRemaining(mPendingResizeResetFrames);
         mLastDlssOk       = dlssOk;
         if (!dlssOk && mDlssFailLogCount < 8u) {
             ++mDlssFailLogCount;

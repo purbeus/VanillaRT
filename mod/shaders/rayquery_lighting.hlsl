@@ -51,12 +51,8 @@ float3 SnapToTexel(float3 relPos, float3 N, float viewDist, float density) {
     float  clampScale     = lerp(1.0, maxDisp * rsqrt(max(dispSq, 1e-12)), over);
     float3 tangentSnapped = pFrac + delta * clampScale;
 
-    // Normal axis: pin near-camera full-block faces to integer plane without distant quantization leaks.
-    float3 planeSnap = round(pFrac);
-    float3 nearPin   = step(abs(pFrac - planeSnap), 0.035) * step(viewDist, 32.0);
-    float3 onPlane   = lerp(pFrac, planeSnap, nearPin);
-
-    float3 resultFrac = lerp(onPlane, tangentSnapped, mask);
+    // Strictly preserve normal-axis position (dirt_path 0.9375, farmland, slabs, stairs) and snap only tangent axes.
+    float3 resultFrac = lerp(pFrac, tangentSnapped, mask);
     return resultFrac - camFrac;
 }
 
