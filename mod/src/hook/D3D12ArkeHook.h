@@ -365,6 +365,18 @@ private:
         DXGI_FORMAT     NewFormat,
         UINT            SwapChainFlags
     );
+    static HRESULT STDMETHODCALLTYPE HookResizeBuffers1(
+        IDXGISwapChain3* self,
+        UINT             BufferCount,
+        UINT             Width,
+        UINT             Height,
+        DXGI_FORMAT      Format,
+        UINT             SwapChainFlags,
+        const UINT*      pCreationNodeMask,
+        IUnknown* const* ppPresentQueue
+    );
+    void PrepareForSwapChainResize() noexcept;
+    void FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT Height) noexcept;
 
     // Originals
     using FnD3D12CreateDevice         = decltype(&HookD3D12CreateDevice);
@@ -388,6 +400,7 @@ private:
     using FnOMSetRenderTargets               = decltype(&HookOMSetRenderTargets);
     using FnPresent                          = decltype(&HookPresent);
     using FnResizeBuffers                    = decltype(&HookResizeBuffers);
+    using FnResizeBuffers1                   = decltype(&HookResizeBuffers1);
 
     FnD3D12CreateDevice                 mOrigD3D12CreateDevice                 = nullptr;
     FnCreateDXGIFactory1                mOrigCreateDXGIFactory1                = nullptr;
@@ -410,6 +423,7 @@ private:
     FnOMSetRenderTargets                mOrigOMSetRenderTargets                = nullptr;
     FnPresent                           mOrigPresent                           = nullptr;
     FnResizeBuffers                     mOrigResizeBuffers                     = nullptr;
+    FnResizeBuffers1                    mOrigResizeBuffers1                    = nullptr;
 
     std::atomic<bool> mFactoryHooksAttempted{ false };
     std::atomic<bool> mDeviceHooksAttempted{ false };

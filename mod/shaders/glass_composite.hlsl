@@ -117,9 +117,14 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     float handD = hasHandTex ? g_Colortex3.Load(int3(px, 0)).r : 1.0;
     bool isHand = hasHandTex && (handD > 1e-5 && handD < (1.0 - 1e-5));
     float4 curC7 = g_OutVolumetric[px];
-    bool isWaterHere = (curC7.a >= 0.05 && curC7.a <= 0.37);
+    bool isWaterHere = (curC7.a >= 0.05 && curC7.a <= 0.44);
     float opqDepth = g_Colortex2.Load(int3(px, 0)).r;
-    float stopDepth = isWaterHere ? g_DepthTex0.Load(int3(px, 0)) : opqDepth;
+    float transDepth = g_DepthTex0.Load(int3(px, 0)).r;
+    // w70: Wave-level early-out before ReconstructOutRelPosG / RayQuery (~95% 4K waves carry zero glass/gel)
+    bool canHaveGlass = inBounds && !isHand && (curC7.a > 0.44 || (!isWaterHere && abs(transDepth - opqDepth) > 1e-5));
+    if (WaveActiveAllTrue(!canHaveGlass)) return;
+    if (!canHaveGlass) return;
+    float stopDepth = opqDepth;
     bool stopIsSky = (g_DepthInverted != 0u) ? (stopDepth <= 1e-5) : (stopDepth >= 0.99999);
     float farZ = (g_DepthInverted != 0u) ? 0.001 : 0.999;
     float3 rayDir = normalize(ReconstructOutRelPosG(px, stopIsSky ? farZ : stopDepth));

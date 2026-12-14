@@ -459,13 +459,16 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
     float2 srcTexel = rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
 
     float skyProbeLum = 0.0;
-    float skyProbeV   = ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? 0.12 : 0.88;
-    [unroll]
-    for (uint p = 0u; p < 4u; ++p) {
-        float2 puv = float2(0.20 + float(p) * 0.20, skyProbeV);
-        skyProbeLum += Luminance(max(g_SrcColor5.SampleLevel(g_LinearClamp, puv, 0).rgb, 0.0));
+    if (WaveIsFirstLane()) {
+        float skyProbeV = ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? 0.12 : 0.88;
+        [unroll]
+        for (uint p = 0u; p < 4u; ++p) {
+            float2 puv = float2(0.20 + float(p) * 0.20, skyProbeV);
+            skyProbeLum += Luminance(max(g_SrcColor5.SampleLevel(g_LinearClamp, puv, 0).rgb, 0.0));
+        }
+        skyProbeLum *= 0.25;
     }
-    skyProbeLum *= 0.25;
+    skyProbeLum = WaveReadLaneFirst(skyProbeLum);
     float nightBloomFogW = 1.0 - smoothstep(0.035, 0.14, skyProbeLum);
 
     float distMist = 0.0;
@@ -798,17 +801,18 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         }
         float skyProbeL = 0.0;
         float midProbeL = 0.0;
-        {
+        if (WaveIsFirstLane()) {
             float skyV = ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? 0.12 : 0.88;
             [unroll] for (uint sp = 0u; sp < 4u; ++sp) {
                 float sx = 0.20 + float(sp) * 0.20;
-                skyProbeL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(sx, skyV), 0).rgb, 0.0));
-                midProbeL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(sx, 0.45), 0).rgb, 0.0));
+                skyProbeL = max(skyProbeL, Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(sx, skyV), 0).rgb, 0.0)));
+                midProbeL = max(midProbeL, Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(sx, 0.45), 0).rgb, 0.0)));
             }
-            skyProbeL *= 0.25;
-            midProbeL *= 0.25;
         }
-        float dayFwdW = smoothstep(0.03, 0.14, max(skyProbeL, midProbeL));
+        skyProbeL = WaveReadLaneFirst(skyProbeL);
+        midProbeL = WaveReadLaneFirst(midProbeL);
+        float maxProbeL = max(skyProbeL, midProbeL);
+        float dayFwdW = smoothstep(0.03, 0.14, maxProbeL);
         bool isFwdOverlayHand = isHandPx;
         bool isRailRelit      = false;
         if (!isFwdOverlayHand && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
@@ -941,11 +945,25 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 hdr *= targetL * rcp(max(hLum, 1e-4));
             }
         } else if (!isRailRelit && g_DebugView != 2u) {
-            hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
-        }
-        // WO-020: Stage D Bayer lighting crush (exempt first-person held item & relit forward rails)
-        if (g_DebugView == 0u && !isHandPx && !isRailRelit && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
-            hdr = ApplyStageDBayerCrush(sampleUv, hdr);
+            bool doDetailPost = true;
+            if (g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
+                int2   gpChk = clamp(int2(floor(sampleUv * float2(g_GbufSize))), int2(0, 0), int2(g_GbufSize) - 1);
+                float  dChk  = g_Depth0.Load(int3(gpChk, 0));
+                float4 c1Chk = g_Color1.Load(int3(gpChk, 0));
+                float4 c3Chk = g_Color3.Load(int3(gpChk, 0));
+                uint   pfChk = uint(round(c1Chk.a * 255.0));
+                const uint kSkipD = MAT_EMISSIVE_TIER_MASK | MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND |
+                                    MAT_FLAG_FOLIAGE_CUTOUT | MAT_FLAG_WATER_TRANSMISSIVE;
+                doDetailPost = !IsFarSkyDepth(dChk) && ((pfChk & kSkipD) == 0u) && (c3Chk.a <= 0.5) &&
+                               (g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a <= 0.1);
+            }
+            if (doDetailPost) {
+                hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
+                // WO-020: Stage D Bayer lighting crush (exempt first-person held item & relit forward rails)
+                if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
+                    hdr = ApplyStageDBayerCrush(sampleUv, hdr);
+                }
+            }
         }
     }
 
@@ -983,15 +1001,18 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     }
 
     hdr *= g_Exposure;
-    // w55: Scotopic Purkinje Shift strictly gated to true night/pitch-dark caves (eliminates daytime gray-blue shadow sheen!)
+    // w55: Scotopic Purkinje Shift strictly gated to true night/pitch-dark caves (reuses wave-uniform maxProbeL!)
     if (g_PostOpticsA.z > 0.01 && g_DebugView == 0u) {
-        float pSkyV = ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? 0.12 : 0.88;
         float pEnvL = 0.0;
-        [unroll] for (uint pi = 0u; pi < 4u; ++pi) {
-            float pxU = 0.20 + float(pi) * 0.20;
-            pEnvL = max(pEnvL, Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(pxU, pSkyV), 0).rgb, 0.0)));
-            pEnvL = max(pEnvL, Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(pxU, 0.45), 0).rgb, 0.0)));
+        if (WaveIsFirstLane()) {
+            float pSkyV = ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? 0.12 : 0.88;
+            [unroll] for (uint pi = 0u; pi < 4u; ++pi) {
+                float pxU = 0.20 + float(pi) * 0.20;
+                pEnvL = max(pEnvL, Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(pxU, pSkyV), 0).rgb, 0.0)));
+                pEnvL = max(pEnvL, Luminance(max(g_Color0.SampleLevel(g_LinearClamp, float2(pxU, 0.45), 0).rgb, 0.0)));
+            }
         }
+        pEnvL = WaveReadLaneFirst(pEnvL);
         float nightOnlyW = 1.0 - smoothstep(0.025, 0.095, pEnvL);
         if (nightOnlyW > 0.01) {
             float pLum = Luminance(hdr);

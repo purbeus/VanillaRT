@@ -86,8 +86,9 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
             float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
             if (dot(bDir, geoN) < 0.04) bDir = SampleCosineHemisphere(NextFloat2(rng), geoN);
             HitInfo giHit;
-            float giTMax = (distToCam <= 24.0) ? 28.0 :
-                           (distToCam <= 56.0) ? 16.0 : 10.0;
+            float giTMax = isFoliage ? 9.0 :
+                           ((distToCam <= 24.0) ? 26.0 :
+                           ((distToCam <= 56.0) ? 14.0 : 9.0));
             if (TraceClosestHitOpaque(rayOrigin, bDir, 0.002, giTMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, giHit)) {
                 float3 hWorld = g_CameraPos.xyz + giHit.worldPos;
                 float3 jWorld = hWorld + TangentJitter(giHit.worldNormal, rng, 0.035);

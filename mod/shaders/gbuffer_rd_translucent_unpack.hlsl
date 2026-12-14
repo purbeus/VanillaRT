@@ -95,15 +95,20 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         isGrate  = (cIn1 == 28u || cIn2 == 28u || cN1 == 28u || cN2 == 28u || cTop == 28u);
         blkClass = (cN1 != 0u) ? cN1 : ((cIn1 != 0u) ? cIn1 : cN2);
     }
-    // w66/w69: Metallic/weathered alpha-test copper grates (ipbrClass=28) are 100% opaque cutout metal, NOT translucent glass!
-    if (isGrate || blkClass == 28u || (metalness >= 0.35 && emissive <= 0.35)) {
-        g_OutC6[px] = float4(0.0, 0.0, 0.0, 0.0);
-        g_OutC7[px] = float4(0.0, 0.0, 0.0, 0.0);
-        return;
-    }
+    // w70: Copper grates (28) / spawners / vaults / metallic blend cutouts get dedicated opaque metal classId=0.40
+    // (shades as full-alpha opaque DXR metal in translucent_composite & suppresses Mojang's pink RenderChunkForwardPBR overlay!).
     float classId   = 0.75; // Default: glass / ice
     float alpha     = 0.45;
-    if (emissive > 0.35) {
+    if (isGrate || blkClass == 28u || (metalness >= 0.35 && emissive <= 0.35)) {
+        classId = 0.40;
+        alpha   = max(linearRoughness, 0.14); // carry MERS roughness inside 0.14..1.0 for copper patina shading
+    } else if (blkClass == 53u) {
+        classId = 0.52; // Slime / honey gel
+        alpha   = 0.76;
+    } else if (blkClass == 52u) {
+        classId = 0.68; // Tinted glass (smoked darkened glass in (0.62, 0.85))
+        alpha   = 0.72;
+    } else if (emissive > 0.35) {
         classId = 1.0; // Portal
         alpha   = 0.75;
     } else if (linearRoughness <= 0.28 && metalness < 0.15 &&

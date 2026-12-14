@@ -301,7 +301,7 @@ float3 DecodeTransmissiveTint(uint tintId) {
         float3(0.48, 0.22, 0.06), // 13: Brown
         float3(0.08, 0.68, 0.08), // 14: Green
         float3(0.96, 0.06, 0.05), // 15: Red
-        float3(0.14, 0.14, 0.18), // 16: Black
+        float3(0.08, 0.08, 0.10), // 16: Black / tinted glass
         float3(0.92, 0.96, 0.98), // 17: Clear glass / ice
         float3(0.42, 0.88, 0.34), // 18: Slime block (translucent emerald-lime gel)
         float3(0.96, 0.72, 0.16)  // 19: Honey block (translucent golden amber gel)

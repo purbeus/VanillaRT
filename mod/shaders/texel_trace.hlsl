@@ -53,7 +53,7 @@ float3 EstimateColdHitIrradianceTexel(float3 hWorld, float3 hN, float3 blScale, 
             uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
             float3 localSum = 0.0;
             [loop] for (uint b = 0u; b < 2u; ++b) {
-                uint bOff = (b == 0u) ? 0u : 192u; uint bCap = (b == 0u) ? 191u : 63u; uint nCell = min(g_LightGridIndices[cBase + bOff], bCap);
+                uint bOff = (b == 0u) ? 0u : 192u; uint bCap = (b == 0u) ? 24u : 8u; uint nCell = min(g_LightGridIndices[cBase + bOff], bCap);
                 [loop] for (uint k = 0u; k < nCell; ++k) {
                     uint lSlot = g_LightGridIndices[cBase + bOff + 1u + k];
                     if (lSlot >= g_EmissiveLightCount) continue;

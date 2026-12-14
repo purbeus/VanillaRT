@@ -47,7 +47,7 @@ float3 EstimateColdHitIrradiance(float3 hWorld, float3 hN, float3 blScale, bool 
         if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
             uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
             float3 localSum = 0.0;
-            uint nCell = min(g_LightGridIndices[cBase], 32u);
+            uint nCell = min(g_LightGridIndices[cBase], 12u);
             [loop] for (uint k = 0u; k < nCell; ++k) {
                 uint lSlot = g_LightGridIndices[cBase + 1u + k];
                 if (lSlot >= g_EmissiveLightCount) continue;
@@ -121,7 +121,7 @@ float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, o
             uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
             float3 blScale = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
             uint bestId = 0xFFFFFFFFu; float bestSc = 0.004; float3 bestC = float3(0,0,0);
-            uint nCell = min(g_LightGridIndices[cBase], 48u);
+            uint nCell = min(g_LightGridIndices[cBase], 16u);
             [loop] for (uint k = 0u; k < nCell; ++k) {
                 uint lSlot = g_LightGridIndices[cBase + 1u + k];
                 if (lSlot >= g_EmissiveLightCount) continue;

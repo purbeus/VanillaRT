@@ -140,7 +140,11 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
             }
             {
                 std::lock_guard<std::mutex> lock(mMutex);
-                g_PendingCamQueue.clear();
+                // w70: Preserve the newest same-frame camera across EnsureRdSpliceResources so frame 0
+                // after an MRT resize immediately uses the new post-resize aspect & projection!
+                while (g_PendingCamQueue.size() > 1u) {
+                    g_PendingCamQueue.pop_front();
+                }
                 g_RdNeedsCamDrain.store(true, std::memory_order_release);
                 mResetDlssHistory         = true;
                 mPendingResizeResetFrames = 6u;
@@ -284,12 +288,12 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
                                    (mFrameIndex < g_RdLastSpliceFrame || (mFrameIndex - g_RdLastSpliceFrame) > 2u);
             PendingCameraFrame f{};
             const bool didDrain = g_RdNeedsCamDrain.exchange(false, std::memory_order_acq_rel) ||
-                                  frameGap || mPendingResizeResetFrames > 0u || qBefore >= 3u;
+                                  frameGap || mPendingResizeResetFrames > 0u || qBefore >= 2u;
             if (didDrain) {
                 f = g_PendingCamQueue.back();
                 g_PendingCamQueue.clear();
             } else {
-                // w66c: Preserve steady-state true FIFO (size == 1 or 2) for 0-lag G-buffer/camera lock
+                // Steady-state 0-lag FIFO (qBefore == 1)
                 f = g_PendingCamQueue.front();
                 g_PendingCamQueue.pop_front();
             }
@@ -297,6 +301,17 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             mCamera.SetCurrentCamera(
                 f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
             );
+            const float mrtAspect = (targets.height > 0u)
+                ? (static_cast<float>(targets.width) / static_cast<float>(targets.height))
+                : f.aspect;
+            if (std::fabs(f.aspect - mrtAspect) > 0.08f) {
+                // w70: Suppress stale pre-resize camera history if MRT & camera aspect still differ by 1 frame.
+                mCamera.InvalidateHistory();
+                mResetDlssHistory = true;
+                if (mPendingResizeResetFrames < 4u) {
+                    mPendingResizeResetFrames = 4u;
+                }
+            }
             if (mResizeDiagLogFrames > 0u) {
                 --mResizeDiagLogFrames;
                 const float fx = -f.view[2], fy = -f.view[6], fz = -f.view[10];

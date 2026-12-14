@@ -57,6 +57,7 @@ constexpr size_t kIdxCmdListOMSetRenderTargets         = 46;
 
 constexpr size_t kIdxSwapChainPresent                  = 8;
 constexpr size_t kIdxSwapChainResizeBuffers            = 13;
+constexpr size_t kIdxSwapChainResizeBuffers1           = 39;
 
 bool IsSwapchainBuffer(const std::vector<ID3D12Resource*>& backbuffers, ID3D12Resource* res) noexcept {
     return res != nullptr &&
@@ -384,6 +385,11 @@ void D3D12ArkeHook::LazyHookSwapChain(IDXGISwapChain* swapChain) {
     void** vtbl = *reinterpret_cast<void***>(swapChain);
     InstallSingleHook(vtbl[kIdxSwapChainPresent], reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&mOrigPresent));
     InstallSingleHook(vtbl[kIdxSwapChainResizeBuffers], reinterpret_cast<void*>(&HookResizeBuffers), reinterpret_cast<void**>(&mOrigResizeBuffers));
+    Microsoft::WRL::ComPtr<IDXGISwapChain3> sc3;
+    if (SUCCEEDED(swapChain->QueryInterface(IID_PPV_ARGS(&sc3))) && sc3) {
+        void** vtbl3 = *reinterpret_cast<void***>(sc3.Get());
+        InstallSingleHook(vtbl3[kIdxSwapChainResizeBuffers1], reinterpret_cast<void*>(&HookResizeBuffers1), reinterpret_cast<void**>(&mOrigResizeBuffers1));
+    }
 
     if (mServices.logInfo != nullptr) {
         mServices.logInfo("VanillaRT: IDXGISwapChain Present/ResizeBuffers hooks installed");
@@ -2511,8 +2517,10 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         hook.mPrevPresentQpc = nowQpc;
         hook.mHasPrevQpc     = true;
 
-        if (hook.mSwapChain == nullptr) {
+        if (self != nullptr && static_cast<IDXGISwapChain*>(hook.mSwapChain) != self) {
+            hook.mSwapChain = nullptr;
             self->QueryInterface(IID_PPV_ARGS(&hook.mSwapChain));
+            hook.mSwapchainBackbuffers.clear();
         }
         if (hook.mDevice == nullptr && hook.mSwapChain != nullptr) {
             Microsoft::WRL::ComPtr<ID3D12Device> swapDev;
@@ -3167,6 +3175,133 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     return hr;
 }
 
+void D3D12ArkeHook::PrepareForSwapChainResize() noexcept {
+    ID3D12Device*       preDev = nullptr;
+    ID3D12CommandQueue* preQ   = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        preDev = mDevice;
+        preQ   = mCommandQueue;
+    }
+    if (!IsProcessTerminating()) {
+        overlay::ImGuiOverlay::Instance().OnBeforeResize();
+        RenderDragonFrontend::Instance().OnBeforeResize();
+        dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
+    }
+    if (!IsProcessTerminating()) {
+        // w48: Always flush and release sized resources on ResizeBuffers (UWP Bedrock passes Width=0, Height=0!)
+        FlushCommandQueueIdle(preDev, preQ);
+        ReleaseRdSpliceResources();
+        g_FinalPostPass.DeferReleaseSizedResources();
+        if (mStateTracker != nullptr) {
+            mStateTracker->DeferReleaseScaledResources();
+        }
+        if (mStreamline != nullptr) {
+            mStreamline->FreeViewportResources();
+        }
+    }
+}
+
+void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT Height) noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        // w64: Only erase stale RTV entries matching destroyed swapchain backbuffers;
+        // preserve non-backbuffer MRT heaps that Bedrock hasn't recreated yet.
+        for (ID3D12Resource* oldBb : mSwapchainBackbuffers) {
+            for (auto it = mRtvToResource.begin(); it != mRtvToResource.end(); ) {
+                if (it->second == oldBb) {
+                    it = mRtvToResource.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        mSwapchainBackbuffers.clear();
+        mArkeRgba16fTargets.clear();
+        g_PendingCamQueue.clear();
+        g_RdNeedsCamDrain.store(true, std::memory_order_release);
+        mPendingResizeResetFrames = 6u;
+        mResizeDiagLogFrames      = 10u;
+        mRdSplicedThisFrame       = false;
+        mFrameRes.colortex0       = nullptr;
+        mFrameRes.colortex1       = nullptr;
+        mFrameRes.colortex2       = nullptr;
+        mFrameRes.colortex3       = nullptr;
+        mFrameRes.colortex4       = nullptr;
+        mFrameRes.colortex5       = nullptr;
+        mFrameRes.colortex6       = nullptr;
+        mFrameRes.colortex7       = nullptr;
+        mFrameRes.depthtex0       = nullptr;
+        mOpaqueDepthCopiedThisFrame = false;
+        mOpaqueDepthTex.Reset();
+        mOpaqueDepthW             = 0u;
+        mOpaqueDepthH             = 0u;
+        g_DeferredOpaqueDepths.clear();
+        mFrameRes.renderWidth     = 0u;
+        mFrameRes.renderHeight    = 0u;
+        UINT outW = Width;
+        UINT outH = Height;
+        if (self != nullptr) {
+            Microsoft::WRL::ComPtr<IDXGISwapChain3> sc3;
+            if (SUCCEEDED(self->QueryInterface(IID_PPV_ARGS(&sc3))) && sc3) {
+                if (mSwapChain != sc3.Get()) {
+                    mSwapChain = sc3.Get();
+                }
+                DXGI_SWAP_CHAIN_DESC1 scDesc1{};
+                if (SUCCEEDED(sc3->GetDesc1(&scDesc1))) {
+                    if (outW == 0u || outH == 0u) {
+                        outW = scDesc1.Width;
+                        outH = scDesc1.Height;
+                    }
+                    // w70: Immediately repopulate mSwapchainBackbuffers so the very first OMSetRenderTargets
+                    // after ResizeBuffers/ResizeBuffers1 knows firstRtvIsBackbuffer==true (protects UIText & preHudLdr!).
+                    for (UINT i = 0u; i < scDesc1.BufferCount; ++i) {
+                        Microsoft::WRL::ComPtr<ID3D12Resource> bb;
+                        if (SUCCEEDED(sc3->GetBuffer(i, IID_PPV_ARGS(&bb)))) {
+                            mSwapchainBackbuffers.push_back(bb.Get());
+                        }
+                    }
+                }
+            } else if (outW == 0u || outH == 0u) {
+                DXGI_SWAP_CHAIN_DESC scDesc{};
+                if (SUCCEEDED(self->GetDesc(&scDesc))) {
+                    outW = scDesc.BufferDesc.Width;
+                    outH = scDesc.BufferDesc.Height;
+                }
+            }
+        }
+        mFrameRes.outputWidth  = outW;
+        mFrameRes.outputHeight = outH;
+        mResetDlssHistory      = true;
+        mLastRgba16fToSrv      = nullptr;
+        mGbufferSeenThisFrame  = false;
+        mDlssEvaluatedThisFrame = false;
+        g_HasLatchedGbufferCamera = false;
+        g_HasArkeRgba16fBurst  = false;
+        g_ReloadCooldownFrames = 8u;
+        g_PendingCamQueue.clear();
+        if (mStateTracker != nullptr) {
+            mStateTracker->DeferReleaseScaledResources();
+        }
+        mCaptureReadback.Reset();
+        mCaptureReadbackBytes  = 0ull;
+        mHdrReadbackC0.Reset();
+        mHdrBytesC0            = 0ull;
+        mHdrReadbackC5.Reset();
+        mHdrBytesC5            = 0ull;
+        mCamera.InvalidateHistory();
+        {
+            char rbBuf[160]{};
+            std::snprintf(rbBuf, sizeof(rbBuf), "[RESIZE_DIAG] ResizeBuffers out=%ux%u bb=%zu (reset=6)",
+                outW, outH, mSwapchainBackbuffers.size());
+            WriteCalibrationLine(rbBuf);
+        }
+    }
+    if (mStateTracker != nullptr) {
+        mStateTracker->DeferReleaseResources();
+    }
+}
+
 HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
     IDXGISwapChain* self,
     UINT            BufferCount,
@@ -3179,110 +3314,33 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
     if (g_InternalCallDepth > 0) {
         return hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
     }
-
-    ID3D12Device*       preDev = nullptr;
-    ID3D12CommandQueue* preQ   = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(hook.mMutex);
-        preDev = hook.mDevice;
-        preQ   = hook.mCommandQueue;
-    }
-    if (!IsProcessTerminating()) {
-        overlay::ImGuiOverlay::Instance().OnBeforeResize();
-        RenderDragonFrontend::Instance().OnBeforeResize();
-        dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
-    }
-    if (!IsProcessTerminating()) {
-        // w48: Always flush and release sized resources on ResizeBuffers (UWP Bedrock passes Width=0, Height=0!)
-        FlushCommandQueueIdle(preDev, preQ);
-        hook.ReleaseRdSpliceResources();
-        g_FinalPostPass.DeferReleaseSizedResources();
-        if (hook.mStateTracker != nullptr) {
-            hook.mStateTracker->DeferReleaseScaledResources();
-        }
-        if (hook.mStreamline != nullptr) {
-            hook.mStreamline->FreeViewportResources();
-        }
-    }
-
+    hook.PrepareForSwapChainResize();
     const HRESULT hr = hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
     if (SUCCEEDED(hr)) {
-        {
-            std::lock_guard<std::mutex> lock(hook.mMutex);
-            // w64: Only erase stale RTV entries matching destroyed swapchain backbuffers;
-            // preserve non-backbuffer MRT heaps that Bedrock hasn't recreated yet.
-            for (ID3D12Resource* oldBb : hook.mSwapchainBackbuffers) {
-                for (auto it = hook.mRtvToResource.begin(); it != hook.mRtvToResource.end(); ) {
-                    if (it->second == oldBb) {
-                        it = hook.mRtvToResource.erase(it);
-                    } else {
-                        ++it;
-                    }
-                }
-            }
-            hook.mSwapchainBackbuffers.clear();
-            hook.mArkeRgba16fTargets.clear();
-            g_PendingCamQueue.clear();
-            g_RdNeedsCamDrain.store(true, std::memory_order_release);
-            hook.mPendingResizeResetFrames = 6u;
-            hook.mResizeDiagLogFrames      = 10u;
-            hook.mRdSplicedThisFrame       = false;
-            hook.mFrameRes.colortex0    = nullptr;
-            hook.mFrameRes.colortex1    = nullptr;
-            hook.mFrameRes.colortex2    = nullptr;
-            hook.mFrameRes.colortex3    = nullptr;
-            hook.mFrameRes.colortex4    = nullptr;
-            hook.mFrameRes.colortex5    = nullptr;
-            hook.mFrameRes.colortex6    = nullptr;
-            hook.mFrameRes.colortex7    = nullptr;
-            hook.mFrameRes.depthtex0    = nullptr;
-            hook.mOpaqueDepthCopiedThisFrame = false;
-            hook.mOpaqueDepthTex.Reset();
-            hook.mOpaqueDepthW          = 0u;
-            hook.mOpaqueDepthH          = 0u;
-            g_DeferredOpaqueDepths.clear();
-            hook.mFrameRes.renderWidth  = 0u;
-            hook.mFrameRes.renderHeight = 0u;
-            UINT outW = Width;
-            UINT outH = Height;
-            if ((outW == 0u || outH == 0u) && self != nullptr) {
-                DXGI_SWAP_CHAIN_DESC scDesc{};
-                if (SUCCEEDED(self->GetDesc(&scDesc))) {
-                    outW = scDesc.BufferDesc.Width;
-                    outH = scDesc.BufferDesc.Height;
-                }
-            }
-            hook.mFrameRes.outputWidth  = outW;
-            hook.mFrameRes.outputHeight = outH;
-            hook.mResetDlssHistory       = true;
-            hook.mLastRgba16fToSrv       = nullptr;
-            hook.mGbufferSeenThisFrame   = false;
-            hook.mDlssEvaluatedThisFrame = false;
-            g_HasLatchedGbufferCamera    = false;
-            g_HasArkeRgba16fBurst        = false;
-            g_ReloadCooldownFrames       = 8u;
-            g_PendingCamQueue.clear();
-            if (hook.mStateTracker != nullptr) {
-                hook.mStateTracker->DeferReleaseScaledResources();
-            }
-            hook.mCaptureReadback.Reset();
-            hook.mCaptureReadbackBytes   = 0ull;
-            hook.mHdrReadbackC0.Reset();
-            hook.mHdrBytesC0             = 0ull;
-            hook.mHdrReadbackC5.Reset();
-            hook.mHdrBytesC5             = 0ull;
-            hook.mCamera.InvalidateHistory();
-            {
-                char rbBuf[160]{};
-                std::snprintf(rbBuf, sizeof(rbBuf), "[RESIZE_DIAG] ResizeBuffers out=%ux%u (reset=6)", outW, outH);
-                WriteCalibrationLine(rbBuf);
-            }
-        }
-        if (hook.mStateTracker != nullptr) {
-            hook.mStateTracker->DeferReleaseResources();
-        }
+        hook.FinishSwapChainResize(self, Width, Height);
     }
+    return hr;
+}
 
+HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers1(
+    IDXGISwapChain3* self,
+    UINT             BufferCount,
+    UINT             Width,
+    UINT             Height,
+    DXGI_FORMAT      Format,
+    UINT             SwapChainFlags,
+    const UINT*      pCreationNodeMask,
+    IUnknown* const* ppPresentQueue
+) {
+    auto& hook = Instance();
+    if (g_InternalCallDepth > 0) {
+        return hook.mOrigResizeBuffers1(self, BufferCount, Width, Height, Format, SwapChainFlags, pCreationNodeMask, ppPresentQueue);
+    }
+    hook.PrepareForSwapChainResize();
+    const HRESULT hr = hook.mOrigResizeBuffers1(self, BufferCount, Width, Height, Format, SwapChainFlags, pCreationNodeMask, ppPresentQueue);
+    if (SUCCEEDED(hr)) {
+        hook.FinishSwapChainResize(self, Width, Height);
+    }
     return hr;
 }
 

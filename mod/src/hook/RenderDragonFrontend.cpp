@@ -44,7 +44,22 @@ ID3D12GraphicsCommandList*              g_HandForwardCmdList = nullptr;
 std::unordered_set<std::string>         g_SkipMatDigests;
 std::unordered_set<std::string>         g_ActorPrepassDigests;
 std::unordered_set<std::string>         g_WaterPrepassDigests;
+std::unordered_set<std::string>         g_SkipComputeDigests;
+std::unordered_set<std::string>         g_KeepUiDigests;
 std::atomic<bool>                       g_SkipDigestsLoaded{ false };
+bool IsComputeDxbc(const uint8_t* b, size_t len) noexcept {
+    if (b == nullptr || len < 64u) return false;
+    const size_t scanMax = (len < 4096u) ? len : 4096u;
+    for (size_t i = 32u; i + 12u <= scanMax; ++i) {
+        if ((b[i] == 'S' && b[i + 1] == 'H' && b[i + 2] == 'E' && b[i + 3] == 'X') ||
+            (b[i] == 'S' && b[i + 1] == 'H' && b[i + 2] == 'D' && b[i + 3] == 'R')) {
+            uint32_t ver = 0u;
+            std::memcpy(&ver, b + i + 8u, 4u);
+            return (ver >> 16u) == 5u; // D3D11/12 Compute Shader program type
+        }
+    }
+    return false;
+}
 std::string ExtractDxbcHex16(const void* bc, size_t len) {
     if (bc == nullptr || len < 32u) return {};
     const auto* b = static_cast<const uint8_t*>(bc);
@@ -67,20 +82,33 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"
     };
+    static const std::unordered_set<std::string> kSkipComputeSet = {
+        "BilateralGrid.material.bin", "ClearVolume.material.bin",
+        "CombineVoxelLighting.material.bin", "LightClustering.material.bin",
+        "LuminanceHistogram.material.bin", "PopulateVolume.material.bin",
+        "VolumeScattering.material.bin", "VolumetricsShadows.material.bin"
+    };
+    static const std::unordered_set<std::string> kUiKeepSet = {
+        "UIBase.material.bin", "UIBlit.material.bin", "UIFill.material.bin",
+        "UIGlint.material.bin", "UISprite.material.bin", "UIText.material.bin",
+        "ImGui.material.bin", "GamefaceTexturesWithColorMix.material.bin"
+    };
     static const std::unordered_set<std::string> kActorPrepassSet = {
         "ActorPrepass.material.bin", "ActorBannerPrepass.material.bin",
         "ActorGlintPrepass.material.bin", "ActorMultiTexturePrepass.material.bin",
         "ActorPatternGlintPrepass.material.bin", "ActorPatternPrepass.material.bin",
         "ActorTintPrepass.material.bin"
     };
-    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed, waterCand, nonWaterUsed;
+    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed, waterCand, nonWaterUsed, csSkipCand, csKeepUsed;
     for (const auto& ent : std::filesystem::directory_iterator(matDir, ec)) {
         if (!ent.is_regular_file()) continue;
         const std::string fn = ent.path().filename().string();
         if (fn.size() <= 13u || fn.substr(fn.size() - 13u) != ".material.bin") continue;
-        const bool isSkip  = (kSkipSet.find(fn) != kSkipSet.end());
-        const bool isActor = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
-        const bool isWater = (fn == "WaterPrepass.material.bin");
+        const bool isSkip   = (kSkipSet.find(fn) != kSkipSet.end());
+        const bool isCsSkip = (kSkipComputeSet.find(fn) != kSkipComputeSet.end());
+        const bool isUiKeep = (kUiKeepSet.find(fn) != kUiKeepSet.end());
+        const bool isActor  = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
+        const bool isWater  = (fn == "WaterPrepass.material.bin");
         std::ifstream mf(ent.path(), std::ios::binary); if (!mf.is_open()) continue;
         std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
         for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
@@ -89,6 +117,10 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
                 if (sz >= 64u && o + sz <= buf.size()) {
                     std::string d = ExtractDxbcHex16(buf.data() + o, sz);
                     if (!d.empty()) {
+                        if (IsComputeDxbc(buf.data() + o, sz)) {
+                            if (isCsSkip) csSkipCand.insert(d); else csKeepUsed.insert(d);
+                        }
+                        if (isUiKeep) g_KeepUiDigests.insert(d);
                         if (isSkip) skipCand.insert(d); else keepUsed.insert(d);
                         if (isWater) waterCand.insert(d); else nonWaterUsed.insert(d);
                         if (isActor) actorCand.insert(std::move(d)); else nonActorUsed.insert(std::move(d));
@@ -98,9 +130,23 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
             }
         }
     }
-    for (const auto& d : skipCand)  { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
-    for (const auto& d : actorCand) { if (nonActorUsed.find(d) == nonActorUsed.end()) g_ActorPrepassDigests.insert(d); }
-    for (const auto& d : waterCand) { if (nonWaterUsed.find(d) == nonWaterUsed.end()) g_WaterPrepassDigests.insert(d); }
+    for (const auto& d : skipCand)   { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
+    for (const auto& d : actorCand)  { if (nonActorUsed.find(d) == nonActorUsed.end()) g_ActorPrepassDigests.insert(d); }
+    for (const auto& d : waterCand)  { if (nonWaterUsed.find(d) == nonWaterUsed.end()) g_WaterPrepassDigests.insert(d); }
+    for (const auto& d : csSkipCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_SkipComputeDigests.insert(d); }
+}
+bool IsUiKeepShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
+    if (g_KeepUiDigests.empty()) return false;
+    if (ps.pShaderBytecode && ps.BytecodeLength >= 32u && g_KeepUiDigests.count(ExtractDxbcHex16(ps.pShaderBytecode, ps.BytecodeLength))) return true;
+    if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && g_KeepUiDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
+    return false;
+}
+bool IsSkipComputeShader(const D3D12_SHADER_BYTECODE& cs) noexcept {
+    if (g_SkipComputeDigests.empty()) return true; // safe fallback only if material dir unreadable
+    if (cs.pShaderBytecode && cs.BytecodeLength >= 32u) {
+        return g_SkipComputeDigests.count(ExtractDxbcHex16(cs.pShaderBytecode, cs.BytecodeLength)) > 0u;
+    }
+    return false;
 }
 bool IsExactSkipShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
     if (g_SkipMatDigests.empty()) return false;
@@ -192,7 +238,9 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PI
     if (!mEnabled || desc == nullptr || pso == nullptr) return;
     EnsureSkipMaterialDigestsLoaded();
     PsoClass cls = PsoClass::Unknown;
-    if (IsExactSkipShader(desc->VS, desc->PS)) {
+    if (IsUiKeepShader(desc->VS, desc->PS)) {
+        cls = PsoClass::UiKeep;
+    } else if (IsExactSkipShader(desc->VS, desc->PS)) {
         cls = PsoClass::ExactSkip;
     } else if (desc->NumRenderTargets == 0u &&
                (desc->DSVFormat == DXGI_FORMAT_D16_UNORM || desc->DSVFormat == DXGI_FORMAT_R16_TYPELESS)) {
@@ -235,6 +283,8 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PI
 
 void RenderDragonFrontend::OnCreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
     if (!mEnabled || desc == nullptr || pso == nullptr) return;
+    EnsureSkipMaterialDigestsLoaded();
+    if (!IsSkipComputeShader(desc->CS)) return; // w70: Spare Mip/FSR1/UI/atlas compute shaders across resize
     std::unique_lock<std::shared_mutex> lk(mPsoMutex); mPsoClasses[pso] = PsoClass::VvCompute; mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed);
 }
 static size_t FeSubobjSize(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
@@ -264,7 +314,7 @@ static size_t FeSubobjSize(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
 }
 void RenderDragonFrontend::OnCreatePipelineStateStream(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept {
     if (!mEnabled || desc == nullptr || desc->pPipelineStateSubobjectStream == nullptr || desc->SizeInBytes < 8u || pso == nullptr) return;
-    D3D12_SHADER_BYTECODE vs{}, ps{}; bool isCs = false; D3D12_RT_FORMAT_ARRAY rta{}; DXGI_FORMAT dsv = DXGI_FORMAT_UNKNOWN;
+    D3D12_SHADER_BYTECODE vs{}, ps{}, cs{}; bool isCs = false; D3D12_RT_FORMAT_ARRAY rta{}; DXGI_FORMAT dsv = DXGI_FORMAT_UNKNOWN;
     D3D12_INPUT_LAYOUT_DESC il{};
     const auto* cur = static_cast<const uint8_t*>(desc->pPipelineStateSubobjectStream); const auto* end = cur + desc->SizeInBytes;
     while (cur + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) <= end) {
@@ -273,13 +323,13 @@ void RenderDragonFrontend::OnCreatePipelineStateStream(const D3D12_PIPELINE_STAT
         const uint8_t* pay = cur + 8u; if (pay + sz > end) break;
         if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS) std::memcpy(&vs, pay, sz);
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS) std::memcpy(&ps, pay, sz);
-        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) isCs = true;
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) { std::memcpy(&cs, pay, sz); isCs = true; }
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT) std::memcpy(&il, pay, sz);
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS) std::memcpy(&rta, pay, sz);
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT) std::memcpy(&dsv, pay, sz);
         cur = pay + ((sz + 7u) & ~size_t(7u));
     }
-    if (isCs) { std::unique_lock<std::shared_mutex> lk(mPsoMutex); mPsoClasses[pso] = PsoClass::VvCompute; mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed); return; }
+    if (isCs) { D3D12_COMPUTE_PIPELINE_STATE_DESC csDesc{}; csDesc.CS = cs; OnCreateComputePipelineState(&csDesc, pso); return; }
     D3D12_GRAPHICS_PIPELINE_STATE_DESC synth{}; synth.VS = vs; synth.PS = ps; synth.InputLayout = il;
     synth.NumRenderTargets = (rta.NumRenderTargets <= 8u) ? rta.NumRenderTargets : 8u;
     for (UINT i = 0u; i < synth.NumRenderTargets; ++i) synth.RTVFormats[i] = rta.RTFormats[i];
@@ -686,7 +736,7 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
     if (!mLastFrameSpliced.load(std::memory_order_relaxed)) {
         return false;
     }
-    if (om == 4u) return false;
+    if (pso == static_cast<uint8_t>(PsoClass::UiKeep) || om == 4u) return false;
     if (pso == static_cast<uint8_t>(PsoClass::ExactSkip) && mSkipVvActive.load(std::memory_order_relaxed)) {
         mSkippedVvDraws.fetch_add(1u, std::memory_order_relaxed); return true;
     }
@@ -716,6 +766,15 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
     if (!mEnabled || !mSkipVvComputeEnabled || cmdList == nullptr ||
         !mLastFrameSpliced.load(std::memory_order_relaxed) ||
         !mSkipVvActive.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    uint8_t pso = 0u;
+    if (tl_LastCmd == cmdList) {
+        pso = tl_PsoSkip;
+    } else if (const auto* e = FindCmdEntry(cmdList)) {
+        pso = e->psoSkip.load(std::memory_order_relaxed);
+    }
+    if (pso != static_cast<uint8_t>(PsoClass::VvCompute)) {
         return false;
     }
     // w62: Allow skipping 3D froxel CS:Volumetrics* (CMD[53..55], gz > 1u) when skipNativeVolumetrics is enabled

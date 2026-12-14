@@ -116,6 +116,7 @@ private:
         ExactSkip    = 5u, // Exact .material.bin digest skip (Clouds/CloudsForwardPBR)
         ActorPrepass = 6u, // Exact Actor*Prepass.material.bin digest (entities/players/banners)
         WaterPrepass = 7u, // Exact WaterPrepass.material.bin digest (CMD[20..21] kept; CMD[59..62] skipped)
+        UiKeep       = 8u, // Exact UI* / UIText / Gameface digests (NEVER skipped across resize/menu)
     };
 
     static constexpr uint32_t kCmdSkipTableSize = 512u;

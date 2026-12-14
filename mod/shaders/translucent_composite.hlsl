@@ -371,12 +371,12 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 frameCol = albedo * (pIrr * 0.85 + float3(0.018, 0.020, 0.024));
         float3 glassCol = lerp(transBody, frameCol, frameW * 0.85);
         volMissFrac = saturate(F.r + frameW * 0.55); radiance = ApplyFogT(glassCol * (1.0 - F) + reflCol * F, worldPos, distToCam, transSkyVis);
-    } else if (c7.a > 0.37) {
-        // 0.50: Translucent gel & non-water translucent blocks (Slime Block, Honey Block, custom translucents)
+    } else if (c7.a > 0.44) {
+        // 0.52: Translucent gel & non-water translucent blocks (Slime Block, Honey Block, custom translucents)
         // Preserves the block's own texture, color, and opacity with real DXR scene lighting + soft gelatinous Fresnel sheen!
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
         float ndotv = max(dot(gN, V), 0.001);
-        float3 F = F_SchlickT(ndotv, float3(0.045, 0.045, 0.045));
+        float3 F = F_SchlickT(ndotv, float3(0.036, 0.036, 0.036));
         float3 R = reflect(-V, gN), reflCol = 0.0; float rSky = 0.0;
         HitInfo rHit;
         if (TraceClosestHit(relPos + gN * 0.03, R, 0.01, 48.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
@@ -389,11 +389,41 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
         float pSky; float3 surfIrr = ShadeReflHitT(worldPos, gN, distToCam, hasAtlas, pSky);
         transSkyVis = max(rSky, pSky);
-        float bodyAlpha = saturate(alpha * 0.88);
-        float3 gelTint  = lerp(float3(1.0, 1.0, 1.0), saturate(albedo * 1.45 + 0.16), saturate(bodyAlpha * 0.75));
+        float bodyAlpha = saturate(alpha * 0.92);
+        float3 gelTint  = lerp(float3(1.0, 1.0, 1.0), saturate(albedo * 1.45 + 0.16), saturate(bodyAlpha * 0.78));
         float3 litBody  = albedo * surfIrr;
-        float3 transMix = lerp(behindCol * gelTint, litBody, bodyAlpha * 0.72) + litBody * (0.14 * (1.0 - bodyAlpha * 0.72));
-        volMissFrac = saturate(bodyAlpha * 0.55 + F.r * 0.45); radiance = ApplyFogT(transMix * (1.0 - F * 0.65) + reflCol * (F * 0.65), worldPos, distToCam, transSkyVis);
+        float3 transMix = lerp(behindCol * gelTint, litBody, bodyAlpha * 0.74) + litBody * (0.14 * (1.0 - bodyAlpha * 0.74));
+        volMissFrac = saturate(bodyAlpha * 0.55 + F.r * 0.45); radiance = ApplyFogT(transMix * (1.0 - F * 0.55) + reflCol * (F * 0.55), worldPos, distToCam, transSkyVis);
+    } else if (c7.a > 0.37) {
+        // 0.40 (w70): Opaque Cutout Metal (copper grates, spawners, vaults drawn in Mojang blend pass):
+        // Shades at alpha=1.0 opaque metallic PBR with patina awareness (zero glass refraction, zero grass bleed-through).
+        float3 gN = (dot(N, V) < 0.0) ? -N : N;
+        float3 reflOriginRel, R; float ndotv;
+        ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.02, reflOriginRel, R, ndotv);
+        float  patina   = smoothstep(0.02, 0.14, albedo.g - albedo.r) * smoothstep(0.01, 0.08, albedo.g - albedo.b * 0.90);
+        float3 baseF0   = clamp(lerp(float3(0.22, 0.22, 0.22), albedo * 0.92, 0.88), float3(0.18, 0.18, 0.18), float3(0.90, 0.90, 0.90));
+        float3 metalF0  = lerp(baseF0, float3(0.045, 0.045, 0.045), patina);
+        float  metalR   = lerp(clamp(alpha, 0.16, 0.44), 0.62, patina);
+        float3 F        = F_SchlickT(ndotv, metalF0);
+        float3 reflCol  = 0.0; float rSky = 0.0;
+        if (GetReflectionQuality() > 0u && metalR < 0.50 && distToCam < 48.0) {
+            HitInfo rHit;
+            if (TraceClosestHitOpaque(reflOriginRel, R, 0.01, 32.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+                if ((rHit.instanceFlags & 4u) != 0u) {
+                    rHit.worldNormal = normalize(float3(-R.x, max(-R.y, 0.35), -R.z));
+                }
+                float3 rw   = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
+                float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
+                reflCol     = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
+            } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
+        }
+        float pSky; float3 surfIrr = ShadeReflHitT(SnapHitWorldDT(worldPos, gN), gN, distToCam, hasAtlas, pSky);
+        transSkyVis = max(rSky, pSky);
+        float  specW   = (1.0 - smoothstep(0.18, 0.56, metalR));
+        float3 diffLit = albedo * surfIrr * lerp(1.0, 0.35, 1.0 - patina);
+        float3 solidC  = diffLit + reflCol * (F * specW * 0.85);
+        volMissFrac    = 0.0;
+        radiance       = ApplyFogT(solidC, worldPos, distToCam, transSkyVis);
     } else {
         // 0.25: True Water ONLY (w59: 16x16 world-texel-snapped in DitherTracer, smooth continuous in VibrantPT)
         bool   useWaterTexelSnap = IsDitherTracerTexelSnap();
@@ -439,7 +469,9 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             int  l0x = QuadReadLaneAt(texId.x, 0u);
             int  l0y = QuadReadLaneAt(texId.y, 0u);
             bool sameAsL0 = (texId.x == l0x && texId.y == l0y);
-            doTrace = (((dtid.x & 1u) == 0u && (dtid.y & 1u) == 0u) || (!sameAsL0 && distToCam < 18.0));
+            // w70: Lane 0 of every 2x2 quad must ALWAYS trace (WaveGetLaneIndex() & 3u) == 0u;
+            // gating on (dtid.x & 1)==0 && (dtid.y & 1)==0 left every odd row Lane 0 un-traced -> black horizontal stripes!
+            doTrace = (((WaveGetLaneIndex() & 3u) == 0u) || (!sameAsL0 && distToCam < 18.0));
         }
         if (doTrace) {
             HitInfo rHit;
@@ -465,19 +497,35 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             float  l0Sky  = QuadReadLaneAt(rSky, 0u);
             if (!doTrace) { reflCol = l0Refl; rSky = l0Sky; }
         }
+        // w70: Suppress foreground cutout-over-water silhouette bleed (grass blades overhanging water)
+        bool nearFgCutout = false;
+        if (distToCam < 40.0) {
+            int2 outMax = int2(g_OutputSize) - 1;
+            int2 nbOff[4] = { int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2) };
+            [unroll] for (uint ni = 0u; ni < 4u; ++ni) {
+                float nbOpqD = g_Colortex3.Load(int3(clamp(int2(px) + nbOff[ni], int2(0, 0), outMax), 0)).r;
+                if ((g_DepthInverted != 0u) ? (nbOpqD > transDepth + 1e-5) : (nbOpqD < transDepth - 1e-5)) {
+                    nearFgCutout = true;
+                }
+            }
+        }
         float waterThick = opqIsSky ? 24.0 : max(opqDist - distToCam, 0.0);
-        int2  refrOff = int2(round(wN.xz * (4.2 * smoothstep(0.15, 0.75, waterThick) * rcp(max(distToCam * 0.35, 1.0)))));
+        int2  refrOff = nearFgCutout ? int2(0, 0) : int2(round(wN.xz * (4.2 * smoothstep(0.15, 0.75, waterThick) * rcp(max(distToCam * 0.35, 1.0)))));
         int2  refrPx  = clamp(int2(px) + refrOff, int2(0, 0), int2(g_OutputSize) - 1);
         float refrOpqD = g_Colortex3.Load(int3(refrPx, 0)).r;
         bool  refrBehind = (g_DepthInverted != 0u) ? (refrOpqD <= transDepth) : (refrOpqD >= transDepth);
         float3 bedCol  = refrBehind ? max(g_OutColor0[refrPx].rgb, 0.0) : behindCol;
-        if (refrBehind && g_WaterOpticsA.z > 0.01 && (abs(refrOff.x) + abs(refrOff.y)) > 0) {
-            int2   dStep = int2(clamp(refrOff, int2(-1, -1), int2(1, 1)));
-            int2   rPx   = clamp(refrPx + dStep, int2(0, 0), int2(g_OutputSize) - 1);
-            int2   bPx   = clamp(refrPx - dStep, int2(0, 0), int2(g_OutputSize) - 1);
-            float  dispW = saturate(g_WaterOpticsA.z * 0.45);
-            bedCol.r     = lerp(bedCol.r, max(g_OutColor0[rPx].r, 0.0), dispW);
-            bedCol.b     = lerp(bedCol.b, max(g_OutColor0[bPx].b, 0.0), dispW);
+        if (!nearFgCutout && refrBehind && g_WaterOpticsA.z > 0.01 && (abs(refrOff.x) + abs(refrOff.y)) > 0) {
+            int2   dStep   = int2(clamp(refrOff, int2(-1, -1), int2(1, 1)));
+            int2   rPx     = clamp(refrPx + dStep, int2(0, 0), int2(g_OutputSize) - 1);
+            int2   bPx     = clamp(refrPx - dStep, int2(0, 0), int2(g_OutputSize) - 1);
+            float  rOpqD   = g_Colortex3.Load(int3(rPx, 0)).r;
+            float  bOpqD   = g_Colortex3.Load(int3(bPx, 0)).r;
+            bool   rBehind = (g_DepthInverted != 0u) ? (rOpqD <= transDepth) : (rOpqD >= transDepth);
+            bool   bBehind = (g_DepthInverted != 0u) ? (bOpqD <= transDepth) : (bOpqD >= transDepth);
+            float  dispW   = saturate(g_WaterOpticsA.z * 0.45);
+            if (rBehind) bedCol.r = lerp(bedCol.r, max(g_OutColor0[rPx].r, 0.0), dispW);
+            if (bBehind) bedCol.b = lerp(bedCol.b, max(g_OutColor0[bPx].b, 0.0), dispW);
         }
         float  clarity = clamp(g_MaterialParams.x * g_BiomeWaterMistParams.w, 0.25, 2.5);
         float  daySun  = saturate(g_SunRadiance.w * 3.5 + 0.15);
@@ -529,7 +577,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         } else {
             volMissFrac = saturate(reflW + (1.0 - reflW) * (1.0 - dot(absorb, float3(0.333, 0.333, 0.334))));
             float3 waterOut = lerp(transCol, reflCol, reflW);
-            if (isTopWater && g_WaterOpticsA.x > 0.01 && !opqIsSky) {
+            if (isTopWater && g_WaterOpticsA.x > 0.01 && !opqIsSky && !nearFgCutout) {
                 float3 opqRelW    = ReconstructOutRelPos(px, opqDepth);
                 float  vertDepth  = max(worldPos.y - (g_CameraPos.y + opqRelW.y), 0.0);
                 float  tFoam      = float(g_FrameIndex & 0xFFFFu) * (0.045 * max(g_WaterTuningA.y, 0.15));
