@@ -4,6 +4,7 @@
 #include "dxr/ChunkGeometryPool.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <d3d12.h>
 #include <deque>
@@ -42,8 +43,8 @@ public:
     void Shutdown() noexcept;
 
     /// Thread-safe ingestion of subchunk geometry & emissive lights from world/chunk hooks.
-    void SubmitSubchunkMesh(const SubchunkKey& key, SubchunkMeshData mesh, bool urgent = false);
-    void RemoveSubchunk(const SubchunkKey& key);
+    void SubmitSubchunkMesh(const SubchunkKey& key, SubchunkMeshData mesh, bool urgent = false, bool fromBlockEdit = false);
+    void RemoveSubchunk(const SubchunkKey& key, bool fromBlockEdit = false);
     void ClearAllWorldGeometry() noexcept;
     static void SetSubchunkEvictedCallback(void (*fn)(int32_t cx, int32_t cy, int32_t cz) noexcept) noexcept;
 
@@ -66,6 +67,7 @@ public:
     [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return mGeometryPool.LightGridIndicesResource(); }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mGeometryPool.ActiveEmissiveLightCount(); }
     [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mGeometryPool.EmissiveGeneration(); }
+    [[nodiscard]] bool            ConsumeUrgentEmissiveChange() const noexcept { return mUrgentEmissiveChange.exchange(false, std::memory_order_acq_rel); }
     uint32_t                      DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_t maxPairs) noexcept { return mGeometryPool.DrainDirtyAabbs(outMinMaxPairs, maxPairs); }
     [[nodiscard]] uint32_t        LightGridIndexCount() const noexcept { return mGeometryPool.LightGridIndexCount(); }
     [[nodiscard]] uint32_t        LightGridCellSize() const noexcept { return mGeometryPool.LightGridCellSize(); }
@@ -178,6 +180,7 @@ private:
     uint64_t                                                                  mBlasFreePoolMaxBytes = 48ull * 1024ull * 1024ull;
     D3D12_GPU_VIRTUAL_ADDRESS                                                 mGpuActorBlasVa       = 0ull;
     uint32_t                                                                  mGpuActorTriCount     = 0u;
+    mutable std::atomic<bool>                                                 mUrgentEmissiveChange{ false };
 };
 
 } // namespace vanillart::dxr

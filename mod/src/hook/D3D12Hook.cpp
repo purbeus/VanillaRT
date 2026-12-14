@@ -3097,6 +3097,9 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         char pbuf[128]{};
         std::snprintf(pbuf, sizeof(pbuf), "[PRESENT_PACE] SyncInterval=%u Flags=0x%X", SyncInterval, Flags);
         WriteCalibrationLine(pbuf);
+        if (hook.mServices.logInfo != nullptr) {
+            hook.mServices.logInfo(pbuf);
+        }
     }
     LARGE_INTEGER presQpc0{}, presQpc1{};
     QueryPerformanceCounter(&presQpc0);
@@ -3219,8 +3222,10 @@ void D3D12ArkeHook::PrepareForSwapChainResize() noexcept {
 }
 
 void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT Height) noexcept {
+    WorldResetCallback histResetCb;
     {
         std::lock_guard<std::mutex> lock(mMutex);
+        histResetCb = mLightingHistoryResetCb;
         // w64: Only erase stale RTV entries matching destroyed swapchain backbuffers;
         // preserve non-backbuffer MRT heaps that Bedrock hasn't recreated yet.
         for (ID3D12Resource* oldBb : mSwapchainBackbuffers) {
@@ -3306,12 +3311,18 @@ void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT
         mHdrReadbackC5.Reset();
         mHdrBytesC5            = 0ull;
         mCamera.InvalidateHistory();
+        if (mStateTracker != nullptr) {
+            mStateTracker->RequestVolumetricReset();
+        }
         {
             char rbBuf[160]{};
             std::snprintf(rbBuf, sizeof(rbBuf), "[RESIZE_DIAG] ResizeBuffers out=%ux%u bb=%zu (reset=6)",
                 outW, outH, mSwapchainBackbuffers.size());
             WriteCalibrationLine(rbBuf);
         }
+    }
+    if (histResetCb) {
+        histResetCb();
     }
     if (mStateTracker != nullptr) {
         mStateTracker->DeferReleaseResources();

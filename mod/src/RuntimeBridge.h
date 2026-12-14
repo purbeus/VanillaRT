@@ -44,7 +44,8 @@ struct BridgeSubchunkMesh {
     std::vector<BridgeChunkVertex>   waterVerts;
     std::vector<uint32_t>            waterIdx;
     std::vector<BridgeEmissiveLight> emissiveLights;
-    bool urgent = false;
+    bool urgent        = false;
+    bool fromBlockEdit = false;
 };
 
 struct PlatformServices {
@@ -103,7 +104,7 @@ public:
     [[nodiscard]] bool IsOverlayMenuOpen() const noexcept;
 
     void SubmitSubchunkMesh(BridgeSubchunkMesh&& mesh);
-    void RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz);
+    void RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz, bool fromBlockEdit = false);
     void UpdateDynamicEntity(uint64_t entityId, const float transform3x4[12], bool meshDirty);
     void RemoveDynamicEntity(uint64_t entityId);
     void UpdateEntityMotionBoxes(const BridgeEntityMotionBox* boxes, uint32_t count);

@@ -129,15 +129,19 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
 
     if (!mRdOutputLdr || !mRdC6 || !mRdC7 || !mRdOpaqueDepthCopy || !mPreActorDepth || mRdOutputW != outW || mRdOutputH != outH) {
         if (mRdOutputW != 0u && (mRdOutputW != outW || mRdOutputH != outH)) {
-            // w57/w64: Bedrock resizes its deferred MRT 1-2 frames AFTER ResizeBuffers; flush GPU idle and reset DLSS-RR + camera queue/history + scaled/post targets (eliminates resize flicker & panning rubber-banding!)
+            // w57/w64/w75: Bedrock resizes its deferred MRT 1-2 frames AFTER ResizeBuffers; flush GPU idle and reset
+            // DLSS-RR + camera queue/history + actor captures + volumetric/TexelCache history (eliminates post-resize black flash).
             FlushCommandQueueIdle(mDevice, mCommandQueue);
+            dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
             g_FinalPostPass.DeferReleaseSizedResources();
             if (mStateTracker != nullptr) {
                 mStateTracker->DeferReleaseScaledResources();
+                mStateTracker->RequestVolumetricReset();
             }
             if (mStreamline != nullptr) {
                 mStreamline->FreeViewportResources();
             }
+            WorldResetCallback histResetCb;
             {
                 std::lock_guard<std::mutex> lock(mMutex);
                 // w70: Preserve the newest same-frame camera across EnsureRdSpliceResources so frame 0
@@ -145,11 +149,16 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
                 while (g_PendingCamQueue.size() > 1u) {
                     g_PendingCamQueue.pop_front();
                 }
+                g_HasLatchedGbufferCamera = false;
                 g_RdNeedsCamDrain.store(true, std::memory_order_release);
                 mResetDlssHistory         = true;
                 mPendingResizeResetFrames = 6u;
                 mResizeDiagLogFrames      = 10u;
                 mCamera.InvalidateHistory();
+                histResetCb               = mLightingHistoryResetCb;
+            }
+            if (histResetCb) {
+                histResetCb();
             }
             {
                 char rdbuf[192]{};
@@ -276,8 +285,9 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     camera::CameraHistoryTracker camSnap{};
     ID3D12Resource*              tlas      = nullptr;
     camera::JitterSample         jitter{};
-    uint32_t                     frameIdx  = 0u;
-    bool                         resetHist = false;
+    uint32_t                     frameIdx          = 0u;
+    bool                         resetHist         = false;
+    uint32_t                     resizeResetFrames = 0u;
     {
         std::lock_guard<std::mutex> lock(mMutex);
         if (!g_PendingCamQueue.empty()) {
@@ -336,11 +346,12 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
                 WriteCalibrationLine(pbuf);
             }
         }
-        camSnap   = mCamera;
-        tlas      = mTlasResource;
-        jitter    = mCurrJitter;
-        frameIdx  = mFrameIndex;
-        resetHist = mResetDlssHistory || (mPendingResizeResetFrames > 0u);
+        camSnap           = mCamera;
+        tlas              = mTlasResource;
+        jitter            = mCurrJitter;
+        frameIdx          = mFrameIndex;
+        resizeResetFrames = mPendingResizeResetFrames;
+        resetHist         = mResetDlssHistory || (mPendingResizeResetFrames > 0u);
     }
 
     uint32_t scaledW = targets.width;
@@ -371,6 +382,10 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
 
     // 1. Pre-DXR BLAS/TLAS build (when 2-point splice: runs on listA1; when 3-point: runs on listA2)
     if (!hasTranslucentSplice) {
+        if (resizeResetFrames >= 5u) {
+            dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
+            dxr::AccelerationStructureManager::SetActiveGpuActorBlas(0ull, 0u);
+        }
         if (mPreDxrCb) {
             LARGE_INTEGER p0{}, p1{}; QueryPerformanceCounter(&p0);
             mPreDxrCb(listA1, camSnap);
@@ -439,24 +454,31 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         }
         {
             auto& actorCap = dxr::ActorGeometryCapture::Instance();
-            actorCap.Initialize(mDevice);
-            const auto actorRes = actorCap.DispatchAndBuildBlas(
-                mainList, submittedLists, actorStartIdx, opaqueDoneIdx, latchedSnap.cameraPos, frameIdx
-            );
-            dxr::AccelerationStructureManager::SetActiveGpuActorBlas(actorRes.blasVa, actorRes.triCount);
-            tel.RecordSceneCounts(mActiveTlasInstances, mActiveEmissiveCount, actorRes.drawCount, actorRes.triCount);
-            static uint32_t sActorCapLogCount = 0u;
-            if (actorRes.drawCount > 0u && sActorCapLogCount < 5u && mServices.logInfo != nullptr) {
-                ++sActorCapLogCount;
-                char abuf[192]{};
-                std::snprintf(abuf, sizeof(abuf), "[ACTOR_CAP] active cmdLists=%u draws=%u tris=%u preActorMask=%d",
-                    actorRes.cmdListCount, actorRes.drawCount, actorRes.triCount, hasPreActorCopy ? 1 : 0);
-                mServices.logInfo(abuf);
-            } else if (frameIdx == 120u && actorRes.drawCount == 0u && mServices.logInfo != nullptr) {
-                char abuf[160]{};
-                std::snprintf(abuf, sizeof(abuf), "[ACTOR_CAP] frame=120 draws=0 tris=0 preActorMask=%d",
-                    hasPreActorCopy ? 1 : 0);
-                mServices.logInfo(abuf);
+            if (resizeResetFrames >= 5u) {
+                // w75: Skip actor BLAS insertion during the first 2 post-resize frames so stale captures cannot flash lighting black.
+                actorCap.ResetAllCaptures();
+                dxr::AccelerationStructureManager::SetActiveGpuActorBlas(0ull, 0u);
+                tel.RecordSceneCounts(mActiveTlasInstances, mActiveEmissiveCount, 0u, 0u);
+            } else {
+                actorCap.Initialize(mDevice);
+                const auto actorRes = actorCap.DispatchAndBuildBlas(
+                    mainList, submittedLists, actorStartIdx, opaqueDoneIdx, latchedSnap.cameraPos, frameIdx
+                );
+                dxr::AccelerationStructureManager::SetActiveGpuActorBlas(actorRes.blasVa, actorRes.triCount);
+                tel.RecordSceneCounts(mActiveTlasInstances, mActiveEmissiveCount, actorRes.drawCount, actorRes.triCount);
+                static uint32_t sActorCapLogCount = 0u;
+                if (actorRes.drawCount > 0u && sActorCapLogCount < 5u && mServices.logInfo != nullptr) {
+                    ++sActorCapLogCount;
+                    char abuf[192]{};
+                    std::snprintf(abuf, sizeof(abuf), "[ACTOR_CAP] active cmdLists=%u draws=%u tris=%u preActorMask=%d",
+                        actorRes.cmdListCount, actorRes.drawCount, actorRes.triCount, hasPreActorCopy ? 1 : 0);
+                    mServices.logInfo(abuf);
+                } else if (frameIdx == 120u && actorRes.drawCount == 0u && mServices.logInfo != nullptr) {
+                    char abuf[160]{};
+                    std::snprintf(abuf, sizeof(abuf), "[ACTOR_CAP] frame=120 draws=0 tris=0 preActorMask=%d",
+                        hasPreActorCopy ? 1 : 0);
+                    mServices.logInfo(abuf);
+                }
             }
         }
         if (doTel) {

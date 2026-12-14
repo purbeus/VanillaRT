@@ -10,6 +10,8 @@
 #include "dxr/LightTreeTop4DXIL.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace vanillart::dxr {
@@ -193,6 +195,7 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
 
     mTexelCache.Initialize(mDevice.Get());
     mLastSortedEmissiveGen = UINT64_MAX;
+    mLastSortedLightCount  = 0u;
     mLastSortCamCell[0] = mLastSortCamCell[1] = mLastSortCamCell[2] = INT32_MIN;
 
     mInitialized = true;
@@ -206,6 +209,8 @@ void RayQueryLightingPass::Shutdown() noexcept {
     }
     mFallbackAtlas.Reset();
     mTexelCache.Shutdown();
+    mLastSortedLightCount  = 0u;
+    mLastSortedEmissiveGen = UINT64_MAX;
     mEmitterSortLocalPSO.Reset();
     mEmitterSortPSO.Reset();
     mEmitterMortonPSO.Reset();
@@ -323,14 +328,20 @@ void RayQueryLightingPass::Dispatch(
             mTop4GridOrigin[2]  = camCell[2] * 32 - 128;
         }
         const bool gridGeoCooldownOk = (sLastGridTlasGeoGen == UINT64_MAX) || (frameIndex < sLastGridFrame) || ((frameIndex - sLastGridFrame) >= 15u);
-        const bool needGrid       = (emGen != sLastGridEmissiveGen) || camCellMoved || !mTop4GridValid || (tlasGeoGen != sLastGridTlasGeoGen && gridGeoCooldownOk);
-        const bool treeCooldownOk = (mLastSortedEmissiveGen == UINT64_MAX) || (frameIndex < sLastTreeFrame) || ((frameIndex - sLastTreeFrame) >= 8u);
-        const bool needTree       = camCellMoved || (emGen != mLastSortedEmissiveGen && treeCooldownOk);
-        const uint32_t maxLights  = asManager.ActiveEmissiveLightCount();
-        const uint32_t sortedCount = abi::kEmitterSortCapacity;
+        const uint32_t maxLights    = asManager.ActiveEmissiveLightCount();
+        const int64_t  lightDelta   = std::abs(static_cast<int64_t>(maxLights) - static_cast<int64_t>(mLastSortedLightCount));
+        const bool     urgentEdit   = asManager.ConsumeUrgentEmissiveChange();
+        const uint32_t treeAge      = (frameIndex >= sLastTreeFrame) ? (frameIndex - sLastTreeFrame) : 30u;
+        const bool     initialSort  = (mLastSortedEmissiveGen == UINT64_MAX) || (mLastSortedEmissiveGen == 0u);
+        const bool     needGrid     = (emGen != sLastGridEmissiveGen) || camCellMoved || !mTop4GridValid || (tlasGeoGen != sLastGridTlasGeoGen && gridGeoCooldownOk);
+        const bool     needTree     = initialSort || camCellMoved || urgentEdit ||
+                                      (lightDelta >= 96) ||
+                                      ((emGen != mLastSortedEmissiveGen) && (treeAge >= 30u));
+        const uint32_t sortedCount  = abi::kEmitterSortCapacity;
 
         if (needTree) {
             mLastSortedEmissiveGen = emGen;
+            mLastSortedLightCount  = maxLights;
             sLastTreeFrame         = frameIndex;
             auto floatBits = [](float f) noexcept -> uint32_t {
                 uint32_t u = 0u;

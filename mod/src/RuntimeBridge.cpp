@@ -102,6 +102,10 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
         dxr::RenderDragonUnpackPass::ClearVoxelBlockIdVolume();
         mImpl->stateTracker.RequestVolumetricReset();
     });
+    hook.SetLightingHistoryResetCallback([this]() {
+        mImpl->lightingPass.RequestFullWorldReset();
+        mImpl->stateTracker.RequestVolumetricReset();
+    });
 
     mImpl->hooksInstalled = hook.Install(&mImpl->streamline, &mImpl->stateTracker, mImpl->services, false);
     diag.hooksInstalled   = mImpl->hooksInstalled;
@@ -132,6 +136,7 @@ void RuntimeBridge::Disable() {
     hook.SetTranslucentCallback({});
     hook.SetGlassCompositeCallback({});
     hook.SetWorldResetCallback({});
+    hook.SetLightingHistoryResetCallback({});
     hook.Uninstall();
     mImpl->hooksInstalled = false;
 
@@ -233,14 +238,14 @@ void RuntimeBridge::SubmitSubchunkMesh(BridgeSubchunkMesh&& mesh) {
         );
     }
 
-    mImpl->asManager.SubmitSubchunkMesh(key, std::move(dst), mesh.urgent);
+    mImpl->asManager.SubmitSubchunkMesh(key, std::move(dst), mesh.urgent, mesh.fromBlockEdit);
 }
 
-void RuntimeBridge::RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz) {
+void RuntimeBridge::RemoveSubchunk(int32_t cx, int32_t cy, int32_t cz, bool fromBlockEdit) {
     if (!mImpl) {
         return;
     }
-    mImpl->asManager.RemoveSubchunk(dxr::SubchunkKey{ cx, cy, cz });
+    mImpl->asManager.RemoveSubchunk(dxr::SubchunkKey{ cx, cy, cz }, fromBlockEdit);
 }
 
 namespace {

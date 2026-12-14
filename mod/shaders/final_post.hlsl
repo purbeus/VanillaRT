@@ -937,7 +937,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             }
             float handMeanL  = handSumL * rcp(handW);
             float targetMean = clamp(envL * 1.08 + 0.055, 0.075, 0.56);
-            float autoGain   = clamp(targetMean * rcp(max(handMeanL, 0.14)), 0.004, 0.55);
+            float autoGain   = clamp(targetMean * rcp(max(handMeanL, 0.10)), 0.004, 1.35);
             hdr *= autoGain;
             float hLum = Luminance(hdr);
             if (hLum > 0.85) {

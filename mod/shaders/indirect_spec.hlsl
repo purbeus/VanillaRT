@@ -4,27 +4,30 @@
 
 [numthreads(8, 8, 1)]
 void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
-    uint2 px = dtid.xy;
-    if (px.x >= g_RenderSize.x || px.y >= g_RenderSize.y) return;
+    uint2 px       = dtid.xy;
+    bool  inBounds = (px.x < g_RenderSize.x && px.y < g_RenderSize.y);
+    if (WaveActiveAllTrue(!inBounds)) return;
 
-    float4 c1       = g_Colortex1.Load(int3(px, 0));
-    float  depth    = g_DepthTex0.Load(int3(px, 0));
+    float4 c1       = inBounds ? g_Colortex1.Load(int3(px, 0)) : float4(0.0, 0.0, 0.0, 0.0);
+    float  depth    = inBounds ? g_DepthTex0.Load(int3(px, 0)) : 1.0;
     uint   matFlags = uint(round(c1.a * 255.0));
-    bool   active   = !IsSkyPixel(matFlags, depth) &&
+    bool   active   = inBounds && !IsSkyPixel(matFlags, depth) &&
                       ((matFlags & (MAT_FLAG_WATER_TRANSMISSIVE | MAT_FLAG_FIRST_PERSON_HAND)) == 0u);
-    if (!active) return;
+    if (WaveActiveAllTrue(!active)) return;
 
     float4 c2 = 0.0, c3 = 0.0, c0 = 0.0;
     float3 directCol = 0.0, albedo = 0.0, F0 = 0.0, N = float3(0.0, 1.0, 0.0), geoN = float3(0.0, 1.0, 0.0);
     float3 relPos = 0.0, worldPos = 0.0, V = float3(0.0, 1.0, 0.0);
     float3 rayOrigin = 0.0, directWorld = 0.0, directOrigin = 0.0;
-    float  roughness = 1.0, distToCam = 0.0, farGiW = 0.0;
+    float  roughness = 1.0, distToCam = 0.0, farGiW = 1.0;
+    float  myLinD = 0.0;
+    float3 myN    = float3(0.0, 0.0, 0.0);
     bool   skyExposed = false, isFoliage = false, hasAtlas = false;
     uint   rng = 0u, entMask = RAY_MASK_ENTITY;
     float3 stochIrr = 0.0, blScale = 0.0;
     bool   coldGi = false; // WO-020: firefly guard applies ONLY to cold-hit (uncached) fallback rays
 
-    {
+    if (active) {
         c2 = g_Colortex2.Load(int3(px, 0));
         c3 = g_Colortex3.Load(int3(px, 0));
         c0 = g_OutColor0[px];
@@ -79,70 +82,79 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         bool isDynEntity = (c3.a > 0.60 && c3.a < 0.88);
         entMask          = isDynEntity ? 0u : RAY_MASK_ENTITY;
         blScale          = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
+        myLinD           = distToCam;
+        myN              = N;
+        farGiW           = smoothstep(104.0, 144.0, distToCam);
+    }
 
-        // 1. Uncorrelated per-pixel 1-Bounce Diffuse GI (zero 2x2 DLSS-RR correlation); tighten TMax with distance.
-        // w74: Half-Rate Checkerboard 1-Bounce GI under DLSS-RR: alternating pixels read converged SHaRC cache (0 rays).
-        farGiW = smoothstep(104.0, 144.0, distToCam);
-        bool doHalfGiRate = ((g_CacheFlags & TEXEL_CACHE_FLAG_HALF_RATE_GI) != 0u) && (g_SrMode != 0u);
-        bool traceGiRay   = !doHalfGiRate || (((px.x ^ px.y) & 1u) == (g_FrameIndex & 1u));
-        if (farGiW < 0.99) {
-            if (!traceGiRay) {
-                float3 T_g = normalize(cross((abs(geoN.y) < 0.99) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0), geoN));
-                float3 B_g = cross(geoN, T_g);
-                float3 shSum = 0.0; float shW = 0.0; float shSky = 0.0;
-                static const float2 kShJit[2] = { float2(-0.10, -0.10), float2(0.10, 0.10) };
-                [unroll] for (uint si = 0u; si < 2u; ++si) {
-                    float3 jw = worldPos + T_g * kShJit[si].x + B_g * kShJit[si].y;
-                    uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jw, geoN, 2u), g_TableMask, 8u);
-                    if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) > 0u) {
-                        shSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), float3(16.0, 16.0, 16.0));
-                        shSky += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
-                        shW   += 1.0;
-                    }
-                }
-                if (shW > 0.0) {
-                    float avgSky = shSky * rcp(shW);
-                    if (avgSky > 0.25) skyExposed = true;
-                    stochIrr += (shSum * rcp(shW)) * (1.10 * clamp(g_MaterialParams.w, 0.0, 2.5)) * (1.0 - farGiW);
-                } else {
-                    float  hemiU = saturate(N.y * 0.5 + 0.5);
-                    float3 skyH  = EvaluateSkyNoCloudsEx(normalize(float3(N.x, max(N.y, 0.12), N.z)), 0.0, g_SkyCloudParams.y);
-                    stochIrr += skyH * lerp(0.28, 0.65, hemiU) * (1.0 - farGiW);
-                }
+    // 1. Uniform in-wave quad-shared 1-Bounce Diffuse GI (w75):
+    // Skipped checkerboard lanes reuse matching depth+normal quad neighbors; edges/creases trace normally (zero sky fallback, zero SHaRC mismatch).
+    bool doHalfGiRate  = ((g_CacheFlags & TEXEL_CACHE_FLAG_HALF_RATE_GI) != 0u) && (g_SrMode != 0u);
+    bool isPrimaryHalf = (((px.x ^ px.y) & 1u) == (g_FrameIndex & 1u));
+    bool needGi        = active && (farGiW < 0.99);
+
+    uint   myQMeta = (needGi ? 1u : 0u) | (isPrimaryHalf ? 2u : 0u);
+    uint   xQMeta  = QuadReadAcrossX(myQMeta);
+    float  xLinD   = QuadReadAcrossX(myLinD);
+    float3 xN      = QuadReadAcrossX(myN);
+    uint   yQMeta  = QuadReadAcrossY(myQMeta);
+    float  yLinD   = QuadReadAcrossY(myLinD);
+    float3 yN      = QuadReadAcrossY(myN);
+
+    float  linTol    = max(myLinD * 0.04, 0.08);
+    bool   xMatch    = needGi && ((xQMeta & 3u) == 3u) && (abs(xLinD - myLinD) <= linTol) && (dot(xN, myN) > 0.92);
+    bool   yMatch    = needGi && ((yQMeta & 3u) == 3u) && (abs(yLinD - myLinD) <= linTol) && (dot(yN, myN) > 0.92);
+    bool   doTraceGi = needGi && (!doHalfGiRate || isPrimaryHalf || (!xMatch && !yMatch));
+
+    if (doTraceGi) {
+        float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
+        if (dot(bDir, geoN) < 0.04) bDir = SampleCosineHemisphere(NextFloat2(rng), geoN);
+        HitInfo giHit;
+        float giTMax = isFoliage ? 9.0 :
+                       ((distToCam <= 24.0) ? 26.0 :
+                       ((distToCam <= 56.0) ? 14.0 : 9.0));
+        if (TraceClosestHitOpaque(rayOrigin, bDir, 0.002, giTMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, giHit)) {
+            float3 hWorld = g_CameraPos.xyz + giHit.worldPos;
+            float3 jWorld = hWorld + TangentJitter(giHit.worldNormal, rng, 0.035);
+            uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jWorld, giHit.worldNormal, 2u), g_TableMask, 12u);
+            uint hAge  = (hSlot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[hSlot].age16_lastFrame16) : 0u;
+            float3 hIrr;
+            if (hAge >= 6u) {
+                hIrr = UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5); // converged SHaRC: physical, NEVER clamped here
             } else {
-                float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
-                if (dot(bDir, geoN) < 0.04) bDir = SampleCosineHemisphere(NextFloat2(rng), geoN);
-                HitInfo giHit;
-                float giTMax = isFoliage ? 9.0 :
-                               ((distToCam <= 24.0) ? 26.0 :
-                               ((distToCam <= 56.0) ? 14.0 : 9.0));
-                if (TraceClosestHitOpaque(rayOrigin, bDir, 0.002, giTMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, giHit)) {
-                    float3 hWorld = g_CameraPos.xyz + giHit.worldPos;
-                    float3 jWorld = hWorld + TangentJitter(giHit.worldNormal, rng, 0.035);
-                    uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jWorld, giHit.worldNormal, 2u), g_TableMask, 12u);
-                    uint hAge  = (hSlot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[hSlot].age16_lastFrame16) : 0u;
-                    float3 hIrr;
-                    if (hAge >= 6u) {
-                        hIrr = UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5); // converged SHaRC: physical, NEVER clamped here
-                    } else {
-                        float3 coldIrr = min(EstimateColdHitIrradiance(hWorld, giHit.worldNormal, blScale, hasAtlas), float3(12.0, 12.0, 12.0));
-                        hIrr = (hAge > 0u) ? lerp(coldIrr, UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5), float(hAge) * (1.0 / 6.0)) : coldIrr;
-                        if (hAge == 0u) coldGi = true;
-                    }
-                    if (IsFoliageMaterial(giHit.instanceFlags)) {
-                        float3 backIrr = ProbeFoliageBackIrradianceCacheOnly(hWorld, giHit.worldNormal);
-                        hIrr = max(hIrr, hIrr * 0.65 + backIrr * 0.55);
-                    }
-                    float  bLuma     = dot(giHit.albedo, float3(0.2126, 0.7152, 0.0722));
-                    float3 bounceAlb = clamp(lerp(bLuma.xxx, giHit.albedo, 1.04), 0.02, 0.99);
-                    stochIrr += min((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * (1.25 * clamp(g_MaterialParams.w, 0.0, 2.5)), float3(24.0, 24.0, 24.0)) * (1.0 - farGiW);
-                } else {
-                    skyExposed = true;
-                    stochIrr += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0)) * (1.0 - farGiW);
-                }
+                float3 coldIrr = min(EstimateColdHitIrradiance(hWorld, giHit.worldNormal, blScale, hasAtlas), float3(12.0, 12.0, 12.0));
+                hIrr = (hAge > 0u) ? lerp(coldIrr, UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5), float(hAge) * (1.0 / 6.0)) : coldIrr;
+                if (hAge == 0u) coldGi = true;
             }
+            if (IsFoliageMaterial(giHit.instanceFlags)) {
+                float3 backIrr = ProbeFoliageBackIrradianceCacheOnly(hWorld, giHit.worldNormal);
+                hIrr = max(hIrr, hIrr * 0.65 + backIrr * 0.55);
+            }
+            float  bLuma     = dot(giHit.albedo, float3(0.2126, 0.7152, 0.0722));
+            float3 bounceAlb = clamp(lerp(bLuma.xxx, giHit.albedo, 1.04), 0.02, 0.99);
+            stochIrr += min((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * (1.25 * clamp(g_MaterialParams.w, 0.0, 2.5)), float3(24.0, 24.0, 24.0)) * (1.0 - farGiW);
+        } else {
+            skyExposed = true;
+            stochIrr += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0)) * (1.0 - farGiW);
         }
     }
+
+    float3 xIrr  = QuadReadAcrossX(stochIrr);
+    float3 yIrr  = QuadReadAcrossY(stochIrr);
+    uint   mySky = skyExposed ? 1u : 0u;
+    uint   xSky  = QuadReadAcrossX(mySky);
+    uint   ySky  = QuadReadAcrossY(mySky);
+    if (needGi && !doTraceGi) {
+        float3 shareAcc = 0.0;
+        float  shareW   = 0.0;
+        bool   anySky   = false;
+        if (xMatch) { shareAcc += xIrr; shareW += 1.0; anySky = anySky || (xSky != 0u); }
+        if (yMatch) { shareAcc += yIrr; shareW += 1.0; anySky = anySky || (ySky != 0u); }
+        stochIrr = (shareW > 0.0) ? (shareAcc * rcp(shareW)) : float3(0.0, 0.0, 0.0);
+        if (anySky) skyExposed = true;
+    }
+
+    if (!active) return;
 
     if (farGiW > 0.01) {
         float  hemiUp = saturate(N.y * 0.5 + 0.5);

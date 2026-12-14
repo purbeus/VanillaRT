@@ -44,7 +44,8 @@ ID3D12GraphicsCommandList*              g_HandForwardCmdList = nullptr;
 std::unordered_set<std::string>         g_SkipMatDigests;
 std::unordered_set<std::string>         g_ActorPrepassDigests;
 std::unordered_set<std::string>         g_WaterPrepassDigests;
-std::unordered_set<std::string>         g_SkipComputeDigests;
+std::unordered_set<std::string>         g_SkipExposureComputeDigests;
+std::unordered_set<std::string>         g_SkipVolumeComputeDigests;
 std::unordered_set<std::string>         g_KeepUiDigests;
 std::atomic<bool>                       g_SkipDigestsLoaded{ false };
 bool IsComputeDxbc(const uint8_t* b, size_t len) noexcept {
@@ -94,11 +95,14 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"
     };
-    // w74: Keep ClearVolume + VolumeScattering unskipped so s_ScatteringBuffer0.a == 1.0 transmittance on every frame,
-    // while skipping LuminanceHistogram (prevents daytime PreExposure runaway on deferredHdr), BilateralGrid,
-    // PopulateVolume, and VolumetricsShadows AFTER the 4-frame world/resize warm-up (mSplicedWorldFrames < 4u).
-    static const std::unordered_set<std::string> kSkipComputeSet = {
-        "BilateralGrid.material.bin", "LuminanceHistogram.material.bin",
+    // w75: Split exposure compute (LuminanceHistogram + BilateralGrid, skipped on EVERY spliced frame >= 1
+    // so Frame-0 pre-exposed s_PreviousFrameAverageLuminanceTexture stays locked without daytime saturation)
+    // from volume compute (PopulateVolume + VolumetricsShadows, keeping the 4-frame world/resize warmup).
+    // ClearVolume + VolumeScattering stay unskipped so s_ScatteringBuffer0.a == 1.0 transmittance on every frame.
+    static const std::unordered_set<std::string> kSkipExposureComputeSet = {
+        "BilateralGrid.material.bin", "LuminanceHistogram.material.bin"
+    };
+    static const std::unordered_set<std::string> kSkipVolumeComputeSet = {
         "PopulateVolume.material.bin", "VolumetricsShadows.material.bin"
     };
     static const std::unordered_set<std::string> kUiKeepSet = {
@@ -112,16 +116,17 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "ActorPatternGlintPrepass.material.bin", "ActorPatternPrepass.material.bin",
         "ActorTintPrepass.material.bin"
     };
-    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed, waterCand, nonWaterUsed, csSkipCand, csKeepUsed;
+    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed, waterCand, nonWaterUsed, csExpCand, csVolCand, csKeepUsed;
     for (const auto& ent : std::filesystem::directory_iterator(matDir, ec)) {
         if (!ent.is_regular_file()) continue;
         const std::string fn = ent.path().filename().string();
         if (fn.size() <= 13u || fn.substr(fn.size() - 13u) != ".material.bin") continue;
-        const bool isSkip   = (kSkipSet.find(fn) != kSkipSet.end());
-        const bool isCsSkip = (kSkipComputeSet.find(fn) != kSkipComputeSet.end());
-        const bool isUiKeep = (kUiKeepSet.find(fn) != kUiKeepSet.end());
-        const bool isActor  = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
-        const bool isWater  = (fn == "WaterPrepass.material.bin");
+        const bool isSkip    = (kSkipSet.find(fn) != kSkipSet.end());
+        const bool isCsExp   = (kSkipExposureComputeSet.find(fn) != kSkipExposureComputeSet.end());
+        const bool isCsVol   = (kSkipVolumeComputeSet.find(fn) != kSkipVolumeComputeSet.end());
+        const bool isUiKeep  = (kUiKeepSet.find(fn) != kUiKeepSet.end());
+        const bool isActor   = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
+        const bool isWater   = (fn == "WaterPrepass.material.bin");
         std::ifstream mf(ent.path(), std::ios::binary); if (!mf.is_open()) continue;
         std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
         for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
@@ -131,7 +136,9 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
                     std::string d = ExtractDxbcHex16(buf.data() + o, sz);
                     if (!d.empty()) {
                         if (IsComputeDxbc(buf.data() + o, sz)) {
-                            if (isCsSkip) csSkipCand.insert(d); else csKeepUsed.insert(d);
+                            if (isCsExp) csExpCand.insert(d);
+                            else if (isCsVol) csVolCand.insert(d);
+                            else csKeepUsed.insert(d);
                         }
                         if (isUiKeep) g_KeepUiDigests.insert(d);
                         if (isSkip) skipCand.insert(d); else keepUsed.insert(d);
@@ -143,10 +150,11 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
             }
         }
     }
-    for (const auto& d : skipCand)   { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
-    for (const auto& d : actorCand)  { if (nonActorUsed.find(d) == nonActorUsed.end()) g_ActorPrepassDigests.insert(d); }
-    for (const auto& d : waterCand)  { if (nonWaterUsed.find(d) == nonWaterUsed.end()) g_WaterPrepassDigests.insert(d); }
-    for (const auto& d : csSkipCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_SkipComputeDigests.insert(d); }
+    for (const auto& d : skipCand)  { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
+    for (const auto& d : actorCand) { if (nonActorUsed.find(d) == nonActorUsed.end()) g_ActorPrepassDigests.insert(d); }
+    for (const auto& d : waterCand) { if (nonWaterUsed.find(d) == nonWaterUsed.end()) g_WaterPrepassDigests.insert(d); }
+    for (const auto& d : csExpCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_SkipExposureComputeDigests.insert(d); }
+    for (const auto& d : csVolCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_SkipVolumeComputeDigests.insert(d); }
 }
 bool IsUiKeepShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
     if (g_KeepUiDigests.empty()) return false;
@@ -154,12 +162,14 @@ bool IsUiKeepShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE
     if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && g_KeepUiDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
     return false;
 }
-bool IsSkipComputeShader(const D3D12_SHADER_BYTECODE& cs) noexcept {
-    if (g_SkipComputeDigests.empty()) return true; // safe fallback only if material dir unreadable
+uint8_t ClassifySkipComputeShader(const D3D12_SHADER_BYTECODE& cs) noexcept {
+    if (g_SkipExposureComputeDigests.empty() && g_SkipVolumeComputeDigests.empty()) return 1u; // safe volume fallback only if material dir unreadable
     if (cs.pShaderBytecode && cs.BytecodeLength >= 32u) {
-        return g_SkipComputeDigests.count(ExtractDxbcHex16(cs.pShaderBytecode, cs.BytecodeLength)) > 0u;
+        const std::string hex = ExtractDxbcHex16(cs.pShaderBytecode, cs.BytecodeLength);
+        if (g_SkipExposureComputeDigests.count(hex) > 0u) return 2u;
+        if (g_SkipVolumeComputeDigests.count(hex) > 0u) return 1u;
     }
-    return false;
+    return 0u;
 }
 bool IsExactSkipShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
     if (g_SkipMatDigests.empty()) return false;
@@ -297,8 +307,11 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PI
 void RenderDragonFrontend::OnCreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
     if (!mEnabled || desc == nullptr || pso == nullptr) return;
     EnsureSkipMaterialDigestsLoaded();
-    if (!IsSkipComputeShader(desc->CS)) return; // w70: Spare Mip/FSR1/UI/atlas compute shaders across resize
-    std::unique_lock<std::shared_mutex> lk(mPsoMutex); mPsoClasses[pso] = PsoClass::VvCompute; mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed);
+    const uint8_t clsCode = ClassifySkipComputeShader(desc->CS);
+    if (clsCode == 0u) return; // w70: Spare Mip/FSR1/UI/atlas compute shaders across resize
+    std::unique_lock<std::shared_mutex> lk(mPsoMutex);
+    mPsoClasses[pso] = (clsCode == 2u) ? PsoClass::VvExposureCompute : PsoClass::VvCompute;
+    mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed);
 }
 static size_t FeSubobjSize(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
     switch (st) {
@@ -783,8 +796,7 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
 bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept {
     if (!mEnabled || !mSkipVvComputeEnabled || cmdList == nullptr ||
         !mLastFrameSpliced.load(std::memory_order_relaxed) ||
-        !mSkipVvActive.load(std::memory_order_relaxed) ||
-        mSplicedWorldFrames.load(std::memory_order_relaxed) < 4u) {
+        !mSkipVvActive.load(std::memory_order_relaxed)) {
         return false;
     }
     uint8_t pso = 0u;
@@ -793,12 +805,26 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
     } else if (const auto* e = FindCmdEntry(cmdList)) {
         pso = e->psoSkip.load(std::memory_order_relaxed);
     }
-    if (pso != static_cast<uint8_t>(PsoClass::VvCompute)) {
+    if (gx == 0u || gy == 0u || gz == 0u) {
         return false;
     }
-    // w62/w72: Exact volumetric compute PSOs (ClearVolume/PopulateVolume/VolumeScattering/VolumetricsShadows)
-    if (!mSkipVolumetricsActive.load(std::memory_order_relaxed) || gx == 0u || gy == 0u || gz == 0u) {
+    const bool isExposureCs = (pso == static_cast<uint8_t>(PsoClass::VvExposureCompute));
+    const bool isVolumeCs   = (pso == static_cast<uint8_t>(PsoClass::VvCompute));
+    if (!isExposureCs && !isVolumeCs) {
         return false;
+    }
+    if (isExposureCs) {
+        // w75: Skip LuminanceHistogram/BilateralGrid on EVERY spliced world frame (mSplicedWorldFrames >= 1u)
+        // so Frame-0 pre-exposed s_PreviousFrameAverageLuminanceTexture stays locked without daytime saturation.
+        if (mSplicedWorldFrames.load(std::memory_order_relaxed) < 1u) {
+            return false;
+        }
+    } else {
+        // w62/w75: Volume compute keeps 4-frame world/resize warmup (PopulateVolume/VolumetricsShadows).
+        if (mSplicedWorldFrames.load(std::memory_order_relaxed) < 4u ||
+            !mSkipVolumetricsActive.load(std::memory_order_relaxed)) {
+            return false;
+        }
     }
     if (mLoggedDispatchShapeCount.load(std::memory_order_relaxed) < 32u) {
         const uint64_t key = (static_cast<uint64_t>(gx & 0xFFFFFu) << 40u) |

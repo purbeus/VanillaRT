@@ -344,7 +344,7 @@ void ChunkGeometryPool::ReclaimRetired(uint64_t completedFenceValue) {
     }
 }
 
-void ChunkGeometryPool::SetSubchunkEmissiveLights(
+bool ChunkGeometryPool::SetSubchunkEmissiveLights(
     const SubchunkKey&             key,
     std::vector<abi::EmissiveLight> lights
 ) {
@@ -358,7 +358,7 @@ void ChunkGeometryPool::SetSubchunkEmissiveLights(
     auto existingSlotIt = mSubchunkSlots.find(key);
     if (lights.empty()) {
         if (it == mSubchunkEmissives.end() && existingSlotIt == mSubchunkSlots.end()) {
-            return;
+            return false;
         }
         if (it != mSubchunkEmissives.end()) {
             mSubchunkEmissives.erase(it);
@@ -369,7 +369,7 @@ void ChunkGeometryPool::SetSubchunkEmissiveLights(
             it->second.size() == lights.size() &&
             existingSlotIt->second.size() == lights.size() &&
             std::memcmp(it->second.data(), lights.data(), lights.size() * sizeof(abi::EmissiveLight)) == 0) {
-            return;
+            return false;
         }
         mSubchunkEmissives[key] = lights;
     }
@@ -471,6 +471,7 @@ void ChunkGeometryPool::SetSubchunkEmissiveLights(
     const float bz = static_cast<float>(key.cz * 16);
     const DirtyAabb da{ { bx - 16.0f, by - 16.0f, bz - 16.0f }, { bx + 32.0f, by + 32.0f, bz + 32.0f } };
     if (mDirtyAabbs.size() < 16u) { mDirtyAabbs.push_back(da); } else { mDirtyAabbs.back() = da; }
+    return true;
 }
 
 uint32_t ChunkGeometryPool::DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_t maxPairs) noexcept {
@@ -490,12 +491,12 @@ uint32_t ChunkGeometryPool::DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_
     return n;
 }
 
-void ChunkGeometryPool::RemoveSubchunkEmissiveLights(const SubchunkKey& key) {
+bool ChunkGeometryPool::RemoveSubchunkEmissiveLights(const SubchunkKey& key) {
     std::lock_guard<std::mutex> lock(mEmissiveMutex);
     mSubchunkEmissives.erase(key);
     auto sit = mSubchunkSlots.find(key);
     if (sit == mSubchunkSlots.end()) {
-        return;
+        return false;
     }
     for (uint32_t slot : sit->second) {
         if (slot < mSlotLights.size()) {
@@ -512,6 +513,7 @@ void ChunkGeometryPool::RemoveSubchunkEmissiveLights(const SubchunkKey& key) {
     const float bz = static_cast<float>(key.cz * 16);
     const DirtyAabb da{ { bx - 16.0f, by - 16.0f, bz - 16.0f }, { bx + 32.0f, by + 32.0f, bz + 32.0f } };
     if (mDirtyAabbs.size() < 16u) { mDirtyAabbs.push_back(da); } else { mDirtyAabbs.back() = da; }
+    return true;
 }
 
 void ChunkGeometryPool::ClearAllEmissiveLights() noexcept {

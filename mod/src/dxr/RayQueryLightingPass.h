@@ -47,6 +47,7 @@ public:
     [[nodiscard]] bool IsReady() const noexcept { return mInitialized; }
     void RequestFullWorldReset() noexcept {
         mLastSortedEmissiveGen = UINT64_MAX;
+        mLastSortedLightCount  = 0u;
         mLastSortCamCell[0]    = INT32_MIN;
         mLastSortCamCell[1]    = INT32_MIN;
         mLastSortCamCell[2]    = INT32_MIN;
@@ -79,6 +80,7 @@ private:
 
     TexelCache mTexelCache;
     uint64_t   mLastSortedEmissiveGen = UINT64_MAX;
+    uint32_t   mLastSortedLightCount  = 0u;
     int32_t    mLastSortCamCell[3]{ INT32_MIN, INT32_MIN, INT32_MIN };
     int32_t    mTop4GridOrigin[3]{ 0, 0, 0 };
     bool       mTop4GridValid         = false;

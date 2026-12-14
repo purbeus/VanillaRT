@@ -89,6 +89,7 @@ std::unordered_set<SubchunkKey, SubchunkKeyHash>    g_BuiltSet;
 std::unordered_map<SubchunkKey, uint8_t, SubchunkKeyHash> g_EmptyBuildCounts;
 std::unordered_map<SubchunkKey, uint32_t, SubchunkKeyHash> g_EmptyRetryFrame;
 std::unordered_set<SubchunkKey, SubchunkKeyHash>           g_SettledEmptySet;
+std::unordered_set<SubchunkKey, SubchunkKeyHash>           g_BlockEditKeys;
 uint32_t                                                   g_EmptyRetryTick = 0u;
 
 // w54: Toroidal-safe 256^3 voxel-ID cache + SubChunk storage-pointer tracker + camera block pos
@@ -2049,8 +2050,9 @@ void StandaloneChunkStreamer::NotifyBlockChanged(int32_t bx, int32_t by, int32_t
         }
         g_BuiltSet.erase(k);
         g_EmptyBuildCounts.erase(k);
-    g_EmptyRetryFrame.erase(k);
-    g_SettledEmptySet.erase(k);
+        g_EmptyRetryFrame.erase(k);
+        g_SettledEmptySet.erase(k);
+        g_BlockEditKeys.insert(k);
         if (g_QueuedSet.find(k) == g_QueuedSet.end() && g_DirtyQueue.size() < 8192u) {
             g_QueuedSet.insert(k);
             g_DirtyQueue.push_front(k);
@@ -2377,6 +2379,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             g_EmptyBuildCounts.clear();
             g_EmptyRetryFrame.clear();
             g_SettledEmptySet.clear();
+            g_BlockEditKeys.clear();
         }
         g_BlockCache.clear();
         g_VoxelSliceCache.clear();
@@ -2540,16 +2543,19 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
 
     while (processed < maxPerTick) {
         SubchunkKey key{};
+        bool        isBlockEdit = false;
         {
             std::lock_guard<std::mutex> lk(g_QueueMutex);
             if (g_DirtyQueue.empty()) break;
             key = g_DirtyQueue.front();
             g_DirtyQueue.pop_front();
             g_QueuedSet.erase(key);
+            isBlockEdit = (g_BlockEditKeys.erase(key) > 0u);
         }
 
         BridgeSubchunkMesh mesh{};
         if (BuildSubchunkMesh(chunkSrc, key, mStructs, mesh)) {
+            mesh.fromBlockEdit = isBlockEdit;
             const bool hasData = !mesh.opaqueVerts.empty() || !mesh.cutoutVerts.empty() ||
                                  !mesh.waterVerts.empty() || !mesh.emissiveLights.empty();
             {
@@ -2564,7 +2570,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                     if (cnt < 250u) ++cnt;
                     if (cnt >= 4u) g_SettledEmptySet.insert(key);
                     const uint32_t jitter = (static_cast<uint32_t>(key.cx * 73856093 ^ key.cy * 19349663 ^ key.cz * 83492791)) & 63u;
-            g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u)) + jitter;
+                    g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u)) + jitter;
                 }
             }
             if (hasData) {
@@ -2582,6 +2588,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 }
                 mBridge->SubmitSubchunkMesh(std::move(mesh));
                 mStreamedCount.fetch_add(1u, std::memory_order_relaxed);
+            } else if (isBlockEdit) {
+                mBridge->RemoveSubchunk(key.cx, key.cy, key.cz, true);
             }
         } else {
             g_LastBuildErr.store(1, std::memory_order_relaxed);

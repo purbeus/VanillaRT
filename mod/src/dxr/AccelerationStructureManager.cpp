@@ -243,8 +243,10 @@ void AccelerationStructureManager::Shutdown() noexcept {
     mActiveInstanceCount = 0u;
 }
 
-void AccelerationStructureManager::SubmitSubchunkMesh(const SubchunkKey& key, SubchunkMeshData mesh, bool urgent) {
-    mGeometryPool.SetSubchunkEmissiveLights(key, mesh.emissiveLights);
+void AccelerationStructureManager::SubmitSubchunkMesh(const SubchunkKey& key, SubchunkMeshData mesh, bool urgent, bool fromBlockEdit) {
+    if (mGeometryPool.SetSubchunkEmissiveLights(key, mesh.emissiveLights) && fromBlockEdit) {
+        mUrgentEmissiveChange.store(true, std::memory_order_release);
+    }
 
     std::lock_guard<std::mutex> lock(mDataMutex);
     mPendingSubchunks[key] = PendingSubchunkBuild{ key, std::move(mesh) };
@@ -253,8 +255,10 @@ void AccelerationStructureManager::SubmitSubchunkMesh(const SubchunkKey& key, Su
     }
 }
 
-void AccelerationStructureManager::RemoveSubchunk(const SubchunkKey& key) {
-    mGeometryPool.RemoveSubchunkEmissiveLights(key);
+void AccelerationStructureManager::RemoveSubchunk(const SubchunkKey& key, bool fromBlockEdit) {
+    if (mGeometryPool.RemoveSubchunkEmissiveLights(key) && fromBlockEdit) {
+        mUrgentEmissiveChange.store(true, std::memory_order_release);
+    }
 
     std::lock_guard<std::mutex> lock(mDataMutex);
     mPendingSubchunks.erase(key);
@@ -275,6 +279,7 @@ void AccelerationStructureManager::RemoveSubchunk(const SubchunkKey& key) {
 void AccelerationStructureManager::ClearAllWorldGeometry() noexcept {
     g_ActiveGpuActorBlasVa.store(0ull, std::memory_order_release);
     g_ActiveGpuActorTriCount.store(0u, std::memory_order_release);
+    mUrgentEmissiveChange.store(false, std::memory_order_release);
     mGeometryPool.ClearAllEmissiveLights();
 
     std::lock_guard<std::mutex> lock(mDataMutex);
