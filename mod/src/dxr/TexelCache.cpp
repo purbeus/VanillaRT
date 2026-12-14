@@ -481,18 +481,18 @@ void TexelCache::Dispatch(
     CutoutAlphaAtlas::Instance().EnsureGpuBuffer(mDevice.Get(), cmdList);
     CreateStructBufSRV(mDevice.Get(), CutoutAlphaAtlas::Instance().Buffer(), sizeof(uint32_t), cpuAt(16));
 
-    // UAVs u0..u10 -> slots 16..26
-    CreateTex2DUAV(mDevice.Get(), arkeRes.colortex0, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(16));
-    if (roughnessRes) CreateTex2DUAV(mDevice.Get(), roughnessRes, DXGI_FORMAT_R8_UNORM, cpuAt(17)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(17));
-    if (specHitDistRes) CreateTex2DUAV(mDevice.Get(), specHitDistRes, DXGI_FORMAT_R16_FLOAT, cpuAt(18)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(18));
-    if (currReservoirs) CreateStructBufUAV(mDevice.Get(), currReservoirs, sizeof(abi::DIReservoir), cpuAt(19)); else CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(19));
-    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(20));
-    CreateTex2DUAV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, cpuAt(21));
-    CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), cpuAt(22));
-    CreateStructBufUAV(mDevice.Get(), mWorkListBuffer.Get(), 8u, cpuAt(23));
-    CreateRawBufUAV(mDevice.Get(), mIndirectArgsBuffer.Get(), cpuAt(24));
-    if (currVolumetric) CreateTex2DUAV(mDevice.Get(), currVolumetric, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(25)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(25));
-    if (specAlbedoRes) CreateTex2DUAV(mDevice.Get(), specAlbedoRes, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(26)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(26));
+    // UAVs u0..u10 -> slots 17..27 (after 17 SRVs t1..t17 in slots 0..16)
+    CreateTex2DUAV(mDevice.Get(), arkeRes.colortex0, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(17));
+    if (roughnessRes) CreateTex2DUAV(mDevice.Get(), roughnessRes, DXGI_FORMAT_R8_UNORM, cpuAt(18)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(18));
+    if (specHitDistRes) CreateTex2DUAV(mDevice.Get(), specHitDistRes, DXGI_FORMAT_R16_FLOAT, cpuAt(19)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(19));
+    if (currReservoirs) CreateStructBufUAV(mDevice.Get(), currReservoirs, sizeof(abi::DIReservoir), cpuAt(20)); else CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(20));
+    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(21));
+    CreateTex2DUAV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, cpuAt(22));
+    CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), cpuAt(23));
+    CreateStructBufUAV(mDevice.Get(), mWorkListBuffer.Get(), 8u, cpuAt(24));
+    CreateRawBufUAV(mDevice.Get(), mIndirectArgsBuffer.Get(), cpuAt(25));
+    if (currVolumetric) CreateTex2DUAV(mDevice.Get(), currVolumetric, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(26)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(26));
+    if (specAlbedoRes) CreateTex2DUAV(mDevice.Get(), specAlbedoRes, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(27)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(27));
 
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() };
     cmdList->SetDescriptorHeaps(1, heaps);
@@ -709,19 +709,20 @@ void TexelCache::DispatchTranslucent(
         CreateTex2DSRV(mDevice.Get(), currVolumetric, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(15));
     } else {
         CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(15));
+    }
     CutoutAlphaAtlas::Instance().EnsureGpuBuffer(mDevice.Get(), cmdList);
     CreateStructBufSRV(mDevice.Get(), CutoutAlphaAtlas::Instance().Buffer(), sizeof(uint32_t), cpuAt(16));
-    }
-    CreateTex2DUAV(mDevice.Get(), arkeRes.colortex5, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(16));
-    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(17));
-    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(18));
-    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(19));
-    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(20));
-    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R32_UINT, cpuAt(21));
-    CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), cpuAt(22));
-    CreateNullStructBufUAV(mDevice.Get(), 8u, cpuAt(23));
-    CreateNullRawBufUAV(mDevice.Get(), cpuAt(24));
-    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(25));
+    CreateTex2DUAV(mDevice.Get(), arkeRes.colortex5, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(17));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(18));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(19));
+    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(20));
+    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(21));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R32_UINT, cpuAt(22));
+    CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), cpuAt(23));
+    CreateNullStructBufUAV(mDevice.Get(), 8u, cpuAt(24));
+    CreateNullRawBufUAV(mDevice.Get(), cpuAt(25));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(26));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(27));
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() };
     cmdList->SetDescriptorHeaps(1, heaps);
     cmdList->SetComputeRootSignature(mRootSignature.Get());
@@ -778,17 +779,17 @@ void TexelCache::DispatchGlassComposite(
     CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(15));
     CutoutAlphaAtlas::Instance().EnsureGpuBuffer(mDevice.Get(), cmdList);
     CreateStructBufSRV(mDevice.Get(), CutoutAlphaAtlas::Instance().Buffer(), sizeof(uint32_t), cpuAt(16));
-    CreateTex2DUAV(mDevice.Get(), glassRes.colortex5, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(16));
-    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(17));
-    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(18));
-    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(19));
-    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(20));
-    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R32_UINT, cpuAt(21));
-    CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), cpuAt(22));
-    CreateNullStructBufUAV(mDevice.Get(), 8u, cpuAt(23));
-    CreateNullRawBufUAV(mDevice.Get(), cpuAt(24));
-    CreateTex2DUAV(mDevice.Get(), glassRes.colortex7, glassRes.colortex7->GetDesc().Format, cpuAt(25));
-    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(26));
+    CreateTex2DUAV(mDevice.Get(), glassRes.colortex5, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(17));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(18));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(19));
+    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(20));
+    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(21));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R32_UINT, cpuAt(22));
+    CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), cpuAt(23));
+    CreateNullStructBufUAV(mDevice.Get(), 8u, cpuAt(24));
+    CreateNullRawBufUAV(mDevice.Get(), cpuAt(25));
+    CreateTex2DUAV(mDevice.Get(), glassRes.colortex7, glassRes.colortex7->GetDesc().Format, cpuAt(26));
+    CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(27));
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() };
     cmdList->SetDescriptorHeaps(1, heaps);
     cmdList->SetComputeRootSignature(mRootSignature.Get());
