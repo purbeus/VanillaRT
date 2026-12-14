@@ -129,13 +129,29 @@ float TraceOpaqueShadowVisibility(
     return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
 }
 
-// Procedural 16x16 texel-locked alpha cutout for upright 3-class flora cards:
+// Procedural 16x16 texel-locked alpha cutout for trapdoors & upright 3-class flora cards:
+//   uv.x >= 9.5 -> Oak/Iron/Wood 6-Window Trapdoor (uBase = 10.0)
+//   uv.x >= 7.5 -> Copper 4-Window Grate Trapdoor (uBase = 8.0)
 //   uv.x >= 5.5 -> Class 3: Crops / Saplings / Reeds (uBase = 6.0)
 //   uv.x >= 3.5 -> Class 2: Flowers / Stems (uBase = 4.0)
 //   uv.x >= 1.5 -> Class 1: Grass / Ferns / Bushes (uBase = 2.0)
 // and porous 3D tree leaf blocks (uv.x <= -2.5), producing crisp silhouettes without atlas UVs.
 float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas) {
-    if (uv.x >= 5.5) {
+    if (uv.x >= 9.5) {
+        float2 luv = saturate(float2(uv.x - 10.0, uv.y));
+        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
+        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
+        bool frame = (ix < 3u || ix > 12u || iy < 3u || iy > 12u);
+        bool div   = (ix == 7u || ix == 8u || iy == 6u || iy == 9u);
+        return (frame || div) ? 1.0 : 0.0;
+    } else if (uv.x >= 7.5) {
+        float2 luv = saturate(float2(uv.x - 8.0, uv.y));
+        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
+        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
+        bool frame = (ix < 3u || ix > 12u || iy < 3u || iy > 12u);
+        bool cross = (ix == 7u || ix == 8u || iy == 7u || iy == 8u);
+        return (frame || cross) ? 1.0 : 0.0;
+    } else if (uv.x >= 5.5) {
         float2 luv = saturate(float2(uv.x - 6.0, uv.y));
         uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
         uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
@@ -176,17 +192,20 @@ float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas
         int3   blk = int3(floor(hitWorldPos));
         uint   sh  = uint(blk.x * 374761393 + blk.y * 668265263 + blk.z * 2147483647);
         sh         = (sh ^ (sh >> 13u)) * 1274126177u;
-        uint s0    = 3u + (sh & 3u);
-        uint s1    = 7u + ((sh >> 3u) & 3u);
-        uint s2    = 11u + ((sh >> 6u) & 3u);
+        uint s0    = 2u + (sh & 3u);
+        uint s1    = 6u + ((sh >> 3u) & 2u);
+        uint s2    = 9u + ((sh >> 5u) & 2u);
+        uint s3    = 12u + ((sh >> 7u) & 2u);
         uint h0    = 7u + ((sh >> 9u) & 7u);
         uint h1    = 9u + ((sh >> 12u) & 7u);
-        uint h2    = 6u + ((sh >> 15u) & 7u);
+        uint h2    = 8u + ((sh >> 15u) & 7u);
+        uint h3    = 6u + ((sh >> 18u) & 7u);
         uint sway  = (iy >= 6u) ? 1u : 0u;
-        bool b0    = (iy <= h0) && (abs(int(ix) - int(s0 - sway)) <= ((iy < 4u) ? 1 : 0));
-        bool b1    = (iy <= h1) && (abs(int(ix) - int(s1))        <= ((iy < 5u) ? 1 : 0));
-        bool b2    = (iy <= h2) && (abs(int(ix) - int(s2 + sway)) <= ((iy < 4u) ? 1 : 0));
-        return (b0 || b1 || b2) ? 1.0 : 0.0;
+        bool b0    = (iy <= h0) && (abs(int(ix) - int(s0 - sway)) <= ((iy < 6u) ? 1 : 0));
+        bool b1    = (iy <= h1) && (abs(int(ix) - int(s1))        <= ((iy < 6u) ? 1 : 0));
+        bool b2    = (iy <= h2) && (abs(int(ix) - int(s2))        <= ((iy < 6u) ? 1 : 0));
+        bool b3    = (iy <= h3) && (abs(int(ix) - int(s3 + sway)) <= ((iy < 6u) ? 1 : 0));
+        return (b0 || b1 || b2 || b3) ? 1.0 : 0.0;
     }
     if (uv.x <= -2.5) {
         int3 t3 = int3(floor(hitWorldPos * 16.0));
@@ -229,7 +248,7 @@ float TraceShadowVisibility(
                 q.CandidateTriangleBarycentrics()
             );
             // w59: Distant upright cross-quad flora (>26m) is sub-pixel: skip without committing to keep meadows fast & clean
-            if (uv.x >= 1.5 && candT > 26.0) {
+            if (uv.x >= 1.5 && uv.x < 7.5 && candT > 26.0) {
                 continue;
             }
             // Far porous canopy leaves (>44m) are sub-pixel: commit immediately to avoid forest Proceed() stalls
@@ -400,7 +419,7 @@ bool TraceClosestHit(
                 q.CandidatePrimitiveIndex(),
                 q.CandidateTriangleBarycentrics()
             );
-            if (uv.x >= 1.5 && candT > 26.0) {
+            if (uv.x >= 1.5 && uv.x < 7.5 && candT > 26.0) {
                 continue;
             }
             if (uv.x <= -2.5 && candT > 44.0) {

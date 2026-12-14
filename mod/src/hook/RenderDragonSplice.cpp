@@ -20,11 +20,13 @@ namespace vanillart::hook {
 
 void D3D12ArkeHook::ReleaseRdSpliceResources() noexcept {
     for (uint32_t i = 0u; i < kRdSpliceSlots; ++i) {
+        mRdSpliceRing[i].listA0.Reset();
         mRdSpliceRing[i].listA.Reset();
         mRdSpliceRing[i].listB.Reset();
         mRdSpliceRing[i].listA2.Reset();
         mRdSpliceRing[i].listCPre.Reset();
         mRdSpliceRing[i].listC.Reset();
+        mRdSpliceRing[i].allocA0.Reset();
         mRdSpliceRing[i].allocA.Reset();
         mRdSpliceRing[i].allocA2.Reset();
         mRdSpliceRing[i].allocB.Reset();
@@ -43,6 +45,7 @@ void D3D12ArkeHook::ReleaseRdSpliceResources() noexcept {
     mRdC6.Reset();
     mRdC7.Reset();
     mRdOpaqueDepthCopy.Reset();
+    mPreActorDepth.Reset();
     mRdOutputW = 0u;
     mRdOutputH = 0u;
 }
@@ -62,6 +65,9 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
 
     for (uint32_t i = 0u; i < kRdSpliceSlots; ++i) {
         auto& s = mRdSpliceRing[i];
+        if (!s.allocA0 && FAILED(mDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.allocA0)))) {
+            return false;
+        }
         if (!s.allocA && FAILED(mDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.allocA)))) {
             return false;
         }
@@ -76,6 +82,13 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
         }
         if (!s.allocC && FAILED(mDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.allocC)))) {
             return false;
+        }
+        if (!s.listA0) {
+            if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocA0.Get(), nullptr, IID_PPV_ARGS(&s.listA0)))) {
+                return false;
+            }
+            s.listA0->SetName(L"VanillaRT_listA0");
+            s.listA0->Close();
         }
         if (!s.listA) {
             if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocA.Get(), nullptr, IID_PPV_ARGS(&s.listA)))) {
@@ -114,9 +127,9 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
         }
     }
 
-    if (!mRdOutputLdr || !mRdC6 || !mRdC7 || !mRdOpaqueDepthCopy || mRdOutputW != outW || mRdOutputH != outH) {
+    if (!mRdOutputLdr || !mRdC6 || !mRdC7 || !mRdOpaqueDepthCopy || !mPreActorDepth || mRdOutputW != outW || mRdOutputH != outH) {
         if (mRdOutputW != 0u && (mRdOutputW != outW || mRdOutputH != outH)) {
-            // w57: Bedrock resizes its deferred MRT 1-2 frames AFTER ResizeBuffers; flush GPU idle and reset DLSS-RR + scaled/post targets (eliminates resize flicker!)
+            // w57/w64: Bedrock resizes its deferred MRT 1-2 frames AFTER ResizeBuffers; flush GPU idle and reset DLSS-RR + camera queue/history + scaled/post targets (eliminates resize flicker & panning rubber-banding!)
             FlushCommandQueueIdle(mDevice, mCommandQueue);
             g_FinalPostPass.DeferReleaseSizedResources();
             if (mStateTracker != nullptr) {
@@ -125,13 +138,20 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
             if (mStreamline != nullptr) {
                 mStreamline->FreeViewportResources();
             }
-            mResetDlssHistory = true;
-            mCamera.InvalidateHistory();
+            {
+                std::lock_guard<std::mutex> lock(mMutex);
+                g_PendingCamQueue.clear();
+                g_RdNeedsCamDrain.store(true, std::memory_order_release);
+                mResetDlssHistory         = true;
+                mPendingResizeResetFrames = 4u;
+                mCamera.InvalidateHistory();
+            }
         }
         mRdOutputLdr.Reset();
         mRdC6.Reset();
         mRdC7.Reset();
         mRdOpaqueDepthCopy.Reset();
+    mPreActorDepth.Reset();
         D3D12_HEAP_PROPERTIES hp{};
         hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{};
@@ -166,6 +186,11 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
                 D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&mRdOpaqueDepthCopy)))) {
             return false;
         }
+        if (FAILED(mDevice->CreateCommittedResource(
+                &hp, D3D12_HEAP_FLAG_NONE, &desc,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&mPreActorDepth)))) {
+            return false;
+        }
         mRdOutputW = outW;
         mRdOutputH = outH;
     }
@@ -173,21 +198,46 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
 }
 
 bool D3D12ArkeHook::RecordRdSpliceLists(
+    ID3D12GraphicsCommandList4*     listA0,
     ID3D12GraphicsCommandList4*     listA1,
     ID3D12GraphicsCommandList4*     listA2,
     ID3D12GraphicsCommandList4*     listCPre,
     ID3D12GraphicsCommandList4*     listC,
     ID3D12GraphicsCommandList4*     listB,
     const RenderDragonFrameTargets& targets,
+    bool                            hasPreActorCopy,
     bool                            hasTranslucentSplice,
     bool                            hasForwardSplice
 ) {
-    if (listA1 == nullptr || (hasTranslucentSplice && listA2 == nullptr) ||
+    if ((hasPreActorCopy && listA0 == nullptr) ||
+        listA1 == nullptr || (hasTranslucentSplice && listA2 == nullptr) ||
         (hasForwardSplice && (listCPre == nullptr || listC == nullptr || targets.deferredHdr == nullptr)) ||
         listB == nullptr ||
         mDevice == nullptr || mStateTracker == nullptr || mStreamline == nullptr ||
         !targets.HasOpaqueGBuffer() || targets.preHudLdr == nullptr) {
         return false;
+    }
+    if (hasPreActorCopy && listA0 != nullptr && mPreActorDepth != nullptr) {
+        D3D12_RESOURCE_BARRIER preCopy[2]{};
+        preCopy[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        preCopy[0].Transition.pResource   = targets.opaqueDepth;
+        preCopy[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        preCopy[0].Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        preCopy[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        preCopy[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        preCopy[1].Transition.pResource   = mPreActorDepth.Get();
+        preCopy[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        preCopy[1].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        preCopy[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+        listA0->ResourceBarrier(2u, preCopy);
+        listA0->CopyResource(mPreActorDepth.Get(), targets.opaqueDepth);
+        std::swap(preCopy[0].Transition.StateBefore, preCopy[0].Transition.StateAfter);
+        std::swap(preCopy[1].Transition.StateBefore, preCopy[1].Transition.StateAfter);
+        listA0->ResourceBarrier(2u, preCopy);
+        if (FAILED(listA0->Close())) {
+            WriteCalibrationLine("[RD_SPLICE_ERR] listA0->Close() failed");
+            return false;
+        }
     }
     ID3D12GraphicsCommandList4* mainList = hasTranslucentSplice ? listA2 : listA1;
     LARGE_INTEGER rdCpuStart{};
@@ -239,7 +289,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         tlas      = mTlasResource;
         jitter    = mCurrJitter;
         frameIdx  = mFrameIndex;
-        resetHist = mResetDlssHistory;
+        resetHist = mResetDlssHistory || (mPendingResizeResetFrames > 0u);
     }
 
     uint32_t scaledW = targets.width;
@@ -316,7 +366,8 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         static_cast<uint32_t>(entSnap.size()),
         liveTuning.entityMotionVectors,
         targets.width, targets.height,
-        scaledW, scaledH
+        scaledW, scaledH,
+        (hasPreActorCopy && mPreActorDepth != nullptr) ? mPreActorDepth.Get() : nullptr
     );
 
     mStateTracker->TransitionPostRenderDragonUnpack(listA1, targets.opaqueDepth);
@@ -341,6 +392,19 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             const auto actorRes = actorCap.DispatchAndBuildBlas(mainList, latchedSnap.cameraPos, frameIdx);
             dxr::AccelerationStructureManager::SetActiveGpuActorBlas(actorRes.blasVa, actorRes.triCount);
             tel.RecordSceneCounts(mActiveTlasInstances, mActiveEmissiveCount, actorRes.drawCount, actorRes.triCount);
+            static uint32_t sActorCapLogCount = 0u;
+            if (actorRes.drawCount > 0u && sActorCapLogCount < 5u && mServices.logInfo != nullptr) {
+                ++sActorCapLogCount;
+                char abuf[160]{};
+                std::snprintf(abuf, sizeof(abuf), "[ACTOR_CAP] active draws=%u tris=%u preActorMask=%d",
+                    actorRes.drawCount, actorRes.triCount, hasPreActorCopy ? 1 : 0);
+                mServices.logInfo(abuf);
+            } else if (frameIdx == 120u && actorRes.drawCount == 0u && mServices.logInfo != nullptr) {
+                char abuf[160]{};
+                std::snprintf(abuf, sizeof(abuf), "[ACTOR_CAP] frame=120 draws=0 tris=0 preActorMask=%d",
+                    hasPreActorCopy ? 1 : 0);
+                mServices.logInfo(abuf);
+            }
         }
         if (doTel) {
             tel.WriteTimestamp(mainList, telSlot, core::FrameTelemetry::kQ_PostActorSkin);
@@ -726,6 +790,9 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             tel.RecordCpuTimings(mLastCpuPreDxrMs, mLastCpuDxrMs, mLastCpuPresentMs);
         }
         mResetDlssHistory      = false;
+        if (mPendingResizeResetFrames > 0u) {
+            --mPendingResizeResetFrames;
+        }
         if (!mRdSpliceLogged) {
             mRdSpliceLogged = true;
             char sb[224]{};
@@ -807,7 +874,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         tlas         = mTlasResource;
         jitter       = mCurrJitter;
         frameIdx     = mFrameIndex;
-        resetHist    = mResetDlssHistory;
+        resetHist    = mResetDlssHistory || (mPendingResizeResetFrames > 0u);
         doCaptureHdr = (mCaptureActive && mCaptureDumpHdr && mCaptureWrittenCount < 2u);
         logOnce      = !mCalibExecLogged;
         if (logOnce) {
@@ -1163,6 +1230,9 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         mLastCpuDxrMs    = cpuDxrMs;
         mCamera.CommitExecutedFrame();
         mResetDlssHistory = false;
+        if (mPendingResizeResetFrames > 0u) {
+            --mPendingResizeResetFrames;
+        }
         mLastDlssOk       = dlssOk;
         if (!dlssOk && mDlssFailLogCount < 8u) {
             ++mDlssFailLogCount;

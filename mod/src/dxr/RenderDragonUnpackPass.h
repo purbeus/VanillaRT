@@ -39,7 +39,8 @@ public:
         uint32_t                            srcWidth,
         uint32_t                            srcHeight,
         uint32_t                            dstWidth,
-        uint32_t                            dstHeight
+        uint32_t                            dstHeight,
+        ID3D12Resource*                     preActorDepth = nullptr
     );
 
     void DispatchTranslucent(
@@ -62,7 +63,7 @@ public:
 
 private:
     static constexpr uint32_t kFrameSlots          = 6u;
-    static constexpr uint32_t kDescriptorsPerFrame    = 11u; // 6 SRVs (t0..t5) + 5 UAVs (u0..u4)
+    static constexpr uint32_t kDescriptorsPerFrame    = 12u; // 7 SRVs (t0..t6) + 5 UAVs (u0..u4)
     static constexpr uint32_t kMaxVoxelCopiesPerFrame = 64u;
     static constexpr uint32_t kVoxelSubchunkUploadB   = 65536u;
     static constexpr uint32_t kCbSlotBytes         = 512u; // >= sizeof(RdCameraCBData) = 304B, 256B-aligned

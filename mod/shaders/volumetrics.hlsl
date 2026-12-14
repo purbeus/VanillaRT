@@ -171,7 +171,7 @@ void CSVolumetrics(uint3 dtid : SV_DispatchThreadID) {
     uint   matFlags = uint(round(c1.a * 255.0));
     bool   isSky    = IsSkyPixel(matFlags, depth);
 
-    float3 relPos   = ReconstructRelPosTexel(fullPx, depth);
+    float3 relPos   = ReconstructRelPosTexel(isSky ? min(dtid.xy * 2u, g_RenderSize - 1u) : fullPx, depth);
     float  maxDist  = isSky ? 128.0 : length(relPos);
     float3 viewDir  = (dot(relPos, relPos) > 1e-6) ? normalize(relPos) : float3(0.0, 1.0, 0.0);
 
@@ -183,7 +183,8 @@ void CSVolumetrics(uint3 dtid : SV_DispatchThreadID) {
         skyVis          = (slotAge > 0u) ? UnpackSkyVis(g_TexelCache[slot].age16_lastFrame16) : 0.0;
     }
 
-    uint   rng    = InitRng(dtid.xy, g_FrameIndex ^ 0x9E3779B9u);
+    // w64: Deterministic spatial RNG on sky pixels eliminates stationary sky volumetric flicker
+    uint   rng    = isSky ? InitRng(dtid.xy, 0x9E3779B9u) : InitRng(dtid.xy, g_FrameIndex ^ 0x9E3779B9u);
     float3 curVol = EvalVolumetricBlocklight(viewDir, maxDist, skyVis, isSky, rng)
                   + EvalVolumetricSunScattering(viewDir, maxDist, skyVis, isSky, rng);
     // WO-021 Task 5B: Underwater Volumetric Light Shafts (4-step jittered march + HG g=0.68 + caustic shimmer)

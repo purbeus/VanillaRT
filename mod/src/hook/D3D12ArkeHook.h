@@ -205,12 +205,14 @@ private:
     bool EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexcept;
     void ReleaseRdSpliceResources() noexcept;
     bool RecordRdSpliceLists(
+        ID3D12GraphicsCommandList4*     listA0,
         ID3D12GraphicsCommandList4*     listA1,
         ID3D12GraphicsCommandList4*     listA2,
         ID3D12GraphicsCommandList4*     listCPre,
         ID3D12GraphicsCommandList4*     listC,
         ID3D12GraphicsCommandList4*     listB,
         const RenderDragonFrameTargets& targets,
+        bool                            hasPreActorCopy,
         bool                            hasTranslucentSplice,
         bool                            hasForwardSplice
     );
@@ -465,11 +467,13 @@ private:
     // Mod-owned fenced 3-frame RenderDragon splice command-list ring (w29)
     static constexpr uint32_t kRdSpliceSlots = 6u;
     struct RdSpliceSlot {
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocA0;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocA;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocA2;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocB;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocCPre;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator>     allocC;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listA0;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listA;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listA2;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList4> listB;
@@ -518,6 +522,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> mRdC6;
     Microsoft::WRL::ComPtr<ID3D12Resource> mRdC7;
     Microsoft::WRL::ComPtr<ID3D12Resource> mRdOpaqueDepthCopy;
+    Microsoft::WRL::ComPtr<ID3D12Resource> mPreActorDepth;
     uint32_t                               mRdOutputW          = 0u;
     uint32_t                               mRdOutputH          = 0u;
     bool                                   mRdSpliceLogged     = false;
@@ -586,7 +591,8 @@ private:
     bool     mInstalled         = false;
     bool     mDeviceAttached    = false;
     bool     mDeviceReadyFired  = false;
-    bool     mResetDlssHistory  = true;
+    bool     mResetDlssHistory         = true;
+    uint32_t mPendingResizeResetFrames = 0u;
     bool     mCameraUpdated     = false;
     bool     mLastDlssOk        = false;
     bool     mCalibCameraLogged = false;

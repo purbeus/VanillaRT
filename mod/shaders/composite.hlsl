@@ -145,7 +145,7 @@ float3 TraceEmitterVisPT(EmissiveLight l, float3 originRel, float3 L, float dist
     if (allowTinted && (g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u) {
         return TraceTintedShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas);
     }
-    return TraceOpaqueShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | entMask).xxx;
+    return TraceShadowVisibility(originRel, L, 0.01, tMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas).xxx;
 }
 
 [numthreads(8, 8, 1)]

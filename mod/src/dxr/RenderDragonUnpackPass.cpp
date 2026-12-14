@@ -125,7 +125,7 @@ bool RenderDragonUnpackPass::Initialize(ID3D12Device* device) {
 
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvRange.NumDescriptors                    = 6u; // t0..t5
+    srvRange.NumDescriptors                    = 7u; // t0..t6
     srvRange.BaseShaderRegister                = 0u;
     srvRange.RegisterSpace                     = 0u;
     srvRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
@@ -262,7 +262,8 @@ void RenderDragonUnpackPass::Dispatch(
     uint32_t                            srcWidth,
     uint32_t                            srcHeight,
     uint32_t                            dstWidth,
-    uint32_t                            dstHeight
+    uint32_t                            dstHeight,
+    ID3D12Resource*                     preActorDepth
 ) {
     if (!mInitialized || cmdList == nullptr ||
         rdColorMetalSss == nullptr || rdEmissiveAmbRough == nullptr ||
@@ -297,7 +298,8 @@ void RenderDragonUnpackPass::Dispatch(
         const uint32_t b1 = static_cast<uint32_t>(std::clamp((vs.metalReflectivityBoost - 0.5f) * 255.0f + 0.5f, 0.0f, 255.0f));
         const uint32_t b2 = static_cast<uint32_t>(std::clamp((vs.dielectricGlossBoost - 0.5f) * 255.0f + 0.5f, 0.0f, 255.0f));
         const uint32_t b3 = vs.enableGeneratedNormals ? 1u : 0u;
-        cb.pad0 = b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
+        const uint32_t b4 = (preActorDepth != nullptr) ? 1u : 0u;
+        cb.pad0 = b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u) | (b4 << 25u);
     }
 
     const uint64_t cbOffset  = static_cast<uint64_t>(slot) * kCbSlotBytes;
@@ -332,7 +334,18 @@ void RenderDragonUnpackPass::Dispatch(
         sizeof(abi::EntityMotionBox), cpuAt(4u)
     );
 
-    if (mVoxelBlockIdTex && mVoxelUploadBuf && mMappedVoxelUp != nullptr) {         PendingVoxelBlockIds batch[kMaxVoxelCopiesPerFrame]; uint32_t batchCount = 0u;         { std::lock_guard<std::mutex> lk(g_VoxelIdMutex); while (batchCount < kMaxVoxelCopiesPerFrame && !g_VoxelIdQueue.empty()) { batch[batchCount++] = g_VoxelIdQueue.front(); g_VoxelIdQueue.pop_front(); } }         if (batchCount > 0u) {             D3D12_RESOURCE_BARRIER bToCopy{}; bToCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; bToCopy.Transition.pResource = mVoxelBlockIdTex.Get();             bToCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; bToCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; bToCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;             cmdList->ResourceBarrier(1u, &bToCopy);             const uint64_t slotBaseOff = static_cast<uint64_t>(slot) * kMaxVoxelCopiesPerFrame * kVoxelSubchunkUploadB;             for (uint32_t bi = 0u; bi < batchCount; ++bi) {                 const uint64_t copyOff = slotBaseOff + static_cast<uint64_t>(bi) * kVoxelSubchunkUploadB; uint8_t* dstPtr = mMappedVoxelUp + copyOff;                 for (uint32_t z = 0u; z < 16u; ++z) { for (uint32_t y = 0u; y < 16u; ++y) { std::memcpy(dstPtr + (z * 4096u) + (y * 256u), batch[bi].data + (z * 256u) + (y * 16u), 16u); } }                 D3D12_TEXTURE_COPY_LOCATION dstLoc{}; dstLoc.pResource = mVoxelBlockIdTex.Get(); dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dstLoc.SubresourceIndex = 0u;                 D3D12_TEXTURE_COPY_LOCATION srcLoc{}; srcLoc.pResource = mVoxelUploadBuf.Get(); srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;                 srcLoc.PlacedFootprint.Offset = copyOff; srcLoc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8_UINT; srcLoc.PlacedFootprint.Footprint.Width = 16u; srcLoc.PlacedFootprint.Footprint.Height = 16u; srcLoc.PlacedFootprint.Footprint.Depth = 16u; srcLoc.PlacedFootprint.Footprint.RowPitch = 256u;                 const uint32_t tx = (static_cast<uint32_t>(batch[bi].cx) & 15u) * 16u; const uint32_t ty = (static_cast<uint32_t>(batch[bi].cy) & 15u) * 16u; const uint32_t tz = (static_cast<uint32_t>(batch[bi].cz) & 15u) * 16u;                 cmdList->CopyTextureRegion(&dstLoc, tx, ty, tz, &srcLoc, nullptr);             }             std::swap(bToCopy.Transition.StateBefore, bToCopy.Transition.StateAfter); cmdList->ResourceBarrier(1u, &bToCopy);         }     }     CreateRdTex3DSRV(mDevice.Get(), mVoxelBlockIdTex.Get(),      DXGI_FORMAT_R8_UINT,            cpuAt(5u));     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor1(), DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(6u));     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor2(), DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(7u));     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor3(), DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(8u));     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor4(), DXGI_FORMAT_R16G16_FLOAT,       cpuAt(9u));     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledDepth(),  DXGI_FORMAT_R32_FLOAT,          cpuAt(10u));     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() }; cmdList->SetDescriptorHeaps(1u, heaps);     cmdList->SetComputeRootSignature(mRootSignature.Get()); cmdList->SetPipelineState(mPipelineState.Get());     const uint32_t dims[4] = { srcWidth, srcHeight, dstWidth, dstHeight };     cmdList->SetComputeRoot32BitConstants(0u, 4u, dims, 0u); cmdList->SetComputeRootConstantBufferView(1u, mCameraCbUpload->GetGPUVirtualAddress() + cbOffset);     cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u)); cmdList->SetComputeRootDescriptorTable(3u, gpuAt(6u));
+    if (mVoxelBlockIdTex && mVoxelUploadBuf && mMappedVoxelUp != nullptr) {         PendingVoxelBlockIds batch[kMaxVoxelCopiesPerFrame]; uint32_t batchCount = 0u;         { std::lock_guard<std::mutex> lk(g_VoxelIdMutex); while (batchCount < kMaxVoxelCopiesPerFrame && !g_VoxelIdQueue.empty()) { batch[batchCount++] = g_VoxelIdQueue.front(); g_VoxelIdQueue.pop_front(); } }         if (batchCount > 0u) {             D3D12_RESOURCE_BARRIER bToCopy{}; bToCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; bToCopy.Transition.pResource = mVoxelBlockIdTex.Get();             bToCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; bToCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; bToCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;             cmdList->ResourceBarrier(1u, &bToCopy);             const uint64_t slotBaseOff = static_cast<uint64_t>(slot) * kMaxVoxelCopiesPerFrame * kVoxelSubchunkUploadB;             for (uint32_t bi = 0u; bi < batchCount; ++bi) {                 const uint64_t copyOff = slotBaseOff + static_cast<uint64_t>(bi) * kVoxelSubchunkUploadB; uint8_t* dstPtr = mMappedVoxelUp + copyOff;                 for (uint32_t z = 0u; z < 16u; ++z) { for (uint32_t y = 0u; y < 16u; ++y) { std::memcpy(dstPtr + (z * 4096u) + (y * 256u), batch[bi].data + (z * 256u) + (y * 16u), 16u); } }                 D3D12_TEXTURE_COPY_LOCATION dstLoc{}; dstLoc.pResource = mVoxelBlockIdTex.Get(); dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dstLoc.SubresourceIndex = 0u;                 D3D12_TEXTURE_COPY_LOCATION srcLoc{}; srcLoc.pResource = mVoxelUploadBuf.Get(); srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;                 srcLoc.PlacedFootprint.Offset = copyOff; srcLoc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8_UINT; srcLoc.PlacedFootprint.Footprint.Width = 16u; srcLoc.PlacedFootprint.Footprint.Height = 16u; srcLoc.PlacedFootprint.Footprint.Depth = 16u; srcLoc.PlacedFootprint.Footprint.RowPitch = 256u;                 const uint32_t tx = (static_cast<uint32_t>(batch[bi].cx) & 15u) * 16u; const uint32_t ty = (static_cast<uint32_t>(batch[bi].cy) & 15u) * 16u; const uint32_t tz = (static_cast<uint32_t>(batch[bi].cz) & 15u) * 16u;                 cmdList->CopyTextureRegion(&dstLoc, tx, ty, tz, &srcLoc, nullptr);             }             std::swap(bToCopy.Transition.StateBefore, bToCopy.Transition.StateAfter); cmdList->ResourceBarrier(1u, &bToCopy);         }     }     CreateRdTex3DSRV(mDevice.Get(), mVoxelBlockIdTex.Get(),      DXGI_FORMAT_R8_UINT,            cpuAt(5u));
+    CreateRdTex2DSRV(mDevice.Get(), (preActorDepth != nullptr) ? preActorDepth : rdDepth, depthSrvFmt, cpuAt(6u));
+    CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor1(), DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(7u));
+    CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor2(), DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(8u));
+    CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor3(), DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(9u));
+    CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor4(), DXGI_FORMAT_R16G16_FLOAT,       cpuAt(10u));
+    CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledDepth(),  DXGI_FORMAT_R32_FLOAT,          cpuAt(11u));
+    ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() }; cmdList->SetDescriptorHeaps(1u, heaps);
+    cmdList->SetComputeRootSignature(mRootSignature.Get()); cmdList->SetPipelineState(mPipelineState.Get());
+    const uint32_t dims[4] = { srcWidth, srcHeight, dstWidth, dstHeight };
+    cmdList->SetComputeRoot32BitConstants(0u, 4u, dims, 0u); cmdList->SetComputeRootConstantBufferView(1u, mCameraCbUpload->GetGPUVirtualAddress() + cbOffset);
+    cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u)); cmdList->SetComputeRootDescriptorTable(3u, gpuAt(7u));
 
     cmdList->Dispatch((dstWidth + 7u) / 8u, (dstHeight + 7u) / 8u, 1u);
 }
@@ -397,13 +410,14 @@ void RenderDragonUnpackPass::DispatchTranslucent(
     CreateRdTex2DSRV(mDevice.Get(), rdTransDepth,          transSrvFmt,                    cpuAt(3u));
     CreateRdTex2DSRV(mDevice.Get(), opaqueDepthCopy,       opqSrvFmt,                      cpuAt(4u));
     CreateRdTex3DSRV(mDevice.Get(), mVoxelBlockIdTex.Get(), DXGI_FORMAT_R8_UINT,           cpuAt(5u));
-    CreateRdTex2DUAV(mDevice.Get(), outC6,                 outC6->GetDesc().Format,        cpuAt(6u));
-    CreateRdTex2DUAV(mDevice.Get(), outC7,                 outC7->GetDesc().Format,        cpuAt(7u));
+    CreateRdTex2DSRV(mDevice.Get(), opaqueDepthCopy,       opqSrvFmt,                      cpuAt(6u));
+    CreateRdTex2DUAV(mDevice.Get(), outC6,                 outC6->GetDesc().Format,        cpuAt(7u));
+    CreateRdTex2DUAV(mDevice.Get(), outC7,                 outC7->GetDesc().Format,        cpuAt(8u));
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() }; cmdList->SetDescriptorHeaps(1u, heaps);
     cmdList->SetComputeRootSignature(mRootSignature.Get()); cmdList->SetPipelineState(mTransPipelineState.Get());
     const uint32_t dims[4] = { width, height, width, height };
     cmdList->SetComputeRoot32BitConstants(0u, 4u, dims, 0u); cmdList->SetComputeRootConstantBufferView(1u, mCameraCbUpload->GetGPUVirtualAddress() + cbOffset);
-    cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u)); cmdList->SetComputeRootDescriptorTable(3u, gpuAt(6u));
+    cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u)); cmdList->SetComputeRootDescriptorTable(3u, gpuAt(7u));
     cmdList->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
 }
 

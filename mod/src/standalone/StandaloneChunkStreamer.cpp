@@ -80,6 +80,8 @@ std::deque<SubchunkKey>                             g_DirtyQueue;
 std::unordered_set<SubchunkKey, SubchunkKeyHash>    g_QueuedSet;
 std::unordered_set<SubchunkKey, SubchunkKeyHash>    g_BuiltSet;
 std::unordered_map<SubchunkKey, uint8_t, SubchunkKeyHash> g_EmptyBuildCounts;
+std::unordered_map<SubchunkKey, uint32_t, SubchunkKeyHash> g_EmptyRetryFrame;
+uint32_t                                                   g_EmptyRetryTick = 0u;
 
 // w54: Toroidal-safe 256^3 voxel-ID cache + SubChunk storage-pointer tracker + camera block pos
 struct VoxelSlice4K { uint8_t data[4096]; };
@@ -117,6 +119,7 @@ void OnSubchunkEvictedFromGpu(int32_t cx, int32_t cy, int32_t cz) noexcept {
     std::lock_guard<std::mutex> lk(g_QueueMutex);
     g_BuiltSet.erase(k);
     g_EmptyBuildCounts.erase(k);
+    g_EmptyRetryFrame.erase(k);
 }
 std::unordered_map<const void*, CachedBlockInfo>    g_BlockCache;
 
@@ -126,6 +129,7 @@ void EnqueueSubchunk(int32_t cx, int32_t cy, int32_t cz, bool urgent) noexcept {
     std::lock_guard<std::mutex> lk(g_QueueMutex);
     g_BuiltSet.erase(k);
     g_EmptyBuildCounts.erase(k);
+    g_EmptyRetryFrame.erase(k);
     if (g_QueuedSet.find(k) != g_QueuedSet.end()) return;
     if (g_DirtyQueue.size() >= 8192u) return;
     g_QueuedSet.insert(k);
@@ -291,6 +295,62 @@ void EmitSubBoxUv(std::vector<BridgeChunkVertex>& v, std::vector<uint32_t>& idx,
     const size_t s = v.size(); EmitSubBox(v, idx, bx, by, bz, x0, y0, z0, x1, y1, z1, mt, ms, cm); for (size_t i = s; i < v.size(); ++i) v[i].uv[0] = u;
 }
 
+void GetTrapdoorBounds(uint8_t meta, float& x0, float& y0, float& z0, float& x1, float& y1, float& z1) noexcept {
+    const bool open       = (meta & 8u) != 0u;
+    const bool upsideDown = (meta & 4u) != 0u;
+    const uint8_t dir     = meta & 3u;
+    if (!open) {
+        x0 = 0.0f; x1 = 1.0f; z0 = 0.0f; z1 = 1.0f;
+        y0 = upsideDown ? 0.8125f : 0.0f;
+        y1 = upsideDown ? 1.0f    : 0.1875f;
+    } else if (dir == 0u) {
+        x0 = 0.0f; x1 = 0.1875f; y0 = 0.0f; y1 = 1.0f; z0 = 0.0f; z1 = 1.0f;
+    } else if (dir == 1u) {
+        x0 = 0.8125f; x1 = 1.0f; y0 = 0.0f; y1 = 1.0f; z0 = 0.0f; z1 = 1.0f;
+    } else if (dir == 2u) {
+        x0 = 0.0f; x1 = 1.0f; y0 = 0.0f; y1 = 1.0f; z0 = 0.0f; z1 = 0.1875f;
+    } else {
+        x0 = 0.0f; x1 = 1.0f; y0 = 0.0f; y1 = 1.0f; z0 = 0.8125f; z1 = 1.0f;
+    }
+}
+
+void EmitOrientedTrapdoorCutout(
+    std::vector<BridgeChunkVertex>& v,
+    std::vector<uint32_t>&          idx,
+    int bx, int by, int bz,
+    uint8_t meta, uint8_t mt, uint8_t ms, float uBase
+) {
+    float x0, y0, z0, x1, y1, z1;
+    GetTrapdoorBounds(meta, x0, y0, z0, x1, y1, z1);
+    const size_t s = v.size();
+    EmitSubBox(v, idx, bx, by, bz, x0, y0, z0, x1, y1, z1, mt, ms, 0u);
+    const bool open   = (meta & 8u) != 0u;
+    const uint8_t dir = meta & 3u;
+    const size_t broadStart = !open ? 0u : ((dir <= 1u) ? 8u : 16u);
+    const size_t broadEnd   = broadStart + 8u;
+    for (size_t i = 0u; i < 24u && (s + i) < v.size(); ++i) {
+        auto& vert = v[s + i];
+        if (i >= broadStart && i < broadEnd) {
+            const float lx = vert.position[0] - static_cast<float>(bx);
+            const float ly = vert.position[1] - static_cast<float>(by);
+            const float lz = vert.position[2] - static_cast<float>(bz);
+            if (!open) {
+                vert.uv[0] = uBase + lx;
+                vert.uv[1] = lz;
+            } else if (dir <= 1u) {
+                vert.uv[0] = uBase + lz;
+                vert.uv[1] = ly;
+            } else {
+                vert.uv[0] = uBase + lx;
+                vert.uv[1] = ly;
+            }
+        } else {
+            vert.uv[0] = 0.0f;
+            vert.uv[1] = 0.0f;
+        }
+    }
+}
+
 void EmitCrossQuadFlora(
     std::vector<BridgeChunkVertex>& v,
     std::vector<uint32_t>&          idx,
@@ -380,6 +440,8 @@ const uint8_t* FindCompoundMapValueNoSeh(const uint8_t* compoundTag, const char*
 
 struct DecodedBlockStates {
     int  weirdoDir   = 0;
+    int  direction   = 0;
+    bool openBit     = false;
     bool upsideDown  = false;
     bool topSlab     = false;
     bool wallPost    = true;
@@ -464,6 +526,14 @@ bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcep
         if (const uint8_t* wd = FindCompoundMapValueNoSeh(statesVar, "weirdo_direction"); wd != nullptr) {
             const int32_t v = *reinterpret_cast<const int32_t*>(wd + 8u);
             if (v >= 0 && v <= 3) { out.weirdoDir = v; out.validStates = true; }
+        }
+        if (const uint8_t* dr = FindCompoundMapValueNoSeh(statesVar, "direction"); dr != nullptr) {
+            const int32_t v = *reinterpret_cast<const int32_t*>(dr + 8u);
+            if (v >= 0 && v <= 3) { out.direction = v; out.validStates = true; }
+        }
+        if (const uint8_t* ob = FindCompoundMapValueNoSeh(statesVar, "open_bit"); ob != nullptr) {
+            out.openBit     = (*reinterpret_cast<const uint8_t*>(ob + 8u)) != 0u;
+            out.validStates = true;
         }
         if (const uint8_t* ud = FindCompoundMapValueNoSeh(statesVar, "upside_down_bit"); ud != nullptr) {
             out.upsideDown  = (*reinterpret_cast<const uint8_t*>(ud + 8u)) != 0u;
@@ -696,13 +766,18 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("snow_layer") || has("carpet") || has("pressure_plate") || has("button") ||
         has("lever") || has("redstone_wire") || has("repeater") || has("comparator") ||
         has("tripwire") || has("sign") || has("banner") || has("waterlily") ||
-        has("lily_pad") || has("moss_carpet") || has("trapdoor") || has("grate") ||
+        has("lily_pad") || has("moss_carpet") || has("grate") ||
         has("chain") || has("fence_gate") || has("door") || has("ladder") ||
         has("web") || has("campfire") || has("crop") || has("wheat") || has("cane") ||
         has("reeds") || has("sapling") || has("portal") || has("end_rod") || has("conduit") ||
         has("amethyst_bud") || has("amethyst_cluster") || has("hopper") || has("lantern");
     const bool isTrueFoliageCutout =
-        has("leaves") || has("vine") || has("azalea") || has("bamboo") || has("cactus");
+        has("leaves") || has("vine") || has("azalea") || has("cactus");
+    const bool isBambooStalk =
+        has("bamboo") && !has("planks") && !has("block") && !has("mosaic") && !has("slab") &&
+        !has("stairs") && !has("fence") && !has("door") && !has("trapdoor") && !has("sign") &&
+        !has("button") && !has("pressure_plate") && !has("sapling");
+    const bool isTrapdoorBlk = has("trapdoor");
     const bool isStairBlk    = has("stairs");
     const bool isHalfSlabBlk = has("slab") && !has("double_");
     const bool isWallBlk     = has("wall") && !has("sign") && !has("torch") && !has("banner") && !has("fan") && !has("coral");
@@ -743,6 +818,26 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     } else if (isLanternShadowBlk) {
         DecodedBlockStates lds{}; TryReadBlockStatesSafe(blkPtr, lds);
         info.voxelClass = 4u; info.shapeKind = 9u; info.shapeMeta = lds.hanging ? 1u : 0u; info.matIdTop = 4u; info.matIdSide = 4u;
+    } else if (isBambooStalk) {
+        info.voxelClass = 4u;
+        info.shapeKind  = 10u; // Slim 3-texel centered bamboo stalk
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = info.matIdTop;
+    } else if (isTrapdoorBlk) {
+        DecodedBlockStates trds{}; TryReadBlockStatesSafe(blkPtr, trds);
+        const bool isSolidTrapdoor =
+            has("spruce_trapdoor") || has("dark_oak_trapdoor") || has("crimson_trapdoor") ||
+            has("warped_trapdoor") || has("mangrove_trapdoor");
+        info.matIdTop  = resolveMat64(0);
+        info.matIdSide = resolveMat64(2);
+        info.shapeMeta = static_cast<uint8_t>((trds.openBit ? 8u : 0u) | (trds.upsideDown ? 4u : 0u) | (trds.direction & 3));
+        if (isSolidTrapdoor) {
+            info.voxelClass = 4u;
+            info.shapeKind  = 11u;
+        } else {
+            info.voxelClass = 7u; // Perforated cutout trapdoor
+            info.shapeKind  = has("copper") ? 1u : 2u; // 1=copper 4-window grate (uBase=8), 2=wood/iron 6-window (uBase=10)
+        }
     } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk || isGrateBlk) {
         DecodedBlockStates ds{};
         if (isStairBlk || isHalfSlabBlk || isWallBlk) {
@@ -1127,6 +1222,17 @@ bool BuildSubchunkMesh(
             for (int z = 0; z < 16; ++z) {
                 const CachedBlockInfo& c = grid[x][y][z];
                 if (c.voxelClass == 0u) continue;
+                if (c.voxelClass == 7u) {
+                    const float uBase = (c.shapeKind == 1u) ? 8.0f : 10.0f;
+                    EmitOrientedTrapdoorCutout(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, c.shapeMeta, c.matIdTop, c.matIdSide, uBase);
+                    if (waterloggedGrid[x][y][z]) {
+                        for (int d = 0; d < 6; ++d) {
+                            const CachedBlockInfo nbI = sampleNeighborInfo(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
+                            if (nbI.voxelClass == 0u) EmitCubeFace(outMesh.waterVerts, outMesh.waterIdx, x, y, z, d, 2u);
+                        }
+                    }
+                    continue;
+                }
                 if (c.voxelClass == 6u) {
                     const float uBase = (c.shapeKind == 2u) ? 4.0f : ((c.shapeKind == 3u) ? 6.0f : 2.0f);
                     const float fHeight = (c.shapeMeta != 0u) ? 0.95f : 0.65f;
@@ -1310,6 +1416,14 @@ bool BuildSubchunkMesh(
                     const float yOff = (c.shapeMeta != 0u) ? 0.0625f : 0.0f;
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.3125f, yOff + 0.00f, 0.3125f, 0.6875f, yOff + 0.125f, 0.6875f, c.matIdTop, c.matIdSide, 0u);
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.34375f, yOff + 0.4375f, 0.34375f, 0.65625f, yOff + 0.5625f, 0.65625f, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 10u) {
+                    // w64: Slim 3-texel centered bamboo stalk
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.40625f, 0.0f, 0.40625f, 0.59375f, 1.0f, 0.59375f, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 11u) {
+                    // w64: Solid oriented 3/16-thick trapdoor
+                    float x0, y0, z0, x1, y1, z1;
+                    GetTrapdoorBounds(c.shapeMeta, x0, y0, z0, x1, y1, z1);
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, x0, y0, z0, x1, y1, z1, c.matIdTop, c.matIdSide, 0u);
                 }
                     continue;
                 }
@@ -1515,6 +1629,7 @@ void StandaloneChunkStreamer::NotifyBlockChanged(int32_t bx, int32_t by, int32_t
         }
         g_BuiltSet.erase(k);
         g_EmptyBuildCounts.erase(k);
+    g_EmptyRetryFrame.erase(k);
         if (g_QueuedSet.find(k) == g_QueuedSet.end() && g_DirtyQueue.size() < 8192u) {
             g_QueuedSet.insert(k);
             g_DirtyQueue.push_front(k);
@@ -1833,6 +1948,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             g_QueuedSet.clear();
             g_BuiltSet.clear();
             g_EmptyBuildCounts.clear();
+            g_EmptyRetryFrame.clear();
         }
         g_BlockCache.clear();
         g_VoxelSliceCache.clear();
@@ -1867,6 +1983,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         if (periodicRetry && (++sEmptyClearCycle >= 5u)) {
             sEmptyClearCycle = 0u;
             g_EmptyBuildCounts.clear();
+            g_EmptyRetryFrame.clear();
         }
     }
     if (movedChunk || periodicRetry) {
@@ -1882,7 +1999,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 for (auto it = g_BuiltSet.begin(); it != g_BuiltSet.end(); ) {
                     if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 13 ||
                         std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 13) {
-                        farEvict.push_back(*it); g_EmptyBuildCounts.erase(*it);
+                        farEvict.push_back(*it); g_EmptyBuildCounts.erase(*it); g_EmptyRetryFrame.erase(*it);
                         it = g_BuiltSet.erase(it);
                     } else {
                         ++it;
@@ -1943,9 +2060,14 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         const int32_t minSy = std::max(-4, std::min(camCy - 6, 2));
         const int32_t maxSy = std::min(19, camCy + 4);
         std::lock_guard<std::mutex> lk(g_QueueMutex);
-        auto emptyTries = [](const SubchunkKey& sk) noexcept -> uint8_t {
-            auto it = g_EmptyBuildCounts.find(sk);
-            return (it != g_EmptyBuildCounts.end()) ? it->second : 0u;
+        ++g_EmptyRetryTick;
+        auto canQueue = [&](const SubchunkKey& sk) noexcept -> bool {
+            if (g_BuiltSet.find(sk) != g_BuiltSet.end() || g_QueuedSet.find(sk) != g_QueuedSet.end()) return false;
+            auto eit = g_EmptyBuildCounts.find(sk);
+            if (eit != g_EmptyBuildCounts.end() && eit->second >= 4u) return false;
+            auto rit = g_EmptyRetryFrame.find(sk);
+            if (rit != g_EmptyRetryFrame.end() && g_EmptyRetryTick < rit->second) return false;
+            return g_DirtyQueue.size() < 8192u;
         };
         for (int r = 2; r >= 0; --r) {
             for (int dx = -r; dx <= r; ++dx) {
@@ -1955,8 +2077,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                         const int32_t sy = camCy + dy;
                         if (sy < -8 || sy > 24) continue;
                         const SubchunkKey k{ camCx + dx, sy, camCz + dz };
-                        if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() && emptyTries(k) < 4u &&
-                            g_DirtyQueue.size() < 8192u) {
+                        if (canQueue(k)) {
                             g_QueuedSet.insert(k);
                             g_DirtyQueue.push_front(k);
                         }
@@ -1970,8 +2091,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                     if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
                     for (int32_t sy = minSy; sy <= maxSy; ++sy) {
                         const SubchunkKey k{ camCx + dx, sy, camCz + dz };
-                        if (g_BuiltSet.find(k) == g_BuiltSet.end() && g_QueuedSet.find(k) == g_QueuedSet.end() && emptyTries(k) < 4u &&
-                            g_DirtyQueue.size() < 8192u) {
+                        if (canQueue(k)) {
                             g_QueuedSet.insert(k);
                             g_DirtyQueue.push_back(k);
                         }
@@ -2011,10 +2131,12 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 if (hasData) {
                     g_BuiltSet.insert(key);
                     g_EmptyBuildCounts.erase(key);
+                    g_EmptyRetryFrame.erase(key);
                 } else {
-                    // w47: NEVER permanently seal empty subchunks in g_BuiltSet (prevents dark chunks during flight streaming race).
+                    // w47/w64: Exponential cooldown for empty subchunks (prevents 3.6ms idle CPU burn while keeping flight streaming instant).
                     uint8_t& cnt = g_EmptyBuildCounts[key];
                     if (cnt < 250u) ++cnt;
+                    g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u));
                 }
             }
             if (hasData) {
@@ -2035,6 +2157,10 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             }
         } else {
             g_LastBuildErr.store(1, std::memory_order_relaxed);
+            std::lock_guard<std::mutex> lk(g_QueueMutex);
+            uint8_t& cnt = g_EmptyBuildCounts[key];
+            if (cnt < 250u) ++cnt;
+            g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u));
         }
 
         ++processed;

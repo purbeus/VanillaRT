@@ -1584,7 +1584,15 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                 WriteCalibrationLine(fbuf);
                             }
                         }
+                        int actorIdx = -1;
+                        if (targets.firstActorPrepassCmdList != nullptr) {
+                            for (UINT ai = 0u; ai < NumCommandLists; ++ai) {
+                                if (ppCommandLists[ai] == targets.firstActorPrepassCmdList) { actorIdx = static_cast<int>(ai); break; }
+                            }
+                        }
+                        const bool hasPreActorCopy = (actorIdx >= 0 && actorIdx < opaqueIdx);
                         const bool resetOk =
+                            (!hasPreActorCopy || (SUCCEEDED(slot.allocA0->Reset()) && SUCCEEDED(slot.listA0->Reset(slot.allocA0.Get(), nullptr)))) &&
                             SUCCEEDED(slot.allocA->Reset()) &&
                             SUCCEEDED(slot.listA->Reset(slot.allocA.Get(), nullptr)) &&
                             (!hasTranslucentSplice || (SUCCEEDED(slot.allocA2->Reset()) && SUCCEEDED(slot.listA2->Reset(slot.allocA2.Get(), nullptr)))) &&
@@ -1594,7 +1602,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             SUCCEEDED(slot.listB->Reset(slot.allocB.Get(), nullptr));
 
                         if (resetOk &&
-                            hook.RecordRdSpliceLists(slot.listA.Get(), slot.listA2.Get(), slot.listCPre.Get(), slot.listC.Get(), slot.listB.Get(), targets, hasTranslucentSplice, hasForwardSplice)) {
+                            hook.RecordRdSpliceLists(slot.listA0.Get(), slot.listA.Get(), slot.listA2.Get(), slot.listCPre.Get(), slot.listC.Get(), slot.listB.Get(), targets, hasPreActorCopy, hasTranslucentSplice, hasForwardSplice)) {
                             static const bool sSkipShadowsEnv = []() noexcept {
                                 char buf[16]{};
                                 const DWORD n = GetEnvironmentVariableA("VANILLART_RD_SKIP_SHADOWS", buf, sizeof(buf));
@@ -1614,6 +1622,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             auto& rdFe = RenderDragonFrontend::Instance();
                             for (UINT i = 0u; i < NumCommandLists; ++i) {
                                 const bool isAnchorIdx =
+                                    static_cast<int>(i) == actorIdx ||
                                     static_cast<int>(i) == opaqueIdx ||
                                     static_cast<int>(i) == transIdx ||
                                     static_cast<int>(i) == fwdBegIdx ||
@@ -1627,6 +1636,9 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                 if (!isAnchorIdx && sSkipDeadVv && rdFe.IsDeadVvOnlyCmdList(gclSkip)) {
                                     ++skippedVvCount;
                                     continue;
+                                }
+                                if (hasPreActorCopy && static_cast<int>(i) == actorIdx) {
+                                    spliced.push_back(slot.listA0.Get());
                                 }
                                 if (hasForwardSplice && static_cast<int>(i) == fwdBegIdx) {
                                     spliced.push_back(slot.listCPre.Get());
@@ -2538,12 +2550,14 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                 hook.mCameraUpdated     = false;
                 hook.mFramesSinceCamera = 0u;
                 hook.mResetDlssHistory  = true;
+                hook.mCamera.InvalidateHistory();
                 g_PendingCamQueue.clear();
-                hook.PurgeTrackedResourceMapsLocked();
+                g_RdNeedsCamDrain.store(true, std::memory_order_release);
+                // w64: DO NOT call PurgeTrackedResourceMapsLocked() on menu exit!
+                // Bedrock reuses its RTV/DSV descriptor heaps and G-buffer textures on world reload.
                 dxr::ActorGeometryCapture::Instance().ResetFrameCaptures();
-                dxr::ActorGeometryCapture::Instance().ClearCbvDescriptorMap();
                 RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false, false);
-                RenderDragonFrontend::Instance().OnBeforeResize();
+                RenderDragonFrontend::Instance().ResetForMenuExit();
                 if (hook.mServices.logInfo != nullptr) {
                     hook.mServices.logInfo("[RD_MENU] Camera idle >15 frames; disarmed world splice for main menu");
                 }
@@ -3156,11 +3170,22 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
     if (SUCCEEDED(hr)) {
         {
             std::lock_guard<std::mutex> lock(hook.mMutex);
+            // w64: Only erase stale RTV entries matching destroyed swapchain backbuffers;
+            // preserve non-backbuffer MRT heaps that Bedrock hasn't recreated yet.
+            for (ID3D12Resource* oldBb : hook.mSwapchainBackbuffers) {
+                for (auto it = hook.mRtvToResource.begin(); it != hook.mRtvToResource.end(); ) {
+                    if (it->second == oldBb) {
+                        it = hook.mRtvToResource.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
             hook.mSwapchainBackbuffers.clear();
             hook.mArkeRgba16fTargets.clear();
             g_PendingCamQueue.clear();
             g_RdNeedsCamDrain.store(true, std::memory_order_release);
-            hook.PurgeTrackedResourceMapsLocked();
+            hook.mPendingResizeResetFrames = 4u;
             hook.mFrameRes.colortex0    = nullptr;
             hook.mFrameRes.colortex1    = nullptr;
             hook.mFrameRes.colortex2    = nullptr;

@@ -23,6 +23,7 @@ struct RenderDragonFrameTargets {
     ID3D12Resource* linearDepthR32   = nullptr; // R32_FLOAT
     ID3D12Resource* deferredHdr      = nullptr; // R11G11B10_FLOAT (bound with opaqueDepth)
     ID3D12Resource* preHudLdr        = nullptr; // R8G8B8A8_UNORM (single RT, no DSV, before swapchain UI)
+    ID3D12GraphicsCommandList* firstActorPrepassCmdList   = nullptr;
     ID3D12GraphicsCommandList* opaqueGbufDoneCmdList      = nullptr;
     ID3D12GraphicsCommandList* translucentGbufDoneCmdList = nullptr;
     ID3D12GraphicsCommandList* preHudDoneCmdList          = nullptr;
@@ -86,6 +87,7 @@ public:
 
     void OnPresent(uint32_t frameIndex) noexcept;
     void OnBeforeResize() noexcept;
+    void ResetForMenuExit() noexcept;
 
     [[nodiscard]] RenderDragonFrameTargets Targets() const noexcept {
         std::lock_guard<std::mutex> lock(mMutex);

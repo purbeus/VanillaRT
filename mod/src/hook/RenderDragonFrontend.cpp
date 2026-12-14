@@ -265,6 +265,7 @@ static size_t FeSubobjSize(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
 void RenderDragonFrontend::OnCreatePipelineStateStream(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept {
     if (!mEnabled || desc == nullptr || desc->pPipelineStateSubobjectStream == nullptr || desc->SizeInBytes < 8u || pso == nullptr) return;
     D3D12_SHADER_BYTECODE vs{}, ps{}; bool isCs = false; D3D12_RT_FORMAT_ARRAY rta{}; DXGI_FORMAT dsv = DXGI_FORMAT_UNKNOWN;
+    D3D12_INPUT_LAYOUT_DESC il{};
     const auto* cur = static_cast<const uint8_t*>(desc->pPipelineStateSubobjectStream); const auto* end = cur + desc->SizeInBytes;
     while (cur + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) <= end) {
         D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st{}; std::memcpy(&st, cur, sizeof(st));
@@ -273,12 +274,13 @@ void RenderDragonFrontend::OnCreatePipelineStateStream(const D3D12_PIPELINE_STAT
         if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS) std::memcpy(&vs, pay, sz);
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS) std::memcpy(&ps, pay, sz);
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) isCs = true;
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT) std::memcpy(&il, pay, sz);
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS) std::memcpy(&rta, pay, sz);
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT) std::memcpy(&dsv, pay, sz);
         cur = pay + ((sz + 7u) & ~size_t(7u));
     }
     if (isCs) { std::unique_lock<std::shared_mutex> lk(mPsoMutex); mPsoClasses[pso] = PsoClass::VvCompute; mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed); return; }
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC synth{}; synth.VS = vs; synth.PS = ps;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC synth{}; synth.VS = vs; synth.PS = ps; synth.InputLayout = il;
     synth.NumRenderTargets = (rta.NumRenderTargets <= 8u) ? rta.NumRenderTargets : 8u;
     for (UINT i = 0u; i < synth.NumRenderTargets; ++i) synth.RTVFormats[i] = rta.RTFormats[i];
     synth.DSVFormat = dsv; OnCreateGraphicsPipelineState(&synth, pso);
@@ -311,6 +313,12 @@ void RenderDragonFrontend::OnSetPipelineState(ID3D12GraphicsCommandList* cmdList
     }
     if (auto* e = FindOrInsertCmdEntry(cmdList)) {
         e->psoSkip.store(pSkip, std::memory_order_relaxed);
+    }
+    if (pSkip == static_cast<uint8_t>(PsoClass::ActorPrepass)) {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (mTargets.firstActorPrepassCmdList == nullptr) {
+            mTargets.firstActorPrepassCmdList = cmdList;
+        }
     }
 }
 
@@ -752,6 +760,7 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
             }
         }
         mOpaqueDsvLockedThisFrame           = false;
+        mTargets.firstActorPrepassCmdList   = nullptr;
         mTargets.opaqueGbufDoneCmdList      = nullptr;
         mTargets.translucentGbufDoneCmdList = nullptr;
         mTranslucentGbufReadyThisFrame.store(false, std::memory_order_release);
@@ -834,6 +843,12 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mLocked    = false;
     mLoggedW   = 0u;
     mLoggedH   = 0u;
+}
+
+void RenderDragonFrontend::ResetForMenuExit() noexcept {
+    // w64: Clear per-frame cmdlist latches and cached frame-target pointers without
+    // wiping D3D12ArkeHook's RTV/DSV descriptor maps (Bedrock reuses MRT heaps on reload).
+    OnBeforeResize();
 }
 
 } // namespace vanillart::hook

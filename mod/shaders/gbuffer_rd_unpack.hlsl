@@ -35,6 +35,7 @@ Texture2D<float4>                 g_RdNormal           : register(t2);
 Texture2D<float>                  g_RdDepth            : register(t3);
 StructuredBuffer<EntityMotionBox> g_EntityMotionBoxes  : register(t4);
 Texture3D<uint>                   g_VoxelBlockIdTex    : register(t5);
+Texture2D<float>                  g_PreActorDepth      : register(t6);
 
 RWTexture2D<unorm float4> g_DstC1    : register(u0);
 RWTexture2D<unorm float4> g_DstC2    : register(u1);
@@ -184,6 +185,17 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float metalReflBoost   = 0.5 + float((g_Pad0 >> 8u) & 0xFFu) * (1.0 / 255.0);
     float dielecGlossBoost = 0.5 + float((g_Pad0 >> 16u) & 0xFFu) * (1.0 / 255.0);
     bool  genNormEnabled   = ((g_Pad0 >> 24u) & 1u) != 0u;
+    bool  hasPreActorDepth = ((g_Pad0 >> 25u) & 1u) != 0u;
+
+    // w64: Pixel-perfect hardware entity mask from pre-ActorPrepass depth snapshot.
+    // Any non-sky pixel whose final opaqueDepth is closer than preActorDepth was rasterized by ActorPrepass.
+    if (hasPreActorDepth) {
+        float preActorD = g_PreActorDepth.Load(int3(srcPx, 0)).r;
+        bool closerThanTerrain = (g_DepthInverted != 0u) ? (depth > preActorD + 1e-6) : (depth < preActorD - 1e-6);
+        if (closerThanTerrain) {
+            entityMask = 0.75;
+        }
+    }
 
     // When VanillaRT IntegratedPBR+ has precedence (packPbrBlend -> 0), keep block face normals crisp & axis-aligned
     // so Stage D native-res extruded 16x16 bevel normals dominate over soft pack bump maps (e.g. Actions & Stuff).
