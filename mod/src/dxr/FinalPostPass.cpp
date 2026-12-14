@@ -42,7 +42,7 @@ struct alignas(16) FinalPostCBData {
     float    postOpticsA[4]{ 0.85f, 0.35f, 0.75f, 0.06f }; // x=genNormSharpness, y=genNormCrevice, z=purkinjeStr, w=purkinjeThresh
     float    postOpticsB[4]{ 0.80f, 1.00f, 0.65f, 3.50f }; // x=heatShimmerStr, y=heatShimmerSpd, z=starGlareStr, w=starGlareThresh
     float    postGradeC[4]{ 0.20f, 0.98f, 1.00f, 0.00f };  // x=vibrance, y=lowerCurve, z=upperCurve, w=colorTint
-    float    postGradeD[4]{ 0.00f, 0.26f, 1.00f, 0.00f };  // x=colorTemp, y=highlightDesat, z=toneMapMode, w=pad
+    float    postGradeD[4]{ 0.00f, 0.26f, 1.00f, 0.00f };  // x=colorTemp, y=highlightDesat, z=toneMapMode, w=sunEl
 };
 static_assert(sizeof(FinalPostCBData) == 368u, "FinalPostCBData ABI mismatch");
 static_assert(sizeof(FinalPostCBData) <= 512u, "FinalPostCBData must fit within 512-byte CB slice");
@@ -612,7 +612,7 @@ void FinalPostPass::Dispatch(
     cb.postGradeD[0] = settings.colorTemp;
     cb.postGradeD[1] = settings.highlightDesat;
     cb.postGradeD[2] = static_cast<float>(settings.toneMapMode);
-    cb.postGradeD[3] = 0.0f;
+    cb.postGradeD[3] = fc.sunRadiance[3]; // signed sun elevation sin(theta) (-1..+1)
     cb.postOpticsA[0] = settings.generatedNormalSharpness;
     cb.postOpticsA[1] = settings.generatedNormalCrevice;
     cb.postOpticsA[2] = settings.purkinjeStrength;
