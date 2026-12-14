@@ -96,15 +96,14 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"
     };
-    // w75: Split exposure compute (LuminanceHistogram + BilateralGrid, skipped on EVERY spliced frame >= 1
-    // so Frame-0 pre-exposed s_PreviousFrameAverageLuminanceTexture stays locked without daytime saturation)
-    // from volume compute (PopulateVolume + VolumetricsShadows, keeping the 4-frame world/resize warmup).
-    // ClearVolume + VolumeScattering stay unskipped so s_ScatteringBuffer0.a == 1.0 transmittance on every frame.
+    // w77: Skip PopulateVolume, VolumetricsShadows & VolumeScattering together after 3 clean unspliced
+    // world-entry warmup frames so multi-buffered ping-pong s_ScatteringBuffer0 never oscillates/drifts.
+    // ClearVolume stays unskipped so the clean buffer stays at transmittance 1.0.
     static const std::unordered_set<std::string> kSkipExposureComputeSet = {
         "BilateralGrid.material.bin", "LuminanceHistogram.material.bin"
     };
     static const std::unordered_set<std::string> kSkipVolumeComputeSet = {
-        "PopulateVolume.material.bin", "VolumetricsShadows.material.bin"
+        "PopulateVolume.material.bin", "VolumetricsShadows.material.bin", "VolumeScattering.material.bin"
     };
     static const std::unordered_set<std::string> kUiKeepSet = {
         "UIBase.material.bin", "UIBlit.material.bin", "UIFill.material.bin",
@@ -561,10 +560,17 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             const uint32_t gW = static_cast<uint32_t>(d0.Width);
             const uint32_t gH = d0.Height;
             if (mTargets.width != 0u && (mTargets.width != gW || mTargets.height != gH)) {
-                // w49: Disarm VV pass skipping immediately on resolution change so Mojang tonemapper re-locks preHudLdr (no black screen!)
+                // w49/w77: Full per-frame target/latch reset on resolution change so all MRTs + forward/hand
+                // latches re-lock cleanly at the new size in the very same frame without stale pointers.
                 mTargets                   = {};
+                g_HandForwardCmdList       = nullptr;
                 mOpaqueDsvLockedThisFrame  = false;
                 mDepthRolesLockedByBarrier = false;
+                mGbufDoneCmdLists.clear();
+                mShadowCandidateCmdLists.clear();
+                mDisqualifiedShadowCmdLists.clear();
+                mDeadVvCandidateCmdLists.clear();
+                mDisqualifiedDeadVvCmdLists.clear();
                 mLocked                    = false;
                 mLastFrameSpliced.store(false, std::memory_order_relaxed);
                 mSkipShadowsActive.store(false, std::memory_order_relaxed);
@@ -581,17 +587,22 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             mTargets.gbuf2Fp16   = rtvs[2];
             mTargets.width       = gW;
             mTargets.height      = gH;
-            if (!mDepthRolesLockedByBarrier) {
+            const D3D12_RESOURCE_DESC dsvDesc = dsv->GetDesc();
+            const bool dsvMatchesGbuf = (dsvDesc.Width == gW && dsvDesc.Height == gH);
+            if (!mDepthRolesLockedByBarrier && dsvMatchesGbuf) {
                 if (!mOpaqueDsvLockedThisFrame) {
                     mTargets.opaqueDepth      = dsv;
                     mOpaqueDsvLockedThisFrame = true;
                 } else if (dsv != mTargets.opaqueDepth) {
                     mTargets.translucentDepth = dsv;
                 }
-            } else if (mTargets.translucentDepth == nullptr && dsv != mTargets.opaqueDepth) {
+            } else if (mTargets.translucentDepth == nullptr && dsvMatchesGbuf && dsv != mTargets.opaqueDepth) {
                 mTargets.translucentDepth = dsv;
             }
-            const bool isMainOpaque = (dsv == mTargets.opaqueDepth);
+            if (mTargets.HasOpaqueGBuffer()) {
+                mLocked = true;
+            }
+            const bool isMainOpaque = dsvMatchesGbuf && (dsv == mTargets.opaqueDepth);
             if (cmdList != nullptr) {
                 if (auto* e = FindOrInsertCmdEntry(cmdList)) {
                     const uint8_t opqFlag = isMainOpaque ? 1u : 0u;
@@ -896,6 +907,12 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mFrameIndex = frameIndex;
         if (mTargets.HasOpaqueGBuffer()) {
             mLocked = true;
+            if (mOpaquePrepassDraws.load(std::memory_order_relaxed) > 0u) {
+                const uint32_t curWarm = mWorldWarmupFrames.load(std::memory_order_relaxed);
+                if (curWarm < 3u) {
+                    mWorldWarmupFrames.store(curWarm + 1u, std::memory_order_relaxed);
+                }
+            }
             if (mTargets.width != mLoggedW || mTargets.height != mLoggedH) {
                 mLoggedW  = mTargets.width;
                 mLoggedH  = mTargets.height;
@@ -995,8 +1012,10 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
 }
 
 void RenderDragonFrontend::ResetForMenuExit() noexcept {
-    // w64: Clear per-frame cmdlist latches and cached frame-target pointers without
+    // w64/w77: Clear per-frame cmdlist latches and cached frame-target pointers without
     // wiping D3D12ArkeHook's RTV/DSV descriptor maps (Bedrock reuses MRT heaps on reload).
+    // Reset world-entry warmup ONLY on menu exit/world load so resize never flashes vanilla.
+    mWorldWarmupFrames.store(0u, std::memory_order_release);
     OnBeforeResize();
 }
 

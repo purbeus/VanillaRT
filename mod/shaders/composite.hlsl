@@ -149,7 +149,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
     DIReservoir outRes; outRes.lightIndex = 0xFFFFFFFFu; outRes.targetPdf = 0.0; outRes.weightSum = 0.0; outRes.M = 0.0; outRes.hitPos = float3(0,0,0); outRes.rngState = 0u;
     bool isSky = IsSkyPixel(matFlags, depth);
     if (WaveActiveAllTrue(isSky)) {
-        float3 skyDir = normalize(ReconstructRelPosTexel(px, (g_DepthInverted != 0u) ? 0.001 : 0.999));
+        float3 skyDir = ReconstructUnjitteredDirTexel(px);
         float3 skyCol = EvaluateSkyEx(skyDir, true, skySteps, sunsetW, cloudSss);
         float3 volCol = SampleVolumetricBilateral(px, 128.0);
         float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));
@@ -159,7 +159,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         return;
     }
     if (isSky) {
-        float3 skyDir = normalize(ReconstructRelPosTexel(px, (g_DepthInverted != 0u) ? 0.001 : 0.999));
+        float3 skyDir = ReconstructUnjitteredDirTexel(px);
         float3 skyCol = EvaluateSkyEx(skyDir, true, skySteps, sunsetW, cloudSss);
         float3 volCol = SampleVolumetricBilateral(px, 128.0);
         float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));
@@ -714,7 +714,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         if (lSlot == 0xFFFFFFFFu || lSlot >= g_EmissiveLightCount) continue;
                         float3 contrib = isTop ? bestC[tk] : nearC[tk - kTopCount];
                         float  candLum = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                        if (sunLum > 0.45 && candLum < 0.012) continue;
+                        if (sunLum > 0.45 && candLum < 0.002) continue;
                         EmissiveLight cl = g_EmissiveLights[lSlot];
                         float3 toL = cl.position - directWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                         float3 xiS  = float3(NextFloat(rng), NextFloat(rng), NextFloat(rng));

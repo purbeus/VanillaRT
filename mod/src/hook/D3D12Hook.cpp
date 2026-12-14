@@ -1541,7 +1541,16 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                         WriteCalibrationLine(tb);
                     }
                 }
-                if (opaqueIdx >= 0 && preHudIdx > opaqueIdx && targets.opaquePrepassDraws > 0u) {
+                const bool warmupDone = RenderDragonFrontend::Instance().IsWorldWarmupComplete();
+                const char* resizeSkipReason = nullptr;
+                if (!warmupDone) {
+                    resizeSkipReason = "worldWarmup";
+                } else if (opaqueIdx < 0 || preHudIdx <= opaqueIdx) {
+                    resizeSkipReason = "idxOrder";
+                } else if (targets.opaquePrepassDraws == 0u) {
+                    resizeSkipReason = "noOpaqueDraws";
+                }
+                if (warmupDone && opaqueIdx >= 0 && preHudIdx > opaqueIdx && targets.opaquePrepassDraws > 0u) {
                     ScopedInternalGuard guard;
                     if (hook.EnsureRdSpliceResources(targets.width, targets.height)) {
                         const uint32_t slotIdx = hook.mRdSpliceCursor % kRdSpliceSlots;
@@ -1683,12 +1692,33 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             slot.fenceValue = hook.mRdSpliceFenceVal;
                             return;
                         } else {
+                            resizeSkipReason = "recordFailed";
                             WriteCalibrationLine("[RD_SPLICE_ERR] Alloc/List Reset or RecordRdSpliceLists failed");
                         }
                     } else {
+                        resizeSkipReason = "ensureResFailed";
                         WriteCalibrationLine("[RD_SPLICE_ERR] EnsureRdSpliceResources failed");
                     }
                 }
+                if (resizeSkipReason != nullptr && hook.mResizeSkipLogFrames > 0u && NumCommandLists >= 16u) {
+                    char rsk[256]{};
+                    std::snprintf(rsk, sizeof(rsk),
+                        "[RESIZE_SKIP] frame=%u reason=%s targets=%ux%u swap=%ux%u preHud=%d fwd=%p opaqueDraws=%u",
+                        hook.mFrameIndex, resizeSkipReason, targets.width, targets.height,
+                        hook.mFrameRes.outputWidth, hook.mFrameRes.outputHeight,
+                        hasPreHud ? 1 : 0, static_cast<void*>(targets.deferredHdr), targets.opaquePrepassDraws);
+                    WriteCalibrationLine(rsk);
+                }
+            } else if (hook.mResizeSkipLogFrames > 0u && NumCommandLists >= 16u) {
+                const char* missReason = !camReady ? "noCam" : (!hasGbuf ? "noGbuf" : (!hasPreHud ? "noPreHud" : "noDoneCmds"));
+                char rsk[256]{};
+                std::snprintf(rsk, sizeof(rsk),
+                    "[RESIZE_SKIP] frame=%u reason=%s targets=%ux%u swap=%ux%u g0=%p d0=%p preHud=%p",
+                    hook.mFrameIndex, missReason, targets.width, targets.height,
+                    hook.mFrameRes.outputWidth, hook.mFrameRes.outputHeight,
+                    static_cast<void*>(targets.gbuf0Uint16), static_cast<void*>(targets.opaqueDepth),
+                    static_cast<void*>(targets.preHudLdr));
+                WriteCalibrationLine(rsk);
             }
 
             if (NumCommandLists >= 16u) {
@@ -2615,6 +2645,9 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         if (hook.mFrameIndex == 1u && hook.mServices.logInfo != nullptr) {
             hook.mServices.logInfo("VanillaRT: first SwapChain::Present observed");
         }
+        if (hook.mResizeSkipLogFrames > 0u) {
+            --hook.mResizeSkipLogFrames;
+        }
         if (hook.mCalibCapturing) {
             char summary[512]{};
             std::snprintf(
@@ -3236,10 +3269,8 @@ void D3D12ArkeHook::PrepareForSwapChainResize() noexcept {
 }
 
 void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT Height) noexcept {
-    WorldResetCallback histResetCb;
     {
         std::lock_guard<std::mutex> lock(mMutex);
-        histResetCb = mLightingHistoryResetCb;
         // w64: Only erase stale RTV entries matching destroyed swapchain backbuffers;
         // preserve non-backbuffer MRT heaps that Bedrock hasn't recreated yet.
         for (ID3D12Resource* oldBb : mSwapchainBackbuffers) {
@@ -3257,6 +3288,7 @@ void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT
         g_RdNeedsCamDrain.store(true, std::memory_order_release);
         mPendingResizeResetFrames = 6u;
         mResizeDiagLogFrames      = 10u;
+        mResizeSkipLogFrames      = 30u;
         mRdSplicedThisFrame       = false;
         mFrameRes.colortex0       = nullptr;
         mFrameRes.colortex1       = nullptr;
@@ -3335,9 +3367,7 @@ void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT
             WriteCalibrationLine(rbBuf);
         }
     }
-    if (histResetCb) {
-        histResetCb();
-    }
+    // w77: Preserve world-space SHaRC cache across swapchain resize (keep RequestFullWorldReset ONLY in TriggerWorldReset).
     if (mStateTracker != nullptr) {
         mStateTracker->DeferReleaseResources();
     }

@@ -38,7 +38,17 @@ struct RenderDragonFrameTargets {
     uint32_t        opaquePrepassDraws = 0u;
 
     [[nodiscard]] bool HasOpaqueGBuffer() const noexcept {
-        return gbuf0Uint16 && gbuf1Unorm8 && gbuf2Fp16 && opaqueDepth && width > 0u && height > 0u;
+        if (!gbuf0Uint16 || !gbuf1Unorm8 || !gbuf2Fp16 || !opaqueDepth || width == 0u || height == 0u) {
+            return false;
+        }
+        const auto d0 = gbuf0Uint16->GetDesc();
+        const auto d1 = gbuf1Unorm8->GetDesc();
+        const auto d2 = gbuf2Fp16->GetDesc();
+        const auto dd = opaqueDepth->GetDesc();
+        return d0.Width == width && d0.Height == height &&
+               d1.Width == width && d1.Height == height &&
+               d2.Width == width && d2.Height == height &&
+               dd.Width == width && dd.Height == height;
     }
 };
 
@@ -88,6 +98,8 @@ public:
     [[nodiscard]] bool IsCommandListMainOpaqueGbuf(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] uint32_t WorldWarmupFrames() const noexcept { return mWorldWarmupFrames.load(std::memory_order_acquire); }
+    [[nodiscard]] bool IsWorldWarmupComplete() const noexcept { return mWorldWarmupFrames.load(std::memory_order_acquire) >= 3u; }
 
     void OnPresent(uint32_t frameIndex) noexcept;
     void OnBeforeResize() noexcept;
@@ -167,6 +179,7 @@ private:
     std::atomic<bool>                              mForwardSpliceActive{ false };
     std::atomic<bool>                              mCurrentFrameHasForwardSplice{ false };
     std::atomic<uint32_t>                          mSplicedWorldFrames{ 0u };
+    std::atomic<uint32_t>                          mWorldWarmupFrames{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDispatches{ 0u };

@@ -129,8 +129,8 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
 
     if (!mRdOutputLdr || !mRdC6 || !mRdC7 || !mRdOpaqueDepthCopy || !mPreActorDepth || mRdOutputW != outW || mRdOutputH != outH) {
         if (mRdOutputW != 0u && (mRdOutputW != outW || mRdOutputH != outH)) {
-            // w57/w64/w75: Bedrock resizes its deferred MRT 1-2 frames AFTER ResizeBuffers; flush GPU idle and reset
-            // DLSS-RR + camera queue/history + actor captures + volumetric/TexelCache history (eliminates post-resize black flash).
+            // w57/w64/w77: Bedrock resizes its deferred MRT 1-2 frames AFTER ResizeBuffers; flush GPU idle and reset
+            // DLSS-RR + camera queue/history + actor captures + volumetric history while KEEPING world-space SHaRC warm!
             FlushCommandQueueIdle(mDevice, mCommandQueue);
             dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
             g_FinalPostPass.DeferReleaseSizedResources();
@@ -141,7 +141,6 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
             if (mStreamline != nullptr) {
                 mStreamline->FreeViewportResources();
             }
-            WorldResetCallback histResetCb;
             {
                 std::lock_guard<std::mutex> lock(mMutex);
                 // w70: Preserve the newest same-frame camera across EnsureRdSpliceResources so frame 0
@@ -154,11 +153,8 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
                 mResetDlssHistory         = true;
                 mPendingResizeResetFrames = 6u;
                 mResizeDiagLogFrames      = 10u;
+                mResizeSkipLogFrames      = 30u;
                 mCamera.InvalidateHistory();
-                histResetCb               = mLightingHistoryResetCb;
-            }
-            if (histResetCb) {
-                histResetCb();
             }
             {
                 char rdbuf[192]{};
@@ -251,7 +247,16 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         if (!dimOk(targets.opaqueDepth) || !dimOk(targets.gbuf0Uint16) ||
             !dimOk(targets.gbuf1Unorm8) || !dimOk(targets.gbuf2Fp16) ||
             !dimOk(targets.preHudLdr) ||
+            (hasTranslucentSplice && !dimOk(targets.translucentDepth)) ||
+            (hasForwardSplice && !dimOk(targets.deferredHdr)) ||
             (hasPreActorCopy && !dimOk(mPreActorDepth.Get()))) {
+            if (mResizeSkipLogFrames > 0u) {
+                char dmb[224]{};
+                std::snprintf(dmb, sizeof(dmb), "[RESIZE_SKIP] reason=dimMismatch targets=%ux%u preHud=%p hdr=%p trans=%d fwd=%d",
+                    targets.width, targets.height, static_cast<void*>(targets.preHudLdr),
+                    static_cast<void*>(targets.deferredHdr), hasTranslucentSplice ? 1 : 0, hasForwardSplice ? 1 : 0);
+                WriteCalibrationLine(dmb);
+            }
             return false;
         }
     }
@@ -454,8 +459,8 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         }
         {
             auto& actorCap = dxr::ActorGeometryCapture::Instance();
-            if (resizeResetFrames >= 5u) {
-                // w75: Skip actor BLAS insertion during the first 2 post-resize frames so stale captures cannot flash lighting black.
+            if (resizeResetFrames >= 6u) {
+                // w77: Skip actor BLAS insertion for 1 frame immediately after resize reset so stale captures cannot flash black.
                 actorCap.ResetAllCaptures();
                 dxr::AccelerationStructureManager::SetActiveGpuActorBlas(0ull, 0u);
                 tel.RecordSceneCounts(mActiveTlasInstances, mActiveEmissiveCount, 0u, 0u);

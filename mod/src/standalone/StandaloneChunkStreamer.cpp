@@ -893,9 +893,9 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("jack_o_lantern") || has("lit_pumpkin") || has("beacon") || has("lava") ||
         has("magma") || has("crying_obsidian") || has("respawn_anchor") || has("creaking_heart") ||
         has("redstone_block");
-    const bool isSolidGround = has("grass_block") || has("grass_path") || has("dirt_path") ||
+    const bool isSolidGround = has("grass_block") ||
                                has("podzol") || has("mycelium") || has("moss_block") ||
-                               has("farmland") || has("mud") || has("packed_ice") || has("blue_ice");
+                               has("mud") || has("packed_ice") || has("blue_ice");
     // w39: Non-occluding flora, decals, glass, and thin/grated panels (trapdoors/grates/bars/fences/doors/hanging lanterns)
     // stay off full-cube BLAS & cutoutVerts so skylight sea lanterns are never sealed off or tinted foliage-green.
     const bool isNonOccludingOrThin =
@@ -930,7 +930,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     const bool isCampfireBlk  = has("campfire");
     const bool isLowPropBlk   = has("enchanting_table") || has("daylight_detector") || has("stonecutter") ||
                                 has("sculk_sensor") || has("sculk_shrieker") || has("end_portal_frame") ||
-                                has("cake") || has("snow_layer");
+                                has("cake") || has("snow_layer") || has("dirt_path") || has("grass_path") || has("farmland");
     const bool isMidPropBlk   = has("hopper") || has("cauldron") || has("composter") || has("anvil") ||
                                 has("grindstone") || has("lectern") || has("brewing_stand") || has("bell") ||
                                 has("heavy_core") || has("flower_pot") || has("skull") || has("_head") ||
@@ -1084,7 +1084,11 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         else if (isBedPropBlk)   { info.shapeKind = 16u; info.shapeMeta = 0u; }
         else if (isCampfireBlk)  { info.shapeKind = 17u; info.shapeMeta = 0u; }
         else if (has("snow_layer")) { info.shapeKind = 18u; info.shapeMeta = pds.snowHeight; }
-        else if (isLowPropBlk)   { info.shapeKind = 19u; info.shapeMeta = has("daylight_detector") ? 1u : (has("enchanting_table") || has("end_portal_frame") ? 2u : 0u); }
+        else if (isLowPropBlk)   {
+            info.shapeKind = 19u;
+            info.shapeMeta = (has("dirt_path") || has("grass_path") || has("farmland")) ? 3u
+                : (has("daylight_detector") ? 1u : (has("enchanting_table") || has("end_portal_frame") ? 2u : 0u));
+        }
         else                     { info.shapeKind = 20u; info.shapeMeta = has("hopper") ? 1u : ((has("cauldron") || has("composter")) ? 2u : 0u); }
     } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk) {
         DecodedBlockStates ds{};
@@ -1503,7 +1507,7 @@ bool BuildSubchunkMesh(
             else if (info.shapeMeta == 3u) oz = 0.72f;
             else if (info.shapeMeta == 4u) oz = 0.28f;
         } else if (info.shapeKind == 9u) {
-            oy = (info.shapeMeta != 0u) ? 0.34f : 0.28f;
+            oy = (info.shapeMeta != 0u) ? 0.4375f : 0.3125f;
         }
         l.position[0] = outMesh.origin[0] + static_cast<float>(x) + ox;
         l.position[1] = outMesh.origin[1] + static_cast<float>(y) + oy;
@@ -1816,7 +1820,7 @@ bool BuildSubchunkMesh(
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, h, 1.0f, c.matIdTop, c.matIdSide, 0u);
                     }
                 } else if (c.shapeKind == 19u) {
-                    const float h = (c.shapeMeta == 1u) ? 0.375f : ((c.shapeMeta == 2u) ? 0.75f : 0.50f);
+                    const float h = (c.shapeMeta == 3u) ? 0.9375f : ((c.shapeMeta == 1u) ? 0.375f : ((c.shapeMeta == 2u) ? 0.75f : 0.50f));
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, h, 1.0f, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 20u) {
                     if (c.shapeMeta == 1u) {

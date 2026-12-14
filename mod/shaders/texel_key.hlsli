@@ -198,6 +198,14 @@ float3 ReconstructRelPosTexel(uint2 px, float depth) {
     return relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
 }
 
+float3 ReconstructUnjitteredDirTexel(uint2 px) {
+    float  farZ = (g_DepthInverted != 0u) ? 0.001 : 0.999;
+    float2 uv   = (float2(px) + 0.5) / float2(g_RenderSize);
+    float2 ndc  = ScreenUvToNdc(uv);
+    float4 relH = mul(float4(ndc, farZ, 1.0), g_InvViewProj);
+    return normalize(relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0));
+}
+
 bool IsSkyPixel(uint matFlags, float depth) {
     if ((matFlags & MAT_FLAG_SKY_UNLIT) != 0u) return true;
     return (g_DepthInverted != 0u) ? (depth <= 1e-5) : (depth >= 0.99999);
@@ -268,12 +276,11 @@ float3 SnapToTexelCenter(float3 worldPos, uint face, uint lod) {
     float fRes = float(max(16u >> lod, 1u));
     float2 cc  = (floor(faceUv * fRes) + 0.5) / fRes;
     float3 s   = float3(blockPos);
-    if (face == 0u)      { s.x += 1.0; s.z += cc.x; s.y += cc.y; }
-    else if (face == 1u) {             s.z += cc.x; s.y += cc.y; }
-    else if (face == 2u) { s.y += 1.0; s.x += cc.x; s.z += cc.y; }
-    else if (face == 3u) {             s.x += cc.x; s.z += cc.y; }
-    else if (face == 4u) { s.z += 1.0; s.x += cc.x; s.y += cc.y; }
-    else                 {             s.x += cc.x; s.y += cc.y; }
+    // Preserve exact worldPos along the normal axis so non-integer-Y blocks (dirt_path 0.9375, farmland, slabs, stairs)
+    // snap strictly in-plane across tangent texels instead of jumping to blockPos.y + 1.0!
+    if (face <= 1u)      { s.x = worldPos.x; s.z += cc.x; s.y += cc.y; }
+    else if (face <= 3u) { s.y = worldPos.y; s.x += cc.x; s.z += cc.y; }
+    else                 { s.z = worldPos.z; s.x += cc.x; s.y += cc.y; }
     return s;
 }
 

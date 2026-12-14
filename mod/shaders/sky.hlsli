@@ -71,6 +71,29 @@ struct CloudLayerParams {
     float macroW, midW, fineW, streakW, vertTaper, edgeBevel, selfShadowDepth, frontContrast, windPhaseBlk, horizonFade;
 };
 
+float CloudVoxelDensityMarginContinuous(float2 finePos, int ly, CloudLayerParams lp, float thresh) {
+    if (ly < 0 || ly >= lp.numSlices) return -1.0;
+    float2 sc     = finePos - float2(float(ly) * float(lp.shearX), 0.0);
+    float2 cp     = sc * 0.5;
+    float2 fp     = sc;
+    float front   = CloudValueNoise(cp * lp.frontScale + float2(7.3, -11.4));
+    float frontBoost = (front - 0.50) * lp.frontContrast;
+    float coreD   = CloudValueNoise(cp * lp.macroScale);
+    float rimD    = CloudValueNoise(fp * lp.detailScale + float2(19.3, 7.1));
+    float wispD   = CloudValueNoise(fp * (lp.detailScale * 1.45) + float2(-13.7, 27.4));
+    float edgeBand = 1.0 - smoothstep(0.06, 0.22, abs(coreD - thresh));
+    float wNorm   = rcp(max(lp.macroW + lp.midW + lp.fineW, 0.25));
+    float cumulusField = (coreD * lp.macroW + rimD * (lp.midW * (0.65 + 0.65 * edgeBand)) + wispD * (lp.fineW * (0.45 + 0.85 * edgeBand))) * wNorm;
+    float stratusCore  = CloudValueNoise(float2(cp.x * 1.85, cp.y * 0.70) * lp.macroScale + float2(31.7, -17.3));
+    float stratusField = (stratusCore * (0.62 * lp.macroW + 0.20) + rimD * (0.28 * lp.midW + 0.14) + wispD * (0.35 * lp.fineW + 0.12))
+                         * rcp(max(0.62 * lp.macroW + 0.28 * lp.midW + 0.35 * lp.fineW + 0.46, 0.25));
+    float density = lerp(cumulusField, stratusField, saturate(lp.streakW)) + frontBoost;
+    float yNorm   = ((float(ly) + 0.5) * rcp(float(lp.numSlices)) - 0.45) * 2.0;
+    float dome    = Pow8(clamp(abs(yNorm), 0.001, 0.999)) * lp.vertTaper;
+    float sBias   = ((ly == 0) ? lp.sliceBias.x : ((ly == 1) ? lp.sliceBias.y : ((ly == 2) ? lp.sliceBias.z : lp.sliceBias.w))) * lp.edgeBevel;
+    return density - (thresh + sBias + dome);
+}
+
 bool IsCloudVoxelSolid(int2 fineCell, int ly, CloudLayerParams lp, float thresh) {
     if (ly < 0 || ly >= lp.numSlices) return false;
     int2 sc = fineCell - int2(ly * lp.shearX, 0);
@@ -107,9 +130,10 @@ float ComputeCloudOpticalDepth(float2 hitGridXZ, float hitY, float3 sunDir, Clou
         if (sy >= lp.topY) break;
         int sLy = int(floor((sy - lp.bottomY) * rcp(sliceH)));
         if (sLy < 0 || sLy >= lp.numSlices) continue;
-        if (IsCloudVoxelSolid(int2(floor(hitGridXZ + gridStep * stepDist)), sLy, lp, thresh)) {
-            occ += 0.22 + 0.22 * saturate((lp.topY - sy) / slabH);
-        }
+        // w77: Continuous smooth optical-depth evaluation prevents binary floor/threshold pops while panning clouds.
+        float margin = CloudVoxelDensityMarginContinuous(hitGridXZ + gridStep * stepDist, sLy, lp, thresh);
+        float wOcc   = smoothstep(-0.08, 0.08, margin);
+        occ += wOcc * (0.22 + 0.22 * saturate((lp.topY - sy) / slabH));
     }
     return occ;
 }
@@ -217,7 +241,7 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
         else                           cB = int2(floor(float2(hitWorldXZ.x, hitY) * 1.25));
         cloudCol = ApplyPerceptualBayerCrushRGB(cloudCol, uint2(cB), crushLevels);
     }
-    float distFade = exp(-max(tCur - fadeD * 0.55, 0.0) * 0.0020) * saturate((maxD - tCur) * rcp(max(maxD - fadeD * 0.72, 1.0)));
+    float distFade = exp(-max(tCur - fadeD * 0.55, 0.0) * 0.0020) * saturate((maxD - tCur) * rcp(max(maxD - fadeD * 0.72, 1.0))) * smoothstep(0.014, 0.048, abs(dir.y));
     float baseOp = saturate(lerp(lp.baseAlpha, lp.rainAlpha, rainStrength));
     float coreOp = isThinCloud ? lerp(baseOp, 0.86, 0.45) : (isHorizEdge ? lerp(baseOp, 0.94, 0.60) : lerp(baseOp, 0.99, 0.82));
     outAlpha = saturate(coreOp * distFade);

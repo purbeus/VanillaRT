@@ -283,7 +283,8 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     if (!all(nUv > 0.001) || !all(nUv < 0.999)) continue;
                     int2   nGp  = clamp(int2(floor(nUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
                     float  nD   = g_Depth0.Load(int3(nGp, 0));
-                    if (abs(LinearizeDist(nD) - viewDist) > max(viewDist * 0.025, 0.03)) continue;
+                    float3 nFeet = ReconstructRelPos(nUv, nD);
+                    if (abs(dot(nFeet - feetPos, geoN)) > 0.035) continue;
                     float  hN   = sqrt(max(Luminance(g_Color1.Load(int3(nGp, 0)).rgb), 0.0));
                     float  dh   = hC - hN;
                     float  stepMag = smoothstep(0.014, 0.090, abs(dh));
@@ -866,18 +867,30 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     }
                     isRailRelit = true;
                 } else if (!isRailU) {
-                    float3 fwdAdd = max(hdr - preF, 0.0);
-                    float  fLum   = Luminance(fwdAdd);
+                    float3 fwdSigned = hdr - preF;
+                    float  fwdMag    = abs(fwdSigned.r) + abs(fwdSigned.g) + abs(fwdSigned.b);
+                    float3 fwdAdd    = max(fwdSigned, 0.0);
+                    float  fLum      = Luminance(fwdAdd);
                     if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) == 0u && sampleUv.y > 0.32 && (diffSum * rcp(preF.r + preF.g + preF.b + 0.06)) > 0.28) {
                         // Note: Only fallback-classify bottom-right hand if handDepth unavailable AND not F1 soft particle
                         bool isPortalSkip = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35);
                         if (!isPortalSkip && sampleUv.x > 0.45 && fLum > 0.35) { isFwdOverlayHand = true; }
                     }
-                    if (!isFwdOverlayHand && fLum > 0.002) {
-                        bool isPortalFwd = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.08);
+                    if (!isFwdOverlayHand && fwdMag > 0.002) {
+                        bool  isPortalFwd = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.015);
+                        bool  isActorFwd  = (c3Mask.a > 0.60 && c3Mask.a < 0.88);
+                        float preLum      = Luminance(preF);
+                        float hdrLum      = Luminance(hdr);
                         if (isPortalFwd) {
-                            hdr = preF + fwdAdd * (0.78 * rcp(1.0 + fLum * 0.45));
-                        } else {
+                            hdr = preF + fwdAdd * (1.10 * rcp(1.0 + fLum * 0.35));
+                        } else if (isActorFwd || (hdrLum + 0.004 < preLum)) {
+                            // w77: Opaque forward patterns (ActorForwardPBR banner stripes/emblems): keep opaque hdr directly
+                            // with a proportional minFloor so dark stripes never wash out to background wood/stone or #000000.
+                            float minFloor = clamp(preLum * 0.14, 0.015, 0.18);
+                            if (hdrLum < minFloor && hdrLum > 1e-4) {
+                                hdr *= (minFloor * rcp(hdrLum));
+                            }
+                        } else if (fLum > 0.002) {
                             // Soft particles (fireflies, campfire smoke, rain)
                             float  outerTrim = smoothstep(0.048, 0.155, fLum);
                             float  fwdGain   = lerp(0.54, 0.30, dayFwdW);
