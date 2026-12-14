@@ -400,9 +400,9 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         // exact face normal & copper/patina albedo from RAY_MASK_CUTOUT BLAS + avoid coplanar self-hit during reflections.
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
         float3 metalAlb = albedo;
-        if (dot(metalAlb, float3(0.2126, 0.7152, 0.0722)) < 0.015) {
+        if (dot(metalAlb, float3(0.2126, 0.7152, 0.0722)) < 0.05) {
             HitInfo gHit;
-            if (TraceClosestHit(relPos + V * 0.10, -V, 0.001, 0.35, RAY_MASK_CUTOUT | RAY_MASK_OPAQUE, hasAtlas, gHit)) {
+            if (TraceClosestHit(relPos + V * 0.12, -V, 0.001, 0.30, RAY_MASK_CUTOUT | RAY_MASK_OPAQUE, hasAtlas, gHit)) {
                 gN = (dot(gHit.worldNormal, V) < 0.0) ? -gHit.worldNormal : gHit.worldNormal;
                 metalAlb = hasAtlas ? gHit.albedo : (gHit.albedo * EvalProcTexelT(worldPos, gN));
             } else {

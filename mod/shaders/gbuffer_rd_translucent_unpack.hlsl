@@ -94,6 +94,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         // w69: Step strictly INWARD along camera view ray (+inDir), -worldN, and -Y so +X/+Y/+Z faces (coord == b + 1.000)
         // never overshoot into adjacent air and fall through to translucent glass classification.
         float3 inDir = (dot(relP, relP) > 1e-8) ? normalize(relP) : -worldN;
+        uint cIn0 = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos + inDir  * 0.02))) & 255u), 0));
         uint cIn1 = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos + inDir  * 0.07))) & 255u), 0));
         uint cIn2 = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos + inDir  * 0.18))) & 255u), 0));
         uint cN1  = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos - worldN * 0.08))) & 255u), 0));
@@ -101,8 +102,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         uint cTop = (inDir.y < -0.10 || worldN.y > 0.25)
             ? g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos - float3(0.0, 0.08, 0.0)))) & 255u), 0))
             : 0u;
-        isGrate  = (cIn1 == 28u || cIn2 == 28u || cN1 == 28u || cN2 == 28u || cTop == 28u);
-        blkClass = (cN1 != 0u) ? cN1 : ((cIn1 != 0u) ? cIn1 : cN2);
+        isGrate  = (cIn0 == 28u || cIn1 == 28u || cIn2 == 28u || cN1 == 28u || cN2 == 28u || cTop == 28u);
+        blkClass = (cN1 != 0u) ? cN1 : ((cIn0 != 0u) ? cIn0 : ((cIn1 != 0u) ? cIn1 : cN2));
     }
     // w70: Copper grates (28) / spawners / vaults / metallic blend cutouts get dedicated opaque metal classId=0.40
     // (shades as full-alpha opaque DXR metal in translucent_composite & suppresses Mojang's pink RenderChunkForwardPBR overlay!).

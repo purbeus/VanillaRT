@@ -48,14 +48,26 @@ std::unordered_set<std::string>         g_SkipComputeDigests;
 std::unordered_set<std::string>         g_KeepUiDigests;
 std::atomic<bool>                       g_SkipDigestsLoaded{ false };
 bool IsComputeDxbc(const uint8_t* b, size_t len) noexcept {
-    if (b == nullptr || len < 64u) return false;
-    const size_t scanMax = (len < 4096u) ? len : 4096u;
-    for (size_t i = 32u; i + 12u <= scanMax; ++i) {
-        if ((b[i] == 'S' && b[i + 1] == 'H' && b[i + 2] == 'E' && b[i + 3] == 'X') ||
-            (b[i] == 'S' && b[i + 1] == 'H' && b[i + 2] == 'D' && b[i + 3] == 'R')) {
+    if (b == nullptr || len < 36u) return false;
+    if (b[0] != 'D' || b[1] != 'X' || b[2] != 'B' || b[3] != 'C') return false;
+    uint32_t chunkCount = 0u;
+    std::memcpy(&chunkCount, b + 28u, 4u);
+    if (chunkCount == 0u || chunkCount > 32u || 32u + static_cast<size_t>(chunkCount) * 4u > len) {
+        return false;
+    }
+    for (uint32_t c = 0u; c < chunkCount; ++c) {
+        uint32_t co = 0u;
+        std::memcpy(&co, b + 32u + static_cast<size_t>(c) * 4u, 4u);
+        if (static_cast<size_t>(co) + 12u > len) continue;
+        const uint8_t* ch = b + co;
+        if ((ch[0] == 'D' && ch[1] == 'X' && ch[2] == 'I' && ch[3] == 'L') ||
+            (ch[0] == 'S' && ch[1] == 'H' && ch[2] == 'E' && ch[3] == 'X') ||
+            (ch[0] == 'S' && ch[1] == 'H' && ch[2] == 'D' && ch[3] == 'R')) {
             uint32_t ver = 0u;
-            std::memcpy(&ver, b + i + 8u, 4u);
-            return (ver >> 16u) == 5u; // D3D11/12 Compute Shader program type
+            std::memcpy(&ver, ch + 8u, 4u);
+            if ((ver >> 16u) == 5u) { // D3D11/12 SM5 & DXIL Compute Shader program type
+                return true;
+            }
         }
     }
     return false;
@@ -82,10 +94,12 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"
     };
+    // w72: Keep BilateralGrid (LocalExposure), LuminanceHistogram, CombineVoxelLighting, and LightClustering
+    // unskipped so ItemInHandForwardPBR, ParticleForwardPBR, and RenderChunkForwardPBR have valid exposure & lighting;
+    // skip only volumetric scattering passes (which run Frame 0 unskipped to initialize s_ScatteringBuffer0).
     static const std::unordered_set<std::string> kSkipComputeSet = {
-        "BilateralGrid.material.bin", "ClearVolume.material.bin",
-        "PopulateVolume.material.bin", "VolumeScattering.material.bin",
-        "VolumetricsShadows.material.bin"
+        "ClearVolume.material.bin", "PopulateVolume.material.bin",
+        "VolumeScattering.material.bin", "VolumetricsShadows.material.bin"
     };
     static const std::unordered_set<std::string> kUiKeepSet = {
         "UIBase.material.bin", "UIBlit.material.bin", "UIFill.material.bin",
@@ -776,12 +790,8 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
     if (pso != static_cast<uint8_t>(PsoClass::VvCompute)) {
         return false;
     }
-    // w62: Allow skipping 3D froxel CS:Volumetrics* (CMD[53..55], gz > 1u) when skipNativeVolumetrics is enabled
-    if (gz > 1u) {
-        if (!mSkipVolumetricsActive.load(std::memory_order_relaxed) || gx < 8u || gy < 8u) {
-            return false;
-        }
-    } else if (gx < 40u || gy < 20u) {
+    // w62/w72: Exact volumetric compute PSOs (ClearVolume/PopulateVolume/VolumeScattering/VolumetricsShadows)
+    if (!mSkipVolumetricsActive.load(std::memory_order_relaxed) || gx == 0u || gy == 0u || gz == 0u) {
         return false;
     }
     if (mLoggedDispatchShapeCount.load(std::memory_order_relaxed) < 32u) {

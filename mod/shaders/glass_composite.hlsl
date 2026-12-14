@@ -117,23 +117,33 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     float handD = hasHandTex ? g_Colortex3.Load(int3(px, 0)).r : 1.0;
     bool isHand = hasHandTex && (handD > 1e-5 && handD < (1.0 - 1e-5));
     float4 curC7 = g_OutVolumetric[px];
-    bool isWaterHere = (curC7.a >= 0.05 && curC7.a <= 0.44);
+    const bool isOpaqueCutoutMetal = (curC7.a > 0.37 && curC7.a <= 0.44);
+    const bool isWaterOnly         = (curC7.a >= 0.05 && curC7.a <= 0.37);
+    const bool isWaterOrMetal      = isOpaqueCutoutMetal || isWaterOnly;
     float opqDepth = g_Colortex2.Load(int3(px, 0)).r;
-    float stopDepth = isWaterHere ? g_DepthTex0.Load(int3(px, 0)).r : opqDepth;
-    bool stopIsSky = (g_DepthInverted != 0u) ? (stopDepth <= 1e-5) : (stopDepth >= 0.99999);
-    float farZ = (g_DepthInverted != 0u) ? 0.001 : 0.999;
-    float3 stopRel = ReconstructOutRelPosG(px, stopIsSky ? farZ : stopDepth);
-    float3 rayDir = normalize(stopRel);
-    float stopDist = stopIsSky ? 96.0 : min(length(stopRel), 96.0);
-    // w71: Do NOT gate on abs(transDepth - opqDepth) > 1e-5 because RenderChunkForwardPBR stained glass/slime/honey
-    // does not write translucentDepth; wave early-out on bounds/hand/near-plane preserves full colored stained glass!
+    bool  opqIsSky = (g_DepthInverted != 0u) ? (opqDepth <= 1e-5) : (opqDepth >= 0.99999);
+    float farZ     = (g_DepthInverted != 0u) ? 0.001 : 0.999;
+    float3 opqRel  = ReconstructOutRelPosG(px, opqIsSky ? farZ : opqDepth);
+    float3 rayDir  = normalize(opqRel);
+    float  opqDist = opqIsSky ? 96.0 : min(length(opqRel), 96.0);
+    float  stopDist = opqDist;
+    if (isWaterOrMetal) {
+        float transDepth = g_DepthTex0.Load(int3(px, 0)).r;
+        bool  transIsSky = (g_DepthInverted != 0u) ? (transDepth <= 1e-5) : (transDepth >= 0.99999);
+        if (!transIsSky) {
+            float transDist = min(length(ReconstructOutRelPosG(px, transDepth)), 96.0);
+            stopDist = min(opqDist, transDist);
+        }
+    }
+    // w71/w72: Wave early-out on bounds/hand/near-plane preserves colored stained glass;
+    // isOpaqueCutoutMetal clamps stopDist = min(opqDist, transDist) so foreground copper grates occlude background glass.
     bool canTraceGlass = inBounds && !isHand && (stopDist > 0.08);
     if (WaveActiveAllTrue(!canTraceGlass)) return;
 
     bool hitGlass = false; float hitT = 0.0; uint hitInst = 0u; uint hitPrim = 0u; float2 hitBary = 0.0;
     if (canTraceGlass) {
         RayDesc ray; ray.Origin = 0.0; ray.Direction = rayDir; ray.TMin = 0.02;
-        ray.TMax = isWaterHere ? max(stopDist - 0.02, 0.02) : min(stopDist + 0.06, 96.0);
+        ray.TMax = isWaterOrMetal ? max(stopDist - 0.015, 0.01) : min(stopDist + 0.06, 96.0);
         RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
         q.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, ray);
         while (q.Proceed()) {
@@ -154,13 +164,15 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     uint tintId = (hitUv.x < -0.5) ? uint(round(-hitUv.x)) : 17u;
     if (tintId == 0u) return;
 
+    bool hasAtlas = HasRealBlockAtlas();
+    // w72: Also reject any glass hit strictly behind a foreground RAY_MASK_CUTOUT solid bar/panel (zero cost on non-glass waves)
+    if (TraceShadowVisibility(0.0, rayDir, 0.02, max(hitT - 0.02, 0.02), RAY_MASK_CUTOUT, hasAtlas) < 0.5) return;
     float3 relPos = rayDir * hitT; float3 worldPos = g_CameraPos.xyz + relPos;
     float3 V = -rayDir; float3 gN = (dot(rawN, V) < 0.0) ? -rawN : rawN;
     float3 reflOriginRel, R; float ndotv;
     ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.008, reflOriginRel, R, ndotv);
     float3 behindCol = max(g_OutColor0[px].rgb, 0.0);
     float3 fwdCol = max(g_Colortex1.Load(int3(px, 0)).rgb, 0.0);
-    bool hasAtlas = HasRealBlockAtlas();
     float skySteps = ((g_CacheFlags & TEXEL_CACHE_FLAG_STEPPED_SKY) != 0u) ? g_SkyCloudParams.x : 0.0;
     float sunsetW = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
 

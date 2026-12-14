@@ -31,7 +31,9 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
     uint  steps    = (volQ >= 2u) ? ((!isNight && cosT > 0.40) ? 4u : 3u)
                                   : ((!isNight && cosT > 0.55) ? 3u : 2u);
     float invSteps = rcp(float(steps));
-    float xi       = NextFloat(rng);
+    // w72: Deterministic midpoint step phase + opaque-only shadow mask on sky rays prevents phase/foliage shimmer when walking
+    float xi       = isSkyRay ? 0.5 : NextFloat(rng);
+    uint  visMask  = isSkyRay ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY) : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
     float visAcc   = 0.0;
     float tPrev    = 1.2;
     [loop] for (uint s = 0u; s < steps; ++s) {
@@ -42,7 +44,7 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
         float dt   = max(tEnd - tPrev, 0.25);
         tPrev      = tEnd;
         float3 pRel = viewDir * t;
-        float  vis  = TraceOpaqueShadowVisibility(pRel, sunDir, 0.05, 96.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
+        float  vis  = TraceOpaqueShadowVisibility(pRel, sunDir, 0.05, 96.0, visMask);
         float  hDen = isNight
             ? (0.42 + 0.88 * exp(-max(g_CameraPos.y + pRel.y - 63.0, 0.0) * 0.032))
             : (0.65 + 0.55 * exp(-max(g_CameraPos.y + pRel.y - 64.0, 0.0) * 0.025));
@@ -163,15 +165,20 @@ void CSVolumetrics(uint3 dtid : SV_DispatchThreadID) {
         return;
     }
 
-    uint2 sub = uint2(g_FrameIndex & 1u, (g_FrameIndex >> 1u) & 1u);
-    uint2 fullPx = min(dtid.xy * 2u + sub, g_RenderSize - 1u);
+    uint2 basePx = min(dtid.xy * 2u, g_RenderSize - 1u);
+    float depthBase = g_DepthTex0.Load(int3(basePx, 0));
+    uint  matBase   = uint(round(g_Colortex1.Load(int3(basePx, 0)).a * 255.0));
+    bool  isSkyBase = IsSkyPixel(matBase, depthBase);
 
-    float  depth    = g_DepthTex0.Load(int3(fullPx, 0));
+    uint2 sub    = uint2(g_FrameIndex & 1u, (g_FrameIndex >> 1u) & 1u);
+    uint2 fullPx = isSkyBase ? basePx : min(dtid.xy * 2u + sub, g_RenderSize - 1u);
+
+    float  depth    = isSkyBase ? depthBase : g_DepthTex0.Load(int3(fullPx, 0));
     float4 c1       = g_Colortex1.Load(int3(fullPx, 0));
-    uint   matFlags = uint(round(c1.a * 255.0));
-    bool   isSky    = IsSkyPixel(matFlags, depth);
+    uint   matFlags = isSkyBase ? matBase : uint(round(c1.a * 255.0));
+    bool   isSky    = isSkyBase || IsSkyPixel(matFlags, depth);
 
-    float3 relPos   = ReconstructRelPosTexel(isSky ? min(dtid.xy * 2u, g_RenderSize - 1u) : fullPx, depth);
+    float3 relPos   = ReconstructRelPosTexel(isSky ? basePx : fullPx, depth);
     float  maxDist  = isSky ? 128.0 : length(relPos);
     float3 viewDir  = (dot(relPos, relPos) > 1e-6) ? normalize(relPos) : float3(0.0, 1.0, 0.0);
 

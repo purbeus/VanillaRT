@@ -155,7 +155,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));
         skyCol = skyCol * rcp(1.0 + volL * 0.40) + volCol;
         g_OutColor0[px] = float4((any(isnan(skyCol)) || any(isinf(skyCol))) ? 0.0 : clamp(skyCol, 0.0, 64.0), 0.0);
-        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_OutSpecAlbedo[px] = float4(0.0, 0.0, 0.0, 1.0); g_CurrReservoirs[pxIdx] = outRes;
+        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_OutSpecAlbedo[px] = float4(0.04, 0.04, 0.04, 1.0); g_CurrReservoirs[pxIdx] = outRes;
         return;
     }
     if (isSky) {
@@ -165,7 +165,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));
         skyCol = skyCol * rcp(1.0 + volL * 0.40) + volCol;
         g_OutColor0[px] = float4((any(isnan(skyCol)) || any(isinf(skyCol))) ? 0.0 : clamp(skyCol, 0.0, 64.0), 0.0);
-        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_OutSpecAlbedo[px] = float4(0.0, 0.0, 0.0, 1.0); g_CurrReservoirs[pxIdx] = outRes;
+        g_OutRoughness[px] = 1.0; g_OutSpecHitDist[px] = 0.0; g_OutSpecAlbedo[px] = float4(0.04, 0.04, 0.04, 1.0); g_CurrReservoirs[pxIdx] = outRes;
         return;
     }
 
