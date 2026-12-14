@@ -129,6 +129,7 @@ public:
     /// Updates emissive block lights owned by a subchunk (thread-safe).
     void SetSubchunkEmissiveLights(const SubchunkKey& key, std::vector<abi::EmissiveLight> lights);
     void RemoveSubchunkEmissiveLights(const SubchunkKey& key);
+    void ClearAllEmissiveLights() noexcept;
 
     /// Uploads nearest emissive lights to g_EmissiveLights on the direct command list when dirty or moved.
     void FlushEmissiveLights(

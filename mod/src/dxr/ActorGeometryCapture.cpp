@@ -353,6 +353,7 @@ void ActorGeometryCapture::CaptureDraw(ID3D12GraphicsCommandList* cmdList, const
 void ActorGeometryCapture::ResetFrameCaptures() noexcept {
     std::lock_guard<std::mutex> lk(mDrawsMutex);
     mCmdListDraws.clear();
+    mDiagLogCount = 0u;
 }
 
 ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
@@ -413,10 +414,12 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
 
     for (uint32_t i = 0u; i < drawCount; ++i) {
         const auto& d = frameDraws[i];
-        if (!d.layout.valid || d.cb0GpuVa == 0ull || d.vbGpuVa == 0ull || (d.cb0GpuVa & 3ull) != 0ull || (d.vbGpuVa & 3ull) != 0ull) {
+        if (!d.layout.valid || d.cb0GpuVa == 0ull || d.vbGpuVa == 0ull ||
+            d.vbSizeBytes == 0u || d.vbStride == 0u ||
+            (d.cb0GpuVa & 3ull) != 0ull || (d.vbGpuVa & 3ull) != 0ull) {
             continue;
         }
-        if (d.isIndexed && (d.ibGpuVa == 0ull || (d.ibGpuVa & 3ull) != 0ull)) {
+        if (d.isIndexed && (d.ibGpuVa == 0ull || d.ibSizeBytes == 0u || (d.ibGpuVa & 3ull) != 0ull)) {
             continue;
         }
         const uint32_t trisPerInst = d.indexCountPerInst / 3u;

@@ -395,19 +395,17 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 transMix = lerp(behindCol * gelTint, litBody, bodyAlpha * 0.74) + litBody * (0.14 * (1.0 - bodyAlpha * 0.74));
         volMissFrac = saturate(bodyAlpha * 0.55 + F.r * 0.45); radiance = ApplyFogT(transMix * (1.0 - F * 0.55) + reflCol * (F * 0.55), worldPos, distToCam, transSkyVis);
     } else if (c7.a > 0.37) {
-        // 0.40 (w70/w71): Opaque Cutout Metal (copper grates, spawners, vaults drawn in Mojang WaterPrepass DepthOnlyAlphaTest):
-        // Note: WaterPrepass DepthOnlyAlphaTest leaves gbuf1Unorm8 & gbuf2Fp16 unwritten/black at grate pixels, so recover
-        // exact face normal & copper/patina albedo from RAY_MASK_CUTOUT BLAS + avoid coplanar self-hit during reflections.
+        // 0.40 (w70/w73): Opaque Cutout Metal (copper grates, spawners, vaults drawn in Mojang WaterPrepass DepthOnlyAlphaTest):
+        // WaterPrepass DepthOnlyAlphaTest leaves gbuf1Unorm8 & gbuf2Fp16 holding whatever opaque surface sits behind the cutout,
+        // so ALWAYS recover the grate's true normal & copper/patina albedo from RAY_MASK_CUTOUT BLAS first.
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
         float3 metalAlb = albedo;
-        if (dot(metalAlb, float3(0.2126, 0.7152, 0.0722)) < 0.05) {
-            HitInfo gHit;
-            if (TraceClosestHit(relPos + V * 0.12, -V, 0.001, 0.30, RAY_MASK_CUTOUT | RAY_MASK_OPAQUE, hasAtlas, gHit)) {
-                gN = (dot(gHit.worldNormal, V) < 0.0) ? -gHit.worldNormal : gHit.worldNormal;
-                metalAlb = hasAtlas ? gHit.albedo : (gHit.albedo * EvalProcTexelT(worldPos, gN));
-            } else {
-                metalAlb = float3(0.58, 0.28, 0.16) * EvalProcTexelT(worldPos, gN);
-            }
+        HitInfo gHit;
+        if (TraceClosestHit(relPos + V * 0.14, -V, 0.001, 0.40, RAY_MASK_CUTOUT | RAY_MASK_OPAQUE, hasAtlas, gHit)) {
+            gN = (dot(gHit.worldNormal, V) < 0.0) ? -gHit.worldNormal : gHit.worldNormal;
+            metalAlb = hasAtlas ? gHit.albedo : (gHit.albedo * EvalProcTexelT(worldPos, gN));
+        } else if (dot(metalAlb, float3(0.2126, 0.7152, 0.0722)) < 0.05) {
+            metalAlb = float3(0.58, 0.28, 0.16) * EvalProcTexelT(worldPos, gN);
         }
         float3 reflOriginRel, R; float ndotv;
         ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.04, reflOriginRel, R, ndotv);

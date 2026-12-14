@@ -67,6 +67,10 @@ public:
     using GlassCompositeCallback = std::function<void(ID3D12GraphicsCommandList*, const abi::ArkeFrameResources&, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*)>;
     void SetGlassCompositeCallback(GlassCompositeCallback cb) { std::lock_guard<std::mutex> lock(mMutex); mGlassCompositeCb = std::move(cb); }
     void SetRayQueryCallback(RayQueryCallback cb) { mRayQueryCb = std::move(cb); }
+    using WorldResetCallback = std::function<void()>;
+    void SetWorldResetCallback(WorldResetCallback cb) { std::lock_guard<std::mutex> lock(mMutex); mWorldResetCb = std::move(cb); }
+    void TriggerWorldReset(const char* reason) noexcept;
+    [[nodiscard]] static uint64_t WorldResetEpoch() noexcept;
     void SetTLASResource(ID3D12Resource* tlas) noexcept { mTlasResource = tlas; }
 
     /// Feeds updated unjittered camera transforms from the game/camera hook into the tracker.
@@ -440,6 +444,7 @@ private:
     DeviceReadyCallback      mDeviceReadyCb;
     PreDXRCallback           mPreDxrCb;
     RayQueryCallback         mRayQueryCb;
+    WorldResetCallback       mWorldResetCb;
 
     ID3D12Device*            mDevice       = nullptr;
     ID3D12CommandQueue*      mCommandQueue = nullptr;

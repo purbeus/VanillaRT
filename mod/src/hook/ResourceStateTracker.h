@@ -101,6 +101,7 @@ public:
         mVolumetricHistoryInvalid = false;
         return was;
     }
+    void RequestVolumetricReset() noexcept { mVolumetricHistoryInvalid = true; }
 
     [[nodiscard]] ID3D12Resource* ScaledColor0() const noexcept { return mScaledC0.Get(); }
     [[nodiscard]] ID3D12Resource* ScaledColor1() const noexcept { return mScaledC1.Get(); }

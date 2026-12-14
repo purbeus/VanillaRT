@@ -68,23 +68,65 @@ ImGuiOverlay& ImGuiOverlay::Instance() noexcept {
     return *inst;
 }
 
+void ImGuiOverlay::SetVisible(bool visible) noexcept {
+    const bool prev = mVisible.exchange(visible, std::memory_order_acq_rel);
+    if (visible == prev) {
+        return;
+    }
+    if (visible) {
+        ClipCursor(nullptr);
+        while (mAddedCursorShows < 8) {
+            const int cnt = ShowCursor(TRUE);
+            ++mAddedCursorShows;
+            if (cnt >= 0) {
+                break;
+            }
+        }
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    } else {
+        while (mAddedCursorShows > 0) {
+            ShowCursor(FALSE);
+            --mAddedCursorShows;
+        }
+    }
+}
+
 LRESULT CALLBACK ImGuiOverlay::HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto& self = Instance();
 
-    if (msg == WM_KEYDOWN && wParam == VK_F8 && ((lParam & (1LL << 30)) == 0)) {
-        const bool nextVis = !self.mVisible.load(std::memory_order_relaxed);
-        self.mVisible.store(nextVis, std::memory_order_relaxed);
-        if (nextVis) {
-            ClipCursor(nullptr);
+    if (!self.mVisible.load(std::memory_order_acquire) && self.mAddedCursorShows > 0) {
+        while (self.mAddedCursorShows > 0) {
+            ShowCursor(FALSE);
+            --self.mAddedCursorShows;
         }
+    }
+
+    if (msg == WM_KEYDOWN && wParam == VK_F8 && ((lParam & (1LL << 30)) == 0)) {
+        self.SetVisible(!self.mVisible.load(std::memory_order_acquire));
         return 0;
     }
 
-    const bool open = self.mVisible.load(std::memory_order_relaxed);
+    const bool open = self.mVisible.load(std::memory_order_acquire);
     if (open) {
         if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && ((lParam & (1LL << 30)) == 0)) {
-            self.mVisible.store(false, std::memory_order_relaxed);
+            self.SetVisible(false);
             return 0;
+        }
+        if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) {
+            while (self.mAddedCursorShows < 8) {
+                CURSORINFO ci{};
+                ci.cbSize = sizeof(ci);
+                if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) != 0) {
+                    break;
+                }
+                const int cnt = ShowCursor(TRUE);
+                ++self.mAddedCursorShows;
+                if (cnt >= 0) {
+                    break;
+                }
+            }
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
         }
 
         if (ImGui::GetCurrentContext() != nullptr) {
@@ -247,7 +289,7 @@ bool ImGuiOverlay::InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NoMouseCursorChange;
 
     const float dpiScale = std::clamp(static_cast<float>(scDesc.BufferDesc.Height) / 1080.0f, 0.90f, 1.85f);
     ApplyDarkGlassStyle(dpiScale);
@@ -1154,7 +1196,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
     ImGui::End();
 
     if (!open) {
-        mVisible.store(false, std::memory_order_relaxed);
+        mVisible.store(false, std::memory_order_release);
     }
     if (changed) {
         store.Update(s, true);

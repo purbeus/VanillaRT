@@ -50,8 +50,9 @@ private:
     std::atomic<bool>    mLoggedFirstMesh{ false };
     uint32_t             mZeroTickCount = 0u;
     bool                 mLoggedDiag    = false;
-    int32_t              mLastSeedCx    = 0x7FFFFFFF;
-    int32_t              mLastSeedCz    = 0x7FFFFFFF;
+    int32_t              mLastSeedCx         = 0x7FFFFFFF;
+    int32_t              mLastSeedCz         = 0x7FFFFFFF;
+    uint64_t             mLastWorldResetEpoch = 0ull;
     double               mQpcToMs       = 0.0;
 };
 

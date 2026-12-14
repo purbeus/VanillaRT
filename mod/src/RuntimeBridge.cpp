@@ -3,6 +3,7 @@
 #include "dlss/StreamlineManager.h"
 #include "dxr/AccelerationStructureManager.h"
 #include "dxr/RayQueryLightingPass.h"
+#include "dxr/RenderDragonUnpackPass.h"
 #include "hook/D3D12ArkeHook.h"
 #include "hook/ResourceStateTracker.h"
 #include "overlay/ImGuiOverlay.h"
@@ -95,6 +96,12 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
             cmdList, arkeRes, stateTracker, mImpl->asManager, camera, jitter, frameIndex, tsHeap, tsBase
         );
     });
+    hook.SetWorldResetCallback([this]() {
+        mImpl->asManager.ClearAllWorldGeometry();
+        mImpl->lightingPass.RequestFullWorldReset();
+        dxr::RenderDragonUnpackPass::ClearVoxelBlockIdVolume();
+        mImpl->stateTracker.RequestVolumetricReset();
+    });
 
     mImpl->hooksInstalled = hook.Install(&mImpl->streamline, &mImpl->stateTracker, mImpl->services, false);
     diag.hooksInstalled   = mImpl->hooksInstalled;
@@ -124,6 +131,7 @@ void RuntimeBridge::Disable() {
     hook.SetRayQueryCallback({});
     hook.SetTranslucentCallback({});
     hook.SetGlassCompositeCallback({});
+    hook.SetWorldResetCallback({});
     hook.Uninstall();
     mImpl->hooksInstalled = false;
 
@@ -327,6 +335,14 @@ void RuntimeBridge::LogCalibrationLine(const char* line) noexcept {
 
 void RuntimeBridge::RecordStreamerMs(double ms) noexcept {
     hook::D3D12ArkeHook::RecordStreamerMs(ms);
+}
+
+void RuntimeBridge::ResetWorldRenderState(const char* reason) noexcept {
+    hook::D3D12ArkeHook::Instance().TriggerWorldReset(reason);
+}
+
+uint64_t RuntimeBridge::WorldResetEpoch() const noexcept {
+    return hook::D3D12ArkeHook::WorldResetEpoch();
 }
 
 } // namespace vanillart

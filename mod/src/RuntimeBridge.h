@@ -109,6 +109,8 @@ public:
     void UpdateEntityMotionBoxes(const BridgeEntityMotionBox* boxes, uint32_t count);
     void LogCalibrationLine(const char* line) noexcept;
     void RecordStreamerMs(double ms) noexcept;
+    void ResetWorldRenderState(const char* reason = "chunk_streamer") noexcept;
+    [[nodiscard]] uint64_t WorldResetEpoch() const noexcept;
 
 private:
     struct Impl;

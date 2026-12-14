@@ -442,7 +442,11 @@ void TexelCache::Dispatch(
     mSlotCursor             = (mSlotCursor + 1u) % kFrameSlots;
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kParamsSlotBytes;
     mLastParamsGpuVa        = mParamsUpload->GetGPUVirtualAddress() + cbOffset;
-    std::memcpy(mMappedParams + cbOffset, &params, sizeof(abi::TexelCacheParams));
+    abi::TexelCacheParams effectiveParams = params;
+    if (mForceResetNextDispatch.exchange(false, std::memory_order_acq_rel)) {
+        effectiveParams.flags |= abi::kTexelCacheFlagForceReset | abi::kTexelCacheFlagResetVolumetric;
+    }
+    std::memcpy(mMappedParams + cbOffset, &effectiveParams, sizeof(abi::TexelCacheParams));
 
     D3D12_CPU_DESCRIPTOR_HANDLE cpuBase = mDescriptorHeap->GetCPUDescriptorHandleForHeapStart();
     cpuBase.ptr += static_cast<SIZE_T>(slot) * kDescriptorsPerFrame * mDescriptorSize;

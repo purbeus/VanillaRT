@@ -4,6 +4,7 @@
 #include "dxr/RenderDragonTranslucentUnpackDXIL.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -100,6 +101,7 @@ d, dst);
 struct PendingVoxelBlockIds { int32_t cx = 0, cy = 0, cz = 0; uint8_t data[4096]{}; };
 std::mutex                       g_VoxelIdMutex;
 std::deque<PendingVoxelBlockIds> g_VoxelIdQueue;
+std::atomic<bool>                g_VoxelGpuClearPending{ false };
 } // namespace
 void RenderDragonUnpackPass::SubmitVoxelBlockIdSubchunk(int32_t cx, int32_t cy, int32_t cz, const uint8_t ids4096[4096]) noexcept {
     if (ids4096 == nullptr) return;
@@ -109,7 +111,9 @@ void RenderDragonUnpackPass::SubmitVoxelBlockIdSubchunk(int32_t cx, int32_t cy, 
     g_VoxelIdQueue.push_back(item);
 }
 void RenderDragonUnpackPass::ClearVoxelBlockIdVolume() noexcept {
-    std::lock_guard<std::mutex> lk(g_VoxelIdMutex); g_VoxelIdQueue.clear();
+    std::lock_guard<std::mutex> lk(g_VoxelIdMutex);
+    g_VoxelIdQueue.clear();
+    g_VoxelGpuClearPending.store(true, std::memory_order_release);
 }
 
 bool RenderDragonUnpackPass::Initialize(ID3D12Device* device) {
@@ -334,7 +338,81 @@ void RenderDragonUnpackPass::Dispatch(
         sizeof(abi::EntityMotionBox), cpuAt(4u)
     );
 
-    if (mVoxelBlockIdTex && mVoxelUploadBuf && mMappedVoxelUp != nullptr) {         PendingVoxelBlockIds batch[kMaxVoxelCopiesPerFrame]; uint32_t batchCount = 0u;         { std::lock_guard<std::mutex> lk(g_VoxelIdMutex); while (batchCount < kMaxVoxelCopiesPerFrame && !g_VoxelIdQueue.empty()) { batch[batchCount++] = g_VoxelIdQueue.front(); g_VoxelIdQueue.pop_front(); } }         if (batchCount > 0u) {             D3D12_RESOURCE_BARRIER bToCopy{}; bToCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; bToCopy.Transition.pResource = mVoxelBlockIdTex.Get();             bToCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; bToCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; bToCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;             cmdList->ResourceBarrier(1u, &bToCopy);             const uint64_t slotBaseOff = static_cast<uint64_t>(slot) * kMaxVoxelCopiesPerFrame * kVoxelSubchunkUploadB;             for (uint32_t bi = 0u; bi < batchCount; ++bi) {                 const uint64_t copyOff = slotBaseOff + static_cast<uint64_t>(bi) * kVoxelSubchunkUploadB; uint8_t* dstPtr = mMappedVoxelUp + copyOff;                 for (uint32_t z = 0u; z < 16u; ++z) { for (uint32_t y = 0u; y < 16u; ++y) { std::memcpy(dstPtr + (z * 4096u) + (y * 256u), batch[bi].data + (z * 256u) + (y * 16u), 16u); } }                 D3D12_TEXTURE_COPY_LOCATION dstLoc{}; dstLoc.pResource = mVoxelBlockIdTex.Get(); dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dstLoc.SubresourceIndex = 0u;                 D3D12_TEXTURE_COPY_LOCATION srcLoc{}; srcLoc.pResource = mVoxelUploadBuf.Get(); srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;                 srcLoc.PlacedFootprint.Offset = copyOff; srcLoc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8_UINT; srcLoc.PlacedFootprint.Footprint.Width = 16u; srcLoc.PlacedFootprint.Footprint.Height = 16u; srcLoc.PlacedFootprint.Footprint.Depth = 16u; srcLoc.PlacedFootprint.Footprint.RowPitch = 256u;                 const uint32_t tx = (static_cast<uint32_t>(batch[bi].cx) & 15u) * 16u; const uint32_t ty = (static_cast<uint32_t>(batch[bi].cy) & 15u) * 16u; const uint32_t tz = (static_cast<uint32_t>(batch[bi].cz) & 15u) * 16u;                 cmdList->CopyTextureRegion(&dstLoc, tx, ty, tz, &srcLoc, nullptr);             }             std::swap(bToCopy.Transition.StateBefore, bToCopy.Transition.StateAfter); cmdList->ResourceBarrier(1u, &bToCopy);         }     }     CreateRdTex3DSRV(mDevice.Get(), mVoxelBlockIdTex.Get(),      DXGI_FORMAT_R8_UINT,            cpuAt(5u));
+    if (mVoxelBlockIdTex && mVoxelUploadBuf && mMappedVoxelUp != nullptr) {
+        const bool doClearGpu = g_VoxelGpuClearPending.exchange(false, std::memory_order_acq_rel);
+        const uint32_t maxBatch = doClearGpu ? (kMaxVoxelCopiesPerFrame - 16u) : kMaxVoxelCopiesPerFrame;
+        PendingVoxelBlockIds batch[kMaxVoxelCopiesPerFrame];
+        uint32_t batchCount = 0u;
+        {
+            std::lock_guard<std::mutex> lk(g_VoxelIdMutex);
+            while (batchCount < maxBatch && !g_VoxelIdQueue.empty()) {
+                batch[batchCount++] = g_VoxelIdQueue.front();
+                g_VoxelIdQueue.pop_front();
+            }
+        }
+        if (doClearGpu || batchCount > 0u) {
+            D3D12_RESOURCE_BARRIER bToCopy{};
+            bToCopy.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            bToCopy.Transition.pResource   = mVoxelBlockIdTex.Get();
+            bToCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            bToCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            bToCopy.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+            cmdList->ResourceBarrier(1u, &bToCopy);
+
+            const uint64_t slotBaseOff = static_cast<uint64_t>(slot) * kMaxVoxelCopiesPerFrame * kVoxelSubchunkUploadB;
+            uint64_t       batchBase   = slotBaseOff;
+            if (doClearGpu) {
+                // Wipe full 256x256x256 GPU voxel ID volume cleanly on world switch (16 slices of 256x256x16 = 1 MiB).
+                constexpr uint64_t kClearSliceBytes = 256ull * 256ull * 16ull;
+                std::memset(mMappedVoxelUp + slotBaseOff, 0, kClearSliceBytes);
+                batchBase += kClearSliceBytes;
+                for (uint32_t dz = 0u; dz < 256u; dz += 16u) {
+                    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+                    dstLoc.pResource        = mVoxelBlockIdTex.Get();
+                    dstLoc.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    dstLoc.SubresourceIndex = 0u;
+                    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+                    srcLoc.pResource                          = mVoxelUploadBuf.Get();
+                    srcLoc.Type                               = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                    srcLoc.PlacedFootprint.Offset             = slotBaseOff;
+                    srcLoc.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8_UINT;
+                    srcLoc.PlacedFootprint.Footprint.Width    = 256u;
+                    srcLoc.PlacedFootprint.Footprint.Height   = 256u;
+                    srcLoc.PlacedFootprint.Footprint.Depth    = 16u;
+                    srcLoc.PlacedFootprint.Footprint.RowPitch = 256u;
+                    cmdList->CopyTextureRegion(&dstLoc, 0u, 0u, dz, &srcLoc, nullptr);
+                }
+            }
+            for (uint32_t bi = 0u; bi < batchCount; ++bi) {
+                const uint64_t copyOff = batchBase + static_cast<uint64_t>(bi) * kVoxelSubchunkUploadB;
+                uint8_t*       dstPtr  = mMappedVoxelUp + copyOff;
+                for (uint32_t z = 0u; z < 16u; ++z) {
+                    for (uint32_t y = 0u; y < 16u; ++y) {
+                        std::memcpy(dstPtr + (z * 4096u) + (y * 256u), batch[bi].data + (z * 256u) + (y * 16u), 16u);
+                    }
+                }
+                D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+                dstLoc.pResource        = mVoxelBlockIdTex.Get();
+                dstLoc.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                dstLoc.SubresourceIndex = 0u;
+                D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+                srcLoc.pResource                          = mVoxelUploadBuf.Get();
+                srcLoc.Type                               = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                srcLoc.PlacedFootprint.Offset             = copyOff;
+                srcLoc.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8_UINT;
+                srcLoc.PlacedFootprint.Footprint.Width    = 16u;
+                srcLoc.PlacedFootprint.Footprint.Height   = 16u;
+                srcLoc.PlacedFootprint.Footprint.Depth    = 16u;
+                srcLoc.PlacedFootprint.Footprint.RowPitch = 256u;
+                const uint32_t tx = (static_cast<uint32_t>(batch[bi].cx) & 15u) * 16u;
+                const uint32_t ty = (static_cast<uint32_t>(batch[bi].cy) & 15u) * 16u;
+                const uint32_t tz = (static_cast<uint32_t>(batch[bi].cz) & 15u) * 16u;
+                cmdList->CopyTextureRegion(&dstLoc, tx, ty, tz, &srcLoc, nullptr);
+            }
+            std::swap(bToCopy.Transition.StateBefore, bToCopy.Transition.StateAfter);
+            cmdList->ResourceBarrier(1u, &bToCopy);
+        }
+    }     CreateRdTex3DSRV(mDevice.Get(), mVoxelBlockIdTex.Get(),      DXGI_FORMAT_R8_UINT,            cpuAt(5u));
     CreateRdTex2DSRV(mDevice.Get(), (preActorDepth != nullptr) ? preActorDepth : rdDepth, depthSrvFmt, cpuAt(6u));
     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor1(), DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(7u));
     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor2(), DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(8u));

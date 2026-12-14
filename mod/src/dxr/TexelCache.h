@@ -3,6 +3,7 @@
 #include "ContractABI.h"
 #include "dxr/AccelerationStructureManager.h"
 
+#include <atomic>
 #include <cstdint>
 #include <d3d12.h>
 #include <vector>
@@ -77,6 +78,7 @@ public:
     [[nodiscard]] bool            IsReady() const noexcept { return mInitialized; }
     [[nodiscard]] ID3D12Resource* CacheBuffer() const noexcept { return mCacheTable.Get(); }
     [[nodiscard]] ID3D12Resource* SlotTexture() const noexcept { return mTexelSlotTex.Get(); }
+    void RequestFullReset() noexcept { mForceResetNextDispatch.store(true, std::memory_order_release); }
 
 private:
     static constexpr uint32_t kFrameSlots          = 3u;
@@ -121,6 +123,7 @@ private:
     uint32_t mSlotTexWidth   = 0u;
     uint32_t mSlotTexHeight  = 0u;
     bool     mInitialized    = false;
+    std::atomic<bool> mForceResetNextDispatch{ false };
 };
 
 } // namespace vanillart::dxr

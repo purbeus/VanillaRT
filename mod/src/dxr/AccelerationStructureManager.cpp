@@ -272,6 +272,38 @@ void AccelerationStructureManager::RemoveSubchunk(const SubchunkKey& key) {
     }
 }
 
+void AccelerationStructureManager::ClearAllWorldGeometry() noexcept {
+    g_ActiveGpuActorBlasVa.store(0ull, std::memory_order_release);
+    g_ActiveGpuActorTriCount.store(0u, std::memory_order_release);
+    mGeometryPool.ClearAllEmissiveLights();
+
+    std::lock_guard<std::mutex> lock(mDataMutex);
+    mPendingSubchunks.clear();
+    mPendingEntities.clear();
+    mUrgentKeys.clear();
+    for (auto& [key, rec] : mSubchunks) {
+        (void)key;
+        for (size_t i = 0; i < 3; ++i) {
+            if (rec.hasSlice[i]) {
+                RetireBlasEntry(rec.slices[i]);
+            }
+        }
+    }
+    mSubchunks.clear();
+    for (auto& [eid, rec] : mEntities) {
+        (void)eid;
+        if (rec.hasMesh &&
+            (!mHasSharedEntityBlas || rec.blas.blasResource.Get() != mSharedEntityBlas.blasResource.Get())) {
+            RetireBlasEntry(rec.blas);
+        }
+    }
+    mEntities.clear();
+    mGpuActorBlasVa      = 0ull;
+    mGpuActorTriCount    = 0u;
+    mActiveInstanceCount = 0u;
+    ++mTlasGeometryGen;
+}
+
 void AccelerationStructureManager::UpdateDynamicEntity(const DynamicEntityInstance& entity) {
     std::lock_guard<std::mutex> lock(mDataMutex);
     auto& rec = mEntities[entity.entityId];

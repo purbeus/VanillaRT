@@ -45,6 +45,15 @@ public:
     void DispatchGlassComposite(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth);
 
     [[nodiscard]] bool IsReady() const noexcept { return mInitialized; }
+    void RequestFullWorldReset() noexcept {
+        mLastSortedEmissiveGen = UINT64_MAX;
+        mLastSortCamCell[0]    = INT32_MIN;
+        mLastSortCamCell[1]    = INT32_MIN;
+        mLastSortCamCell[2]    = INT32_MIN;
+        mTop4GridValid         = false;
+        mHasPrevSunDir         = false;
+        mTexelCache.RequestFullReset();
+    }
 
 private:
     static constexpr uint32_t kFrameSlots          = 3u;

@@ -4,7 +4,7 @@
 #include "ray_helpers.hlsli"
 #include "sky.hlsli"
 
-float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, bool isSkyRay, inout uint rng) {
+float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, bool isSkyRay, float2 pixCoord, inout uint rng) {
     uint volQ = GetVolumetricQuality();
     if (volQ == 0u) return float3(0.0, 0.0, 0.0);
     if (!isSkyRay && maxDist < 6.0 && skyVis < 0.02) return float3(0.0, 0.0, 0.0);
@@ -28,14 +28,20 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
         }
     }
 
-    uint  steps    = (volQ >= 2u) ? ((!isNight && cosT > 0.40) ? 4u : 3u)
-                                  : ((!isNight && cosT > 0.55) ? 3u : 2u);
-    float invSteps = rcp(float(steps));
-    // w72: Deterministic midpoint step phase + opaque-only shadow mask on sky rays prevents phase/foliage shimmer when walking
-    float xi       = isSkyRay ? 0.5 : NextFloat(rng);
-    uint  visMask  = isSkyRay ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY) : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
-    float visAcc   = 0.0;
-    float tPrev    = 1.2;
+    bool   lowSunSky = (isSkyRay && !isNight && sunEl > -0.02 && sunEl < 0.25);
+    uint   steps     = lowSunSky
+        ? ((volQ >= 2u) ? 6u : 4u)
+        : ((volQ >= 2u) ? ((!isNight && cosT > 0.40) ? 4u : 3u)
+                        : ((!isNight && cosT > 0.55) ? 3u : 2u));
+    float  invSteps  = rcp(float(steps));
+    // w73: Static spatial IGN on sky rays breaks concentric sunset shell planes with zero temporal shimmer
+    float  xi        = isSkyRay
+        ? frac(52.9829189 * frac(dot(pixCoord, float2(0.06711056, 0.00583715))))
+        : NextFloat(rng);
+    float  lowSunAtt = lowSunSky ? lerp(0.52, 1.0, smoothstep(-0.02, 0.25, sunEl)) : 1.0;
+    uint   visMask   = isSkyRay ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY) : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
+    float  visAcc    = 0.0;
+    float  tPrev     = 1.2;
     [loop] for (uint s = 0u; s < steps; ++s) {
         float u0   = (float(s) + xi) * invSteps;
         float u1   = float(s + 1u) * invSteps;
@@ -48,7 +54,8 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
         float  hDen = isNight
             ? (0.42 + 0.88 * exp(-max(g_CameraPos.y + pRel.y - 63.0, 0.0) * 0.032))
             : (0.65 + 0.55 * exp(-max(g_CameraPos.y + pRel.y - 64.0, 0.0) * 0.025));
-        visAcc     += vis * dt * hDen * exp(-t * (isNight ? 0.011 : 0.014));
+        float  stepAttn = lerp(lowSunAtt * (0.65 + 0.35 * (float(s) * invSteps)), 1.0, smoothstep(-0.02, 0.25, sunEl));
+        visAcc     += vis * dt * hDen * exp(-t * (isNight ? 0.011 : 0.014)) * (lowSunSky ? stepAttn : 1.0);
     }
     if (visAcc <= 1e-4) return float3(0.0, 0.0, 0.0);
 
@@ -193,7 +200,7 @@ void CSVolumetrics(uint3 dtid : SV_DispatchThreadID) {
     // w64: Deterministic spatial RNG on sky pixels eliminates stationary sky volumetric flicker
     uint   rng    = isSky ? InitRng(dtid.xy, 0x9E3779B9u) : InitRng(dtid.xy, g_FrameIndex ^ 0x9E3779B9u);
     float3 curVol = EvalVolumetricBlocklight(viewDir, maxDist, skyVis, isSky, rng)
-                  + EvalVolumetricSunScattering(viewDir, maxDist, skyVis, isSky, rng);
+                  + EvalVolumetricSunScattering(viewDir, maxDist, skyVis, isSky, float2(dtid.xy) + 0.5, rng);
     // WO-021 Task 5B: Underwater Volumetric Light Shafts (4-step jittered march + HG g=0.68 + caustic shimmer)
     uint dimIdV = uint(round(g_BiomeSkyHorizonTint.w));
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) != 0u && dimIdV == 0u && g_SunRadiance.w > 0.06 && g_VvParityParamsA.z > 0.01) {

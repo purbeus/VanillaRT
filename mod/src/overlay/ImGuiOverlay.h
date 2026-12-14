@@ -33,6 +33,7 @@ public:
 
     [[nodiscard]] bool IsVisible() const noexcept { return mVisible.load(std::memory_order_relaxed); }
     [[nodiscard]] bool IsMenuOpen() const noexcept { return mVisible.load(std::memory_order_relaxed); }
+    void SetVisible(bool visible) noexcept;
 
 private:
     ImGuiOverlay() = default;
@@ -68,6 +69,7 @@ private:
     HWND                                              mHwnd = nullptr;
     WNDPROC                                           mOrigWndProc = nullptr;
     bool                                              mInitialized = false;
+    int                                               mAddedCursorShows = 0;
     std::atomic<bool>                                 mVisible{ false };
 };
 

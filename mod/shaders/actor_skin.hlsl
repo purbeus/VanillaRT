@@ -144,7 +144,17 @@ void CSActorSkin(uint3 dtid : SV_DispatchThreadID) {
 
         // Apply Bones[boneIdx] (column_major float4x4 at g_BonesRegOff + boneIdx*4)
         uint bReg = g_BonesRegOff + boneIdx * 4u;
-        float4 skinned = MulColMajor(g_Regs[bReg + 0u], g_Regs[bReg + 1u], g_Regs[bReg + 2u], g_Regs[bReg + 3u], float4(localPos, 1.0));
+        float4 bc0 = g_Regs[bReg + 0u];
+        float4 bc1 = g_Regs[bReg + 1u];
+        float4 bc2 = g_Regs[bReg + 2u];
+        float4 bc3 = g_Regs[bReg + 3u];
+        if (any(isnan(localPos)) || any(isinf(localPos)) ||
+            any(isnan(bc0)) || any(isnan(bc1)) || any(isnan(bc2)) || any(isnan(bc3)) ||
+            any(isinf(bc0)) || any(isinf(bc1)) || any(isinf(bc2)) || any(isinf(bc3)) ||
+            dot(bc0.xyz, bc0.xyz) > 256.0 || dot(bc1.xyz, bc1.xyz) > 256.0 || dot(bc2.xyz, bc2.xyz) > 256.0) {
+            valid = false;
+        }
+        float4 skinned = MulColMajor(bc0, bc1, bc2, bc3, float4(localPos, 1.0));
 
         // Apply model transform (u_model[0] at regs 8..11 for non-instanced, or TEXCOORD7/6/5 rows for instanced)
         float3 relPos;
@@ -159,18 +169,18 @@ void CSActorSkin(uint3 dtid : SV_DispatchThreadID) {
             relPos -= float3(g_CamPosX, g_CamPosY, g_CamPosZ);
         }
 
-        if (any(isnan(relPos)) || any(isinf(relPos)) || dot(relPos, relPos) > (192.0 * 192.0)) {
+        if (any(isnan(relPos)) || any(isinf(relPos)) || dot(relPos, relPos) > (160.0 * 160.0)) {
             valid = false;
         }
         outP[k] = relPos;
     }
 
-    // w65: Anti-stretch guard — collapse any corrupted/stale-CBV triangle with edge > 16m
+    // w65/w73: Anti-stretch guard — collapse any corrupted/stale-CBV triangle with edge > 8m
     if (valid) {
         float e01 = length(outP[1] - outP[0]);
         float e12 = length(outP[2] - outP[1]);
         float e20 = length(outP[0] - outP[2]);
-        if (max(e01, max(e12, e20)) > 16.0) {
+        if (max(e01, max(e12, e20)) > 8.0) {
             valid = false;
         }
     }

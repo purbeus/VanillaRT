@@ -514,6 +514,34 @@ void ChunkGeometryPool::RemoveSubchunkEmissiveLights(const SubchunkKey& key) {
     if (mDirtyAabbs.size() < 16u) { mDirtyAabbs.push_back(da); } else { mDirtyAabbs.back() = da; }
 }
 
+void ChunkGeometryPool::ClearAllEmissiveLights() noexcept {
+    std::lock_guard<std::mutex> lock(mEmissiveMutex);
+    const uint32_t cap = (mMaxEmissiveLights > 0u) ? mMaxEmissiveLights : static_cast<uint32_t>(mSlotLights.size());
+    mSubchunkEmissives.clear();
+    mSubchunkSlots.clear();
+    mCandidatesScratch.clear();
+    mKeyToSlot.clear();
+    mDirtyAabbs.clear();
+    mDirtyEmitterSlots.clear();
+    const uint32_t clearCount = std::min<uint32_t>(mSlotHighWater, static_cast<uint32_t>(mSlotLights.size()));
+    for (uint32_t s = 0u; s < clearCount; ++s) {
+        mSlotLights[s] = abi::EmissiveLight{};
+        mDirtyEmitterSlots.push_back(s);
+    }
+    std::fill(mSlotKeys.begin(), mSlotKeys.end(), UINT64_MAX);
+    std::fill(mSlotTieHash.begin(), mSlotTieHash.end(), 0ull);
+    mFreeSlots.clear();
+    mFreeSlots.reserve(cap);
+    for (uint32_t i = cap; i > 0u; --i) {
+        mFreeSlots.push_back(i - 1u);
+    }
+    mSlotHighWater       = 0u;
+    mActiveEmissiveCount = 0u;
+    mHasLastCamPos       = false;
+    ++mEmissiveGeneration;
+    mEmissivesDirty      = true;
+}
+
 void ChunkGeometryPool::FlushEmissiveLights(
     ID3D12GraphicsCommandList* cmdList,
     const float                cameraPos[3],

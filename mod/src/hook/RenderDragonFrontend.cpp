@@ -94,12 +94,11 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"
     };
-    // w72: Keep BilateralGrid (LocalExposure), LuminanceHistogram, CombineVoxelLighting, and LightClustering
-    // unskipped so ItemInHandForwardPBR, ParticleForwardPBR, and RenderChunkForwardPBR have valid exposure & lighting;
-    // skip only volumetric scattering passes (which run Frame 0 unskipped to initialize s_ScatteringBuffer0).
+    // w73: Keep BilateralGrid, LuminanceHistogram, CombineVoxelLighting, LightClustering, AND ClearVolume + VolumeScattering
+    // unskipped so s_ScatteringBuffer0.a == 1.0 transmittance on every frame (fixes black hand, smoke & ForwardPBR grates);
+    // skip heavy PopulateVolume + VolumetricsShadows after the 4-frame world/resize warm-up.
     static const std::unordered_set<std::string> kSkipComputeSet = {
-        "ClearVolume.material.bin", "PopulateVolume.material.bin",
-        "VolumeScattering.material.bin", "VolumetricsShadows.material.bin"
+        "PopulateVolume.material.bin", "VolumetricsShadows.material.bin"
     };
     static const std::unordered_set<std::string> kUiKeepSet = {
         "UIBase.material.bin", "UIBlit.material.bin", "UIFill.material.bin",
@@ -724,6 +723,11 @@ void RenderDragonFrontend::SetLastFrameSpliced(bool spliced, bool skipShadows, b
     mSkipShadowsActive.store(spliced && skipShadows, std::memory_order_relaxed);
     mSkipVvActive.store(spliced && skipVv, std::memory_order_relaxed);
     mForwardSpliceActive.store(spliced && forwardSplice, std::memory_order_relaxed);
+    if (spliced) {
+        mSplicedWorldFrames.fetch_add(1u, std::memory_order_relaxed);
+    } else {
+        mSplicedWorldFrames.store(0u, std::memory_order_relaxed);
+    }
 }
 
 bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept {
@@ -778,7 +782,8 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
 bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept {
     if (!mEnabled || !mSkipVvComputeEnabled || cmdList == nullptr ||
         !mLastFrameSpliced.load(std::memory_order_relaxed) ||
-        !mSkipVvActive.load(std::memory_order_relaxed)) {
+        !mSkipVvActive.load(std::memory_order_relaxed) ||
+        mSplicedWorldFrames.load(std::memory_order_relaxed) < 4u) {
         return false;
     }
     uint8_t pso = 0u;
@@ -913,6 +918,7 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mSkipShadowsActive.store(false, std::memory_order_relaxed);
     mSkipVvActive.store(false, std::memory_order_relaxed);
     mForwardSpliceActive.store(false, std::memory_order_relaxed);
+    mSplicedWorldFrames.store(0u, std::memory_order_relaxed);
     ClearCmdSkipTable();
     tl_LastCmd = nullptr;
     tl_OmSkip  = 0u;

@@ -160,6 +160,7 @@ private:
     std::atomic<bool>                              mSkipDupWaterActive{ true };
     std::atomic<bool>                              mTranslucentGbufReadyThisFrame{ false };
     std::atomic<bool>                              mForwardSpliceActive{ false };
+    std::atomic<uint32_t>                          mSplicedWorldFrames{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDispatches{ 0u };

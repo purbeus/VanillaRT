@@ -2355,11 +2355,17 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     g_CamBlkX.store(static_cast<int32_t>(std::floor(camPos[0])), std::memory_order_relaxed);
     g_CamBlkZ.store(static_cast<int32_t>(std::floor(camPos[2])), std::memory_order_relaxed);
 
-    // w39: Reset stale subchunks from prior world/dimension immediately on chunkSource change or long teleport.
+    // w39/w73: Reset stale subchunks from prior world/dimension immediately on menu exit, chunkSource change, or long teleport.
+    const uint64_t hookResetEpoch = mBridge->WorldResetEpoch();
+    const bool     epochReset     = (hookResetEpoch != mLastWorldResetEpoch);
+    if (epochReset) {
+        mLastWorldResetEpoch = hookResetEpoch;
+    }
     const bool bigJump = g_HasSeededOnce &&
         (std::llabs(static_cast<int64_t>(camCx) - static_cast<int64_t>(mLastSeedCx)) > 16 ||
          std::llabs(static_cast<int64_t>(camCz) - static_cast<int64_t>(mLastSeedCz)) > 16);
-    if (g_WorldResetPending.exchange(false, std::memory_order_acq_rel) || bigJump) {
+    const bool streamerReset = g_WorldResetPending.exchange(false, std::memory_order_acq_rel) || bigJump;
+    if (epochReset || streamerReset) {
         std::vector<SubchunkKey> stale;
         {
             std::lock_guard<std::mutex> lk(g_QueueMutex);
@@ -2379,6 +2385,10 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         dxr::RenderDragonUnpackPass::ClearVoxelBlockIdVolume();
         for (const auto& sk : stale) {
             mBridge->RemoveSubchunk(sk.cx, sk.cy, sk.cz);
+        }
+        if (streamerReset && !epochReset) {
+            mBridge->ResetWorldRenderState(bigJump ? "teleport_jump" : "dimension_or_world_change");
+            mLastWorldResetEpoch = mBridge->WorldResetEpoch();
         }
         g_HasSeededOnce = false;
         g_LastSeedCy    = 0x7FFFFFFF;

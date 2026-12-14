@@ -2489,6 +2489,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     uint32_t            optOutH              = 0u;
     DeviceReadyCallback readyCbToInvoke;
     ID3D12Device*       deviceForReadyCb     = nullptr;
+    WorldResetCallback  worldResetCbToInvoke;
     bool                shouldCapture        = false;
     bool                shouldPoll           = false;
     double              presentMs            = 0.0;
@@ -2580,12 +2581,15 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                 hook.mCameraUpdated     = false;
                 hook.mFramesSinceCamera = 0u;
                 hook.mResetDlssHistory  = true;
+                hook.mPendingResizeResetFrames = 6u;
                 hook.mCamera.InvalidateHistory();
                 g_PendingCamQueue.clear();
                 g_RdNeedsCamDrain.store(true, std::memory_order_release);
+                g_HasLatchedGbufferCamera = false;
                 // w64: DO NOT call PurgeTrackedResourceMapsLocked() on menu exit!
                 // Bedrock reuses its RTV/DSV descriptor heaps and G-buffer textures on world reload.
-                dxr::ActorGeometryCapture::Instance().ResetFrameCaptures();
+                dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
+                worldResetCbToInvoke = hook.mWorldResetCb;
                 RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false, false);
                 RenderDragonFrontend::Instance().ResetForMenuExit();
                 if (hook.mServices.logInfo != nullptr) {
@@ -2696,6 +2700,10 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                 it = g_DeferredOpaqueDepths.erase(it);
             }
         }
+    }
+
+    if (worldResetCbToInvoke) {
+        hook.TriggerWorldReset("menu_exit");
     }
 
     RenderDragonFrontend::Instance().InitializeOnce();
@@ -3343,6 +3351,40 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers1(
         hook.FinishSwapChainResize(self, Width, Height);
     }
     return hr;
+}
+
+namespace {
+std::atomic<uint64_t> g_WorldResetEpoch{ 0ull };
+} // namespace
+
+uint64_t D3D12ArkeHook::WorldResetEpoch() noexcept {
+    return g_WorldResetEpoch.load(std::memory_order_acquire);
+}
+
+void D3D12ArkeHook::TriggerWorldReset(const char* reason) noexcept {
+    WorldResetCallback cb;
+    void (*logFn)(const char*) = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mResetDlssHistory         = true;
+        mPendingResizeResetFrames = 6u;
+        mCamera.InvalidateHistory();
+        g_PendingCamQueue.clear();
+        g_RdNeedsCamDrain.store(true, std::memory_order_release);
+        g_HasLatchedGbufferCamera = false;
+        cb                        = mWorldResetCb;
+        logFn                     = mServices.logInfo;
+    }
+    g_WorldResetEpoch.fetch_add(1ull, std::memory_order_acq_rel);
+    dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
+    if (cb) {
+        cb();
+    }
+    if (logFn != nullptr) {
+        char wbuf[160]{};
+        std::snprintf(wbuf, sizeof(wbuf), "[WORLD_RESET] Cleared TLAS/SHaRC/voxel/actor state (%s)", reason ? reason : "unknown");
+        logFn(wbuf);
+    }
 }
 
 
