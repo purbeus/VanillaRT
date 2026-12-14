@@ -33,8 +33,9 @@ struct RenderDragonFrameTargets {
     ID3D12Resource*            handDepth                  = nullptr;
     uint32_t                   forwardBeginBeforeState    = 0u;
     uint32_t                   forwardEndAfterState       = 0u;
-    uint32_t        width            = 0u;
-    uint32_t        height           = 0u;
+    uint32_t        width              = 0u;
+    uint32_t        height             = 0u;
+    uint32_t        opaquePrepassDraws = 0u;
 
     [[nodiscard]] bool HasOpaqueGBuffer() const noexcept {
         return gbuf0Uint16 && gbuf1Unorm8 && gbuf2Fp16 && opaqueDepth && width > 0u && height > 0u;
@@ -91,7 +92,9 @@ public:
 
     [[nodiscard]] RenderDragonFrameTargets Targets() const noexcept {
         std::lock_guard<std::mutex> lock(mMutex);
-        return mTargets;
+        RenderDragonFrameTargets out = mTargets;
+        out.opaquePrepassDraws = mOpaquePrepassDraws.load(std::memory_order_relaxed);
+        return out;
     }
 
     // core::IGBufferFrontend
@@ -159,6 +162,7 @@ private:
     mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDispatches{ 0u };
+    mutable std::atomic<uint32_t>                  mOpaquePrepassDraws{ 0u };
     bool                                           mSkipVvComputeEnabled = true;
     std::atomic<uint32_t>                          mLoggedDispatchShapeCount{ 0u };
     std::unordered_set<uint64_t>                   mLoggedDispatchShapes;

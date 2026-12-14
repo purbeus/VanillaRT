@@ -1535,7 +1535,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                         WriteCalibrationLine(tb);
                     }
                 }
-                if (opaqueIdx >= 0 && preHudIdx > opaqueIdx) {
+                if (opaqueIdx >= 0 && preHudIdx > opaqueIdx && targets.opaquePrepassDraws > 0u) {
                     ScopedInternalGuard guard;
                     if (hook.EnsureRdSpliceResources(targets.width, targets.height)) {
                         const uint32_t slotIdx = hook.mRdSpliceCursor % kRdSpliceSlots;

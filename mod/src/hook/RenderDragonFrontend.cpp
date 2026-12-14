@@ -695,6 +695,9 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
         return true;
     }
     if (om == 3u || pso == static_cast<uint8_t>(PsoClass::AllowGeom) || pso == static_cast<uint8_t>(PsoClass::ActorPrepass)) {
+        if (pso == static_cast<uint8_t>(PsoClass::AllowGeom) || om == 3u) {
+            mOpaquePrepassDraws.fetch_add(1u, std::memory_order_relaxed);
+        }
         return false;
     }
     if ((pso == static_cast<uint8_t>(PsoClass::DeadVvPost) || om == 2u) && mSkipVvActive.load(std::memory_order_relaxed)) {
@@ -789,6 +792,7 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
     const uint32_t sd = mSkippedShadowDraws.exchange(0u, std::memory_order_relaxed);
     const uint32_t vd = mSkippedVvDraws.exchange(0u, std::memory_order_relaxed);
     const uint32_t vc = mSkippedVvDispatches.exchange(0u, std::memory_order_relaxed);
+    mOpaquePrepassDraws.store(0u, std::memory_order_relaxed);
     static bool sLoggedDrawSkip = false;
     if (!sLoggedDrawSkip && (sd > 0u || vd > 0u || vc > 0u)) {
         sLoggedDrawSkip = true;

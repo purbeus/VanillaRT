@@ -129,20 +129,16 @@ float TraceOpaqueShadowVisibility(
     return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
 }
 
-// Procedural 16x16 texel-locked alpha cutout for grates, trapdoors, doors & upright 3-class flora cards:
-//   uv.x >= 11.5 -> Copper Grate 16x16 Lattice (uBase = 12.0, exact 2px border + 4x4 grid bars)
-//   uv.x >= 9.5  -> Oak/Iron/Wood/Mangrove 6-Window Trapdoor/Door (uBase = 10.0)
-//   uv.x >= 7.5  -> Copper 4-Window Grate Trapdoor/Door (uBase = 8.0)
-//   uv.x >= 5.5  -> Class 3: Crops / Saplings / Reeds (uBase = 6.0)
-//   uv.x >= 3.5  -> Class 2: Flowers / Stems (uBase = 4.0)
-//   uv.x >= 1.5  -> Class 1: Grass / Ferns / Bushes (uBase = 2.0)
-// and porous 3D tree leaf blocks (uv.x <= -2.5), producing crisp silhouettes without atlas UVs.
+// Unified 3-band 16x16 WIC texture alpha cutout (g_CutoutAlphaMasks, t17):
+//   uv.x >= 4095.5 -> Band 3 Structural (4096 + id): doors, trapdoors, copper grates (never skipped)
+//   uv.x >= 2099.5 -> Band 2 Canopy     (2100 + id): leaves, vines (commit solid > 44 m)
+//   uv.x >=   99.5 -> Band 1 Flora      ( 100 + id): grass, flowers, crops, saplings (skip > 26 m)
+// Compact fallbacks when maskId == 0: uv.x >= 1.5 generic grass, uv.x <= -2.5 porous leaves.
 float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas) {
-    // w66c: Automatic 16x16 WIC texture alpha bitmask (100+id = flora, 4096+id = structural doors/trapdoors/grates)
     if (uv.x >= 99.5) {
-        uint maskId = (uv.x >= 4095.5)
-            ? uint(floor(uv.x - 4096.0 + 0.0001))
-            : uint(floor(uv.x - 100.0 + 0.0001));
+        uint maskId = (uv.x >= 4095.5) ? uint(floor(uv.x - 4096.0 + 0.0001))
+                    : (uv.x >= 2099.5) ? uint(floor(uv.x - 2100.0 + 0.0001))
+                                       : uint(floor(uv.x - 100.0 + 0.0001));
         uint wordCount = 0u, stride = 0u;
         g_CutoutAlphaMasks.GetDimensions(wordCount, stride);
         uint maxMasks = wordCount >> 3u;
@@ -156,63 +152,7 @@ float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas
         }
         return 1.0;
     }
-    if (uv.x >= 11.5) {
-        float2 luv = saturate(float2(uv.x - 12.0, uv.y));
-        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
-        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
-        bool border = (ix == 0u || ix == 15u || iy == 0u || iy == 15u);
-        bool barX   = (ix == 3u || ix == 4u || ix == 7u || ix == 8u || ix == 11u || ix == 12u);
-        bool barY   = (iy == 3u || iy == 4u || iy == 7u || iy == 8u || iy == 11u || iy == 12u);
-        return (border || barX || barY) ? 1.0 : 0.0;
-    } else if (uv.x >= 9.5) {
-        float2 luv = saturate(float2(uv.x - 10.0, uv.y));
-        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
-        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
-        bool frame = (ix < 3u || ix > 12u || iy < 3u || iy > 12u);
-        bool div   = (ix == 7u || ix == 8u || iy == 6u || iy == 9u);
-        return (frame || div) ? 1.0 : 0.0;
-    } else if (uv.x >= 7.5) {
-        float2 luv = saturate(float2(uv.x - 8.0, uv.y));
-        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
-        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
-        bool frame = (ix < 3u || ix > 12u || iy < 3u || iy > 12u);
-        bool cross = (ix == 7u || ix == 8u || iy == 7u || iy == 8u);
-        return (frame || cross) ? 1.0 : 0.0;
-    } else if (uv.x >= 5.5) {
-        float2 luv = saturate(float2(uv.x - 6.0, uv.y));
-        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
-        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
-        int3   blk = int3(floor(hitWorldPos));
-        uint   sh  = uint(blk.x * 374761393 + blk.y * 668265263 + blk.z * 2147483647);
-        sh         = (sh ^ (sh >> 13u)) * 1274126177u;
-        uint s0 = 4u + (sh & 3u);
-        uint s1 = 9u + ((sh >> 3u) & 3u);
-        bool stalk = (iy <= 13u) && (abs(int(ix) - int(s0)) <= 0 || abs(int(ix) - int(s1)) <= 0 ||
-                                     (iy <= 5u && abs(int(ix) - int(s0)) <= 1));
-        bool crown = false;
-        if (iy >= 5u && iy <= 14u && ix >= 2u && ix <= 13u) {
-            bool corner = ((ix == 2u || ix == 13u) && (iy == 5u || iy == 14u));
-            uint ch = (sh ^ (ix * 2654435761u) ^ (iy * 2246822519u));
-            ch = (ch ^ (ch >> 13u)) * 1274126177u;
-            crown = (!corner) && (((ch >> 16u) & 0xFFu) < 174u); // ~68% fill
-        }
-        return (stalk || crown) ? 1.0 : 0.0;
-    } else if (uv.x >= 3.5) {
-        float2 luv = saturate(float2(uv.x - 4.0, uv.y));
-        uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
-        uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
-        int3   blk = int3(floor(hitWorldPos));
-        uint   sh  = uint(blk.x * 374761393 + blk.y * 668265263 + blk.z * 2147483647);
-        sh         = (sh ^ (sh >> 13u)) * 1274126177u;
-        uint sc    = 6u + (sh & 3u);
-        uint stemH = 8u + ((sh >> 3u) & 3u);
-        bool stem  = (iy <= stemH) && (abs(int(ix) - int(sc)) == 0);
-        bool leaf  = (iy == (stemH >> 1u)) && (abs(int(ix) - int(sc)) <= 2);
-        int  dx    = abs(int(ix) - int(sc));
-        int  dy    = abs(int(iy) - int(stemH + 2u));
-        bool petal = ((dx + dy) <= 3) && (dx <= 2) && (dy <= 2);
-        return (stem || leaf || petal) ? 1.0 : 0.0;
-    } else if (uv.x >= 1.5) {
+    if (uv.x >= 1.5) {
         float2 luv = saturate(float2(uv.x - 2.0, uv.y));
         uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
         uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
@@ -275,11 +215,11 @@ float TraceShadowVisibility(
                 q.CandidateTriangleBarycentrics()
             );
             // w59: Distant upright cross-quad flora (>26m) is sub-pixel: skip without committing to keep meadows fast & clean
-            if (uv.x >= 1.5 && uv.x < 4000.0 && candT > 26.0) {
+            if (uv.x >= 1.5 && uv.x < 2099.5 && candT > 26.0) {
                 continue;
             }
             // Far porous canopy leaves (>44m) are sub-pixel: commit immediately to avoid forest Proceed() stalls
-            if (uv.x <= -2.5 && candT > 44.0) {
+            if (((uv.x >= 2099.5 && uv.x < 4095.5) || uv.x <= -2.5) && candT > 44.0) {
                 q.CommitNonOpaqueTriangleHit();
                 break;
             }
@@ -323,10 +263,10 @@ float TraceLocalShadowVisibility(
                 q.CandidatePrimitiveIndex(),
                 q.CandidateTriangleBarycentrics()
             );
-            if (uv.x >= 1.5 && uv.x < 4000.0 && candT > 26.0) {
+            if (uv.x >= 1.5 && uv.x < 2099.5 && candT > 26.0) {
                 continue;
             }
-            if (uv.x <= -2.5 && candT > 44.0) {
+            if (((uv.x >= 2099.5 && uv.x < 4095.5) || uv.x <= -2.5) && candT > 44.0) {
                 q.CommitNonOpaqueTriangleHit();
                 break;
             }
@@ -493,10 +433,10 @@ bool TraceClosestHit(
                 q.CandidatePrimitiveIndex(),
                 q.CandidateTriangleBarycentrics()
             );
-            if (uv.x >= 1.5 && uv.x < 4000.0 && candT > 26.0) {
+            if (uv.x >= 1.5 && uv.x < 2099.5 && candT > 26.0) {
                 continue;
             }
-            if (uv.x <= -2.5 && candT > 44.0) {
+            if (((uv.x >= 2099.5 && uv.x < 4095.5) || uv.x <= -2.5) && candT > 44.0) {
                 q.CommitNonOpaqueTriangleHit();
             } else {
                 float3 candW = g_CameraPos.xyz + origin + dir * candT;

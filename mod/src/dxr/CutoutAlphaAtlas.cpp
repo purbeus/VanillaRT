@@ -147,13 +147,17 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
             auto it = mNameToMaskId.find(k);
             return (it != mNameToMaskId.end()) ? it->second : 0u;
         };
-        char buf[256]{};
+        char buf[320]{};
         std::snprintf(
             buf, sizeof(buf),
-            "[CUTOUT_ATLAS] Loaded %u 16x16 alpha bitmasks (%u KB) from %zu packs (mangrove_trapdoor=%u copper_door_top=%u copper_grate=%u)",
+            "[CUTOUT_ATLAS] Loaded %u masks (%u KB) from %zu packs: grass=%u poppy=%u wheat7=%u oak_leaves=%u mangrove_trapdoor=%u copper_door_top=%u copper_grate=%u",
             mMaskCount > 0u ? (mMaskCount - 1u) : 0u,
             static_cast<uint32_t>((mPackedMasks.size() * sizeof(uint32_t) + 1023u) / 1024u),
             packs.size(),
+            LookupMaskId("short_grass"),
+            LookupMaskId("poppy"),
+            LookupMaskId("wheat_stage_7"),
+            LookupMaskId("oak_leaves"),
             idOf("mangrove_trapdoor"),
             idOf("copper_door_top"),
             idOf("copper_grate")
@@ -165,15 +169,55 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
 uint32_t CutoutAlphaAtlas::LookupMaskId(std::string_view shortName) const noexcept {
     if (shortName.empty() || mNameToMaskId.empty()) return 0u;
     std::string key(shortName);
-    if (key.rfind("waxed_", 0) == 0) {
-        key.erase(0, 6);
+    if (key.rfind("minecraft:", 0) == 0) key.erase(0, 10);
+    if (key.rfind("waxed_", 0) == 0)     key.erase(0, 6);
+
+    auto findKey = [&](const std::string& k) noexcept -> uint32_t {
+        auto it = mNameToMaskId.find(k);
+        return (it != mNameToMaskId.end()) ? it->second : 0u;
+    };
+    if (uint32_t id = findKey(key)) return id;
+
+    // Common Bedrock texture stem aliases across flora, tall plants, saplings, crops, and leaves
+    static const std::pair<const char*, const char*> kAliases[] = {
+        { "oak_trapdoor",       "trapdoor" },
+        { "short_grass",        "tallgrass" },
+        { "poppy",              "flower_rose" },
+        { "dandelion",          "flower_dandelion" },
+        { "blue_orchid",        "flower_blue_orchid" },
+        { "allium",             "flower_allium" },
+        { "azure_bluet",        "flower_houstonia" },
+        { "oxeye_daisy",        "flower_oxeye_daisy" },
+        { "cornflower",         "flower_cornflower" },
+        { "lily_of_the_valley", "flower_lily_of_the_valley" },
+        { "wither_rose",        "flower_wither_rose" },
+        { "sugar_cane",         "reeds" },
+        { "tall_grass_top",     "double_plant_grass_top" },
+        { "tall_grass_bottom",  "double_plant_grass_bottom" },
+        { "large_fern_top",     "double_plant_fern_top" },
+        { "large_fern_bottom",  "double_plant_fern_bottom" },
+        { "sunflower_top",      "double_plant_sunflower_top" },
+        { "sunflower_bottom",   "double_plant_sunflower_bottom" },
+        { "lilac_top",          "double_plant_syringa_top" },
+        { "lilac_bottom",       "double_plant_syringa_bottom" },
+        { "rose_bush_top",      "double_plant_rose_top" },
+        { "rose_bush_bottom",   "double_plant_rose_bottom" },
+        { "peony_top",          "double_plant_paeonia_top" },
+        { "peony_bottom",       "double_plant_paeonia_bottom" },
+    };
+    for (const auto& [src, dst] : kAliases) {
+        if (key == src) {
+            if (uint32_t id = findKey(dst)) return id;
+        }
     }
-    auto it = mNameToMaskId.find(key);
-    if (it != mNameToMaskId.end()) return it->second;
-    // Common Bedrock texture stem aliases (e.g. door_oak_upper, trapdoor, tallgrass)
-    if (key == "trapdoor" || key == "oak_trapdoor") {
-        it = mNameToMaskId.find("trapdoor");
-        if (it != mNameToMaskId.end()) return it->second;
+    if (key.size() > 6 && key.ends_with("_tulip")) {
+        if (uint32_t id = findKey("flower_tulip_" + key.substr(0, key.size() - 6))) return id;
+    }
+    if (key.size() > 8 && key.ends_with("_sapling")) {
+        if (uint32_t id = findKey("sapling_" + key.substr(0, key.size() - 8))) return id;
+    }
+    if (key.size() > 7 && key.ends_with("_leaves")) {
+        if (uint32_t id = findKey("leaves_" + key.substr(0, key.size() - 7))) return id;
     }
     return 0u;
 }

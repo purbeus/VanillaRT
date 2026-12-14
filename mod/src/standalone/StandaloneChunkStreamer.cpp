@@ -476,6 +476,7 @@ struct DecodedBlockStates {
     bool    doorHingeBit = false;
     bool    upperBlock   = false;
     uint8_t snowHeight   = 0u;
+    uint8_t growth       = 7u;
     bool    upsideDown   = false;
     bool topSlab     = false;
     bool wallPost    = true;
@@ -580,6 +581,10 @@ bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcep
         if (const uint8_t* sh = FindCompoundMapValueNoSeh(statesVar, "height"); sh != nullptr) {
             const int32_t v = *reinterpret_cast<const int32_t*>(sh + 8u);
             if (v >= 0 && v <= 7) { out.snowHeight = static_cast<uint8_t>(v); out.validStates = true; }
+        }
+        if (const uint8_t* gr = FindCompoundMapValueNoSeh(statesVar, "growth"); gr != nullptr) {
+            const int32_t v = *reinterpret_cast<const int32_t*>(gr + 8u);
+            if (v >= 0 && v <= 7) { out.growth = static_cast<uint8_t>(v); out.validStates = true; }
         }
         if (const uint8_t* cd = FindCompoundMapValueNoSeh(statesVar, "minecraft:cardinal_direction"); cd != nullptr) {
             char cbuf[32]{};
@@ -1041,6 +1046,14 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.voxelClass = 6u;
         info.shapeKind  = 2u; // Flowers / Stems (uBase = 4.0)
         info.shapeMeta  = (has("sunflower") || has("lilac") || has("rose_bush") || has("peony") || has("pitcher_plant")) ? 1u : 0u;
+        const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
+        DecodedBlockStates fds{};
+        if (info.shapeMeta != 0u) TryReadBlockStatesSafe(blkPtr, fds);
+        std::string fKey(shortName);
+        if (info.shapeMeta != 0u) fKey += fds.upperBlock ? "_top" : "_bottom";
+        uint32_t fMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(fKey);
+        if (fMask == 0u) fMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName);
+        info.cutoutMaskId = static_cast<uint16_t>(fMask);
         const uint8_t m = resolveMat64(0);
         info.matIdTop   = (m != 0u && m != 8u) ? m : 1u;
         info.matIdSide  = info.matIdTop;
@@ -1049,8 +1062,14 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("sapling") || has("cane") || has("reeds") || has("sugar_cane") || has("nether_wart")
     ) {
         info.voxelClass = 6u;
-        info.shapeKind  = 3u; // Crops / Saplings / Reeds (uBase = 6.0)
+        info.shapeKind  = 3u; // Crops / Saplings / Reeds
         info.shapeMeta  = 1u;
+        const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
+        DecodedBlockStates cds{};
+        TryReadBlockStatesSafe(blkPtr, cds);
+        uint32_t cMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(std::string(shortName) + "_stage_" + std::to_string(cds.growth));
+        if (cMask == 0u) cMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName);
+        info.cutoutMaskId = static_cast<uint16_t>(cMask);
         const uint8_t m = resolveMat64(0);
         info.matIdTop   = (m != 0u && m != 8u) ? m : 1u;
         info.matIdSide  = info.matIdTop;
@@ -1060,8 +1079,16 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("sprouts") || has("roots") || has("seagrass")
     ) {
         info.voxelClass = 6u;
-        info.shapeKind  = 1u; // Grass / Ferns / Bushes (uBase = 2.0)
+        info.shapeKind  = 1u; // Grass / Ferns / Bushes
         info.shapeMeta  = (has("tall_grass") || has("tallgrass") || has("large_fern") || has("sweet_berry_bush") || has("firefly_bush")) ? 1u : 0u;
+        const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
+        DecodedBlockStates gds{};
+        if (info.shapeMeta != 0u) TryReadBlockStatesSafe(blkPtr, gds);
+        uint32_t gMask = (info.shapeMeta != 0u)
+            ? dxr::CutoutAlphaAtlas::Instance().LookupMaskId(std::string(shortName) + (gds.upperBlock ? "_top" : "_bottom"))
+            : 0u;
+        if (gMask == 0u) gMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName);
+        info.cutoutMaskId = static_cast<uint16_t>(gMask);
         const uint8_t m = resolveMat64(0);
         info.matIdTop   = (m != 0u && m != 8u) ? m : 1u;
         info.matIdSide  = info.matIdTop;
@@ -1070,9 +1097,11 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.matIdTop   = 0u;
         info.matIdSide  = 0u;
     } else if (isTrueFoliageCutout) {
-        info.voxelClass = 2u;
-        info.matIdTop   = resolveMat64(0);
-        info.matIdSide  = info.matIdTop;
+        const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
+        info.voxelClass   = 2u;
+        info.cutoutMaskId = static_cast<uint16_t>(dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName));
+        info.matIdTop     = resolveMat64(0);
+        info.matIdSide    = info.matIdTop;
     } else if (isOpaqueFull || isFull || has("double_") || has("stone") || has("dirt") || has("sand") || has("log") ||
                has("planks") || has("ore") || has("brick") || has("deepslate") || has("netherrack") ||
                has("obsidian") || has("wood") || has("terracotta") || has("concrete") || has("wool") ||
@@ -1408,8 +1437,10 @@ bool BuildSubchunkMesh(
                     continue;
                 }
                 if (c.voxelClass == 6u) {
-                    const float uBase = (c.shapeKind == 2u) ? 4.0f : ((c.shapeKind == 3u) ? 6.0f : 2.0f);
-                    const float fHeight = (c.shapeMeta != 0u) ? 0.95f : 0.65f;
+                    const float uBase = (c.cutoutMaskId > 0u)
+                        ? (100.0f + static_cast<float>(c.cutoutMaskId))
+                        : 2.0f;
+                    const float fHeight = (c.cutoutMaskId > 0u) ? 1.0f : ((c.shapeMeta != 0u) ? 0.95f : 0.65f);
                     const uint8_t fMat = (c.matIdSide != 0u) ? c.matIdSide : 1u;
                     EmitCrossQuadFlora(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, fHeight, fMat, uBase);
                     if (waterloggedGrid[x][y][z]) {

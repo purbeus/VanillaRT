@@ -165,6 +165,9 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     if (glassReflMax > 0.0 && hitT <= glassReflMax) {
         HitInfo rHit;
         if (TraceClosestHitOpaque(reflOriginRel, R, 0.005, glassReflMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            if ((rHit.instanceFlags & 4u) != 0u) {
+                rHit.worldNormal = normalize(float3(-R.x, max(-R.y, 0.35), -R.z));
+            }
             float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelG(rw, rHit.worldNormal));
             reflCol = rAlb * ShadeHitG(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmitG(rHit.instanceFlags);
