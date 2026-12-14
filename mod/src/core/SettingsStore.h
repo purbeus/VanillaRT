@@ -259,8 +259,20 @@ public:
     [[nodiscard]] int EyeMedium() const noexcept { return mEyeMedium.load(std::memory_order_relaxed); }
 
     /// One-click CSV benchmark trigger from the F8 overlay.
-    void RequestBenchmark(uint32_t frames = 300u) noexcept { mBenchRequestFrames.store(frames, std::memory_order_release); }
-    uint32_t ConsumeBenchmarkRequest() noexcept { return mBenchRequestFrames.exchange(0u, std::memory_order_acq_rel); }
+    void RequestBenchmark(uint32_t frames = 300u, float delaySec = 0.0f) noexcept {
+        mBenchRequestDelayMs.store(
+            static_cast<uint32_t>(std::max(delaySec, 0.0f) * 1000.0f + 0.5f),
+            std::memory_order_relaxed
+        );
+        mBenchRequestFrames.store(frames, std::memory_order_release);
+    }
+    uint32_t ConsumeBenchmarkRequest(float* outDelaySec = nullptr) noexcept {
+        const uint32_t frames = mBenchRequestFrames.exchange(0u, std::memory_order_acq_rel);
+        if (frames > 0u && outDelaySec != nullptr) {
+            *outDelaySec = static_cast<float>(mBenchRequestDelayMs.load(std::memory_order_relaxed)) * 0.001f;
+        }
+        return frames;
+    }
 
     /// One-click End Light Flash trigger from the F8 overlay.
     void RequestEndFlash() noexcept { mEndFlashRequest.store(true, std::memory_order_release); }
@@ -282,6 +294,7 @@ private:
     std::atomic<uint64_t> mRevision{ 1ull };
     std::atomic<int>      mEyeMedium{ 0 };
     std::atomic<uint32_t> mBenchRequestFrames{ 0u };
+    std::atomic<uint32_t> mBenchRequestDelayMs{ 0u };
     std::atomic<bool>     mStripVanillaVertexAO{ true };
     std::atomic<bool>     mEndFlashRequest{ false };
     char                  mBiomeName[64]{ "unknown" };

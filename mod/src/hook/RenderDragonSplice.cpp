@@ -288,12 +288,12 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
                                    (mFrameIndex < g_RdLastSpliceFrame || (mFrameIndex - g_RdLastSpliceFrame) > 2u);
             PendingCameraFrame f{};
             const bool didDrain = g_RdNeedsCamDrain.exchange(false, std::memory_order_acq_rel) ||
-                                  frameGap || mPendingResizeResetFrames > 0u || qBefore >= 2u;
+                                  frameGap || mPendingResizeResetFrames > 0u || qBefore >= 3u;
             if (didDrain) {
                 f = g_PendingCamQueue.back();
                 g_PendingCamQueue.clear();
             } else {
-                // Steady-state 0-lag FIFO (qBefore == 1)
+                // Steady-state 0-lag FIFO (qBefore == 1 or 2)
                 f = g_PendingCamQueue.front();
                 g_PendingCamQueue.pop_front();
             }

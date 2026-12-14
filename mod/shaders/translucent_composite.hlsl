@@ -395,20 +395,31 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 transMix = lerp(behindCol * gelTint, litBody, bodyAlpha * 0.74) + litBody * (0.14 * (1.0 - bodyAlpha * 0.74));
         volMissFrac = saturate(bodyAlpha * 0.55 + F.r * 0.45); radiance = ApplyFogT(transMix * (1.0 - F * 0.55) + reflCol * (F * 0.55), worldPos, distToCam, transSkyVis);
     } else if (c7.a > 0.37) {
-        // 0.40 (w70): Opaque Cutout Metal (copper grates, spawners, vaults drawn in Mojang blend pass):
-        // Shades at alpha=1.0 opaque metallic PBR with patina awareness (zero glass refraction, zero grass bleed-through).
+        // 0.40 (w70/w71): Opaque Cutout Metal (copper grates, spawners, vaults drawn in Mojang WaterPrepass DepthOnlyAlphaTest):
+        // Note: WaterPrepass DepthOnlyAlphaTest leaves gbuf1Unorm8 & gbuf2Fp16 unwritten/black at grate pixels, so recover
+        // exact face normal & copper/patina albedo from RAY_MASK_CUTOUT BLAS + avoid coplanar self-hit during reflections.
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
+        float3 metalAlb = albedo;
+        if (dot(metalAlb, float3(0.2126, 0.7152, 0.0722)) < 0.015) {
+            HitInfo gHit;
+            if (TraceClosestHit(relPos + V * 0.10, -V, 0.001, 0.35, RAY_MASK_CUTOUT | RAY_MASK_OPAQUE, hasAtlas, gHit)) {
+                gN = (dot(gHit.worldNormal, V) < 0.0) ? -gHit.worldNormal : gHit.worldNormal;
+                metalAlb = hasAtlas ? gHit.albedo : (gHit.albedo * EvalProcTexelT(worldPos, gN));
+            } else {
+                metalAlb = float3(0.58, 0.28, 0.16) * EvalProcTexelT(worldPos, gN);
+            }
+        }
         float3 reflOriginRel, R; float ndotv;
-        ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.02, reflOriginRel, R, ndotv);
-        float  patina   = smoothstep(0.02, 0.14, albedo.g - albedo.r) * smoothstep(0.01, 0.08, albedo.g - albedo.b * 0.90);
-        float3 baseF0   = clamp(lerp(float3(0.22, 0.22, 0.22), albedo * 0.92, 0.88), float3(0.18, 0.18, 0.18), float3(0.90, 0.90, 0.90));
-        float3 metalF0  = lerp(baseF0, float3(0.045, 0.045, 0.045), patina);
-        float  metalR   = lerp(clamp(alpha, 0.16, 0.44), 0.62, patina);
-        float3 F        = F_SchlickT(ndotv, metalF0);
-        float3 reflCol  = 0.0; float rSky = 0.0;
-        if (GetReflectionQuality() > 0u && metalR < 0.50 && distToCam < 48.0) {
+        ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.04, reflOriginRel, R, ndotv);
+        float  patina      = smoothstep(0.02, 0.14, metalAlb.g - metalAlb.r) * smoothstep(0.01, 0.08, metalAlb.g - metalAlb.b * 0.90);
+        float  copperMetal = lerp(0.74, 0.28, patina);
+        float3 metalF0     = lerp(float3(0.045, 0.045, 0.045), clamp(metalAlb * 1.15, float3(0.20, 0.20, 0.20), float3(0.95, 0.95, 0.95)), copperMetal);
+        float  metalR      = lerp(clamp(alpha, 0.18, 0.40), 0.62, patina);
+        float3 F           = F_SchlickT(ndotv, metalF0);
+        float3 reflCol     = 0.0; float rSky = 0.0;
+        if (GetReflectionQuality() > 0u && distToCam < 64.0) {
             HitInfo rHit;
-            if (TraceClosestHitOpaque(reflOriginRel, R, 0.01, 32.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            if (TraceClosestHit(reflOriginRel, R, 0.08, 48.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
                 if ((rHit.instanceFlags & 4u) != 0u) {
                     rHit.worldNormal = normalize(float3(-R.x, max(-R.y, 0.35), -R.z));
                 }
@@ -417,11 +428,11 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
                 reflCol     = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
             } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
         }
-        float pSky; float3 surfIrr = ShadeReflHitT(SnapHitWorldDT(worldPos, gN), gN, distToCam, hasAtlas, pSky);
+        float pSky; float3 surfIrr = ShadeReflHitT(SnapHitWorldDT(worldPos + gN * 0.04, gN), gN, distToCam, hasAtlas, pSky);
         transSkyVis = max(rSky, pSky);
-        float  specW   = (1.0 - smoothstep(0.18, 0.56, metalR));
-        float3 diffLit = albedo * surfIrr * lerp(1.0, 0.35, 1.0 - patina);
-        float3 solidC  = diffLit + reflCol * (F * specW * 0.85);
+        float  specW   = (1.0 - smoothstep(0.22, 0.72, metalR));
+        float3 diffLit = metalAlb * surfIrr * (1.0 - copperMetal * 0.42);
+        float3 solidC  = diffLit + reflCol * (F * specW * 0.92);
         volMissFrac    = 0.0;
         radiance       = ApplyFogT(solidC, worldPos, distToCam, transSkyVis);
     } else {
@@ -463,7 +474,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         }
         float3 reflCol = 0.0; float rSky = 0.0;
         uint   reflQ   = GetReflectionQuality();
-        float  waterReflMaxDist = (reflQ >= 2u) ? 96.0 : ((reflQ == 1u) ? 56.0 : 0.0);
+        float  waterReflMaxDist = (reflQ >= 1u) ? 160.0 : 0.0;
         bool   doTrace = true;
         if (useWaterTexelSnap && quadAllTopWater) {
             int  l0x = QuadReadLaneAt(texId.x, 0u);
@@ -475,7 +486,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         }
         if (doTrace) {
             HitInfo rHit;
-            if (waterReflMaxDist > 0.0 && distToCam <= waterReflMaxDist && TraceClosestHitOpaque(snapRelPos + wN * 0.03, R, 0.01, waterReflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            if (waterReflMaxDist > 0.0 && TraceClosestHitOpaque(snapRelPos + wN * 0.03, R, 0.01, waterReflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
                 float3 rw   = g_CameraPos.xyz + rHit.worldPos;
                 float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
                 reflCol     = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);

@@ -2743,12 +2743,13 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     }
 
     // One-click F8 overlay CSV benchmark trigger
-    if (const uint32_t benchReq = core::SettingsStore::Instance().ConsumeBenchmarkRequest(); benchReq > 0u) {
+    float benchDelaySec = 0.0f;
+    if (const uint32_t benchReq = core::SettingsStore::Instance().ConsumeBenchmarkRequest(&benchDelaySec); benchReq > 0u) {
         char tmpDir[MAX_PATH]{};
         vanillart::core::GetLogDirA(MAX_PATH, tmpDir);
         const std::string csvPath = std::string(tmpDir) + "vanillart_bench.csv";
         if (RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
-            core::FrameTelemetry::Instance().StartBenchmark(benchReq, csvPath);
+            core::FrameTelemetry::Instance().StartBenchCaptureDelayed(benchReq, benchDelaySec, csvPath);
         } else {
             std::lock_guard<std::mutex> lock(hook.mMutex);
             if (!hook.mBenchActive) {

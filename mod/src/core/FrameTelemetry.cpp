@@ -164,7 +164,14 @@ void FrameTelemetry::RecordSceneCounts(uint32_t tlasInst, uint32_t emitters, uin
 }
 
 void FrameTelemetry::StartBenchmark(uint32_t targetFrames, const std::string& csvPath) noexcept {
-    mBenchTargetFrames = (targetFrames > 0u) ? targetFrames : 600u;
+    StartBenchCaptureDelayed(targetFrames, 0.0f, csvPath);
+}
+
+void FrameTelemetry::StartBenchCaptureDelayed(uint32_t frameCount, float delaySec, const std::string& csvPath) noexcept {
+    if (mQpcFreq.QuadPart == 0) {
+        ::QueryPerformanceFrequency(&mQpcFreq);
+    }
+    mBenchTargetFrames = (frameCount > 0u) ? frameCount : 600u;
     if (!csvPath.empty()) {
         mBenchCsvPath = csvPath;
     } else {
@@ -174,6 +181,13 @@ void FrameTelemetry::StartBenchmark(uint32_t targetFrames, const std::string& cs
     }
     mBenchRows.clear();
     mBenchRows.reserve(mBenchTargetFrames);
+    mBenchDelaySec = (delaySec > 0.0f) ? static_cast<double>(delaySec) : 0.0;
+    ::QueryPerformanceCounter(&mBenchDelayStartQpc);
+    mBenchDelayRemainingSec.store(static_cast<float>(mBenchDelaySec), std::memory_order_relaxed);
+    mBenchCapturedCount.store(0u, std::memory_order_relaxed);
+    mBenchTargetAtomic.store(mBenchTargetFrames, std::memory_order_relaxed);
+    mBenchCapturingAtomic.store(mBenchDelaySec <= 0.0, std::memory_order_relaxed);
+    mBenchCompletedAtomic.store(false, std::memory_order_relaxed);
     mBenchActive = true;
 }
 
@@ -209,6 +223,11 @@ void FrameTelemetry::FlushBenchmarkCsv() noexcept {
     AsyncLogger::Instance().FlushNow();
     mBenchRows.clear();
     mBenchActive = false;
+    mBenchDelaySec = 0.0;
+    mBenchDelayRemainingSec.store(0.0f, std::memory_order_relaxed);
+    mBenchCapturedCount.store(0u, std::memory_order_relaxed);
+    mBenchCapturingAtomic.store(false, std::memory_order_relaxed);
+    mBenchCompletedAtomic.store(true, std::memory_order_relaxed);
 }
 
 void FrameTelemetry::OnPresent(
@@ -354,8 +373,20 @@ void FrameTelemetry::OnPresent(
         AsyncLogger::Instance().LogHitch(buf);
     }
 
-    // Record benchmark row if active
-    if (mBenchActive && !isMenuOrPaused) {
+    // Tick benchmark delay countdown & record benchmark row if active
+    if (mBenchActive && mBenchDelaySec > 0.0) {
+        const double elapsedSec = (mQpcFreq.QuadPart > 0)
+            ? (static_cast<double>(nowQpc.QuadPart - mBenchDelayStartQpc.QuadPart) / static_cast<double>(mQpcFreq.QuadPart))
+            : mBenchDelaySec;
+        if (elapsedSec < mBenchDelaySec) {
+            mBenchDelayRemainingSec.store(static_cast<float>(mBenchDelaySec - elapsedSec), std::memory_order_relaxed);
+        } else {
+            mBenchDelaySec = 0.0;
+            mBenchDelayRemainingSec.store(0.0f, std::memory_order_relaxed);
+            mBenchCapturingAtomic.store(true, std::memory_order_relaxed);
+        }
+    }
+    if (mBenchActive && mBenchDelaySec <= 0.0 && !isMenuOrPaused) {
         BenchRow row{};
         row.frame          = frameIdx;
         row.presentMs      = snap.presentMs;
@@ -395,6 +426,7 @@ void FrameTelemetry::OnPresent(
         row.outH           = snap.outputH;
         row.renderType     = renderType;
         mBenchRows.push_back(row);
+        mBenchCapturedCount.store(static_cast<uint32_t>(mBenchRows.size()), std::memory_order_relaxed);
         if (mBenchRows.size() >= mBenchTargetFrames) {
             FlushBenchmarkCsv();
         }

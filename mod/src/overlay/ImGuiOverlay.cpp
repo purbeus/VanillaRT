@@ -500,10 +500,29 @@ void ImGuiOverlay::DrawSettingsWindow() {
                     }
 
                     if (ImGui::Button("Capture 600-Frame CSV Benchmark")) {
-                        store.RequestBenchmark(600u);
+                        store.RequestBenchmark(600u, 0.0f);
                     }
                     ImGui::SameLine();
-                    ImGui::TextDisabled("-> build\\standalone\\logs\\vanillart_bench.csv");
+                    if (ImGui::Button("Capture 600 Frames (3s Delay)")) {
+                        store.RequestBenchmark(600u, 3.0f);
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Waits 3 seconds so you can press F8 to close the menu and walk/fly/pan during the 600-frame capture.");
+                    }
+                    ImGui::SameLine();
+                    {
+                        const auto& ft = core::FrameTelemetry::Instance();
+                        const float delayRem = ft.GetBenchDelayRemainingSec();
+                        if (delayRem > 0.01f) {
+                            ImGui::Text("Starting in %.1fs...", delayRem);
+                        } else if (ft.IsBenchCapturing()) {
+                            ImGui::Text("Capturing %u / %u...", ft.GetBenchCapturedCount(), ft.GetBenchTargetFrames());
+                        } else if (ft.HasBenchCompleted()) {
+                            ImGui::TextDisabled("Saved -> build\\standalone\\logs\\vanillart_bench.csv");
+                        } else {
+                            ImGui::TextDisabled("-> build\\standalone\\logs\\vanillart_bench.csv");
+                        }
+                    }
                 }
                 ImGui::EndTabItem();
             }

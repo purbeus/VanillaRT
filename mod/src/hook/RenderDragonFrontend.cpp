@@ -84,9 +84,8 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
     };
     static const std::unordered_set<std::string> kSkipComputeSet = {
         "BilateralGrid.material.bin", "ClearVolume.material.bin",
-        "CombineVoxelLighting.material.bin", "LightClustering.material.bin",
-        "LuminanceHistogram.material.bin", "PopulateVolume.material.bin",
-        "VolumeScattering.material.bin", "VolumetricsShadows.material.bin"
+        "PopulateVolume.material.bin", "VolumeScattering.material.bin",
+        "VolumetricsShadows.material.bin"
     };
     static const std::unordered_set<std::string> kUiKeepSet = {
         "UIBase.material.bin", "UIBlit.material.bin", "UIFill.material.bin",

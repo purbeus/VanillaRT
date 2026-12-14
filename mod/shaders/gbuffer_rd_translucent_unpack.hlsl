@@ -77,6 +77,15 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float2 ndc    = float2(currUv.x * 2.0 - 1.0, 1.0 - currUv.y * 2.0);
     float4 relH   = mul(float4(ndc, transD, 1.0), g_InvViewProj);
     float3 relP   = relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
+    bool isWaterColor = (linearRoughness <= 0.28 && metalness < 0.15 &&
+                         ((worldN.y > 0.35 && linearAlbedo.b >= linearAlbedo.r * 0.72) ||
+                          (linearAlbedo.b >= linearAlbedo.r * 0.85 && linearAlbedo.b >= linearAlbedo.g * 0.65)));
+    // w71: Do NOT hijack first-person held items (e.g., held copper grates/stained glass from ItemInHandForwardPBR)
+    if (dot(relP, relP) < (0.35 * 0.35) && !isWaterColor) {
+        g_OutC6[px] = float4(0.0, 0.0, 0.0, 0.0);
+        g_OutC7[px] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
     float3 worldPos = g_CameraPos.xyz + relP;
     float  maxRelAxis = max(abs(relP.x), max(abs(relP.y), abs(relP.z)));
     uint   blkClass   = 0u;
@@ -111,9 +120,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     } else if (emissive > 0.35) {
         classId = 1.0; // Portal
         alpha   = 0.75;
-    } else if (linearRoughness <= 0.28 && metalness < 0.15 &&
-               ((worldN.y > 0.35 && linearAlbedo.b >= linearAlbedo.r * 0.72) ||
-                (linearAlbedo.b >= linearAlbedo.r * 0.85 && linearAlbedo.b >= linearAlbedo.g * 0.65))) {
+    } else if (isWaterColor) {
         classId = 0.25; // Water
         alpha   = 0.25;
     }

@@ -99,7 +99,13 @@ public:
     ) noexcept;
 
     void StartBenchmark(uint32_t targetFrames, const std::string& csvPath) noexcept;
-    [[nodiscard]] bool IsBenchmarkActive() const noexcept { return mBenchActive; }
+    void StartBenchCaptureDelayed(uint32_t frameCount, float delaySec, const std::string& csvPath = {}) noexcept;
+    [[nodiscard]] bool     IsBenchmarkActive() const noexcept { return mBenchActive; }
+    [[nodiscard]] float    GetBenchDelayRemainingSec() const noexcept { return mBenchDelayRemainingSec.load(std::memory_order_relaxed); }
+    [[nodiscard]] uint32_t GetBenchCapturedCount() const noexcept { return mBenchCapturedCount.load(std::memory_order_relaxed); }
+    [[nodiscard]] uint32_t GetBenchTargetFrames() const noexcept { return mBenchTargetAtomic.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool     IsBenchCapturing() const noexcept { return mBenchCapturingAtomic.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool     HasBenchCompleted() const noexcept { return mBenchCompletedAtomic.load(std::memory_order_relaxed); }
 
     [[nodiscard]] HistorySnapshot GetHistory() const noexcept;
     [[nodiscard]] ID3D12QueryHeap* QueryHeap() const noexcept { return mTimestampHeap.Get(); }
@@ -178,6 +184,13 @@ private:
 
     bool                                    mBenchActive       = false;
     uint32_t                                mBenchTargetFrames = 0u;
+    double                                  mBenchDelaySec     = 0.0;
+    LARGE_INTEGER                           mBenchDelayStartQpc{};
+    std::atomic<float>                      mBenchDelayRemainingSec{ 0.0f };
+    std::atomic<uint32_t>                   mBenchCapturedCount{ 0u };
+    std::atomic<uint32_t>                   mBenchTargetAtomic{ 0u };
+    std::atomic<bool>                       mBenchCapturingAtomic{ false };
+    std::atomic<bool>                       mBenchCompletedAtomic{ false };
     std::string                             mBenchCsvPath;
     std::vector<BenchRow>                   mBenchRows;
 };

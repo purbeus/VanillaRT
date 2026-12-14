@@ -119,20 +119,21 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     float4 curC7 = g_OutVolumetric[px];
     bool isWaterHere = (curC7.a >= 0.05 && curC7.a <= 0.44);
     float opqDepth = g_Colortex2.Load(int3(px, 0)).r;
-    float transDepth = g_DepthTex0.Load(int3(px, 0)).r;
-    // w70: Wave-level early-out before ReconstructOutRelPosG / RayQuery (~95% 4K waves carry zero glass/gel)
-    bool canHaveGlass = inBounds && !isHand && (curC7.a > 0.44 || (!isWaterHere && abs(transDepth - opqDepth) > 1e-5));
-    if (WaveActiveAllTrue(!canHaveGlass)) return;
-    if (!canHaveGlass) return;
-    float stopDepth = opqDepth;
+    float stopDepth = isWaterHere ? g_DepthTex0.Load(int3(px, 0)).r : opqDepth;
     bool stopIsSky = (g_DepthInverted != 0u) ? (stopDepth <= 1e-5) : (stopDepth >= 0.99999);
     float farZ = (g_DepthInverted != 0u) ? 0.001 : 0.999;
-    float3 rayDir = normalize(ReconstructOutRelPosG(px, stopIsSky ? farZ : stopDepth));
-    float stopDist = stopIsSky ? 96.0 : min(length(ReconstructOutRelPosG(px, stopDepth)), 96.0);
+    float3 stopRel = ReconstructOutRelPosG(px, stopIsSky ? farZ : stopDepth);
+    float3 rayDir = normalize(stopRel);
+    float stopDist = stopIsSky ? 96.0 : min(length(stopRel), 96.0);
+    // w71: Do NOT gate on abs(transDepth - opqDepth) > 1e-5 because RenderChunkForwardPBR stained glass/slime/honey
+    // does not write translucentDepth; wave early-out on bounds/hand/near-plane preserves full colored stained glass!
+    bool canTraceGlass = inBounds && !isHand && (stopDist > 0.08);
+    if (WaveActiveAllTrue(!canTraceGlass)) return;
 
     bool hitGlass = false; float hitT = 0.0; uint hitInst = 0u; uint hitPrim = 0u; float2 hitBary = 0.0;
-    if (inBounds && !isHand && stopDist > 0.08) {
-        RayDesc ray; ray.Origin = 0.0; ray.Direction = rayDir; ray.TMin = 0.02; ray.TMax = min(stopDist + 0.06, 96.0);
+    if (canTraceGlass) {
+        RayDesc ray; ray.Origin = 0.0; ray.Direction = rayDir; ray.TMin = 0.02;
+        ray.TMax = isWaterHere ? max(stopDist - 0.02, 0.02) : min(stopDist + 0.06, 96.0);
         RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
         q.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, ray);
         while (q.Proceed()) {
