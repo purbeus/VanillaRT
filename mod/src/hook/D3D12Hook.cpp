@@ -3091,6 +3091,13 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     if (hook.mStreamline != nullptr && !IsProcessTerminating()) {
         hook.mStreamline->OnBeforePresent(self, SyncInterval, Flags);
     }
+    static bool sPresentPaceLogged = false;
+    if (!sPresentPaceLogged && RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
+        sPresentPaceLogged = true;
+        char pbuf[128]{};
+        std::snprintf(pbuf, sizeof(pbuf), "[PRESENT_PACE] SyncInterval=%u Flags=0x%X", SyncInterval, Flags);
+        WriteCalibrationLine(pbuf);
+    }
     LARGE_INTEGER presQpc0{}, presQpc1{};
     QueryPerformanceCounter(&presQpc0);
     const HRESULT hr = hook.mOrigPresent(self, SyncInterval, Flags);

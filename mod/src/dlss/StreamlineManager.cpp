@@ -283,7 +283,8 @@ void StreamlineManager::QueryOptimalSettings(
         const sl::DLSSDPreset activePreset =
             (mPresetIdx == 0) ? sl::DLSSDPreset::ePresetD :
             (mPresetIdx == 1) ? sl::DLSSDPreset::ePresetE :
-                                sl::DLSSDPreset::ePresetF;
+            (mPresetIdx == 2) ? sl::DLSSDPreset::ePresetF :
+                                sl::DLSSDPreset::eDefault;
         sl::DLSSDOptions opts{};
         opts.mode                   = mMode;
         opts.outputWidth            = outputWidth;
@@ -406,7 +407,8 @@ bool StreamlineManager::Evaluate(
     const sl::DLSSDPreset activePreset =
         (mPresetIdx == 0) ? sl::DLSSDPreset::ePresetD :
         (mPresetIdx == 1) ? sl::DLSSDPreset::ePresetE :
-                            sl::DLSSDPreset::ePresetF;
+        (mPresetIdx == 2) ? sl::DLSSDPreset::ePresetF :
+                            sl::DLSSDPreset::eDefault;
     sl::DLSSDOptions dlssdOpts{};
     dlssdOpts.mode                   = isNativeRes ? sl::DLSSMode::eDLAA : mMode;
     dlssdOpts.outputWidth            = arkeRes.outputWidth;

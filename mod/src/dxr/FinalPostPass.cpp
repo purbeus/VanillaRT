@@ -649,8 +649,8 @@ void FinalPostPass::Dispatch(
     cmdList->SetComputeRootSignature(mRootSignature.Get());
     cmdList->SetComputeRootConstantBufferView(0u, cbGpuVa);
 
-    // 3. 1/4-res Dual-Kawase Bloom Pyramid (only when bloom is enabled and not in G-buffer debug view)
-    const bool runBloom = settings.enableBloom && (cb.bloomQuality > 0u) && (cb.debugView <= 2u);
+    // 3. 1/4-res Dual-Kawase Bloom Pyramid (only when bloom is enabled, strength > 0, and not in G-buffer debug view)
+    const bool runBloom = settings.enableBloom && (cb.bloomQuality > 0u) && (cb.bloomStrength > 0.001f) && (cb.debugView <= 2u);
     if (runBloom) {
         // Sub-table 0: CSBloomPrefilter (srcHdrRes + c0Res + c7Res + depth0 + handDepth -> mBloomQtrA)
         CreateTexSRV(mDevice.Get(), srcHdrRes,           srcHdrFmt,                      cpuAt(0u, 0u));

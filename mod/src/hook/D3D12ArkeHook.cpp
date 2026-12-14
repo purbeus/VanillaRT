@@ -263,6 +263,7 @@ D3D12ArkeHook::LiveTuning D3D12ArkeHook::GetLiveTuning() noexcept {
     out.distanceFog         = s.distanceFog;
     out.groundFog           = s.groundFog;
     out.entityMotionVectors = s.entityMotionVectors;
+    out.halfRateGi          = s.halfRateGi;
     out.directLightSamples  = s.directLightSamples;
     out.volumetricQuality   = s.volumetricQuality;
     out.reflectionQuality   = s.reflectionQuality;

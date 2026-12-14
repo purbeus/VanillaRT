@@ -135,12 +135,19 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
             stopDist = min(opqDist, transDist);
         }
     }
-    // w71/w72: Wave early-out on bounds/hand/near-plane preserves colored stained glass;
-    // isOpaqueCutoutMetal clamps stopDist = min(opqDist, transDist) so foreground copper grates occlude background glass.
-    bool canTraceGlass = inBounds && !isHand && (stopDist > 0.08);
+    // w74: Forward-delta wave early-out (skips 95%+ of 4K waves with zero stained-glass or forward-PBR delta)
+    float3 behindCol = inBounds ? max(g_OutColor0[px].rgb, 0.0) : 0.0;
+    float3 fwdCol    = inBounds ? max(g_Colortex1.Load(int3(px, 0)).rgb, 0.0) : 0.0;
+    float3 fwdDelta  = abs(fwdCol - behindCol);
+    bool hasFwdHdr   = (g_CacheFlags & TEXEL_CACHE_FLAG_HAS_FORWARD_HDR) != 0u;
+    bool mayHaveFwd  = hasFwdHdr && (max(fwdDelta.r, max(fwdDelta.g, fwdDelta.b)) > 0.004);
+    bool canTraceGlass = inBounds && !isHand && (stopDist > 0.08) &&
+                         (!hasFwdHdr || curC7.a > 0.44 || mayHaveFwd);
     if (WaveActiveAllTrue(!canTraceGlass)) return;
 
     bool hitGlass = false; float hitT = 0.0; uint hitInst = 0u; uint hitPrim = 0u; float2 hitBary = 0.0;
+    bool hitCutoutGrate = false; HitInfo grHit;
+    bool hasAtlas = HasRealBlockAtlas();
     if (canTraceGlass) {
         RayDesc ray; ray.Origin = 0.0; ray.Direction = rayDir; ray.TMin = 0.02;
         ray.TMax = isWaterOrMetal ? max(stopDist - 0.015, 0.01) : min(stopDist + 0.06, 96.0);
@@ -155,28 +162,89 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
             hitGlass = true; hitT = q.CommittedRayT(); hitInst = q.CommittedInstanceID();
             hitPrim = q.CommittedPrimitiveIndex(); hitBary = q.CommittedTriangleBarycentrics();
+        } else if (mayHaveFwd && curC7.a <= 0.10 && stopDist > 0.14) {
+            // w74: RenderChunkForwardPBR copper grates sit in RAY_MASK_CUTOUT (uv.x >= 4096 or 12..13) in front of opaqueDepth;
+            // shade them as 100% solid DXR metallic bars and stamp c7.a=0.40 so FinalPost skips translucent blending.
+            RayDesc grRay; grRay.Origin = 0.0; grRay.Direction = rayDir; grRay.TMin = 0.02; grRay.TMax = min(stopDist - 0.08, 64.0);
+            RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> grQ;
+            grQ.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_CUTOUT, grRay);
+            while (grQ.Proceed()) {
+                if (grQ.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+                    float  cT  = grQ.CandidateTriangleRayT();
+                    float2 cUv = FetchHitUV(grQ.CandidateInstanceID(), grQ.CandidatePrimitiveIndex(), grQ.CandidateTriangleBarycentrics());
+                    if (cUv.x >= 4095.5 || (cUv.x >= 11.5 && cUv.x <= 13.5)) {
+                        if (EvalProceduralCutoutAlpha(cUv, g_CameraPos.xyz + rayDir * cT, hasAtlas) >= 0.5) {
+                            grQ.CommitNonOpaqueTriangleHit();
+                        }
+                    }
+                }
+            }
+            if (grQ.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+                float2 gUv; float3 gRawN;
+                FetchHitTriangle(grQ.CommittedInstanceID(), grQ.CommittedPrimitiveIndex(), grQ.CommittedTriangleBarycentrics(), gUv, gRawN);
+                grHit.valid         = true;
+                grHit.t             = grQ.CommittedRayT();
+                grHit.worldPos      = rayDir * grHit.t;
+                grHit.worldNormal   = gRawN;
+                uint gInstId        = grQ.CommittedInstanceID();
+                uint gInstFlags     = g_InstanceMetadata[gInstId].instanceFlags;
+                uint gMatId         = FetchHitMaterialId(gInstId, grQ.CommittedPrimitiveIndex());
+                grHit.instanceFlags = (gInstFlags & 0xFFu) | ((gMatId & 0xFFu) << 8u);
+                grHit.albedo        = GetMaterialFallbackAlbedo(gMatId, gInstFlags);
+                hitCutoutGrate      = true;
+            }
         }
     }
-    if (WaveActiveAllTrue(!hitGlass)) return;
-    if (!hitGlass) return;
+    if (WaveActiveAllTrue(!hitGlass && !hitCutoutGrate)) return;
+    if (!hitGlass && !hitCutoutGrate) return;
+
+    float skySteps = ((g_CacheFlags & TEXEL_CACHE_FLAG_STEPPED_SKY) != 0u) ? g_SkyCloudParams.x : 0.0;
+    float sunsetW = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
+    uint reflQ = GetReflectionQuality();
+
+    if (hitCutoutGrate) {
+        float3 V   = -rayDir;
+        float3 gN  = (dot(grHit.worldNormal, V) < 0.0) ? -grHit.worldNormal : grHit.worldNormal;
+        float3 relPos = rayDir * grHit.t;
+        float3 worldPos = g_CameraPos.xyz + relPos;
+        float3 metalAlb = hasAtlas ? grHit.albedo : (grHit.albedo * EvalProcTexelG(worldPos, gN));
+        float3 reflOriginRel, R; float ndotv;
+        ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.03, reflOriginRel, R, ndotv);
+        float  patina      = smoothstep(0.02, 0.14, metalAlb.g - metalAlb.r) * smoothstep(0.01, 0.08, metalAlb.g - metalAlb.b * 0.90);
+        float  copperMetal = lerp(0.74, 0.28, patina);
+        float3 metalF0     = lerp(float3(0.045, 0.045, 0.045), clamp(metalAlb * 1.15, float3(0.20, 0.20, 0.20), float3(0.95, 0.95, 0.95)), copperMetal);
+        float3 F           = F_SchlickG(ndotv, metalF0);
+        float3 reflCol     = 0.0; float rSky = 0.0;
+        if (reflQ > 0u && grHit.t < 48.0) {
+            HitInfo rHit;
+            if (TraceClosestHitOpaque(reflOriginRel, R, 0.01, 40.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+                if ((rHit.instanceFlags & 4u) != 0u) {
+                    rHit.worldNormal = normalize(float3(-R.x, max(-R.y, 0.35), -R.z));
+                }
+                float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
+                float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelG(rw, rHit.worldNormal));
+                reflCol = rAlb * ShadeHitG(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmitG(rHit.instanceFlags);
+            } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
+        }
+        float pSky = 0.0; float3 surfIrr = ShadeHitG(SnapHitWorldDT(worldPos + gN * 0.04, gN), gN, grHit.t, pSky);
+        float3 solidC = metalAlb * surfIrr * (1.0 - copperMetal * 0.42) + reflCol * (F * lerp(0.85, 0.22, patina));
+        float3 grOut = ApplyFogG(solidC, worldPos, grHit.t, max(rSky, pSky));
+        g_OutColor0[px] = float4((any(isnan(grOut)) || any(isinf(grOut))) ? behindCol : clamp(grOut, 0.0, 64.0), 1.0);
+        g_OutVolumetric[px] = float4(gN * 0.5 + 0.5, 0.40);
+        return;
+    }
 
     float2 hitUv; float3 rawN; FetchHitTriangle(hitInst, hitPrim, hitBary, hitUv, rawN);
     uint tintId = (hitUv.x < -0.5) ? uint(round(-hitUv.x)) : 17u;
     if (tintId == 0u) return;
 
-    bool hasAtlas = HasRealBlockAtlas();
     // w72: Also reject any glass hit strictly behind a foreground RAY_MASK_CUTOUT solid bar/panel (zero cost on non-glass waves)
     if (TraceShadowVisibility(0.0, rayDir, 0.02, max(hitT - 0.02, 0.02), RAY_MASK_CUTOUT, hasAtlas) < 0.5) return;
     float3 relPos = rayDir * hitT; float3 worldPos = g_CameraPos.xyz + relPos;
     float3 V = -rayDir; float3 gN = (dot(rawN, V) < 0.0) ? -rawN : rawN;
     float3 reflOriginRel, R; float ndotv;
     ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.008, reflOriginRel, R, ndotv);
-    float3 behindCol = max(g_OutColor0[px].rgb, 0.0);
-    float3 fwdCol = max(g_Colortex1.Load(int3(px, 0)).rgb, 0.0);
-    float skySteps = ((g_CacheFlags & TEXEL_CACHE_FLAG_STEPPED_SKY) != 0u) ? g_SkyCloudParams.x : 0.0;
-    float sunsetW = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
 
-    uint reflQ = GetReflectionQuality();
     float glassReflMax = (reflQ >= 2u) ? 64.0 : ((reflQ == 1u) ? 44.0 : 0.0);
     float3 reflCol = 0.0; float rSky = 0.0;
     if (glassReflMax > 0.0 && hitT <= glassReflMax) {

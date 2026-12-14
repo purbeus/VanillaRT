@@ -117,7 +117,7 @@ public:
 
     struct LiveTuning {
         bool  enableDlssRr = true, bayerCrush = true, tintedShadows = true, distanceFog = true, groundFog = true;
-        bool  entityMotionVectors = true, preDlssShadowSnap = false; int debugView = 0;
+        bool  entityMotionVectors = true, preDlssShadowSnap = false, halfRateGi = true; int debugView = 0;
         int   directLightSamples = 1, volumetricQuality = 1, reflectionQuality = 1, sharcUpdateRate = 1, dlssRrPreset = 2;
         float bayerLevels = 31.0f, shadowSoftness = 1.0f, sunBrightness = 1.0f, moonBrightness = 0.35f, giBounceStrength = 1.0f;
         float blocklightBrightness = 1.0f, blocklightR = 1.0f, blocklightG = 1.0f, blocklightB = 1.0f;

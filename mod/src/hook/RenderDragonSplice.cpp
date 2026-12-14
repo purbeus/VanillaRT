@@ -536,6 +536,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     }
     execRes.colortex5 = hdrTarget;
 
+    RenderDragonFrontend::Instance().SetCurrentFrameHasForwardSplice(hasForwardSplice);
     if (mRayQueryCb) {
         const uint32_t rqTsBase = telSlot * core::FrameTelemetry::kQueriesPerSlot + 3u;
         mRayQueryCb(

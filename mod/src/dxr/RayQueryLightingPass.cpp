@@ -291,14 +291,14 @@ void RayQueryLightingPass::Dispatch(
     ID3D12Resource* atlas    = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
 
     // 2.5. Stage B0: GPU Emitter Morton Codes + Bitonic Sort (2^14) + Implicit Binary Light Tree
-    // Runs ONLY when the emitter set or 16-block camera cell changed.
+    // Runs ONLY when the emitter set or 32-block camera cell changed.
     if (mLightTreeBuffer && mEmitterSortKeysBuffer && mEmitterMortonPSO && mEmitterSortPSO &&
         mTreeInitPSO && mTreeReducePSO && emitters != mDummyBuffer.Get()) {
         const float*   camPos    = camera.CameraPos();
         const int32_t  camCell[3] = {
-            static_cast<int32_t>(std::floor(camPos[0] / 16.0f)),
-            static_cast<int32_t>(std::floor(camPos[1] / 16.0f)),
-            static_cast<int32_t>(std::floor(camPos[2] / 16.0f))
+            static_cast<int32_t>(std::floor(camPos[0] / 32.0f)),
+            static_cast<int32_t>(std::floor(camPos[1] / 32.0f)),
+            static_cast<int32_t>(std::floor(camPos[2] / 32.0f))
         };
         static uint64_t sLastGridEmissiveGen = UINT64_MAX;
         static uint64_t sLastGridTlasGeoGen  = UINT64_MAX;
@@ -318,9 +318,9 @@ void RayQueryLightingPass::Dispatch(
             mLastSortCamCell[0] = camCell[0];
             mLastSortCamCell[1] = camCell[1];
             mLastSortCamCell[2] = camCell[2];
-            mTop4GridOrigin[0]  = camCell[0] * 16 - 128;
-            mTop4GridOrigin[1]  = camCell[1] * 16 - 128;
-            mTop4GridOrigin[2]  = camCell[2] * 16 - 128;
+            mTop4GridOrigin[0]  = camCell[0] * 32 - 128;
+            mTop4GridOrigin[1]  = camCell[1] * 32 - 128;
+            mTop4GridOrigin[2]  = camCell[2] * 32 - 128;
         }
         const bool gridGeoCooldownOk = (sLastGridTlasGeoGen == UINT64_MAX) || (frameIndex < sLastGridFrame) || ((frameIndex - sLastGridFrame) >= 15u);
         const bool needGrid       = (emGen != sLastGridEmissiveGen) || camCellMoved || !mTop4GridValid || (tlasGeoGen != sLastGridTlasGeoGen && gridGeoCooldownOk);
@@ -344,9 +344,9 @@ void RayQueryLightingPass::Dispatch(
 
             uint32_t sortCB[8] = {
                 maxLights, 0u, 0u, 0u,
-                floatBits(static_cast<float>(mLastSortCamCell[0] * 16)),
-                floatBits(static_cast<float>(mLastSortCamCell[1] * 16)),
-                floatBits(static_cast<float>(mLastSortCamCell[2] * 16)),
+                floatBits(static_cast<float>(mLastSortCamCell[0] * 32)),
+                floatBits(static_cast<float>(mLastSortCamCell[1] * 32)),
+                floatBits(static_cast<float>(mLastSortCamCell[2] * 32)),
                 floatBits(256.0f)
             };
             cmdList->SetPipelineState(mEmitterMortonPSO.Get());
@@ -500,7 +500,9 @@ void RayQueryLightingPass::Dispatch(
                          (((fc.flags & abi::kFeatureFlagResetReservoirs) != 0u || stateTracker.ConsumeVolumetricReset()) ? abi::kTexelCacheFlagResetVolumetric : 0u) |
                          ((core::SettingsStore::Instance().EyeMedium() == 1) ? abi::kTexelCacheFlagEyeInWater : 0u) |
                          ((tuning.preDlssShadowSnap && tuning.debugView != 2) ? abi::kTexelCacheFlagPreDlssShadowSnap : 0u) |
-                         (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kTexelCacheFlagD3D12YDown : 0u);
+                         (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kTexelCacheFlagD3D12YDown : 0u) |
+                         ((tuning.halfRateGi && tuning.enableDlssRr) ? abi::kTexelCacheFlagHalfRateGi : 0u) |
+                         (hook::RenderDragonFrontend::Instance().CurrentFrameHasForwardSplice() ? abi::kTexelCacheFlagHasForwardHdr : 0u);
         tcParams.perfFlags =
             ((static_cast<uint32_t>(std::clamp(tuning.directLightSamples, 0, 2)) & 3u) << 0u) |
             ((static_cast<uint32_t>(std::clamp(tuning.volumetricQuality,  0, 2)) & 3u) << 2u) |

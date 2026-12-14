@@ -17,7 +17,8 @@ struct VanillaRTSettings {
     // --- Performance & Upscaling ---
     bool  enableDlssRr        = true;
     int   dlssMode            = 1; // 0=UltraPerf, 1=Perf, 2=Balanced, 3=Quality, 4=DLAA
-    int   dlssRrPreset        = 1; // 0=PresetD, 1=PresetE (Optimal), 2=PresetF (Transformer)
+    int   dlssRrPreset        = 1; // 0=PresetD, 1=PresetE (Balanced), 2=PresetF (Transformer HQ), 3=eDefault
+    bool  halfRateGi          = true; // w74: Checkerboard 0.5 spp 1-bounce diffuse GI under DLSS-RR
     int   directLightSamples  = 1; // 0=Low(2+2), 1=Balanced(4+2), 2=High(8+4)
     int   volumetricQuality   = 1; // 0=Off, 1=Performance, 2=High
     int   reflectionQuality   = 1; // 0=SpecOnly, 1=Performance(48m/56m), 2=High(72m/96m)

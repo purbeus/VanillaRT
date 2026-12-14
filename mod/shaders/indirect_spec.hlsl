@@ -80,38 +80,66 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         entMask          = isDynEntity ? 0u : RAY_MASK_ENTITY;
         blScale          = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
 
-        // 1. Uncorrelated per-pixel 1-Bounce Diffuse GI (zero 2x2 DLSS-RR correlation); tighten TMax with distance
+        // 1. Uncorrelated per-pixel 1-Bounce Diffuse GI (zero 2x2 DLSS-RR correlation); tighten TMax with distance.
+        // w74: Half-Rate Checkerboard 1-Bounce GI under DLSS-RR: alternating pixels read converged SHaRC cache (0 rays).
         farGiW = smoothstep(104.0, 144.0, distToCam);
+        bool doHalfGiRate = ((g_CacheFlags & TEXEL_CACHE_FLAG_HALF_RATE_GI) != 0u) && (g_SrMode != 0u);
+        bool traceGiRay   = !doHalfGiRate || (((px.x ^ px.y) & 1u) == (g_FrameIndex & 1u));
         if (farGiW < 0.99) {
-            float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
-            if (dot(bDir, geoN) < 0.04) bDir = SampleCosineHemisphere(NextFloat2(rng), geoN);
-            HitInfo giHit;
-            float giTMax = isFoliage ? 9.0 :
-                           ((distToCam <= 24.0) ? 26.0 :
-                           ((distToCam <= 56.0) ? 14.0 : 9.0));
-            if (TraceClosestHitOpaque(rayOrigin, bDir, 0.002, giTMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, giHit)) {
-                float3 hWorld = g_CameraPos.xyz + giHit.worldPos;
-                float3 jWorld = hWorld + TangentJitter(giHit.worldNormal, rng, 0.035);
-                uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jWorld, giHit.worldNormal, 2u), g_TableMask, 12u);
-                uint hAge  = (hSlot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[hSlot].age16_lastFrame16) : 0u;
-                float3 hIrr;
-                if (hAge >= 6u) {
-                    hIrr = UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5); // converged SHaRC: physical, NEVER clamped here
+            if (!traceGiRay) {
+                float3 T_g = normalize(cross((abs(geoN.y) < 0.99) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0), geoN));
+                float3 B_g = cross(geoN, T_g);
+                float3 shSum = 0.0; float shW = 0.0; float shSky = 0.0;
+                static const float2 kShJit[2] = { float2(-0.10, -0.10), float2(0.10, 0.10) };
+                [unroll] for (uint si = 0u; si < 2u; ++si) {
+                    float3 jw = worldPos + T_g * kShJit[si].x + B_g * kShJit[si].y;
+                    uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jw, geoN, 2u), g_TableMask, 8u);
+                    if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) > 0u) {
+                        shSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), float3(16.0, 16.0, 16.0));
+                        shSky += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
+                        shW   += 1.0;
+                    }
+                }
+                if (shW > 0.0) {
+                    float avgSky = shSky * rcp(shW);
+                    if (avgSky > 0.25) skyExposed = true;
+                    stochIrr += (shSum * rcp(shW)) * (1.10 * clamp(g_MaterialParams.w, 0.0, 2.5)) * (1.0 - farGiW);
                 } else {
-                    float3 coldIrr = min(EstimateColdHitIrradiance(hWorld, giHit.worldNormal, blScale, hasAtlas), float3(12.0, 12.0, 12.0));
-                    hIrr = (hAge > 0u) ? lerp(coldIrr, UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5), float(hAge) * (1.0 / 6.0)) : coldIrr;
-                    if (hAge == 0u) coldGi = true;
+                    float  hemiU = saturate(N.y * 0.5 + 0.5);
+                    float3 skyH  = EvaluateSkyNoCloudsEx(normalize(float3(N.x, max(N.y, 0.12), N.z)), 0.0, g_SkyCloudParams.y);
+                    stochIrr += skyH * lerp(0.28, 0.65, hemiU) * (1.0 - farGiW);
                 }
-                if (IsFoliageMaterial(giHit.instanceFlags)) {
-                    float3 backIrr = ProbeFoliageBackIrradianceCacheOnly(hWorld, giHit.worldNormal);
-                    hIrr = max(hIrr, hIrr * 0.65 + backIrr * 0.55);
-                }
-                float  bLuma     = dot(giHit.albedo, float3(0.2126, 0.7152, 0.0722));
-                float3 bounceAlb = clamp(lerp(bLuma.xxx, giHit.albedo, 1.04), 0.02, 0.99);
-                stochIrr += min((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * (1.25 * clamp(g_MaterialParams.w, 0.0, 2.5)), float3(24.0, 24.0, 24.0)) * (1.0 - farGiW);
             } else {
-                skyExposed = true;
-                stochIrr += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0)) * (1.0 - farGiW);
+                float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
+                if (dot(bDir, geoN) < 0.04) bDir = SampleCosineHemisphere(NextFloat2(rng), geoN);
+                HitInfo giHit;
+                float giTMax = isFoliage ? 9.0 :
+                               ((distToCam <= 24.0) ? 26.0 :
+                               ((distToCam <= 56.0) ? 14.0 : 9.0));
+                if (TraceClosestHitOpaque(rayOrigin, bDir, 0.002, giTMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, giHit)) {
+                    float3 hWorld = g_CameraPos.xyz + giHit.worldPos;
+                    float3 jWorld = hWorld + TangentJitter(giHit.worldNormal, rng, 0.035);
+                    uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jWorld, giHit.worldNormal, 2u), g_TableMask, 12u);
+                    uint hAge  = (hSlot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[hSlot].age16_lastFrame16) : 0u;
+                    float3 hIrr;
+                    if (hAge >= 6u) {
+                        hIrr = UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5); // converged SHaRC: physical, NEVER clamped here
+                    } else {
+                        float3 coldIrr = min(EstimateColdHitIrradiance(hWorld, giHit.worldNormal, blScale, hasAtlas), float3(12.0, 12.0, 12.0));
+                        hIrr = (hAge > 0u) ? lerp(coldIrr, UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5), float(hAge) * (1.0 / 6.0)) : coldIrr;
+                        if (hAge == 0u) coldGi = true;
+                    }
+                    if (IsFoliageMaterial(giHit.instanceFlags)) {
+                        float3 backIrr = ProbeFoliageBackIrradianceCacheOnly(hWorld, giHit.worldNormal);
+                        hIrr = max(hIrr, hIrr * 0.65 + backIrr * 0.55);
+                    }
+                    float  bLuma     = dot(giHit.albedo, float3(0.2126, 0.7152, 0.0722));
+                    float3 bounceAlb = clamp(lerp(bLuma.xxx, giHit.albedo, 1.04), 0.02, 0.99);
+                    stochIrr += min((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * (1.25 * clamp(g_MaterialParams.w, 0.0, 2.5)), float3(24.0, 24.0, 24.0)) * (1.0 - farGiW);
+                } else {
+                    skyExposed = true;
+                    stochIrr += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0)) * (1.0 - farGiW);
+                }
             }
         }
     }

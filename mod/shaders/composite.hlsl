@@ -139,7 +139,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
     uint2 px = dtid.xy;
     if (px.x >= g_RenderSize.x || px.y >= g_RenderSize.y) return;
 
-    float4 c1 = g_Colortex1.Load(int3(px, 0)), c2 = g_Colortex2.Load(int3(px, 0)), c3 = g_Colortex3.Load(int3(px, 0));
+    float4 c1 = g_Colortex1.Load(int3(px, 0));
     float  depth = g_DepthTex0.Load(int3(px, 0));
     uint   matFlags = uint(round(c1.a * 255.0));
     float  skySteps = ((g_CacheFlags & TEXEL_CACHE_FLAG_STEPPED_SKY) != 0u) ? g_SkyCloudParams.x : 0.0;
@@ -169,6 +169,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         return;
     }
 
+    float4 c2 = g_Colortex2.Load(int3(px, 0)), c3 = g_Colortex3.Load(int3(px, 0));
     float3 albedo = max(c1.rgb, 0.02), F0 = max(c2.rgb, 0.04);
     float  roughness = clamp(c2.a, 0.02, 1.0);
     uint   emTier   = matFlags & MAT_EMISSIVE_TIER_MASK;
@@ -705,13 +706,16 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     }
 
                     // 2. Deterministic shading of winning Top-K + Nearest-K lights (zero arc seams)
-                    uint totalDet = kTopCount + kNearCount;
+                    float  sunLum   = dot(irrad, float3(0.2126, 0.7152, 0.0722));
+                    uint   totalDet = kTopCount + kNearCount;
                     [loop] for (uint tk = 0u; tk < totalDet; ++tk) {
                         bool   isTop = (tk < kTopCount);
                         uint   lSlot = isTop ? bestId[tk] : nearId[tk - kTopCount];
                         if (lSlot == 0xFFFFFFFFu || lSlot >= g_EmissiveLightCount) continue;
-                        EmissiveLight cl = g_EmissiveLights[lSlot];
                         float3 contrib = isTop ? bestC[tk] : nearC[tk - kTopCount];
+                        float  candLum = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                        if (sunLum > 0.45 && candLum < 0.012) continue;
+                        EmissiveLight cl = g_EmissiveLights[lSlot];
                         float3 toL = cl.position - directWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                         float3 xiS  = float3(NextFloat(rng), NextFloat(rng), NextFloat(rng));
                         float3 toS  = SampleJitteredEmitterTarget(cl, directWorld, geoN, xiS) - directWorld;

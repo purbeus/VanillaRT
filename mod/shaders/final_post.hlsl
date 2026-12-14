@@ -243,9 +243,9 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
         }
     }
 
-    // 2. Native-Resolution Perceptual Extruded 16x16 Tiny-Block Bevel Normals + Crevice Depth (w39k-2)
-    if ((g_Flags & POST_FLAG_GEN_NORMALS) != 0u) {
-        float  gnFade     = 1.0 - smoothstep(18.0, 42.0, viewDist);
+    // 2. Native-Resolution Perceptual Extruded 16x16 Tiny-Block Bevel Normals + Crevice Depth (w39k-2 / w74: 32m cull)
+    if ((g_Flags & POST_FLAG_GEN_NORMALS) != 0u && viewDist < 32.0) {
+        float  gnFade     = 1.0 - smoothstep(16.0, 32.0, viewDist);
         float  multScale0 = clamp(g_GenNormalMult, 0.25, 2.5);
         float3 effN       = N;
         float  creviceMul = 1.0;
@@ -957,7 +957,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 doDetailPost = !IsFarSkyDepth(dChk) && ((pfChk & kSkipD) == 0u) && (c3Chk.a <= 0.5) &&
                                (g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a <= 0.1);
             }
-            if (doDetailPost) {
+            if (!WaveActiveAllTrue(!doDetailPost) && doDetailPost) {
                 hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
                 // WO-020: Stage D Bayer lighting crush (exempt first-person held item & relit forward rails)
                 if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {

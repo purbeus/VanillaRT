@@ -23,7 +23,7 @@ std::string TrimStr(const std::string& s) {
 
 void ClampSettings(VanillaRTSettings& s) noexcept {
     s.dlssMode             = std::clamp(s.dlssMode, 0, 4);
-    s.dlssRrPreset         = std::clamp(s.dlssRrPreset, 0, 2);
+    s.dlssRrPreset         = std::clamp(s.dlssRrPreset, 0, 3);
     s.directLightSamples   = std::clamp(s.directLightSamples, 0, 2);
     s.volumetricQuality    = std::clamp(s.volumetricQuality, 0, 2);
     s.reflectionQuality    = std::clamp(s.reflectionQuality, 0, 2);
@@ -292,6 +292,7 @@ bool SettingsStore::Save() const {
     out << "  \"enableDlssRr\": " << bStr(s.enableDlssRr) << ",\n";
     out << "  \"dlssMode\": " << s.dlssMode << ",\n";
     out << "  \"dlssRrPreset\": " << s.dlssRrPreset << ",\n";
+    out << "  \"halfRateGi\": " << bStr(s.halfRateGi) << ",\n";
     out << "  \"directLightSamples\": " << s.directLightSamples << ",\n";
     out << "  \"volumetricQuality\": " << s.volumetricQuality << ",\n";
     out << "  \"reflectionQuality\": " << s.reflectionQuality << ",\n";
@@ -472,6 +473,7 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getBool("enableDlssRr", out.enableDlssRr);
     getInt("dlssMode", out.dlssMode);
     getInt("dlssRrPreset", out.dlssRrPreset);
+    getBool("halfRateGi", out.halfRateGi);
     getInt("directLightSamples", out.directLightSamples);
     getInt("volumetricQuality", out.volumetricQuality);
     getInt("reflectionQuality", out.reflectionQuality);
@@ -611,6 +613,7 @@ bool SettingsStore::ImportLegacyShaderpackTxt(const std::filesystem::path& path,
         if (k == "DLSS_MODE")                  out.dlssMode = v;
         else if (k == "ENABLE_DLSS_RR")        out.enableDlssRr = (v != 0);
         else if (k == "DLSS_RR_PRESET")        out.dlssRrPreset = v;
+        else if (k == "HALF_RATE_GI")          out.halfRateGi = (v != 0);
         else if (k == "DIRECT_LIGHT_SAMPLES")  out.directLightSamples = v;
         else if (k == "VOLUMETRIC_QUALITY")    out.volumetricQuality = v;
         else if (k == "REFLECTION_QUALITY")    out.reflectionQuality = v;

@@ -102,6 +102,7 @@ struct PendingVoxelBlockIds { int32_t cx = 0, cy = 0, cz = 0; uint8_t data[4096]
 std::mutex                       g_VoxelIdMutex;
 std::deque<PendingVoxelBlockIds> g_VoxelIdQueue;
 std::atomic<bool>                g_VoxelGpuClearPending{ false };
+std::atomic<ID3D12Resource*>     g_ActiveVoxelBlockIdTexPtr{ nullptr };
 } // namespace
 void RenderDragonUnpackPass::SubmitVoxelBlockIdSubchunk(int32_t cx, int32_t cy, int32_t cz, const uint8_t ids4096[4096]) noexcept {
     if (ids4096 == nullptr) return;
@@ -228,7 +229,12 @@ bool RenderDragonUnpackPass::Initialize(ID3D12Device* device) {
     mDescriptorSize = mDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     mSlotCursor     = 0u;
     mInitialized    = true;
+    g_ActiveVoxelBlockIdTexPtr.store(mVoxelBlockIdTex.Get(), std::memory_order_release);
     return true;
+}
+
+ID3D12Resource* RenderDragonUnpackPass::ActiveVoxelBlockIdResource() noexcept {
+    return g_ActiveVoxelBlockIdTexPtr.load(std::memory_order_acquire);
 }
 
 void RenderDragonUnpackPass::Shutdown() noexcept {
@@ -240,7 +246,7 @@ void RenderDragonUnpackPass::Shutdown() noexcept {
         mEntityBoxUpload->Unmap(0u, nullptr);
         mMappedEntityBox = nullptr;
     }
-    if (mVoxelUploadBuf && mMappedVoxelUp != nullptr) { mVoxelUploadBuf->Unmap(0u, nullptr); mMappedVoxelUp = nullptr; }     mVoxelUploadBuf.Reset(); mVoxelBlockIdTex.Reset();     mEntityBoxUpload.Reset();
+    if (mVoxelUploadBuf && mMappedVoxelUp != nullptr) { mVoxelUploadBuf->Unmap(0u, nullptr); mMappedVoxelUp = nullptr; }     g_ActiveVoxelBlockIdTexPtr.store(nullptr, std::memory_order_release); mVoxelUploadBuf.Reset(); mVoxelBlockIdTex.Reset();     mEntityBoxUpload.Reset();
     mCameraCbUpload.Reset();
     mDescriptorHeap.Reset();
     mTransPipelineState.Reset();

@@ -60,6 +60,7 @@ public:
     [[nodiscard]] bool IsReady() const noexcept { return mInitialized; }
     static void SubmitVoxelBlockIdSubchunk(int32_t cx, int32_t cy, int32_t cz, const uint8_t ids4096[4096]) noexcept;
     static void ClearVoxelBlockIdVolume() noexcept;
+    static ID3D12Resource* ActiveVoxelBlockIdResource() noexcept;
 
 private:
     static constexpr uint32_t kFrameSlots          = 6u;

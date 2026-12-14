@@ -94,10 +94,11 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"
     };
-    // w73: Keep BilateralGrid, LuminanceHistogram, CombineVoxelLighting, LightClustering, AND ClearVolume + VolumeScattering
-    // unskipped so s_ScatteringBuffer0.a == 1.0 transmittance on every frame (fixes black hand, smoke & ForwardPBR grates);
-    // skip heavy PopulateVolume + VolumetricsShadows after the 4-frame world/resize warm-up.
+    // w74: Keep ClearVolume + VolumeScattering unskipped so s_ScatteringBuffer0.a == 1.0 transmittance on every frame,
+    // while skipping LuminanceHistogram (prevents daytime PreExposure runaway on deferredHdr), BilateralGrid,
+    // PopulateVolume, and VolumetricsShadows AFTER the 4-frame world/resize warm-up (mSplicedWorldFrames < 4u).
     static const std::unordered_set<std::string> kSkipComputeSet = {
+        "BilateralGrid.material.bin", "LuminanceHistogram.material.bin",
         "PopulateVolume.material.bin", "VolumetricsShadows.material.bin"
     };
     static const std::unordered_set<std::string> kUiKeepSet = {
@@ -918,6 +919,7 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mSkipShadowsActive.store(false, std::memory_order_relaxed);
     mSkipVvActive.store(false, std::memory_order_relaxed);
     mForwardSpliceActive.store(false, std::memory_order_relaxed);
+    mCurrentFrameHasForwardSplice.store(false, std::memory_order_relaxed);
     mSplicedWorldFrames.store(0u, std::memory_order_relaxed);
     ClearCmdSkipTable();
     tl_LastCmd = nullptr;

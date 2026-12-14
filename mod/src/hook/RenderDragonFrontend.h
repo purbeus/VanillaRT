@@ -82,6 +82,8 @@ public:
     [[nodiscard]] bool IsShadowOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool IsDeadVvOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
     void SetLastFrameSpliced(bool spliced, bool skipShadows, bool skipVv, bool forwardSplice = false) noexcept;
+    void SetCurrentFrameHasForwardSplice(bool active) noexcept { mCurrentFrameHasForwardSplice.store(active, std::memory_order_relaxed); }
+    [[nodiscard]] bool CurrentFrameHasForwardSplice() const noexcept { return mCurrentFrameHasForwardSplice.load(std::memory_order_relaxed); }
     [[nodiscard]] bool ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
@@ -160,6 +162,7 @@ private:
     std::atomic<bool>                              mSkipDupWaterActive{ true };
     std::atomic<bool>                              mTranslucentGbufReadyThisFrame{ false };
     std::atomic<bool>                              mForwardSpliceActive{ false };
+    std::atomic<bool>                              mCurrentFrameHasForwardSplice{ false };
     std::atomic<uint32_t>                          mSplicedWorldFrames{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };

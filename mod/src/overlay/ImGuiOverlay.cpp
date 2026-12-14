@@ -422,8 +422,13 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::Combo("DLSS Upscaling Mode", &s.dlssMode, dlssModes, 5);
                 changed |= ImGui::Checkbox("Enable DLSS Ray Reconstruction", &s.enableDlssRr);
 
-                const char* rrPresets[] = { "Preset D (Fastest)", "Preset E (Balanced)", "Preset F (Transformer HQ)" };
-                changed |= ImGui::Combo("DLSS-RR Preset", &s.dlssRrPreset, rrPresets, 3);
+                const char* rrPresets[] = { "Preset D (Fast Transformer)", "Preset E (Balanced Transformer)", "Preset F (HQ Transformer)", "Default (Driver Auto)" };
+                changed |= ImGui::Combo("DLSS-RR Preset", &s.dlssRrPreset, rrPresets, 4);
+
+                changed |= ImGui::Checkbox("Half-Rate GI (DLSS-RR)", &s.halfRateGi);
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Checkerboard 0.5 spp 1-bounce GI reconstructed by DLSS-RR + SHaRC fallback (near-identical quality, big 4K speedup).");
+                }
 
                 const char* dlQual[] = { "Low (2+2 Lights)", "Balanced (4+2 Lights)", "High (8+4 Lights)" };
                 changed |= ImGui::Combo("Direct Light Samples", &s.directLightSamples, dlQual, 3);
