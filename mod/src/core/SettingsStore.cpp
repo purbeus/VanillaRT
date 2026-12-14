@@ -247,6 +247,7 @@ void SettingsStore::Update(const VanillaRTSettings& next, bool persistToDisk) {
     {
         std::lock_guard<std::mutex> lock(mMutex);
         mSettings = clamped;
+        mStripVanillaVertexAO.store(mSettings.stripVanillaVertexAO, std::memory_order_relaxed);
     }
     mRevision.fetch_add(1ull, std::memory_order_release);
     if (persistToDisk) {
@@ -647,6 +648,7 @@ void SettingsStore::ApplyLowVramDefaultsIfFirstRun(uint32_t vramBudgetMb) {
         ApplyQualityPreset(next, 0); // RTX 3050 60fps
         ClampSettings(next);
         mSettings = next;
+        mStripVanillaVertexAO.store(mSettings.stripVanillaVertexAO, std::memory_order_relaxed);
     }
     mFirstRun.store(false, std::memory_order_release);
     mRevision.fetch_add(1ull, std::memory_order_release);

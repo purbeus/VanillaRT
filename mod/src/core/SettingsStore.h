@@ -29,7 +29,7 @@ struct VanillaRTSettings {
     bool  skipNativeShadows   = true;  // w39h: omit Mojang's redundant RenderDragon shadow-map worker lists by default
     bool  skipNativeVolumetrics = true; // w62: skip Mojang CS:Volumetrics* (CMD[53..55])
     bool  skipDuplicateWaterPrepass = true; // w62: skip redundant post-listA2 WaterPrepass (CMD[59..62], 1,230 draws)
-    bool  stripVanillaVertexAO = true; // w62: CPU toggle placeholder for Bedrock Smooth Lighting AO strip
+    bool  stripVanillaVertexAO = true; // w66-ao: Strip Bedrock Vibrant Visuals Smooth Lighting vertex AO (preserves biome tint)
     // --- Direct & Indirect Lighting ---
     float sunBrightness       = 1.00f;
     float moonBrightness      = 0.35f;
@@ -243,6 +243,9 @@ public:
     void SetBiomeTelemetry(std::string_view biomeName, int dimId, float rain, float thunder) noexcept;
     [[nodiscard]] TelemetrySnapshot Telemetry() const noexcept;
 
+    /// Lock-free mirror for worker-thread RenderChunkBuilder::build_ao detour.
+    [[nodiscard]] bool StripVanillaVertexAO() const noexcept { return mStripVanillaVertexAO.load(std::memory_order_relaxed); }
+
     /// Eye medium (0=air, 1=water, 2=lava) fed by the world adapter.
     void SetEyeMedium(int medium) noexcept { mEyeMedium.store(medium, std::memory_order_relaxed); }
     [[nodiscard]] int EyeMedium() const noexcept { return mEyeMedium.load(std::memory_order_relaxed); }
@@ -271,6 +274,7 @@ private:
     std::atomic<uint64_t> mRevision{ 1ull };
     std::atomic<int>      mEyeMedium{ 0 };
     std::atomic<uint32_t> mBenchRequestFrames{ 0u };
+    std::atomic<bool>     mStripVanillaVertexAO{ true };
     std::atomic<bool>     mEndFlashRequest{ false };
     char                  mBiomeName[64]{ "unknown" };
     int                   mDimensionId  = 0;

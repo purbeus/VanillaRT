@@ -403,7 +403,10 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::Checkbox("Entity Self-Shadowing (Limbs/Hats/Capes)", &s.entitySelfShadow);
                 changed |= ImGui::Checkbox("Skip Mojang CS:Volumetrics* (CMD[53..55])", &s.skipNativeVolumetrics);
                 changed |= ImGui::Checkbox("Skip Redundant Mojang WaterPrepass (1,230 draws)", &s.skipDuplicateWaterPrepass);
-                // w65: Removed no-op Strip Bedrock Smooth Lighting AO checkbox for Release 1.0
+                changed |= ImGui::Checkbox("Strip Bedrock Smooth Lighting AO", &s.stripVanillaVertexAO);
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Strips Bedrock's baked corner vertex AO from terrain COLOR0 (keeps biome tint).\nToggle requires chunk remesh (place/break a block or reload world).");
+                }
 
                 if (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
                     changed |= ImGui::Checkbox("Skip Native RenderDragon Shadows (Perf Boost)", &s.skipNativeShadows);

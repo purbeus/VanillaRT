@@ -1,4 +1,5 @@
 #include "standalone/StandaloneChunkStreamer.h"
+#include "core/SettingsStore.h"
 #include "EmissivePalette.h"
 #include "dxr/RenderDragonUnpackPass.h"
 #include "dxr/AccelerationStructureManager.h"
@@ -61,7 +62,11 @@ using FnGetExistingChunk = void(__fastcall*)(
 );
 using FnGetElement = const void*(__fastcall*)(const void* storage, uint16_t index);
 
-FnRenderChunkBuilderBuild g_OrigRenderChunkBuilderBuild = nullptr;
+using FnRenderChunkBuilderBuildAo = void(__fastcall*)(
+    void* self, void* renderChunkGeometry, uint8_t transparentLeaves, int32_t lightingType, uint8_t forExport, const void* lightingModelCapabilities
+);
+FnRenderChunkBuilderBuild   g_OrigRenderChunkBuilderBuild   = nullptr;
+FnRenderChunkBuilderBuildAo g_OrigRenderChunkBuilderBuildAo = nullptr;
 void*                     g_BuildHookTarget            = nullptr;
 BedrockStructOffsets      g_Structs{};
 void (*g_LogFn)(const char*) = nullptr;
@@ -169,6 +174,26 @@ void __fastcall DetourRenderChunkBuilderBuild(
 ) {
     g_OrigRenderChunkBuilderBuild(self, renderChunkGeometry, a3, a4, a5, a6);
     TryCaptureBuildInfo(self, renderChunkGeometry);
+}
+
+void __fastcall DetourRenderChunkBuilderBuildAo(
+    void* self, void* renderChunkGeometry, uint8_t transparentLeaves, int32_t lightingType, uint8_t forExport, const void* lightingModelCapabilities
+) {
+    const bool stripAo = core::SettingsStore::Instance().StripVanillaVertexAO();
+    // BakedBlockLightType: 0=None, 1=Flat (no corner AO, keeps biome tint + UV1 lightmap), 2=Smooth
+    const int32_t effectiveLighting = (stripAo && lightingType == 2) ? 1 : lightingType;
+    static std::atomic<uint32_t> sAoLogCount{ 0u };
+    if (sAoLogCount.fetch_add(1u, std::memory_order_relaxed) < 5u && g_LogFn != nullptr) {
+        char abuf[224]{};
+        std::snprintf(
+            abuf, sizeof(abuf),
+            "[STANDALONE_AO] build() observed lightingType=%d transparentLeaves=%u forExport=%u caps=%p -> override=%d",
+            lightingType, static_cast<unsigned>(transparentLeaves), static_cast<unsigned>(forExport),
+            lightingModelCapabilities, effectiveLighting
+        );
+        g_LogFn(abuf);
+    }
+    g_OrigRenderChunkBuilderBuildAo(self, renderChunkGeometry, transparentLeaves, effectiveLighting, forExport, lightingModelCapabilities);
 }
 
 uint32_t PackNormal24(float nx, float ny, float nz, uint8_t flags) noexcept {
@@ -1709,6 +1734,20 @@ bool StandaloneChunkStreamer::Install(
         char buf[160]{};
         std::snprintf(buf, sizeof(buf), "[STANDALONE_CHUNKS] Stage 2 active; hooked RenderChunkBuilder::build at %p", target);
         logFn(buf);
+    }
+
+    // w66-ao: Install verified Smooth Lighting AO strip detour on RenderChunkBuilder::build_ao (RVA 0x77BB600)
+    if (void* aoTarget = reinterpret_cast<void*>(offsets.ResolveVA("RenderChunkBuilder::build_ao")); aoTarget != nullptr) {
+        if (MH_CreateHook(aoTarget, reinterpret_cast<void*>(&DetourRenderChunkBuilderBuildAo),
+                          reinterpret_cast<void**>(&g_OrigRenderChunkBuilderBuildAo)) == MH_OK &&
+            MH_EnableHook(aoTarget) == MH_OK) {
+            if (logFn) {
+                char abuf[192]{};
+                std::snprintf(abuf, sizeof(abuf), "[STANDALONE_AO] Hooked RenderChunkBuilder::build_ao at %p (active=%d)",
+                    aoTarget, core::SettingsStore::Instance().StripVanillaVertexAO() ? 1 : 0);
+                logFn(abuf);
+            }
+        }
     }
     return true;
 }
