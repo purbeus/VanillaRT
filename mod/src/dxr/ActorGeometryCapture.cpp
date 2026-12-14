@@ -329,29 +329,67 @@ void ActorGeometryCapture::ClearCbvDescriptorMap() noexcept {
     mCpuCbvMap.clear();
 }
 
-void ActorGeometryCapture::CaptureDraw(const CapturedActorDraw& draw) noexcept {
-    const uint32_t slot = mCapturedCount.fetch_add(1u, std::memory_order_acq_rel);
-    if (slot < kMaxActorDraws) {
-        mCapturedDraws[slot] = draw;
+void ActorGeometryCapture::OnCmdListReset(ID3D12GraphicsCommandList* cmdList) noexcept {
+    if (cmdList == nullptr) return;
+    std::lock_guard<std::mutex> lk(mDrawsMutex);
+    auto it = mCmdListDraws.find(cmdList);
+    if (it != mCmdListDraws.end()) {
+        it->second.clear();
+    }
+}
+
+void ActorGeometryCapture::CaptureDraw(ID3D12GraphicsCommandList* cmdList, const CapturedActorDraw& draw) noexcept {
+    if (cmdList == nullptr) return;
+    std::lock_guard<std::mutex> lk(mDrawsMutex);
+    auto& vec = mCmdListDraws[cmdList];
+    if (vec.capacity() < 32u) {
+        vec.reserve(64u);
+    }
+    if (vec.size() < kMaxActorDrawsPerList) {
+        vec.push_back(draw);
     }
 }
 
 void ActorGeometryCapture::ResetFrameCaptures() noexcept {
-    mCapturedCount.store(0u, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(mDrawsMutex);
+    mCmdListDraws.clear();
 }
 
 ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
     ID3D12GraphicsCommandList* cmdList,
+    ID3D12CommandList* const*  submittedLists,
+    uint32_t                   actorStartIdx,
+    uint32_t                   opaqueDoneIdx,
     const float                cameraPos[3],
     uint32_t                   frameSlot
 ) noexcept {
     ActorBlasResult res{};
-    const uint32_t rawCount = mCapturedCount.exchange(0u, std::memory_order_acq_rel);
-    const uint32_t drawCount = std::min(rawCount, kMaxActorDraws);
-    if (drawCount == 0u || cmdList == nullptr || !mInitialized) {
+    if (cmdList == nullptr || !mInitialized || submittedLists == nullptr || actorStartIdx > opaqueDoneIdx) {
         return res;
     }
     if (!core::SettingsStore::Instance().Snapshot().gpuActorShadows) {
+        return res;
+    }
+
+    std::vector<CapturedActorDraw> frameDraws;
+    uint32_t matchedCmdLists = 0u;
+    {
+        std::lock_guard<std::mutex> lk(mDrawsMutex);
+        for (uint32_t i = actorStartIdx; i <= opaqueDoneIdx; ++i) {
+            auto* gcl = static_cast<ID3D12GraphicsCommandList*>(submittedLists[i]);
+            auto it = mCmdListDraws.find(gcl);
+            if (it != mCmdListDraws.end() && !it->second.empty()) {
+                ++matchedCmdLists;
+                for (const auto& d : it->second) {
+                    if (frameDraws.size() >= kMaxActorDraws) break;
+                    frameDraws.push_back(d);
+                }
+                it->second.clear();
+            }
+        }
+    }
+    const uint32_t drawCount = static_cast<uint32_t>(frameDraws.size());
+    if (drawCount == 0u) {
         return res;
     }
 
@@ -374,7 +412,7 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
     uint32_t triCounts[kMaxActorDraws]{};
 
     for (uint32_t i = 0u; i < drawCount; ++i) {
-        const auto& d = mCapturedDraws[i];
+        const auto& d = frameDraws[i];
         if (!d.layout.valid || d.cb0GpuVa == 0ull || d.vbGpuVa == 0ull || (d.cb0GpuVa & 3ull) != 0ull || (d.vbGpuVa & 3ull) != 0ull) {
             continue;
         }
@@ -422,7 +460,7 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
 
     const D3D12_GPU_VIRTUAL_ADDRESS dummyVa = mDummySrvBuffer->GetGPUVirtualAddress();
     for (uint32_t k = 0u; k < validDraws; ++k) {
-        const auto& d = mCapturedDraws[validIndices[k]];
+        const auto& d = frameDraws[validIndices[k]];
         ActorSkinConstants c{};
         c.triCount          = triCounts[k];
         c.startIndex        = d.startIndex;
@@ -503,9 +541,10 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
         core::AsyncLogger::Instance().LogCalibration(buf);
     }
 
-    res.blasVa    = buildDesc.DestAccelerationStructureData;
-    res.triCount  = totalTris;
-    res.drawCount = validDraws;
+    res.blasVa       = buildDesc.DestAccelerationStructureData;
+    res.triCount     = totalTris;
+    res.drawCount    = validDraws;
+    res.cmdListCount = matchedCmdLists;
     return res;
 }
 

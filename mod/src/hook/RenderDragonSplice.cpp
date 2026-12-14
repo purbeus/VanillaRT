@@ -143,7 +143,7 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
                 g_PendingCamQueue.clear();
                 g_RdNeedsCamDrain.store(true, std::memory_order_release);
                 mResetDlssHistory         = true;
-                mPendingResizeResetFrames = 4u;
+                mPendingResizeResetFrames = 6u;
                 mCamera.InvalidateHistory();
             }
         }
@@ -207,7 +207,10 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     const RenderDragonFrameTargets& targets,
     bool                            hasPreActorCopy,
     bool                            hasTranslucentSplice,
-    bool                            hasForwardSplice
+    bool                            hasForwardSplice,
+    ID3D12CommandList* const*       submittedLists,
+    uint32_t                        actorStartIdx,
+    uint32_t                        opaqueDoneIdx
 ) {
     if ((hasPreActorCopy && listA0 == nullptr) ||
         listA1 == nullptr || (hasTranslucentSplice && listA2 == nullptr) ||
@@ -216,6 +219,21 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         mDevice == nullptr || mStateTracker == nullptr || mStreamline == nullptr ||
         !targets.HasOpaqueGBuffer() || targets.preHudLdr == nullptr) {
         return false;
+    }
+    // w65: Hard round-trip resize guard — verify all locked targets match targets.width x targets.height
+    // before issuing any CopyResource or SRV reads (skips 1-frame mid-resize handover cleanly).
+    {
+        auto dimOk = [&](ID3D12Resource* r) noexcept -> bool {
+            if (r == nullptr) return false;
+            const D3D12_RESOURCE_DESC d = r->GetDesc();
+            return d.Width == targets.width && d.Height == targets.height;
+        };
+        if (!dimOk(targets.opaqueDepth) || !dimOk(targets.gbuf0Uint16) ||
+            !dimOk(targets.gbuf1Unorm8) || !dimOk(targets.gbuf2Fp16) ||
+            !dimOk(targets.preHudLdr) ||
+            (hasPreActorCopy && !dimOk(mPreActorDepth.Get()))) {
+            return false;
+        }
     }
     if (hasPreActorCopy && listA0 != nullptr && mPreActorDepth != nullptr) {
         D3D12_RESOURCE_BARRIER preCopy[2]{};
@@ -389,15 +407,17 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         {
             auto& actorCap = dxr::ActorGeometryCapture::Instance();
             actorCap.Initialize(mDevice);
-            const auto actorRes = actorCap.DispatchAndBuildBlas(mainList, latchedSnap.cameraPos, frameIdx);
+            const auto actorRes = actorCap.DispatchAndBuildBlas(
+                mainList, submittedLists, actorStartIdx, opaqueDoneIdx, latchedSnap.cameraPos, frameIdx
+            );
             dxr::AccelerationStructureManager::SetActiveGpuActorBlas(actorRes.blasVa, actorRes.triCount);
             tel.RecordSceneCounts(mActiveTlasInstances, mActiveEmissiveCount, actorRes.drawCount, actorRes.triCount);
             static uint32_t sActorCapLogCount = 0u;
             if (actorRes.drawCount > 0u && sActorCapLogCount < 5u && mServices.logInfo != nullptr) {
                 ++sActorCapLogCount;
-                char abuf[160]{};
-                std::snprintf(abuf, sizeof(abuf), "[ACTOR_CAP] active draws=%u tris=%u preActorMask=%d",
-                    actorRes.drawCount, actorRes.triCount, hasPreActorCopy ? 1 : 0);
+                char abuf[192]{};
+                std::snprintf(abuf, sizeof(abuf), "[ACTOR_CAP] active cmdLists=%u draws=%u tris=%u preActorMask=%d",
+                    actorRes.cmdListCount, actorRes.drawCount, actorRes.triCount, hasPreActorCopy ? 1 : 0);
                 mServices.logInfo(abuf);
             } else if (frameIdx == 120u && actorRes.drawCount == 0u && mServices.logInfo != nullptr) {
                 char abuf[160]{};

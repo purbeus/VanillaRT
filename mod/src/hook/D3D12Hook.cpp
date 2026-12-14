@@ -1602,7 +1602,14 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             SUCCEEDED(slot.listB->Reset(slot.allocB.Get(), nullptr));
 
                         if (resetOk &&
-                            hook.RecordRdSpliceLists(slot.listA0.Get(), slot.listA.Get(), slot.listA2.Get(), slot.listCPre.Get(), slot.listC.Get(), slot.listB.Get(), targets, hasPreActorCopy, hasTranslucentSplice, hasForwardSplice)) {
+                            hook.RecordRdSpliceLists(
+                                slot.listA0.Get(), slot.listA.Get(), slot.listA2.Get(),
+                                slot.listCPre.Get(), slot.listC.Get(), slot.listB.Get(),
+                                targets, hasPreActorCopy, hasTranslucentSplice, hasForwardSplice,
+                                ppCommandLists,
+                                hasPreActorCopy ? static_cast<uint32_t>(actorIdx) : 0u,
+                                static_cast<uint32_t>(opaqueIdx)
+                            )) {
                             static const bool sSkipShadowsEnv = []() noexcept {
                                 char buf[16]{};
                                 const DWORD n = GetEnvironmentVariableA("VANILLART_RD_SKIP_SHADOWS", buf, sizeof(buf));
@@ -1751,6 +1758,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCmdListReset(
             shard.map.erase(self);
         }
         RenderDragonFrontend::Instance().OnCommandListReset(self);
+        dxr::ActorGeometryCapture::Instance().OnCmdListReset(self);
         if (pInitialState != nullptr) {
             RenderDragonFrontend::Instance().OnSetPipelineState(self, pInitialState);
             if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordSetPipelineState(self, pInitialState);
@@ -1882,7 +1890,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawInstanced(
                     }
                 }
                 if (draw.cb0GpuVa != 0ull) {
-                    dxr::ActorGeometryCapture::Instance().CaptureDraw(draw);
+                    dxr::ActorGeometryCapture::Instance().CaptureDraw(self, draw);
                 }
             }
         }
@@ -1945,7 +1953,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawIndexedInstanced(
                     }
                 }
                 if (draw.cb0GpuVa != 0ull) {
-                    dxr::ActorGeometryCapture::Instance().CaptureDraw(draw);
+                    dxr::ActorGeometryCapture::Instance().CaptureDraw(self, draw);
                 }
             }
         }
@@ -2813,20 +2821,24 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             uint32_t tVramUsed = 0u, tVramBudget = 0u;
             QueryLocalVramMb(tDev, tVramUsed, tVramBudget);
             core::SettingsStore::Instance().ApplyLowVramDefaultsIfFirstRun(tVramBudget);
-            core::TelemetrySnapshot ts{};
+            // w65: Start from existing TelemetrySnapshot so FrameTelemetry's 24-query GPU stages,
+            // P50/P95/P99/1% Low, and actor counts are NEVER overwritten with zeros!
+            core::TelemetrySnapshot ts = core::SettingsStore::Instance().Telemetry();
             ts.presentMs     = presentMs;
             ts.fps           = (presentMs > 0.1) ? (1000.0 / presentMs) : 0.0;
-            ts.tlasMs        = tlasMs;
-            ts.dsMs          = dsMs;
-            ts.b0Ms          = b0Ms;
-            ts.b1VisMs       = b1VisMs;
-            ts.b2TraceMs     = b2TraceMs;
-            ts.b3ResMs       = b3ResMs;
-            ts.b4CompMs      = b4CompMs;
-            ts.dlssMs        = dlssRrMs;
-            ts.c2TransMs     = c2TransMs;
-            ts.postMs        = postMs;
-            ts.finalMs       = finalMs;
+            if (tlasMs > 0.0 || dsMs > 0.0) {
+                ts.tlasMs    = tlasMs;
+                ts.dsMs      = dsMs;
+                ts.b0Ms      = b0Ms;
+                ts.b1VisMs   = b1VisMs;
+                ts.b2TraceMs = b2TraceMs;
+                ts.b3ResMs   = b3ResMs;
+                ts.b4CompMs  = b4CompMs;
+                ts.dlssMs    = dlssRrMs;
+                ts.c2TransMs = c2TransMs;
+                ts.postMs    = postMs;
+                ts.finalMs   = finalMs;
+            }
             ts.streamerMs    = g_LastCpuStreamerMs.load(std::memory_order_relaxed);
             ts.vramUsageMb   = tVramUsed;
             ts.vramBudgetMb  = tVramBudget;
@@ -3152,6 +3164,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
     if (!IsProcessTerminating()) {
         overlay::ImGuiOverlay::Instance().OnBeforeResize();
         RenderDragonFrontend::Instance().OnBeforeResize();
+        dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
     }
     if (!IsProcessTerminating()) {
         // w48: Always flush and release sized resources on ResizeBuffers (UWP Bedrock passes Width=0, Height=0!)
@@ -3185,7 +3198,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             hook.mArkeRgba16fTargets.clear();
             g_PendingCamQueue.clear();
             g_RdNeedsCamDrain.store(true, std::memory_order_release);
-            hook.mPendingResizeResetFrames = 4u;
+            hook.mPendingResizeResetFrames = 6u;
             hook.mFrameRes.colortex0    = nullptr;
             hook.mFrameRes.colortex1    = nullptr;
             hook.mFrameRes.colortex2    = nullptr;

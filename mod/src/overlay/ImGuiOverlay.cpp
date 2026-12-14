@@ -403,7 +403,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::Checkbox("Entity Self-Shadowing (Limbs/Hats/Capes)", &s.entitySelfShadow);
                 changed |= ImGui::Checkbox("Skip Mojang CS:Volumetrics* (CMD[53..55])", &s.skipNativeVolumetrics);
                 changed |= ImGui::Checkbox("Skip Redundant Mojang WaterPrepass (1,230 draws)", &s.skipDuplicateWaterPrepass);
-                changed |= ImGui::Checkbox("Strip Bedrock Smooth Lighting AO (Rebuild Chunks)", &s.stripVanillaVertexAO);
+                // w65: Removed no-op Strip Bedrock Smooth Lighting AO checkbox for Release 1.0
 
                 if (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
                     changed |= ImGui::Checkbox("Skip Native RenderDragon Shadows (Perf Boost)", &s.skipNativeShadows);
@@ -480,13 +480,19 @@ void ImGuiOverlay::DrawSettingsWindow() {
                         const int n = static_cast<int>(hist.count);
                         const int off = static_cast<int>(hist.count < core::FrameTelemetry::kHistorySize ? 0u : hist.offset);
                         ImGui::Columns(2, "spark_cols", false);
-                        ImGui::PlotLines("Present (ms)",   hist.presentMs.data(),     n, off, nullptr, 0.0f, 33.3f, ImVec2(0, 36));
-                        ImGui::PlotLines("VPT GPU (ms)",   hist.totalVptGpuMs.data(), n, off, nullptr, 0.0f, 25.0f, ImVec2(0, 36));
-                        ImGui::PlotLines("RayQuery (ms)",  hist.rayqueryMs.data(),    n, off, nullptr, 0.0f, 16.0f, ImVec2(0, 36));
+                        ImGui::TextUnformatted("Present (ms)");
+                        ImGui::PlotLines("##spark_present",  hist.presentMs.data(),     n, off, nullptr, 0.0f, 33.3f, ImVec2(-FLT_MIN, 34));
+                        ImGui::TextUnformatted("VPT GPU (ms)");
+                        ImGui::PlotLines("##spark_vptgpu",   hist.totalVptGpuMs.data(), n, off, nullptr, 0.0f, 25.0f, ImVec2(-FLT_MIN, 34));
+                        ImGui::TextUnformatted("RayQuery (ms)");
+                        ImGui::PlotLines("##spark_rayquery", hist.rayqueryMs.data(),    n, off, nullptr, 0.0f, 16.0f, ImVec2(-FLT_MIN, 34));
                         ImGui::NextColumn();
-                        ImGui::PlotLines("DLSS-RR (ms)",   hist.dlssRrMs.data(),      n, off, nullptr, 0.0f, 10.0f, ImVec2(0, 36));
-                        ImGui::PlotLines("MojangFwd (ms)", hist.mojangFwdMs.data(),   n, off, nullptr, 0.0f, 10.0f, ImVec2(0, 36));
-                        ImGui::PlotLines("Streamer (ms)",  hist.cpuStreamerMs.data(), n, off, nullptr, 0.0f, 10.0f, ImVec2(0, 36));
+                        ImGui::TextUnformatted("DLSS-RR (ms)");
+                        ImGui::PlotLines("##spark_dlssrr",   hist.dlssRrMs.data(),      n, off, nullptr, 0.0f, 10.0f, ImVec2(-FLT_MIN, 34));
+                        ImGui::TextUnformatted("MojangFwd (ms)");
+                        ImGui::PlotLines("##spark_mojang",   hist.mojangFwdMs.data(),   n, off, nullptr, 0.0f, 10.0f, ImVec2(-FLT_MIN, 34));
+                        ImGui::TextUnformatted("Streamer (ms)");
+                        ImGui::PlotLines("##spark_streamer", hist.cpuStreamerMs.data(), n, off, nullptr, 0.0f, 10.0f, ImVec2(-FLT_MIN, 34));
                         ImGui::Columns(1);
                     }
 

@@ -159,10 +159,20 @@ void CSActorSkin(uint3 dtid : SV_DispatchThreadID) {
             relPos -= float3(g_CamPosX, g_CamPosY, g_CamPosZ);
         }
 
-        if (any(isnan(relPos)) || any(isinf(relPos)) || dot(relPos, relPos) > (256.0 * 256.0)) {
+        if (any(isnan(relPos)) || any(isinf(relPos)) || dot(relPos, relPos) > (192.0 * 192.0)) {
             valid = false;
         }
         outP[k] = relPos;
+    }
+
+    // w65: Anti-stretch guard — collapse any corrupted/stale-CBV triangle with edge > 16m
+    if (valid) {
+        float e01 = length(outP[1] - outP[0]);
+        float e12 = length(outP[2] - outP[1]);
+        float e20 = length(outP[0] - outP[2]);
+        if (max(e01, max(e12, e20)) > 16.0) {
+            valid = false;
+        }
     }
 
     if (!valid) {

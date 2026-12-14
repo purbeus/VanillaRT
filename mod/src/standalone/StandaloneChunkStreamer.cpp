@@ -439,10 +439,14 @@ const uint8_t* FindCompoundMapValueNoSeh(const uint8_t* compoundTag, const char*
 }
 
 struct DecodedBlockStates {
-    int  weirdoDir   = 0;
-    int  direction   = 0;
-    bool openBit     = false;
-    bool upsideDown  = false;
+    int     weirdoDir    = 0;
+    int     direction    = 0;
+    uint8_t cardinalDir  = 0u; // 0=north, 1=south, 2=west, 3=east
+    bool    openBit      = false;
+    bool    doorHingeBit = false;
+    bool    upperBlock   = false;
+    uint8_t snowHeight   = 0u;
+    bool    upsideDown   = false;
     bool topSlab     = false;
     bool wallPost    = true;
     bool validStates = false;
@@ -534,6 +538,29 @@ bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcep
         if (const uint8_t* ob = FindCompoundMapValueNoSeh(statesVar, "open_bit"); ob != nullptr) {
             out.openBit     = (*reinterpret_cast<const uint8_t*>(ob + 8u)) != 0u;
             out.validStates = true;
+        }
+        if (const uint8_t* dh = FindCompoundMapValueNoSeh(statesVar, "door_hinge_bit"); dh != nullptr) {
+            out.doorHingeBit = (*reinterpret_cast<const uint8_t*>(dh + 8u)) != 0u;
+            out.validStates  = true;
+        }
+        if (const uint8_t* ub = FindCompoundMapValueNoSeh(statesVar, "upper_block_bit"); ub != nullptr) {
+            out.upperBlock  = (*reinterpret_cast<const uint8_t*>(ub + 8u)) != 0u;
+            out.validStates = true;
+        }
+        if (const uint8_t* sh = FindCompoundMapValueNoSeh(statesVar, "height"); sh != nullptr) {
+            const int32_t v = *reinterpret_cast<const int32_t*>(sh + 8u);
+            if (v >= 0 && v <= 7) { out.snowHeight = static_cast<uint8_t>(v); out.validStates = true; }
+        }
+        if (const uint8_t* cd = FindCompoundMapValueNoSeh(statesVar, "minecraft:cardinal_direction"); cd != nullptr) {
+            char cbuf[32]{};
+            size_t clen = 0u;
+            if (ReadStdStringRawNoSeh(cd + 8u, cbuf, sizeof(cbuf), clen)) {
+                if (std::strcmp(cbuf, "south") == 0)      out.cardinalDir = 1u;
+                else if (std::strcmp(cbuf, "west") == 0)  out.cardinalDir = 2u;
+                else if (std::strcmp(cbuf, "east") == 0)  out.cardinalDir = 3u;
+                else                                      out.cardinalDir = 0u;
+                out.validStates = true;
+            }
         }
         if (const uint8_t* ud = FindCompoundMapValueNoSeh(statesVar, "upside_down_bit"); ud != nullptr) {
             out.upsideDown  = (*reinterpret_cast<const uint8_t*>(ud + 8u)) != 0u;
@@ -766,18 +793,34 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("snow_layer") || has("carpet") || has("pressure_plate") || has("button") ||
         has("lever") || has("redstone_wire") || has("repeater") || has("comparator") ||
         has("tripwire") || has("sign") || has("banner") || has("waterlily") ||
-        has("lily_pad") || has("moss_carpet") || has("grate") ||
-        has("chain") || has("fence_gate") || has("door") || has("ladder") ||
-        has("web") || has("campfire") || has("crop") || has("wheat") || has("cane") ||
-        has("reeds") || has("sapling") || has("portal") || has("end_rod") || has("conduit") ||
-        has("amethyst_bud") || has("amethyst_cluster") || has("hopper") || has("lantern");
+        has("lily_pad") || has("moss_carpet") ||
+        has("chain") || has("ladder") ||
+        has("web") || has("crop") || has("wheat") || has("cane") ||
+        has("reeds") || has("sapling") || has("portal") ||
+        has("amethyst_bud") || has("amethyst_cluster") || has("lantern");
     const bool isTrueFoliageCutout =
-        has("leaves") || has("vine") || has("azalea") || has("cactus");
+        has("leaves") || has("vine") || has("azalea") || has("cactus") || has("mangrove_roots");
     const bool isBambooStalk =
         has("bamboo") && !has("planks") && !has("block") && !has("mosaic") && !has("slab") &&
         !has("stairs") && !has("fence") && !has("door") && !has("trapdoor") && !has("sign") &&
         !has("button") && !has("pressure_plate") && !has("sapling");
-    const bool isTrapdoorBlk = has("trapdoor");
+    const bool isTrapdoorBlk  = has("trapdoor");
+    const bool isShelfBlk     = has("_shelf") && !has("bookshelf");
+    const bool isDoorBlk      = (has("_door") || std::strcmp(nameBuf, "minecraft:wooden_door") == 0) && !has("trapdoor");
+    const bool isFenceGateBlk = has("fence_gate");
+    const bool isScaffoldBlk  = has("scaffolding");
+    const bool isChestPropBlk = has("chest") || has("decorated_pot");
+    const bool isBedPropBlk   = has("bed") && !has("bedrock");
+    const bool isCampfireBlk  = has("campfire");
+    const bool isLowPropBlk   = has("enchanting_table") || has("daylight_detector") || has("stonecutter") ||
+                                has("sculk_sensor") || has("sculk_shrieker") || has("end_portal_frame") ||
+                                has("cake") || has("snow_layer");
+    const bool isMidPropBlk   = has("hopper") || has("cauldron") || has("composter") || has("anvil") ||
+                                has("grindstone") || has("lectern") || has("brewing_stand") || has("bell") ||
+                                has("heavy_core") || has("flower_pot") || has("skull") || has("_head") ||
+                                has("conduit") || has("copper_golem_statue") || has("pointed_dripstone") ||
+                                has("chorus_plant") || has("chorus_flower") || has("sniffer_egg") ||
+                                has("turtle_egg") || has("dragon_egg");
     const bool isStairBlk    = has("stairs");
     const bool isHalfSlabBlk = has("slab") && !has("double_");
     const bool isWallBlk     = has("wall") && !has("sign") && !has("torch") && !has("banner") && !has("fan") && !has("coral");
@@ -838,7 +881,69 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             info.voxelClass = 7u; // Perforated cutout trapdoor
             info.shapeKind  = has("copper") ? 1u : 2u; // 1=copper 4-window grate (uBase=8), 2=wood/iron 6-window (uBase=10)
         }
-    } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk || isGrateBlk) {
+    } else if (isShelfBlk) {
+        DecodedBlockStates sds{}; TryReadBlockStatesSafe(blkPtr, sds);
+        info.voxelClass = 4u;
+        info.shapeKind  = 12u; // Oriented 5/16-deep wall-mounted shelf
+        info.shapeMeta  = sds.cardinalDir & 3u;
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = resolveMat64(2);
+        static std::atomic<uint32_t> sShelfLogs{ 0u };
+        if (sShelfLogs.fetch_add(1u, std::memory_order_relaxed) < 4u && g_LogFn != nullptr) {
+            char sbuf[192]{};
+            std::snprintf(sbuf, sizeof(sbuf), "[STANDALONE_SHELF] name=%s cardinal=%u valid=%d", nameBuf, static_cast<unsigned>(sds.cardinalDir), sds.validStates ? 1 : 0);
+            g_LogFn(sbuf);
+        }
+    } else if (isDoorBlk) {
+        DecodedBlockStates dds{}; TryReadBlockStatesSafe(blkPtr, dds);
+        const bool isSolidDoor = has("spruce_door") || has("dark_oak_door") || has("crimson_door") ||
+                                 has("warped_door") || has("mangrove_door") || has("pale_oak_door");
+        info.matIdTop  = resolveMat64(0);
+        info.matIdSide = resolveMat64(2);
+        // Compute effective wall side (0=-X, 1=+X, 2=-Z, 3=+Z) from direction + open_bit + hinge
+        uint8_t wallDir = static_cast<uint8_t>(dds.direction & 3);
+        if (dds.openBit) {
+            wallDir = static_cast<uint8_t>((wallDir + (dds.doorHingeBit ? 3u : 1u)) & 3u);
+        }
+        info.shapeMeta = static_cast<uint8_t>(8u | wallDir); // open=1 vertical panel
+        if (!isSolidDoor && dds.upperBlock) {
+            info.voxelClass = 7u;
+            info.shapeKind  = has("copper") ? 1u : 2u;
+        } else {
+            info.voxelClass = 4u;
+            info.shapeKind  = 11u; // Reuse oriented 3/16-thick solid vertical panel
+        }
+    } else if (isFenceGateBlk) {
+        DecodedBlockStates fgds{}; TryReadBlockStatesSafe(blkPtr, fgds);
+        info.voxelClass = 4u;
+        info.shapeKind  = 13u;
+        info.shapeMeta  = static_cast<uint8_t>((fgds.openBit ? 4u : 0u) | (fgds.direction & 3));
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = resolveMat64(2);
+    } else if (isGrateBlk) {
+        info.voxelClass = 7u;
+        info.shapeKind  = 3u; // Full-cube copper 4-window grate (uBase = 8.0 on all 6 faces)
+        info.shapeMeta  = 0u;
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = resolveMat64(2);
+    } else if (isScaffoldBlk) {
+        info.voxelClass = 4u;
+        info.shapeKind  = 14u;
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = resolveMat64(2);
+    } else if (isChestPropBlk || isBedPropBlk || isCampfireBlk || isLowPropBlk || isMidPropBlk) {
+        DecodedBlockStates pds{};
+        if (has("snow_layer")) TryReadBlockStatesSafe(blkPtr, pds);
+        info.voxelClass = 4u;
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = resolveMat64(2);
+        if (isChestPropBlk)      { info.shapeKind = 15u; info.shapeMeta = 0u; }
+        else if (isBedPropBlk)   { info.shapeKind = 16u; info.shapeMeta = 0u; }
+        else if (isCampfireBlk)  { info.shapeKind = 17u; info.shapeMeta = 0u; }
+        else if (has("snow_layer")) { info.shapeKind = 18u; info.shapeMeta = pds.snowHeight; }
+        else if (isLowPropBlk)   { info.shapeKind = 19u; info.shapeMeta = has("daylight_detector") ? 1u : (has("enchanting_table") || has("end_portal_frame") ? 2u : 0u); }
+        else                     { info.shapeKind = 20u; info.shapeMeta = has("hopper") ? 1u : ((has("cauldron") || has("composter")) ? 2u : 0u); }
+    } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk || has("end_rod")) {
         DecodedBlockStates ds{};
         if (isStairBlk || isHalfSlabBlk || isWallBlk) {
             TryReadBlockStatesSafe(blkPtr, ds);
@@ -1223,8 +1328,23 @@ bool BuildSubchunkMesh(
                 const CachedBlockInfo& c = grid[x][y][z];
                 if (c.voxelClass == 0u) continue;
                 if (c.voxelClass == 7u) {
-                    const float uBase = (c.shapeKind == 1u) ? 8.0f : 10.0f;
-                    EmitOrientedTrapdoorCutout(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, c.shapeMeta, c.matIdTop, c.matIdSide, uBase);
+                    if (c.shapeKind == 3u) {
+                        // w65: Full-cube copper 4-window grate (uBase = 8.0 on all 6 faces)
+                        const size_t s = outMesh.cutoutVerts.size();
+                        EmitSubBox(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                        for (size_t i = 0u; i < 24u && (s + i) < outMesh.cutoutVerts.size(); ++i) {
+                            auto& vert = outMesh.cutoutVerts[s + i];
+                            const float lx = vert.position[0] - static_cast<float>(x);
+                            const float ly = vert.position[1] - static_cast<float>(y);
+                            const float lz = vert.position[2] - static_cast<float>(z);
+                            if (i < 8u)       { vert.uv[0] = 8.0f + lx; vert.uv[1] = lz; }
+                            else if (i < 16u) { vert.uv[0] = 8.0f + lz; vert.uv[1] = ly; }
+                            else              { vert.uv[0] = 8.0f + lx; vert.uv[1] = ly; }
+                        }
+                    } else {
+                        const float uBase = (c.shapeKind == 1u) ? 8.0f : 10.0f;
+                        EmitOrientedTrapdoorCutout(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, c.shapeMeta, c.matIdTop, c.matIdSide, uBase);
+                    }
                     if (waterloggedGrid[x][y][z]) {
                         for (int d = 0; d < 6; ++d) {
                             const CachedBlockInfo nbI = sampleNeighborInfo(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
@@ -1420,10 +1540,67 @@ bool BuildSubchunkMesh(
                     // w64: Slim 3-texel centered bamboo stalk
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.40625f, 0.0f, 0.40625f, 0.59375f, 1.0f, 0.59375f, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 11u) {
-                    // w64: Solid oriented 3/16-thick trapdoor
+                    // w64/w65: Solid oriented 3/16-thick trapdoor or door panel
                     float x0, y0, z0, x1, y1, z1;
                     GetTrapdoorBounds(c.shapeMeta, x0, y0, z0, x1, y1, z1);
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, x0, y0, z0, x1, y1, z1, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 12u) {
+                    // w65: Oriented 5/16-deep wall-mounted shelf (0=north->z[0.6875..1], 1=south->z[0..0.3125], 2=west->x[0.6875..1], 3=east->x[0..0.3125])
+                    const uint8_t cd = c.shapeMeta & 3u;
+                    if (cd == 0u)      EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.6875f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                    else if (cd == 1u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.3125f, c.matIdTop, c.matIdSide, 0u);
+                    else if (cd == 2u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.6875f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                    else               EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 0.3125f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 13u) {
+                    // w65: Fence gate (closed centered 2/16 panel vs open side posts)
+                    const bool open = (c.shapeMeta & 4u) != 0u;
+                    const bool zAxis = ((c.shapeMeta & 1u) != 0u);
+                    if (!open) {
+                        if (zAxis) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.125f, 0.0f, 0.5625f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                        else       EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.125f, 0.4375f, 1.0f, 1.0f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                    } else {
+                        if (zAxis) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.125f, 0.0f, 0.5625f, 1.0f, 0.125f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.125f, 0.875f, 0.5625f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                        } else {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.125f, 0.4375f, 0.125f, 1.0f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.125f, 0.4375f, 1.0f, 1.0f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                        }
+                    }
+                } else if (c.shapeKind == 14u) {
+                    // w65: Scaffolding top deck + 4 corner posts
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.875f, 0.0f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 0.125f, 0.875f, 0.125f, c.matIdTop, c.matIdSide, 0u);
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.0f, 1.0f, 0.875f, 0.125f, c.matIdTop, c.matIdSide, 0u);
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.875f, 0.125f, 0.875f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.0f, 0.875f, 1.0f, 0.875f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 15u) {
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0625f, 0.0f, 0.0625f, 0.9375f, 0.875f, 0.9375f, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 16u) {
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 0.5625f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 17u) {
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 0.4375f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 18u) {
+                    if (c.shapeMeta > 0u) {
+                        const float h = std::min(1.0f, static_cast<float>(c.shapeMeta + 1u) * 0.125f);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, h, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                    }
+                } else if (c.shapeKind == 19u) {
+                    const float h = (c.shapeMeta == 1u) ? 0.375f : ((c.shapeMeta == 2u) ? 0.75f : 0.50f);
+                    EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, h, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                } else if (c.shapeKind == 20u) {
+                    if (c.shapeMeta == 1u) {
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.625f, 0.0f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.25f, 0.25f, 0.25f, 0.75f, 0.625f, 0.75f, c.matIdTop, c.matIdSide, 0u);
+                    } else if (c.shapeMeta == 2u) {
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 0.25f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.25f, 0.0f, 1.0f, 1.0f, 0.125f, c.matIdTop, c.matIdSide, 0u);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.25f, 0.875f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.25f, 0.125f, 0.125f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, 0u);
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.25f, 0.125f, 1.0f, 1.0f, 0.875f, c.matIdTop, c.matIdSide, 0u);
+                    } else {
+                        EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.1875f, 0.0f, 0.1875f, 0.8125f, 0.75f, 0.8125f, c.matIdTop, c.matIdSide, 0u);
+                    }
                 }
                     continue;
                 }
@@ -2136,7 +2313,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                     // w47/w64: Exponential cooldown for empty subchunks (prevents 3.6ms idle CPU burn while keeping flight streaming instant).
                     uint8_t& cnt = g_EmptyBuildCounts[key];
                     if (cnt < 250u) ++cnt;
-                    g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u));
+                    const uint32_t jitter = (static_cast<uint32_t>(key.cx * 73856093 ^ key.cy * 19349663 ^ key.cz * 83492791)) & 63u;
+            g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u)) + jitter;
                 }
             }
             if (hasData) {
@@ -2160,15 +2338,16 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             std::lock_guard<std::mutex> lk(g_QueueMutex);
             uint8_t& cnt = g_EmptyBuildCounts[key];
             if (cnt < 250u) ++cnt;
-            g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u));
+            const uint32_t jitter = (static_cast<uint32_t>(key.cx * 73856093 ^ key.cy * 19349663 ^ key.cz * 83492791)) & 63u;
+            g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u)) + jitter;
         }
 
         ++processed;
         LARGE_INTEGER tNow{};
         QueryPerformanceCounter(&tNow);
         const double elapsedMs = static_cast<double>(tNow.QuadPart - t0.QuadPart) * mQpcToMs;
-        // w56: Tighter steady-state CPU budget (1.6ms) with 3.6ms initial-load burst
-        if (elapsedMs >= ((pendingDirty > 96u) ? 3.6 : 1.6)) break;
+        // w65: Tighter steady-state CPU budget (1.2ms) with 3.6ms initial-load burst
+        if (elapsedMs >= ((pendingDirty > 96u) ? 3.6 : 1.2)) break;
     }
 
     if (mStreamedCount.load(std::memory_order_relaxed) == 0u) {

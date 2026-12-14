@@ -214,7 +214,10 @@ private:
         const RenderDragonFrameTargets& targets,
         bool                            hasPreActorCopy,
         bool                            hasTranslucentSplice,
-        bool                            hasForwardSplice
+        bool                            hasForwardSplice,
+        ID3D12CommandList* const*       submittedLists,
+        uint32_t                        actorStartIdx,
+        uint32_t                        opaqueDoneIdx
     );
     bool EnsureTimestampResources() noexcept;
     bool EnsureCaptureResources(

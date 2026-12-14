@@ -6,6 +6,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
+#include <vector>
 #include <wrl/client.h>
 
 namespace vanillart::dxr {
@@ -49,17 +50,19 @@ struct CapturedActorDraw {
 };
 
 struct ActorBlasResult {
-    D3D12_GPU_VIRTUAL_ADDRESS blasVa    = 0ull;
-    uint32_t                  triCount  = 0u;
-    uint32_t                  drawCount = 0u;
+    D3D12_GPU_VIRTUAL_ADDRESS blasVa       = 0ull;
+    uint32_t                  triCount     = 0u;
+    uint32_t                  drawCount    = 0u;
+    uint32_t                  cmdListCount = 0u;
 };
 
-/// Captures retail Bedrock ActorPrepass draws, skins them on GPU via CSActorSkin,
+/// Captures retail Bedrock ActorPrepass draws per-command-list, skins them on GPU via CSActorSkin,
 /// and builds a single per-frame PREFER_FAST_BUILD dynamic entity BLAS.
 class ActorGeometryCapture {
 public:
-    static constexpr uint32_t kMaxActorDraws = 256u;
-    static constexpr uint32_t kMaxActorTris  = 65536u;
+    static constexpr uint32_t kMaxActorDraws        = 1024u;
+    static constexpr uint32_t kMaxActorDrawsPerList = 512u;
+    static constexpr uint32_t kMaxActorTris         = 196608u;
 
     static ActorGeometryCapture& Instance() noexcept;
 
@@ -75,11 +78,16 @@ public:
     D3D12_GPU_VIRTUAL_ADDRESS LookupCbvDescriptor(SIZE_T cpuDescPtr) const noexcept;
     void ClearCbvDescriptorMap() noexcept;
 
-    void CaptureDraw(const CapturedActorDraw& draw) noexcept;
+    void OnCmdListReset(ID3D12GraphicsCommandList* cmdList) noexcept;
+    void CaptureDraw(ID3D12GraphicsCommandList* cmdList, const CapturedActorDraw& draw) noexcept;
     void ResetFrameCaptures() noexcept;
+    void ResetAllCaptures() noexcept { ResetFrameCaptures(); }
 
     ActorBlasResult DispatchAndBuildBlas(
         ID3D12GraphicsCommandList* cmdList,
+        ID3D12CommandList* const*  submittedLists,
+        uint32_t                   actorStartIdx,
+        uint32_t                   opaqueDoneIdx,
         const float                cameraPos[3],
         uint32_t                   frameSlot
     ) noexcept;
@@ -105,9 +113,9 @@ private:
     mutable std::shared_mutex                                   mCbvMutex;
     std::unordered_map<SIZE_T, D3D12_GPU_VIRTUAL_ADDRESS>       mCpuCbvMap;
 
-    CapturedActorDraw      mCapturedDraws[kMaxActorDraws]{};
-    std::atomic<uint32_t>  mCapturedCount{ 0u };
-    uint32_t               mDiagLogCount = 0u;
+    std::mutex                                                                 mDrawsMutex;
+    std::unordered_map<ID3D12GraphicsCommandList*, std::vector<CapturedActorDraw>> mCmdListDraws;
+    uint32_t                                                                   mDiagLogCount = 0u;
 };
 
 } // namespace vanillart::dxr
