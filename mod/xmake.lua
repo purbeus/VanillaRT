@@ -113,6 +113,8 @@ rule("vanillart.dxil")
             { "texel_visibility.hlsl",           "CSBuildTraceArgs",  "cs_6_5", "TexelBuildArgsDXIL.h",              "kTexelBuildArgsDXIL" },
             { "texel_visibility.hlsl",           "CSVisibility",      "cs_6_5", "TexelVisibilityDXIL.h",             "kTexelVisibilityDXIL" },
             { "actor_skin.hlsl",                 "CSActorSkin",       "cs_6_5", "ActorSkinDXIL.h",                   "kActorSkinDXIL" },
+            { "rd_neutral_volume.hlsl",          "CSNeutralVolume",   "cs_6_5", "RdNeutralVolumeDXIL.h",             "kRdNeutralVolumeDXIL" },
+            { "rd_neutral_exposure.hlsl",        "CSNeutralExposure", "cs_6_5", "RdNeutralExposureDXIL.h",           "kRdNeutralExposureDXIL" },
         }
 
         local compiled = 0

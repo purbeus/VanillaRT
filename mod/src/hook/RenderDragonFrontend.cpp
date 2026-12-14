@@ -1,6 +1,8 @@
 #include "hook/RenderDragonFrontend.h"
 #include "core/SettingsStore.h"
 #include "dxr/ActorGeometryCapture.h"
+#include "dxr/RdNeutralExposureDXIL.h"
+#include "dxr/RdNeutralVolumeDXIL.h"
 #include "hook/D3D12ArkeHook.h"
 
 #include <cstdio>
@@ -38,6 +40,7 @@ bool IsDeadVvFormat(DXGI_FORMAT fmt) noexcept {
 }
 
 thread_local ID3D12GraphicsCommandList* tl_LastCmd     = nullptr;
+thread_local uintptr_t                  tl_OrigPso     = 0u;
 thread_local uint8_t                    tl_OmSkip      = 0u;
 thread_local uint8_t                    tl_PsoSkip     = 0u;
 thread_local uint8_t                    tl_IsOpaqueMrt = 0u;
@@ -45,8 +48,9 @@ ID3D12GraphicsCommandList*              g_HandForwardCmdList = nullptr;
 std::unordered_set<std::string>         g_SkipMatDigests;
 std::unordered_set<std::string>         g_ActorPrepassDigests;
 std::unordered_set<std::string>         g_WaterPrepassDigests;
-std::unordered_set<std::string>         g_SkipExposureComputeDigests;
-std::unordered_set<std::string>         g_SkipVolumeComputeDigests;
+std::unordered_set<std::string>         g_SkipComputeDigests;
+std::unordered_set<std::string>         g_NeutralVolumeDigests;
+std::unordered_set<std::string>         g_NeutralExposureDigests;
 std::unordered_set<std::string>         g_KeepUiDigests;
 std::atomic<bool>                       g_SkipDigestsLoaded{ false };
 bool IsComputeDxbc(const uint8_t* b, size_t len) noexcept {
@@ -96,13 +100,19 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"
     };
-    // w78: Skip ClearVolume, PopulateVolume, VolumetricsShadows & VolumeScattering together after 3 clean unspliced
-    // world-entry warmup frames so ALL ping-pong s_ScatteringBuffer0 slots initialize identically and freeze cleanly together.
-    static const std::unordered_set<std::string> kSkipExposureComputeSet = {
-        "BilateralGrid.material.bin", "LuminanceHistogram.material.bin"
+    // w79: Skip redundant volumetric prep + histogram clear/accumulate + BilateralGrid compute passes,
+    // and swap VolumeScattering + LuminanceHistogram final adaptation output pass to companion Neutral PSOs
+    // writing deterministic float4(0,0,0,1) and 0.18f every spliced frame (zero warmup/ping-pong bugs).
+    static const std::unordered_set<std::string> kSkipComputeSet = {
+        "BilateralGrid.material.bin", "ClearVolume.material.bin",
+        "PopulateVolume.material.bin", "VolumetricsShadows.material.bin"
     };
-    static const std::unordered_set<std::string> kSkipVolumeComputeSet = {
-        "ClearVolume.material.bin", "PopulateVolume.material.bin", "VolumetricsShadows.material.bin", "VolumeScattering.material.bin"
+    // Exact final output CS blobs (u2: RWTexture2D<float> s_AdaptedFrameAverageLuminanceTexture, [numthreads(1,1,1)])
+    // across SM5.0 (0FE942D1...), SM6.3 (29FCC237...), and SM6.5 (1E15B940...) in LuminanceHistogram.material.bin.
+    static const std::unordered_set<std::string> kNeutralExposureOutputDigests = {
+        "0FE942D13768EC0CDD990A3F9F39DA5E",
+        "29FCC2371D797FA4B5B05EDB949EAF53",
+        "1E15B94083889649954946276A9A3CE4"
     };
     static const std::unordered_set<std::string> kUiKeepSet = {
         "UIBase.material.bin", "UIBlit.material.bin", "UIFill.material.bin",
@@ -115,14 +125,16 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "ActorPatternGlintPrepass.material.bin", "ActorPatternPrepass.material.bin",
         "ActorTintPrepass.material.bin"
     };
-    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed, waterCand, nonWaterUsed, csExpCand, csVolCand, csKeepUsed;
+    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed, waterCand, nonWaterUsed;
+    std::unordered_set<std::string> csSkipCand, csNeutVolCand, csNeutExpCand, csKeepUsed;
     for (const auto& ent : std::filesystem::directory_iterator(matDir, ec)) {
         if (!ent.is_regular_file()) continue;
         const std::string fn = ent.path().filename().string();
         if (fn.size() <= 13u || fn.substr(fn.size() - 13u) != ".material.bin") continue;
         const bool isSkip    = (kSkipSet.find(fn) != kSkipSet.end());
-        const bool isCsExp   = (kSkipExposureComputeSet.find(fn) != kSkipExposureComputeSet.end());
-        const bool isCsVol   = (kSkipVolumeComputeSet.find(fn) != kSkipVolumeComputeSet.end());
+        const bool isCsSkip  = (kSkipComputeSet.find(fn) != kSkipComputeSet.end());
+        const bool isVolScat = (fn == "VolumeScattering.material.bin");
+        const bool isLumHist = (fn == "LuminanceHistogram.material.bin");
         const bool isUiKeep  = (kUiKeepSet.find(fn) != kUiKeepSet.end());
         const bool isActor   = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
         const bool isWater   = (fn == "WaterPrepass.material.bin");
@@ -135,9 +147,19 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
                     std::string d = ExtractDxbcHex16(buf.data() + o, sz);
                     if (!d.empty()) {
                         if (IsComputeDxbc(buf.data() + o, sz)) {
-                            if (isCsExp) csExpCand.insert(d);
-                            else if (isCsVol) csVolCand.insert(d);
-                            else csKeepUsed.insert(d);
+                            if (isVolScat) {
+                                csNeutVolCand.insert(d);
+                            } else if (isLumHist) {
+                                if (kNeutralExposureOutputDigests.find(d) != kNeutralExposureOutputDigests.end()) {
+                                    csNeutExpCand.insert(d);
+                                } else {
+                                    csSkipCand.insert(d);
+                                }
+                            } else if (isCsSkip) {
+                                csSkipCand.insert(d);
+                            } else {
+                                csKeepUsed.insert(d);
+                            }
                         }
                         if (isUiKeep) g_KeepUiDigests.insert(d);
                         if (isSkip) skipCand.insert(d); else keepUsed.insert(d);
@@ -149,11 +171,12 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
             }
         }
     }
-    for (const auto& d : skipCand)  { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
-    for (const auto& d : actorCand) { if (nonActorUsed.find(d) == nonActorUsed.end()) g_ActorPrepassDigests.insert(d); }
-    for (const auto& d : waterCand) { if (nonWaterUsed.find(d) == nonWaterUsed.end()) g_WaterPrepassDigests.insert(d); }
-    for (const auto& d : csExpCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_SkipExposureComputeDigests.insert(d); }
-    for (const auto& d : csVolCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_SkipVolumeComputeDigests.insert(d); }
+    for (const auto& d : skipCand)      { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
+    for (const auto& d : actorCand)     { if (nonActorUsed.find(d) == nonActorUsed.end()) g_ActorPrepassDigests.insert(d); }
+    for (const auto& d : waterCand)     { if (nonWaterUsed.find(d) == nonWaterUsed.end()) g_WaterPrepassDigests.insert(d); }
+    for (const auto& d : csSkipCand)    { if (csKeepUsed.find(d) == csKeepUsed.end()) g_SkipComputeDigests.insert(d); }
+    for (const auto& d : csNeutVolCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_NeutralVolumeDigests.insert(d); }
+    for (const auto& d : csNeutExpCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_NeutralExposureDigests.insert(d); }
 }
 bool IsUiKeepShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
     if (g_KeepUiDigests.empty()) return false;
@@ -162,11 +185,11 @@ bool IsUiKeepShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE
     return false;
 }
 uint8_t ClassifySkipComputeShader(const D3D12_SHADER_BYTECODE& cs) noexcept {
-    if (g_SkipExposureComputeDigests.empty() && g_SkipVolumeComputeDigests.empty()) return 1u; // safe volume fallback only if material dir unreadable
     if (cs.pShaderBytecode && cs.BytecodeLength >= 32u) {
         const std::string hex = ExtractDxbcHex16(cs.pShaderBytecode, cs.BytecodeLength);
-        if (g_SkipExposureComputeDigests.count(hex) > 0u) return 2u;
-        if (g_SkipVolumeComputeDigests.count(hex) > 0u) return 1u;
+        if (g_NeutralVolumeDigests.count(hex) > 0u)   return 2u;
+        if (g_NeutralExposureDigests.count(hex) > 0u) return 3u;
+        if (g_SkipComputeDigests.count(hex) > 0u)     return 1u;
     }
     return 0u;
 }
@@ -253,6 +276,7 @@ void RenderDragonFrontend::ClearCmdSkipTable() noexcept {
         slot.omSkip.store(0u, std::memory_order_relaxed);
         slot.psoSkip.store(0u, std::memory_order_relaxed);
         slot.isOpaqueMrt.store(0u, std::memory_order_relaxed);
+        slot.origPso.store(0u, std::memory_order_relaxed);
         slot.cmdPtr.store(0u, std::memory_order_release);
     }
 }
@@ -304,13 +328,55 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PI
     }
 }
 
-void RenderDragonFrontend::OnCreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
-    if (!mEnabled || desc == nullptr || pso == nullptr) return;
+void RenderDragonFrontend::OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
+    static thread_local bool tl_CreatingNeutralPso = false;
+    if (tl_CreatingNeutralPso || !mEnabled || desc == nullptr || pso == nullptr) return;
     EnsureSkipMaterialDigestsLoaded();
     const uint8_t clsCode = ClassifySkipComputeShader(desc->CS);
-    if (clsCode == 0u) return; // w70: Spare Mip/FSR1/UI/atlas compute shaders across resize
+    if (clsCode == 0u) return; // Spare Mip/FSR1/UI/atlas compute shaders across resize
+    const PsoClass cls = (clsCode == 2u) ? PsoClass::VvNeutralVolume
+                       : (clsCode == 3u) ? PsoClass::VvNeutralExposure
+                       : PsoClass::VvCompute;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> neutralPso;
+    if (cls == PsoClass::VvNeutralVolume || cls == PsoClass::VvNeutralExposure) {
+        const char* passName = (cls == PsoClass::VvNeutralVolume) ? "VolumeScattering" : "LuminanceHistogram";
+        if (device != nullptr && desc->pRootSignature != nullptr) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC nd{};
+            nd.pRootSignature = desc->pRootSignature;
+            nd.NodeMask       = desc->NodeMask;
+            nd.CS             = (cls == PsoClass::VvNeutralVolume)
+                                    ? D3D12_SHADER_BYTECODE{ kRdNeutralVolumeDXIL, sizeof(kRdNeutralVolumeDXIL) }
+                                    : D3D12_SHADER_BYTECODE{ kRdNeutralExposureDXIL, sizeof(kRdNeutralExposureDXIL) };
+            tl_CreatingNeutralPso = true;
+            const HRESULT hr = device->CreateComputePipelineState(&nd, IID_PPV_ARGS(&neutralPso));
+            tl_CreatingNeutralPso = false;
+            char lbuf[224]{};
+            if (SUCCEEDED(hr) && neutralPso != nullptr) {
+                std::snprintf(lbuf, sizeof(lbuf),
+                    "[RD_NEUTRAL_PSO] Created companion neutral PSO for %s (orig=%p neutral=%p rootSig=%p)",
+                    passName, static_cast<void*>(pso), static_cast<void*>(neutralPso.Get()),
+                    static_cast<void*>(desc->pRootSignature));
+            } else {
+                neutralPso.Reset();
+                std::snprintf(lbuf, sizeof(lbuf),
+                    "[RD_NEUTRAL_PSO] WARN: CreateComputePipelineState failed for %s (hr=0x%08X orig=%p rootSig=%p); falling back cleanly",
+                    passName, static_cast<unsigned>(hr), static_cast<void*>(pso),
+                    static_cast<void*>(desc->pRootSignature));
+            }
+            D3D12ArkeHook::LogCalibrationLine(lbuf);
+        } else {
+            char lbuf[192]{};
+            std::snprintf(lbuf, sizeof(lbuf),
+                "[RD_NEUTRAL_PSO] WARN: Missing device/rootSig for %s (dev=%p rootSig=%p); falling back cleanly",
+                passName, static_cast<void*>(device), static_cast<void*>(desc->pRootSignature));
+            D3D12ArkeHook::LogCalibrationLine(lbuf);
+        }
+    }
     std::unique_lock<std::shared_mutex> lk(mPsoMutex);
-    mPsoClasses[pso] = (clsCode == 2u) ? PsoClass::VvExposureCompute : PsoClass::VvCompute;
+    mPsoClasses[pso] = cls;
+    if (neutralPso != nullptr) {
+        mNeutralPsoMap[pso] = std::move(neutralPso);
+    }
     mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed);
 }
 static size_t FeSubobjSize(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
@@ -338,16 +404,18 @@ static size_t FeSubobjSize(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
     default: return 0u;
     }
 }
-void RenderDragonFrontend::OnCreatePipelineStateStream(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept {
+void RenderDragonFrontend::OnCreatePipelineStateStream(ID3D12Device* device, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept {
     if (!mEnabled || desc == nullptr || desc->pPipelineStateSubobjectStream == nullptr || desc->SizeInBytes < 8u || pso == nullptr) return;
     D3D12_SHADER_BYTECODE vs{}, ps{}, cs{}; bool isCs = false; D3D12_RT_FORMAT_ARRAY rta{}; DXGI_FORMAT dsv = DXGI_FORMAT_UNKNOWN;
-    D3D12_INPUT_LAYOUT_DESC il{};
+    D3D12_INPUT_LAYOUT_DESC il{}; ID3D12RootSignature* rootSig = nullptr; UINT nodeMask = 0u;
     const auto* cur = static_cast<const uint8_t*>(desc->pPipelineStateSubobjectStream); const auto* end = cur + desc->SizeInBytes;
     while (cur + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) <= end) {
         D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st{}; std::memcpy(&st, cur, sizeof(st));
         const size_t sz = FeSubobjSize(st); if (sz == 0u) break;
         const uint8_t* pay = cur + 8u; if (pay + sz > end) break;
-        if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS) std::memcpy(&vs, pay, sz);
+        if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE) std::memcpy(&rootSig, pay, sz);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK) std::memcpy(&nodeMask, pay, sz);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS) std::memcpy(&vs, pay, sz);
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS) std::memcpy(&ps, pay, sz);
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) { std::memcpy(&cs, pay, sz); isCs = true; }
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT) std::memcpy(&il, pay, sz);
@@ -355,7 +423,14 @@ void RenderDragonFrontend::OnCreatePipelineStateStream(const D3D12_PIPELINE_STAT
         else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT) std::memcpy(&dsv, pay, sz);
         cur = pay + ((sz + 7u) & ~size_t(7u));
     }
-    if (isCs) { D3D12_COMPUTE_PIPELINE_STATE_DESC csDesc{}; csDesc.CS = cs; OnCreateComputePipelineState(&csDesc, pso); return; }
+    if (isCs) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC csDesc{};
+        csDesc.pRootSignature = rootSig;
+        csDesc.CS             = cs;
+        csDesc.NodeMask       = nodeMask;
+        OnCreateComputePipelineState(device, &csDesc, pso);
+        return;
+    }
     D3D12_GRAPHICS_PIPELINE_STATE_DESC synth{}; synth.VS = vs; synth.PS = ps; synth.InputLayout = il;
     synth.NumRenderTargets = (rta.NumRenderTargets <= 8u) ? rta.NumRenderTargets : 8u;
     for (UINT i = 0u; i < synth.NumRenderTargets; ++i) synth.RTVFormats[i] = rta.RTFormats[i];
@@ -368,11 +443,13 @@ void RenderDragonFrontend::OnCommandListReset(ID3D12GraphicsCommandList* cmdList
         tl_OmSkip      = 0u;
         tl_PsoSkip     = 0u;
         tl_IsOpaqueMrt = 0u;
+        tl_OrigPso     = 0u;
     }
     if (auto* e = FindOrInsertCmdEntry(cmdList)) {
         e->omSkip.store(0u, std::memory_order_relaxed);
         e->psoSkip.store(0u, std::memory_order_relaxed);
         e->isOpaqueMrt.store(0u, std::memory_order_relaxed);
+        e->origPso.store(0u, std::memory_order_relaxed);
     }
 }
 
@@ -386,13 +463,16 @@ void RenderDragonFrontend::OnSetPipelineState(ID3D12GraphicsCommandList* cmdList
             pSkip = static_cast<uint8_t>(it->second);
         }
     }
+    const uintptr_t psoPtr = reinterpret_cast<uintptr_t>(pso);
     uint8_t isOpq = 0u;
     if (tl_LastCmd == cmdList) {
         tl_PsoSkip = pSkip;
+        tl_OrigPso = psoPtr;
         isOpq      = tl_IsOpaqueMrt;
     }
     if (auto* e = FindOrInsertCmdEntry(cmdList)) {
         e->psoSkip.store(pSkip, std::memory_order_relaxed);
+        e->origPso.store(psoPtr, std::memory_order_relaxed);
         isOpq = e->isOpaqueMrt.load(std::memory_order_relaxed);
     }
     if (pSkip == static_cast<uint8_t>(PsoClass::ActorPrepass) && isOpq != 0u) {
@@ -502,6 +582,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             tl_LastCmd = cmdList;
             tl_OmSkip  = skipKind;
             tl_PsoSkip = e->psoSkip.load(std::memory_order_relaxed);
+            tl_OrigPso = e->origPso.load(std::memory_order_relaxed);
         }
     }
 
@@ -577,6 +658,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 mForwardSpliceActive.store(false, std::memory_order_relaxed);
                 ClearCmdSkipTable();
                 tl_LastCmd     = nullptr;
+                tl_OrigPso     = 0u;
                 tl_OmSkip      = 0u;
                 tl_PsoSkip     = 0u;
                 tl_IsOpaqueMrt = 0u;
@@ -610,6 +692,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                     tl_IsOpaqueMrt = opqFlag;
                     tl_OmSkip      = e->omSkip.load(std::memory_order_relaxed);
                     tl_PsoSkip     = e->psoSkip.load(std::memory_order_relaxed);
+                    tl_OrigPso     = e->origPso.load(std::memory_order_relaxed);
                 }
             }
             return;
@@ -772,11 +855,6 @@ void RenderDragonFrontend::SetLastFrameSpliced(bool spliced, bool skipShadows, b
     mSkipShadowsActive.store(spliced && skipShadows, std::memory_order_relaxed);
     mSkipVvActive.store(spliced && skipVv, std::memory_order_relaxed);
     mForwardSpliceActive.store(spliced && forwardSplice, std::memory_order_relaxed);
-    if (spliced) {
-        mSplicedWorldFrames.fetch_add(1u, std::memory_order_relaxed);
-    } else {
-        mSplicedWorldFrames.store(0u, std::memory_order_relaxed);
-    }
 }
 
 bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept {
@@ -851,26 +929,11 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
     } else if (const auto* e = FindCmdEntry(cmdList)) {
         pso = e->psoSkip.load(std::memory_order_relaxed);
     }
-    if (gx == 0u || gy == 0u || gz == 0u) {
+    if (gx == 0u || gy == 0u || gz == 0u || pso != static_cast<uint8_t>(PsoClass::VvCompute)) {
         return false;
     }
-    const bool isExposureCs = (pso == static_cast<uint8_t>(PsoClass::VvExposureCompute));
-    const bool isVolumeCs   = (pso == static_cast<uint8_t>(PsoClass::VvCompute));
-    if (!isExposureCs && !isVolumeCs) {
+    if (!mSkipVolumetricsActive.load(std::memory_order_relaxed) && gx <= 64u && gy <= 64u) {
         return false;
-    }
-    if (isExposureCs) {
-        // w75: Skip LuminanceHistogram/BilateralGrid on EVERY spliced world frame (mSplicedWorldFrames >= 1u)
-        // so Frame-0 pre-exposed s_PreviousFrameAverageLuminanceTexture stays locked without daytime saturation.
-        if (mSplicedWorldFrames.load(std::memory_order_relaxed) < 1u) {
-            return false;
-        }
-    } else {
-        // w62/w75: Volume compute keeps 4-frame world/resize warmup (PopulateVolume/VolumetricsShadows).
-        if (mSplicedWorldFrames.load(std::memory_order_relaxed) < 4u ||
-            !mSkipVolumetricsActive.load(std::memory_order_relaxed)) {
-            return false;
-        }
     }
     if (mLoggedDispatchShapeCount.load(std::memory_order_relaxed) < 32u) {
         const uint64_t key = (static_cast<uint64_t>(gx & 0xFFFFFu) << 40u) |
@@ -886,6 +949,56 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
     }
     mSkippedVvDispatches.fetch_add(1u, std::memory_order_relaxed);
     return true;
+}
+
+ID3D12PipelineState* RenderDragonFrontend::ResolveNeutralPsoForDispatch(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState** outOrigPso) noexcept {
+    if (outOrigPso != nullptr) {
+        *outOrigPso = nullptr;
+    }
+    if (!mEnabled || !mSkipVvComputeEnabled || cmdList == nullptr ||
+        !mLastFrameSpliced.load(std::memory_order_relaxed) ||
+        !mSkipVvActive.load(std::memory_order_relaxed)) {
+        return nullptr;
+    }
+    uint8_t   pso     = 0u;
+    uintptr_t origPtr = 0u;
+    if (tl_LastCmd == cmdList) {
+        pso     = tl_PsoSkip;
+        origPtr = tl_OrigPso;
+    } else if (const auto* e = FindCmdEntry(cmdList)) {
+        pso     = e->psoSkip.load(std::memory_order_relaxed);
+        origPtr = e->origPso.load(std::memory_order_relaxed);
+    }
+    if (origPtr == 0u) {
+        return nullptr;
+    }
+    if (pso == static_cast<uint8_t>(PsoClass::VvNeutralVolume)) {
+        if (!mSkipVolumetricsActive.load(std::memory_order_relaxed)) {
+            return nullptr;
+        }
+    } else if (pso != static_cast<uint8_t>(PsoClass::VvNeutralExposure)) {
+        return nullptr;
+    }
+    auto* origPso = reinterpret_cast<ID3D12PipelineState*>(origPtr);
+    ID3D12PipelineState* neutralPso = nullptr;
+    {
+        std::shared_lock<std::shared_mutex> lk(mPsoMutex);
+        auto it = mNeutralPsoMap.find(origPso);
+        if (it != mNeutralPsoMap.end()) {
+            neutralPso = it->second.Get();
+        }
+    }
+    if (neutralPso != nullptr) {
+        if (outOrigPso != nullptr) {
+            *outOrigPso = origPso;
+        }
+        if (pso == static_cast<uint8_t>(PsoClass::VvNeutralVolume)) {
+            mNeutralVolumeSwaps.fetch_add(1u, std::memory_order_relaxed);
+        } else {
+            mNeutralExposureSwaps.fetch_add(1u, std::memory_order_relaxed);
+        }
+    }
+    return neutralPso;
 }
 
 bool RenderDragonFrontend::IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
@@ -906,12 +1019,6 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mFrameIndex = frameIndex;
         if (mTargets.HasOpaqueGBuffer()) {
             mLocked = true;
-            if (mOpaquePrepassDraws.load(std::memory_order_relaxed) > 0u) {
-                const uint32_t curWarm = mWorldWarmupFrames.load(std::memory_order_relaxed);
-                if (curWarm < 3u) {
-                    mWorldWarmupFrames.store(curWarm + 1u, std::memory_order_relaxed);
-                }
-            }
             if (mTargets.width != mLoggedW || mTargets.height != mLoggedH) {
                 mLoggedW  = mTargets.width;
                 mLoggedH  = mTargets.height;
@@ -943,21 +1050,31 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
     }
     ClearCmdSkipTable();
     tl_LastCmd     = nullptr;
+    tl_OrigPso     = 0u;
     tl_OmSkip      = 0u;
     tl_PsoSkip     = 0u;
     tl_IsOpaqueMrt = 0u;
 
-    const uint32_t sd = mSkippedShadowDraws.exchange(0u, std::memory_order_relaxed);
-    const uint32_t vd = mSkippedVvDraws.exchange(0u, std::memory_order_relaxed);
-    const uint32_t vc = mSkippedVvDispatches.exchange(0u, std::memory_order_relaxed);
+    const uint32_t sd  = mSkippedShadowDraws.exchange(0u, std::memory_order_relaxed);
+    const uint32_t vd  = mSkippedVvDraws.exchange(0u, std::memory_order_relaxed);
+    const uint32_t vc  = mSkippedVvDispatches.exchange(0u, std::memory_order_relaxed);
+    const uint32_t nvs = mNeutralVolumeSwaps.exchange(0u, std::memory_order_relaxed);
+    const uint32_t nes = mNeutralExposureSwaps.exchange(0u, std::memory_order_relaxed);
     mOpaquePrepassDraws.store(0u, std::memory_order_relaxed);
     static bool sLoggedDrawSkip = false;
     if (!sLoggedDrawSkip && (sd > 0u || vd > 0u || vc > 0u)) {
         sLoggedDrawSkip = true;
-        char dsBuf[192]{};
+        char dsBuf[224]{};
         std::snprintf(dsBuf, sizeof(dsBuf), "[RD_VV_DRAW_SKIP] skippedShadowDraws=%u skippedVvDraws=%u skippedVvDispatches=%u gfxPso=%u csPso=%u actorPso=%u",
             sd, vd, vc, mClassifiedGfxPsos.load(std::memory_order_relaxed), mClassifiedCsPsos.load(std::memory_order_relaxed), mClassifiedActorPsos.load(std::memory_order_relaxed));
         D3D12ArkeHook::LogCalibrationLine(dsBuf);
+    }
+    static bool sLoggedNeutralSwap = false;
+    if (!sLoggedNeutralSwap && (nvs > 0u || nes > 0u)) {
+        sLoggedNeutralSwap = true;
+        char nsBuf[160]{};
+        std::snprintf(nsBuf, sizeof(nsBuf), "[RD_NEUTRAL_PSO] Swaps active on frame: volSwaps=%u expSwaps=%u", nvs, nes);
+        D3D12ArkeHook::LogCalibrationLine(nsBuf);
     }
 
     if (shouldLog) {
@@ -999,9 +1116,9 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mSkipVvActive.store(false, std::memory_order_relaxed);
     mForwardSpliceActive.store(false, std::memory_order_relaxed);
     mCurrentFrameHasForwardSplice.store(false, std::memory_order_relaxed);
-    mSplicedWorldFrames.store(0u, std::memory_order_relaxed);
     ClearCmdSkipTable();
     tl_LastCmd     = nullptr;
+    tl_OrigPso     = 0u;
     tl_OmSkip      = 0u;
     tl_PsoSkip     = 0u;
     tl_IsOpaqueMrt = 0u;
@@ -1011,10 +1128,8 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
 }
 
 void RenderDragonFrontend::ResetForMenuExit() noexcept {
-    // w64/w77: Clear per-frame cmdlist latches and cached frame-target pointers without
+    // w64/w79: Clear per-frame cmdlist latches and cached frame-target pointers without
     // wiping D3D12ArkeHook's RTV/DSV descriptor maps (Bedrock reuses MRT heaps on reload).
-    // Reset world-entry warmup ONLY on menu exit/world load so resize never flashes vanilla.
-    mWorldWarmupFrames.store(0u, std::memory_order_release);
     OnBeforeResize();
 }
 

@@ -11,6 +11,7 @@
 #include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <wrl/client.h>
 
 namespace vanillart::hook {
 
@@ -66,8 +67,8 @@ public:
 
     // Startup PSO classification (zero runtime GetDesc overhead)
     void OnCreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
-    void OnCreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
-    void OnCreatePipelineStateStream(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept;
+    void OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept;
+    void OnCreatePipelineStateStream(ID3D12Device* device, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept;
     void OnCommandListReset(ID3D12GraphicsCommandList* cmdList) noexcept;
     void OnSetPipelineState(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState* pso) noexcept;
 
@@ -97,9 +98,8 @@ public:
     [[nodiscard]] bool ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool IsCommandListMainOpaqueGbuf(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept;
+    [[nodiscard]] ID3D12PipelineState* ResolveNeutralPsoForDispatch(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState** outOrigPso = nullptr) noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
-    [[nodiscard]] uint32_t WorldWarmupFrames() const noexcept { return mWorldWarmupFrames.load(std::memory_order_acquire); }
-    [[nodiscard]] bool IsWorldWarmupComplete() const noexcept { return mWorldWarmupFrames.load(std::memory_order_acquire) >= 3u; }
 
     void OnPresent(uint32_t frameIndex) noexcept;
     void OnBeforeResize() noexcept;
@@ -130,17 +130,19 @@ private:
         VvCompute  = 4u,
         ExactSkip    = 5u, // Exact .material.bin digest skip (Clouds/CloudsForwardPBR)
         ActorPrepass = 6u, // Exact Actor*Prepass.material.bin digest (entities/players/banners)
-        WaterPrepass      = 7u, // Exact WaterPrepass.material.bin digest (CMD[20..21] kept; CMD[59..62] skipped)
-        UiKeep            = 8u, // Exact UI* / UIText / Gameface digests (NEVER skipped across resize/menu)
-        VvExposureCompute = 9u, // LuminanceHistogram / BilateralGrid (skip on mSplicedWorldFrames >= 1 to lock Frame-0 exposure)
+        WaterPrepass      = 7u,  // Exact WaterPrepass.material.bin digest (CMD[20..21] kept; CMD[59..62] skipped)
+        UiKeep            = 8u,  // Exact UI* / UIText / Gameface digests (NEVER skipped across resize/menu)
+        VvNeutralVolume   = 9u,  // VolumeScattering output pass -> swapped to deterministic (0,0,0,1) Neutral PSO on spliced frames
+        VvNeutralExposure = 10u, // LuminanceHistogram output pass -> swapped to deterministic 0.18f Neutral PSO on spliced frames
     };
 
     static constexpr uint32_t kCmdSkipTableSize = 512u;
     static constexpr uint32_t kCmdSkipTableMask = kCmdSkipTableSize - 1u;
-    struct alignas(16) CmdSkipEntry {
+    struct alignas(32) CmdSkipEntry {
         std::atomic<uintptr_t> cmdPtr{ 0u };
+        std::atomic<uintptr_t> origPso{ 0u };
         std::atomic<uint8_t>   omSkip{ 0u };      // 0=none, 1=shadow, 2=deadVv
-        std::atomic<uint8_t>   psoSkip{ 0u };     // 0=unknown, 1=shadow, 2=deadVv, 3=forceAllow, 4=vvCompute
+        std::atomic<uint8_t>   psoSkip{ 0u };     // 0=unknown, 1=shadow, 2=deadVv, 3=forceAllow, 4=vvCompute, 9/10=neutral
         std::atomic<uint8_t>   isOpaqueMrt{ 0u }; // 1=main 3-MRT G-buffer + opaqueDepth bound on this cmdList
     };
 
@@ -178,11 +180,11 @@ private:
     std::atomic<bool>                              mTranslucentGbufReadyThisFrame{ false };
     std::atomic<bool>                              mForwardSpliceActive{ false };
     std::atomic<bool>                              mCurrentFrameHasForwardSplice{ false };
-    std::atomic<uint32_t>                          mSplicedWorldFrames{ 0u };
-    std::atomic<uint32_t>                          mWorldWarmupFrames{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedShadowDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDraws{ 0u };
     mutable std::atomic<uint32_t>                  mSkippedVvDispatches{ 0u };
+    mutable std::atomic<uint32_t>                  mNeutralVolumeSwaps{ 0u };
+    mutable std::atomic<uint32_t>                  mNeutralExposureSwaps{ 0u };
     mutable std::atomic<uint32_t>                  mOpaquePrepassDraws{ 0u };
     bool                                           mSkipVvComputeEnabled = true;
     std::atomic<uint32_t>                          mLoggedDispatchShapeCount{ 0u };
@@ -191,8 +193,9 @@ private:
     std::atomic<uint32_t>                          mClassifiedCsPsos{ 0u };
     std::atomic<uint32_t>                          mClassifiedActorPsos{ 0u };
 
-    mutable std::shared_mutex                      mPsoMutex;
-    std::unordered_map<ID3D12PipelineState*, PsoClass> mPsoClasses;
+    mutable std::shared_mutex                                                     mPsoMutex;
+    std::unordered_map<ID3D12PipelineState*, PsoClass>                            mPsoClasses;
+    std::unordered_map<ID3D12PipelineState*, Microsoft::WRL::ComPtr<ID3D12PipelineState>> mNeutralPsoMap;
     std::array<CmdSkipEntry, kCmdSkipTableSize>    mCmdSkipTable{};
 };
 

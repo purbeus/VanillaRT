@@ -878,48 +878,59 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         if (!isPortalSkip && sampleUv.x > 0.45 && fLum > 0.35) { isFwdOverlayHand = true; }
                     }
                     if (!isFwdOverlayHand && fwdMag > 0.002) {
-                        bool  isPortalFwd      = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.015);
-                        bool  isActorFwd       = (c3Mask.a > 0.60 && c3Mask.a < 0.88);
-                        float preLum           = Luminance(preF);
-                        float hdrLum           = Luminance(hdr);
-                        float minChanDrop      = min(fwdSigned.r, min(fwdSigned.g, fwdSigned.b));
-                        float hdrChroma        = max(hdr.r, max(hdr.g, hdr.b)) - min(hdr.r, min(hdr.g, hdr.b));
-                        bool  isOpaqueOverDark = (preLum < 0.18) && (hdrLum > preLum * 1.30 + 0.020);
+                        bool  isPortalFwd = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.015);
+                        bool  isActorFwd  = (c3Mask.a > 0.60 && c3Mask.a < 0.88);
+                        float preLum      = Luminance(preF);
+                        float hdrLum      = Luminance(hdr);
+                        float minChanDrop = min(fwdSigned.r, min(fwdSigned.g, fwdSigned.b));
+                        float hdrChroma   = max(hdr.r, max(hdr.g, hdr.b)) - min(hdr.r, min(hdr.g, hdr.b));
                         if (isPortalFwd) {
                             hdr = preF + fwdAdd * (1.10 * rcp(1.0 + fLum * 0.35));
-                        } else if (isActorFwd || (hdrLum + 0.004 < preLum) || (minChanDrop < -0.004) || (hdrChroma > 0.030) || isOpaqueOverDark) {
-                            // w78: ActorBannerForwardPBR cloth renders only into deferredHdr (c3Mask.a == 0.0).
-                            // Preserve 100% opaque colored/grey/black stripes against background wood/cauldron with zero Bayer holes.
-                            float minFloor = clamp(preLum * 0.14, 0.015, 0.18);
+                        } else {
+                            // w79: Smooth blend between opaque Forward-PBR surfaces (banners/cauldron water/dyed blocks)
+                            // and soft additive particles (smoke/rain) so mip-filtered banner edges never pop discontinuously.
+                            float darkOverlayW = smoothstep(0.001, 0.008, preLum - hdrLum);
+                            float dropW        = smoothstep(0.001, 0.008, -minChanDrop);
+                            float chromaW      = smoothstep(0.012, 0.040, hdrChroma);
+                            float opaqueDarkW  = (preLum < 0.18)
+                                ? smoothstep(preLum * 1.18 + 0.008, preLum * 1.38 + 0.028, hdrLum)
+                                : 0.0;
+                            float opaqueFwdW   = isActorFwd ? 1.0 : saturate(max(max(darkOverlayW, dropW), max(chromaW, opaqueDarkW)));
+
+                            float3 opaqueCol = hdr;
+                            float  minFloor  = clamp(preLum * 0.14, 0.015, 0.18);
                             if (hdrLum < minFloor && hdrLum > 1e-4) {
-                                hdr *= (minFloor * rcp(hdrLum));
+                                opaqueCol *= (minFloor * rcp(hdrLum));
                             }
-                        } else if (fLum > 0.002) {
-                            // Soft particles (fireflies, campfire smoke, rain)
-                            float  outerTrim = smoothstep(0.048, 0.155, fLum);
-                            float  fwdGain   = lerp(0.54, 0.30, dayFwdW);
-                            float3 fwdScaled = fwdAdd * (outerTrim * fwdGain * rcp(1.0 + fLum * lerp(1.15, 2.20, dayFwdW)));
-                            if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u && fLum < 0.36) {
-                                float  pStep  = max(floor(float(g_OutSize.y) * (1.0 / 480.0) + 0.5), 2.0);
-                                uint2  cellPx = uint2(floor(float2(px) / pStep));
-                                float2 snapUv = clamp((float2(cellPx) + 0.5) * pStep * rcp(max(float2(g_OutSize), float2(1.0, 1.0))), 0.001, 0.999);
-                                float3 sSrc   = max(g_SrcColor5.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
-                                float3 sPre   = max(g_Color0.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
-                                float3 sAdd   = max(sSrc - sPre, 0.0);
-                                float  sLum   = Luminance(sAdd) * smoothstep(0.058, 0.175, Luminance(sAdd));
-                                uint   bIdx   = ((cellPx.x & 3u) + (cellPx.y & 3u) * 4u) & 15u;
-                                static const float kB16[16] = {
-                                     0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
-                                    12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
-                                     3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
-                                    15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0
-                                };
-                                float bThr = kB16[bIdx];
-                                float qLum = floor(sLum * 8.0 + bThr) * 0.125;
-                                float rawS = Luminance(sAdd);
-                                fwdScaled  = (rawS > 1e-4) ? (sAdd * (qLum * rcp(rawS)) * (fwdGain * rcp(1.0 + qLum * lerp(1.15, 2.20, dayFwdW)))) : float3(0.0, 0.0, 0.0);
+
+                            float3 smokeCol = opaqueCol;
+                            if (opaqueFwdW < 0.999 && fLum > 0.002) {
+                                float  outerTrim = smoothstep(0.048, 0.155, fLum);
+                                float  fwdGain   = lerp(0.54, 0.30, dayFwdW);
+                                float3 fwdScaled = fwdAdd * (outerTrim * fwdGain * rcp(1.0 + fLum * lerp(1.15, 2.20, dayFwdW)));
+                                if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u && fLum < 0.36) {
+                                    float  pStep  = max(floor(float(g_OutSize.y) * (1.0 / 480.0) + 0.5), 2.0);
+                                    uint2  cellPx = uint2(floor(float2(px) / pStep));
+                                    float2 snapUv = clamp((float2(cellPx) + 0.5) * pStep * rcp(max(float2(g_OutSize), float2(1.0, 1.0))), 0.001, 0.999);
+                                    float3 sSrc   = max(g_SrcColor5.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
+                                    float3 sPre   = max(g_Color0.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
+                                    float3 sAdd   = max(sSrc - sPre, 0.0);
+                                    float  sLum   = Luminance(sAdd) * smoothstep(0.058, 0.175, Luminance(sAdd));
+                                    uint   bIdx   = ((cellPx.x & 3u) + (cellPx.y & 3u) * 4u) & 15u;
+                                    static const float kB16[16] = {
+                                         0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
+                                        12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
+                                         3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
+                                        15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0
+                                    };
+                                    float bThr = kB16[bIdx];
+                                    float qLum = floor(sLum * 8.0 + bThr) * 0.125;
+                                    float rawS = Luminance(sAdd);
+                                    fwdScaled  = (rawS > 1e-4) ? (sAdd * (qLum * rcp(rawS)) * (fwdGain * rcp(1.0 + qLum * lerp(1.15, 2.20, dayFwdW)))) : float3(0.0, 0.0, 0.0);
+                                }
+                                smokeCol = preF + fwdScaled;
                             }
-                            hdr = preF + fwdScaled;
+                            hdr = lerp(smokeCol, opaqueCol, opaqueFwdW);
                         }
                     }
                 }

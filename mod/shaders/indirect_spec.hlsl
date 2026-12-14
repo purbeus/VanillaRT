@@ -22,7 +22,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float  roughness = 1.0, distToCam = 0.0, farGiW = 1.0;
     float  myLinD = 0.0;
     float3 myN    = float3(0.0, 0.0, 0.0);
-    bool   skyExposed = false, isFoliage = false, hasAtlas = false;
+    bool   skyExposed = false, isFoliage = false, hasAtlas = false, fastMv = false;
     uint   rng = 0u, entMask = RAY_MASK_ENTITY;
     float3 stochIrr = 0.0, blScale = 0.0;
     bool   coldGi = false; // WO-020: firefly guard applies ONLY to cold-hit (uncached) fallback rays
@@ -85,10 +85,12 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         myLinD           = distToCam;
         myN              = N;
         farGiW           = smoothstep(104.0, 144.0, distToCam);
+        float2 myMv      = g_Colortex4.Load(int3(px, 0));
+        fastMv           = (dot(myMv, myMv) > (0.0045 * 0.0045));
     }
 
-    // 1. Uniform in-wave quad-shared 1-Bounce Diffuse GI (w75):
-    // Skipped checkerboard lanes reuse matching depth+normal quad neighbors; edges/creases trace normally (zero sky fallback, zero SHaRC mismatch).
+    // 1. Uniform in-wave quad-shared 1-Bounce Diffuse GI (w75/w79):
+    // Skipped checkerboard lanes reuse matching depth+normal quad neighbors; edges/creases & fast-moving pixels trace full-res.
     bool doHalfGiRate  = ((g_CacheFlags & TEXEL_CACHE_FLAG_HALF_RATE_GI) != 0u) && (g_SrMode != 0u);
     bool isPrimaryHalf = (((px.x ^ px.y) & 1u) == (g_FrameIndex & 1u));
     bool needGi        = active && (farGiW < 0.99);
@@ -104,7 +106,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float  linTol    = max(myLinD * 0.04, 0.08);
     bool   xMatch    = needGi && ((xQMeta & 3u) == 3u) && (abs(xLinD - myLinD) <= linTol) && (dot(xN, myN) > 0.92);
     bool   yMatch    = needGi && ((yQMeta & 3u) == 3u) && (abs(yLinD - myLinD) <= linTol) && (dot(yN, myN) > 0.92);
-    bool   doTraceGi = needGi && (!doHalfGiRate || isPrimaryHalf || (!xMatch && !yMatch));
+    bool   doTraceGi = needGi && (!doHalfGiRate || isPrimaryHalf || fastMv || (!xMatch && !yMatch));
 
     if (doTraceGi) {
         float3 bDir = SampleCosineHemisphere(NextFloat2(rng), N);
@@ -136,6 +138,12 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         } else {
             skyExposed = true;
             stochIrr += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0)) * (1.0 - farGiW);
+        }
+        // w79: Soft-knee secondary-bounce firefly compression BEFORE quad-sharing so hot spikes in shadowed regions never pop/boil.
+        float giLuma = dot(stochIrr, float3(0.2126, 0.7152, 0.0722));
+        if (giLuma > 1.6) {
+            float compressedL = 1.6 + (giLuma - 1.6) * rcp(1.0 + (giLuma - 1.6) * 0.50);
+            stochIrr *= (compressedL * rcp(max(giLuma, 1e-4)));
         }
     }
 

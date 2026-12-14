@@ -178,8 +178,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     }
     // w56: Only tag genuine foliage/cutout subsurface (deferred until after voxel class check so brewing stands aren't hijacked!)
 
-    // 5. Analytical static + EntityMotionBox motion vectors
-    float2 currUv = (float2(srcPx) + 0.5) / float2(g_SrcSize);
+    // 5. Analytical static + EntityMotionBox motion vectors (w79: align currUv to g_DstSize to match DLSS MV & sky branch)
+    float2 currUv = (float2(dstPx) + 0.5) / float2(g_DstSize);
     float2 ndc    = float2(currUv.x * 2.0 - 1.0, 1.0 - currUv.y * 2.0);
     float4 relH   = mul(float4(ndc, depth, 1.0), g_InvViewProj);
     float3 relP   = relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);

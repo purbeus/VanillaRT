@@ -1541,16 +1541,13 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                         WriteCalibrationLine(tb);
                     }
                 }
-                const bool warmupDone = RenderDragonFrontend::Instance().IsWorldWarmupComplete();
                 const char* resizeSkipReason = nullptr;
-                if (!warmupDone) {
-                    resizeSkipReason = "worldWarmup";
-                } else if (opaqueIdx < 0 || preHudIdx <= opaqueIdx) {
+                if (opaqueIdx < 0 || preHudIdx <= opaqueIdx) {
                     resizeSkipReason = "idxOrder";
                 } else if (targets.opaquePrepassDraws == 0u) {
                     resizeSkipReason = "noOpaqueDraws";
                 }
-                if (warmupDone && opaqueIdx >= 0 && preHudIdx > opaqueIdx && targets.opaquePrepassDraws > 0u) {
+                if (opaqueIdx >= 0 && preHudIdx > opaqueIdx && targets.opaquePrepassDraws > 0u) {
                     ScopedInternalGuard guard;
                     if (hook.EnsureRdSpliceResources(targets.width, targets.height)) {
                         const uint32_t slotIdx = hook.mRdSpliceCursor % kRdSpliceSlots;
@@ -1768,7 +1765,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateComputePipelineState(
     auto& hook = Instance();
     const HRESULT hr = hook.mOrigCreateComputePso(self, pDesc, riid, ppPipelineState);
     if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr && ppPipelineState != nullptr && *ppPipelineState != nullptr) {
-        RenderDragonFrontend::Instance().OnCreateComputePipelineState(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
+        RenderDragonFrontend::Instance().OnCreateComputePipelineState(self, pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
         RenderDragonDumper::Instance().TrackComputePso(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
     }
     return hr;
@@ -1779,7 +1776,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreatePipelineState(
     auto& hook = Instance();
     const HRESULT hr = hook.mOrigCreatePipelineState(self, pDesc, riid, ppPipelineState);
     if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr && ppPipelineState != nullptr && *ppPipelineState != nullptr) {
-        RenderDragonFrontend::Instance().OnCreatePipelineStateStream(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
+        RenderDragonFrontend::Instance().OnCreatePipelineStateStream(static_cast<ID3D12Device*>(self), pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
         RenderDragonDumper::Instance().TrackPipelineStateStream(pDesc, static_cast<ID3D12PipelineState*>(*ppPipelineState));
     }
     return hr;
@@ -2020,16 +2017,27 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDispatch(
     UINT                       ThreadGroupCountZ
 ) {
     auto& hook = Instance();
+    ID3D12PipelineState* swapOrigPso = nullptr;
+    ID3D12PipelineState* swapNeutPso = nullptr;
     if (g_InternalCallDepth == 0) {
         if (RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
             RenderDragonFrontend::Instance().OnDispatch(self);
             if (RenderDragonFrontend::Instance().ShouldSkipDispatch(self, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ)) {
                 return;
             }
+            swapNeutPso = RenderDragonFrontend::Instance().ResolveNeutralPsoForDispatch(self, &swapOrigPso);
         }
         if (RenderDragonDumper::Instance().IsRecording()) {
             RenderDragonDumper::Instance().RecordDispatch(self, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
         }
+    }
+    if (swapNeutPso != nullptr) {
+        hook.mOrigSetPipelineState(self, swapNeutPso);
+        hook.mOrigDispatch(self, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
+        if (swapOrigPso != nullptr) {
+            hook.mOrigSetPipelineState(self, swapOrigPso);
+        }
+        return;
     }
     hook.mOrigDispatch(self, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ);
 }
