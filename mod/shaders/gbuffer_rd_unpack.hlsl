@@ -124,7 +124,40 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float2 scale = float2(g_SrcSize) / float2(g_DstSize);
     uint2  srcPx = min(uint2((float2(dstPx) + 0.5) * scale), g_SrcSize - 1u);
 
-    float depth = g_RdDepth.Load(int3(srcPx, 0));
+    // Unpack packed PBR precedence & boost controls from g_Pad0
+    float packPbrBlend     = float(g_Pad0 & 0xFFu) * (1.0 / 255.0);
+    float metalReflBoost   = 0.5 + float((g_Pad0 >> 8u) & 0xFFu) * (1.0 / 255.0);
+    float dielecGlossBoost = 0.5 + float((g_Pad0 >> 16u) & 0xFFu) * (1.0 / 255.0);
+    bool  genNormEnabled   = ((g_Pad0 >> 24u) & 1u) != 0u;
+    bool  hasPreActorDepth = ((g_Pad0 >> 25u) & 1u) != 0u;
+
+    float depth     = g_RdDepth.Load(int3(srcPx, 0));
+    bool  isActorPx = false;
+    if (hasPreActorDepth) {
+        float preActorD = g_PreActorDepth.Load(int3(srcPx, 0)).r;
+        isActorPx = (g_DepthInverted != 0u) ? (depth > preActorD + 1e-6) : (depth < preActorD - 1e-6);
+        // w81: Preserve thin/distant foreground entities inside 2x2 downsample cells so mobs emit crisp MVs.
+        if (!isActorPx && g_SrcSize.x > g_DstSize.x) {
+            uint2 baseSrc = min(uint2(float2(dstPx) * scale), g_SrcSize - 1u);
+            float bestD   = depth;
+            [unroll] for (uint dy = 0u; dy < 2u; ++dy) {
+                [unroll] for (uint dx = 0u; dx < 2u; ++dx) {
+                    uint2 cPx = min(baseSrc + uint2(dx, dy), g_SrcSize - 1u);
+                    float cD  = g_RdDepth.Load(int3(cPx, 0));
+                    float cP  = g_PreActorDepth.Load(int3(cPx, 0)).r;
+                    bool  cA  = (g_DepthInverted != 0u) ? (cD > cP + 1e-6) : (cD < cP - 1e-6);
+                    bool  cCloser = (g_DepthInverted != 0u) ? (cD > bestD) : (cD < bestD);
+                    if (cA && (!isActorPx || cCloser)) {
+                        isActorPx = true;
+                        bestD     = cD;
+                        srcPx     = cPx;
+                        depth     = cD;
+                    }
+                }
+            }
+        }
+    }
+
     bool  isSky = (g_DepthInverted == 0u) ? (depth >= 0.99999) : (depth <= 1e-5);
     if (isSky) {
         // w66/w72: Analytical infinite-distance rotational sky motion vectors aligned to output texel center
@@ -161,8 +194,10 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float emissive        = float(u.x & 0xFFu) * (1.0 / 255.0);
     float linearRoughness = clamp(float((u.x >> 8u) & 0xFFu) * (1.0 / 255.0), 0.04, 1.0);
 
-    // 3. World-space octahedral normal (R16G16B16A16_FLOAT; verified in Mojang DXIL Container #12: already world-space)
-    float2 nRaw   = g_RdNormal.Load(int3(srcPx, 0)).xy;
+    // 3. World-space octahedral normal + native Mojang motion vector (R16G16B16A16_FLOAT)
+    float4 gbuf2   = g_RdNormal.Load(int3(srcPx, 0));
+    float2 nRaw    = gbuf2.xy;
+    float2 rdMvRaw = gbuf2.zw;
     float3 wn     = float3(nRaw.x, nRaw.y, 1.0 - abs(nRaw.x) - abs(nRaw.y));
     if (wn.z < 0.0) {
         wn.xy = (1.0 - abs(wn.yx)) * float2((wn.x >= 0.0) ? 1.0 : -1.0, (wn.y >= 0.0) ? 1.0 : -1.0);
@@ -178,36 +213,32 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     }
     // w56: Only tag genuine foliage/cutout subsurface (deferred until after voxel class check so brewing stands aren't hijacked!)
 
-    // 5. Analytical static + EntityMotionBox motion vectors (w79: align currUv to g_DstSize to match DLSS MV & sky branch)
-    float2 currUv = (float2(dstPx) + 0.5) / float2(g_DstSize);
+    // 5. Self-consistent srcPx depth/UV unprojection + native per-bone ActorPrepass MVs + GPU-frame EntityMotionBox fallback
+    // w81: Pair g_RdDepth[srcPx] strictly with srcUv = (srcPx + 0.5) / g_SrcSize so stationary cameras emit exact mv == (0,0)
+    // and close-up oblique walls reconstruct on the exact block plane with zero DLSS-RR boil.
+    float2 currUv = (float2(srcPx) + 0.5) / float2(g_SrcSize);
     float2 ndc    = float2(currUv.x * 2.0 - 1.0, 1.0 - currUv.y * 2.0);
     float4 relH   = mul(float4(ndc, depth, 1.0), g_InvViewProj);
     float3 relP   = relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
 
     // w39k-1: Held/offhand items render cleanly in ItemInHandForwardPBR; no opaque eyeZ cutoff to clip wide-FOV corners.
-    float2 mv         = ComputeStaticMotionVector(relP, currUv);
-    float  entityMask = 0.0;
-    if (g_EnableEntityMv != 0u && g_EntityCount > 0u) {
+    float2 mv                = ComputeStaticMotionVector(relP, currUv);
+    float  entityMask        = isActorPx ? 0.75 : 0.0;
+    bool   usedNativeActorMv = false;
+    if (isActorPx) {
+        // w81: Verified via ActorPrepass.material.bin PS DXIL: SV_Target2.zw = (currNdc - prevNdc) * 0.5.
+        // Convert to colortex4 D3D12 Y-down UV space (prevUv - currUv): (-gbuf2.z, +gbuf2.w).
+        float2 nativeMv = float2(-rdMvRaw.x, rdMvRaw.y);
+        float  natLenSq = dot(nativeMv, nativeMv);
+        if (!any(isnan(nativeMv)) && !any(isinf(nativeMv)) && natLenSq > 1e-10 && natLenSq < 4.0) {
+            mv                = nativeMv;
+            usedNativeActorMv = true;
+        }
+    }
+    if (!usedNativeActorMv && g_EnableEntityMv != 0u && g_EntityCount > 0u) {
         float2 entMv;
         if (TryPatchEntityMotionVector(relP, currUv, entMv)) {
             mv         = entMv;
-            entityMask = 0.75;
-        }
-    }
-
-    // Unpack packed PBR precedence & boost controls from g_Pad0
-    float packPbrBlend     = float(g_Pad0 & 0xFFu) * (1.0 / 255.0);
-    float metalReflBoost   = 0.5 + float((g_Pad0 >> 8u) & 0xFFu) * (1.0 / 255.0);
-    float dielecGlossBoost = 0.5 + float((g_Pad0 >> 16u) & 0xFFu) * (1.0 / 255.0);
-    bool  genNormEnabled   = ((g_Pad0 >> 24u) & 1u) != 0u;
-    bool  hasPreActorDepth = ((g_Pad0 >> 25u) & 1u) != 0u;
-
-    // w64: Pixel-perfect hardware entity mask from pre-ActorPrepass depth snapshot.
-    // Any non-sky pixel whose final opaqueDepth is closer than preActorDepth was rasterized by ActorPrepass.
-    if (hasPreActorDepth) {
-        float preActorD = g_PreActorDepth.Load(int3(srcPx, 0)).r;
-        bool closerThanTerrain = (g_DepthInverted != 0u) ? (depth > preActorD + 1e-6) : (depth < preActorD - 1e-6);
-        if (closerThanTerrain) {
             entityMask = 0.75;
         }
     }

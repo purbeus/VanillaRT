@@ -64,17 +64,31 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         rayOrigin         = relPos + geoN * bias + camPull;
         directWorld       = worldPos + geoN * 0.014;
         directOrigin      = rayOrigin;
-        // WO-020: unsnapped (continuous) by default so DLSS-RR sees one continuous reflection origin; snap is opt-in.
-        bool usePreSnap = ((g_CacheFlags & TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP) != 0u);
-        if (usePreSnap && !isFoliage && c3.a <= 0.5 && distToCam <= 72.0) {
+        // w81: In DitherTracer mode (TEXEL_CACHE_FLAG_SMOOTH_PT == 0), snap static axis-aligned blocks
+        // to the same corner-safe 16x16 world texel center for BOTH 1-bounce GI and glossy reflections
+        // (eliminates dual snapped-direct + smooth-indirect/reflection bleed). Pure VibrantPT stays smooth per-pixel.
+        bool isStaticBlock = !isFoliage && (c3.a <= 0.5) && (max(absN.x, max(absN.y, absN.z)) > 0.78);
+        bool useTexelSnap  = ((g_CacheFlags & TEXEL_CACHE_FLAG_SMOOTH_PT) == 0u) ||
+                             ((g_CacheFlags & TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP) != 0u);
+        if (useTexelSnap && isStaticBlock && distToCam <= 72.0) {
             float3 snapW     = SnapToTexelCenter(worldPos, DominantFaceIndex(geoN), 0u);
             float3 snapDelta = snapW - worldPos;
             snapDelta -= geoN * dot(snapDelta, geoN);
             float snapLenSq = dot(snapDelta, snapDelta);
             if (snapLenSq > 0.001024) snapDelta *= (0.032 * rsqrt(snapLenSq));
-            float3 tanSnapW = worldPos + snapDelta;
-            directWorld  = tanSnapW + geoN * 0.014;
-            directOrigin = (tanSnapW - g_CameraPos.xyz) + geoN * bias + camPull;
+            float3 tanSnapW   = worldPos + snapDelta;
+            float3 candOrigin = (tanSnapW - g_CameraPos.xyz) + geoN * bias + camPull;
+            float3 snapVec    = candOrigin - rayOrigin;
+            float  snapLen    = length(snapVec);
+            float3 halfFrac   = frac(worldPos * 2.0);
+            float3 edgeDist3  = min(halfFrac, 1.0 - halfFrac) * 0.5 + abs(geoN);
+            float  edgeMin    = min(edgeDist3.x, min(edgeDist3.y, edgeDist3.z));
+            bool snapBlocked  = (edgeMin < 0.068 && snapLen > 0.002) &&
+                (TraceOpaqueShadowVisibility(rayOrigin, snapVec * rcp(snapLen), 0.001, snapLen + 0.004, RAY_MASK_OPAQUE) < 0.5);
+            if (!snapBlocked) {
+                directWorld  = tanSnapW + geoN * 0.014;
+                directOrigin = candOrigin;
+            }
         }
 
         rng              = InitRng(px, g_FrameIndex ^ 0xA511E9B3u);
@@ -115,7 +129,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         float giTMax = isFoliage ? 9.0 :
                        ((distToCam <= 24.0) ? 26.0 :
                        ((distToCam <= 56.0) ? 14.0 : 9.0));
-        if (TraceClosestHitOpaque(rayOrigin, bDir, 0.002, giTMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, giHit)) {
+        if (TraceClosestHitOpaque(directOrigin, bDir, 0.002, giTMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, giHit)) {
             float3 hWorld = g_CameraPos.xyz + giHit.worldPos;
             float3 jWorld = hWorld + TangentJitter(giHit.worldNormal, rng, 0.035);
             uint hSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jWorld, giHit.worldNormal, 2u), g_TableMask, 12u);

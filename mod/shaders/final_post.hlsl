@@ -143,7 +143,12 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
         }
     }
 
-    float3 feetPos  = ReconstructRelPos(uv, depth);
+    // w81: 4K ray-plane feetPos reconstruction eliminates 1080p->4K depth staircase error & close-up planeErr rejections.
+    float2 hereGbufUv  = (float2(herePx) + 0.5) / float2(g_GbufSize);
+    float3 feetPosGbuf = ReconstructRelPos(hereGbufUv, depth);
+    float3 rayDir4k    = normalize(ReconstructRelPos(uv, depth));
+    float  rayDenom    = dot(rayDir4k, geoN);
+    float3 feetPos     = (abs(rayDenom) > 0.05) ? (rayDir4k * (dot(feetPosGbuf, geoN) / rayDenom)) : feetPosGbuf;
     float  viewDist = length(feetPos);
     if (viewDist < 0.35) {
         return hdrHere;
@@ -416,15 +421,18 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float3 N    = col3.rgb * rsqrt(nLenSq);
     float3 absN = abs(N);
     if (max(absN.x, max(absN.y, absN.z)) <= 0.76) return hdrHere;
-    float3 feetPos  = ReconstructRelPos(uv, depth);
-    float  viewDist = length(feetPos);
-    if (viewDist <= 1e-4) return hdrHere;
-
     uint   face = (absN.x >= absN.y && absN.x >= absN.z) ? ((N.x >= 0.0) ? 0u : 1u)
                 : (absN.y >= absN.z)                     ? ((N.y >= 0.0) ? 2u : 3u)
                                                          : ((N.z >= 0.0) ? 4u : 5u);
     float3 fN   = (face == 0u) ? float3(1, 0, 0) : (face == 1u) ? float3(-1, 0, 0) : (face == 2u) ? float3(0, 1, 0)
                 : (face == 3u) ? float3(0, -1, 0) : (face == 4u) ? float3(0, 0, 1) : float3(0, 0, -1);
+    float2 hereGbufUv  = (float2(herePx) + 0.5) / float2(g_GbufSize);
+    float3 feetPosGbuf = ReconstructRelPos(hereGbufUv, depth);
+    float3 rayDir4k    = normalize(ReconstructRelPos(uv, depth));
+    float  rayDenom    = dot(rayDir4k, fN);
+    float3 feetPos     = (abs(rayDenom) > 0.05) ? (rayDir4k * (dot(feetPosGbuf, fN) / rayDenom)) : feetPosGbuf;
+    float  viewDist    = length(feetPos);
+    if (viewDist <= 1e-4) return hdrHere;
     float3 camInt  = floor(g_CamPos.xyz);
     float3 pFrac   = (g_CamPos.xyz - camInt) + feetPos - fN * 1e-3;
     int3   bp      = int3(camInt) + int3(floor(pFrac));

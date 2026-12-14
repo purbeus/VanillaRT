@@ -106,6 +106,8 @@ public:
     }
 
     void SetEntityMotionBoxes(const abi::EntityMotionBox* boxes, uint32_t count) noexcept;
+    [[nodiscard]] static uint64_t GetEntityMotionConsumedSeq() noexcept;
+    static void NotifyEntityMotionConsumed() noexcept;
 
     static void LogCalibrationLine(const char* line) noexcept;
     [[nodiscard]] static uint32_t ResizeResetFramesRemaining() noexcept;

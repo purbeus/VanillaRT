@@ -3,6 +3,7 @@
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
 #include "core/SettingsStore.h"
+#include "hook/D3D12ArkeHook.h"
 
 #include <MinHook.h>
 #include <Windows.h>
@@ -487,9 +488,19 @@ uint32_t TryCollectRawEntities(const void* dimPtr, const BedrockStructOffsets& s
 void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffsets& st, const float camPos[3]) noexcept {
     if (g_Bridge == nullptr || dimPtr == nullptr || camPos == nullptr) return;
     struct PrevState { float x, y, z, yaw; };
-    static std::unordered_map<uint64_t, PrevState> sPrev;
+    static std::unordered_map<uint64_t, PrevState> sGpuPrev;
+    static std::unordered_map<uint64_t, PrevState> sLatest;
+    static uint64_t                                sLastConsumedSeq = 0ull;
     static std::unordered_set<uint64_t>            sActive;
     static std::atomic<bool>                       sLoggedFirst{ false };
+
+    // w81: Snapshot actor previous positions ONLY once per rendered GPU frame (when RenderDragonSplice consumes boxes),
+    // preventing multi-tick preRenderUpdate calls from overwriting delta to ~0 before the GPU reads g_EntityMotionBoxes.
+    const uint64_t curGpuSeq = hook::D3D12ArkeHook::GetEntityMotionConsumedSeq();
+    if (curGpuSeq != sLastConsumedSeq) {
+        sGpuPrev         = sLatest;
+        sLastConsumedSeq = curGpuSeq;
+    }
 
     RawEntRec rawList[256]{};
     const uint32_t rawCount = TryCollectRawEntities(dimPtr, st, rawList);
@@ -515,8 +526,8 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
 
         const uint64_t eid = rawList[i].uid;
         seen.insert(eid);
-        auto pit = sPrev.find(eid);
-        if (pit != sPrev.end()) {
+        auto pit = sGpuPrev.find(eid);
+        if (pit != sGpuPrev.end()) {
             const float mvx = cx - pit->second.x, mvy = cy - pit->second.y, mvz = cz - pit->second.z;
             const float mv2 = mvx * mvx + mvy * mvy + mvz * mvz;
             float yd = yaw - pit->second.yaw;
@@ -536,9 +547,8 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
                 mb.yawDelta = moved ? yd : 0.0f;
                 mots.push_back(MotCand{ d2, mb });
             }
-            pit->second = PrevState{ cx, cy, cz, yaw };
         } else {
-            sPrev.emplace(eid, PrevState{ cx, cy, cz, yaw });
+            sGpuPrev.emplace(eid, PrevState{ cx, cy, cz, yaw });
             if (d2 <= 96.0f * 96.0f) {
                 BridgeEntityMotionBox mb{};
                 const float mbBot = box[1] + 0.04f, mbTop = box[4] + 0.16f;
@@ -548,6 +558,7 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
                 mots.push_back(MotCand{ d2, mb });
             }
         }
+        sLatest[eid] = PrevState{ cx, cy, cz, yaw };
 
         if (d2 <= 64.0f * 64.0f) {
             // w55: Armor stands (0.50x1.975, baby 0.25x0.9875) used by Actions & Stuff for shelf plushies get compact shadows (no 2m human wall silhouette!)
@@ -594,8 +605,11 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
         }
     }
 
-    for (auto it = sPrev.begin(); it != sPrev.end(); ) {
-        if (seen.find(it->first) == seen.end()) it = sPrev.erase(it); else ++it;
+    for (auto it = sLatest.begin(); it != sLatest.end(); ) {
+        if (seen.find(it->first) == seen.end()) it = sLatest.erase(it); else ++it;
+    }
+    for (auto it = sGpuPrev.begin(); it != sGpuPrev.end(); ) {
+        if (seen.find(it->first) == seen.end()) it = sGpuPrev.erase(it); else ++it;
     }
     if (mots.size() > 128u) {
         std::partial_sort(mots.begin(), mots.begin() + 128u, mots.end(), [](const MotCand& a, const MotCand& b) noexcept { return a.d2 < b.d2; });

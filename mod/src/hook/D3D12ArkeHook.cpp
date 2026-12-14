@@ -152,6 +152,15 @@ bool SyncSettingsStoreToStreamline(dlss::StreamlineManager* slMgr) noexcept {
 
 std::mutex                       g_EntityMotionMutex;
 std::vector<abi::EntityMotionBox> g_EntityMotionBoxes;
+std::atomic<uint64_t>            g_EntityMotionConsumedSeq{ 0ull };
+
+uint64_t D3D12ArkeHook::GetEntityMotionConsumedSeq() noexcept {
+    return g_EntityMotionConsumedSeq.load(std::memory_order_acquire);
+}
+
+void D3D12ArkeHook::NotifyEntityMotionConsumed() noexcept {
+    g_EntityMotionConsumedSeq.fetch_add(1ull, std::memory_order_release);
+}
 
 void D3D12ArkeHook::SetEntityMotionBoxes(const abi::EntityMotionBox* boxes, uint32_t count) noexcept {
     std::lock_guard<std::mutex> lk(g_EntityMotionMutex);

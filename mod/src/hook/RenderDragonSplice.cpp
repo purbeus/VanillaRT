@@ -426,6 +426,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     if (liveTuning.entityMotionVectors) {
         std::lock_guard<std::mutex> elk(g_EntityMotionMutex);
         entSnap = g_EntityMotionBoxes;
+        D3D12ArkeHook::NotifyEntityMotionConsumed();
     }
     g_RdUnpackPass.Dispatch(
         listA1,
