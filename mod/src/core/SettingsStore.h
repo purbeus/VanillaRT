@@ -31,6 +31,7 @@ struct VanillaRTSettings {
     bool  skipNativeVolumetrics = true; // w62: skip Mojang CS:Volumetrics* (CMD[53..55])
     bool  skipDuplicateWaterPrepass = true; // w62: skip redundant post-listA2 WaterPrepass (CMD[59..62], 1,230 draws)
     bool  stripVanillaVertexAO = true; // w66-ao: Strip Bedrock Vibrant Visuals Smooth Lighting vertex AO (preserves biome tint)
+    bool  unlockVsync          = false; // w76: Override Present SyncInterval=1 -> 0 for uncapped FPS & benchmarking
     // --- Direct & Indirect Lighting ---
     float sunBrightness       = 1.00f;
     float moonBrightness      = 0.35f;

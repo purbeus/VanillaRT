@@ -104,7 +104,7 @@ float3 ShadeReflHitT(float3 hitWorld, float3 hitN, float hitDist, bool hasAtlas,
                 float invDist = rsqrt(max(d2, 1e-6));
                 float nl = saturate(ndlRaw * invDist);
                 float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25)); float win = saturate(1.0 - r2 * r2);
-                float3 c = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.35) * nl);
+                float3 c = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
                 float sc = dot(c, float3(0.2126, 0.7152, 0.0722));
                 if (sc > bestSc) { bestSc = sc; bestId = lSlot; bestC = c; }
             }

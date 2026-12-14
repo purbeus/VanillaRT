@@ -60,7 +60,7 @@ float3 EstimateColdHitIrradiance(float3 hWorld, float3 hN, float3 blScale, bool 
                 float invDist = rsqrt(max(d2, 1e-6));
                 float nl = saturate(ndlRaw * invDist);
                 float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25)); float win = saturate(1.0 - r2 * r2);
-                localSum += (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.45) * nl);
+                localSum += (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
             }
             irr += min(localSum * 0.55, float3(3.2, 3.2, 3.2));
         }
@@ -136,7 +136,7 @@ float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, o
                 float nl = saturate(ndlRaw * invDist);
                 float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25));
                 float win = saturate(1.0 - r2 * r2);
-                float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.35) * nl);
+                float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
                 float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
                 if (sc > bestSc) { bestSc = sc; bestId = lSlot; bestC = contrib; }
             }
@@ -240,7 +240,7 @@ float3 EvalLocalEmitterContrib(EmissiveLight cl, float3 worldPos, float3 N, floa
     float nl      = saturate(ndlRaw * invDist);
     float r2      = d2 * rcp(max(cl.radius * cl.radius, 0.25));
     float win     = saturate(1.0 - r2 * r2);
-    float fall    = (win * win) * rcp(d2 + 0.35);
+    float fall    = (win * win) * rcp(d2 + 0.55);
     return (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * (fall * nl);
 }
 

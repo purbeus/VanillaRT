@@ -70,7 +70,7 @@ float3 ShadeHitG(float3 hitWorld, float3 hitN, float hitDist, out float outSkyVi
                 float ndlRaw = dot(hitN, toL); if (ndlRaw <= 0.0) continue;
                 float nl = saturate(ndlRaw * rsqrt(max(d2, 1e-6)));
                 float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25)); float win = saturate(1.0 - r2 * r2);
-                float3 c = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.35) * nl);
+                float3 c = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
                 float sc = max(dot(c, float3(0.2126, 0.7152, 0.0722)), max(c.r, max(c.g, c.b)) * 0.42);
                 if (sc > bestSc) { bestSc = sc; bestId = lSlot; bestC = c; }
             }
@@ -135,14 +135,10 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
             stopDist = min(opqDist, transDist);
         }
     }
-    // w74: Forward-delta wave early-out (skips 95%+ of 4K waves with zero stained-glass or forward-PBR delta)
-    float3 behindCol = inBounds ? max(g_OutColor0[px].rgb, 0.0) : 0.0;
-    float3 fwdCol    = inBounds ? max(g_Colortex1.Load(int3(px, 0)).rgb, 0.0) : 0.0;
-    float3 fwdDelta  = abs(fwdCol - behindCol);
-    bool hasFwdHdr   = (g_CacheFlags & TEXEL_CACHE_FLAG_HAS_FORWARD_HDR) != 0u;
-    bool mayHaveFwd  = hasFwdHdr && (max(fwdDelta.r, max(fwdDelta.g, fwdDelta.b)) > 0.004);
-    bool canTraceGlass = inBounds && !isHand && (stopDist > 0.08) &&
-                         (!hasFwdHdr || curC7.a > 0.44 || mayHaveFwd);
+    // w76: Remove jitter/noise-sensitive fwdDelta > 0.004 heuristic completely (zero blotches & flicker on clear glass & copper grates).
+    float3 behindCol   = inBounds ? max(g_OutColor0[px].rgb, 0.0) : 0.0;
+    float3 fwdCol      = inBounds ? max(g_Colortex1.Load(int3(px, 0)).rgb, 0.0) : 0.0;
+    bool   canTraceGlass = inBounds && !isHand && (stopDist > 0.08);
     if (WaveActiveAllTrue(!canTraceGlass)) return;
 
     bool hitGlass = false; float hitT = 0.0; uint hitInst = 0u; uint hitPrim = 0u; float2 hitBary = 0.0;
@@ -162,17 +158,17 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
             hitGlass = true; hitT = q.CommittedRayT(); hitInst = q.CommittedInstanceID();
             hitPrim = q.CommittedPrimitiveIndex(); hitBary = q.CommittedTriangleBarycentrics();
-        } else if (mayHaveFwd && curC7.a <= 0.10 && stopDist > 0.14) {
-            // w74: RenderChunkForwardPBR copper grates sit in RAY_MASK_CUTOUT (uv.x >= 4096 or 12..13) in front of opaqueDepth;
-            // shade them as 100% solid DXR metallic bars and stamp c7.a=0.40 so FinalPost skips translucent blending.
-            RayDesc grRay; grRay.Origin = 0.0; grRay.Direction = rayDir; grRay.TMin = 0.02; grRay.TMax = min(stopDist - 0.08, 64.0);
+        } else if (!isWaterOrMetal && curC7.a <= 0.10 && stopDist > 0.08) {
+            // w74/w76: RenderChunkForwardPBR copper grates sit ONLY in Band 4 (uv.x >= 6144 or 12..13) in front of opaqueDepth;
+            // trace unconditionally whenever not water/translucent so doors/trapdoors (Band 3: 4096..6143) are NEVER touched and bars NEVER blotch!
+            RayDesc grRay; grRay.Origin = 0.0; grRay.Direction = rayDir; grRay.TMin = 0.02; grRay.TMax = min(stopDist - 0.005, 64.0);
             RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> grQ;
             grQ.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_CUTOUT, grRay);
             while (grQ.Proceed()) {
                 if (grQ.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
                     float  cT  = grQ.CandidateTriangleRayT();
                     float2 cUv = FetchHitUV(grQ.CandidateInstanceID(), grQ.CandidatePrimitiveIndex(), grQ.CandidateTriangleBarycentrics());
-                    if (cUv.x >= 4095.5 || (cUv.x >= 11.5 && cUv.x <= 13.5)) {
+                    if (cUv.x >= 6143.5 || (cUv.x >= 11.5 && cUv.x <= 13.5)) {
                         if (EvalProceduralCutoutAlpha(cUv, g_CameraPos.xyz + rayDir * cT, hasAtlas) >= 0.5) {
                             grQ.CommitNonOpaqueTriangleHit();
                         }
@@ -227,7 +223,7 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
             } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
         }
         float pSky = 0.0; float3 surfIrr = ShadeHitG(SnapHitWorldDT(worldPos + gN * 0.04, gN), gN, grHit.t, pSky);
-        float3 solidC = metalAlb * surfIrr * (1.0 - copperMetal * 0.42) + reflCol * (F * lerp(0.85, 0.22, patina));
+        float3 solidC = metalAlb * max(surfIrr, float3(0.012, 0.012, 0.014)) * (1.0 - copperMetal * 0.25) + reflCol * (F * lerp(0.85, 0.22, patina));
         float3 grOut = ApplyFogG(solidC, worldPos, grHit.t, max(rSky, pSky));
         g_OutColor0[px] = float4((any(isnan(grOut)) || any(isinf(grOut))) ? behindCol : clamp(grOut, 0.0, 64.0), 1.0);
         g_OutVolumetric[px] = float4(gN * 0.5 + 0.5, 0.40);

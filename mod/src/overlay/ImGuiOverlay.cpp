@@ -461,6 +461,10 @@ void ImGuiOverlay::DrawSettingsWindow() {
                         ImGui::SetTooltip("Omits Mojang's redundant 2048x2048x6 shadow-map worker lists\nto reclaim ~1.5-2.5 ms (VanillaRT traces its own DXR shadows).");
                     }
                 }
+                changed |= ImGui::Checkbox("Unlock VSync (Uncapped FPS)", &s.unlockVsync);
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Overrides Bedrock's Present(SyncInterval=1) to SyncInterval=0 for uncapped FPS & true frametime benchmarking.");
+                }
 
                 ImGui::Spacing();
                 if (ImGui::CollapsingHeader("Live GPU Per-Pass Timings & Graphs (24-Query)", ImGuiTreeNodeFlags_DefaultOpen)) {

@@ -1862,45 +1862,51 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawInstanced(
         const bool skip = RenderDragonFrontend::Instance().ShouldSkipDraw(self);
         if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordDraw(self, skip);
         if (skip) return;
-        auto& shard = hook.GetCmdListShard(self);
-        std::lock_guard<std::mutex> lock(shard.mutex);
-        auto it = shard.map.find(self);
-        if (it != shard.map.end()) {
-            const auto& st = it->second;
-            dxr::ActorPsoLayout layout{};
-            if (dxr::ActorGeometryCapture::Instance().LookupActorPsoLayout(st.pipelineState, layout) &&
-                layout.posSlot < 8u && ((st.vbValidMask & (1u << layout.posSlot)) != 0u)) {
-                dxr::CapturedActorDraw draw{};
-                draw.layout            = layout;
-                draw.isIndexed         = false;
-                draw.indexCountPerInst = VertexCountPerInstance;
-                draw.instanceCount     = InstanceCount;
-                draw.startIndex        = StartVertexLocation;
-                draw.startInstance     = StartInstanceLocation;
-                draw.vbGpuVa           = st.vbViews[layout.posSlot].BufferLocation;
-                draw.vbStride          = st.vbViews[layout.posSlot].StrideInBytes;
-                draw.vbSizeBytes       = st.vbViews[layout.posSlot].SizeInBytes;
-                if (layout.isInstanced && layout.instSlot < 8u && ((st.vbValidMask & (1u << layout.instSlot)) != 0u)) {
-                    draw.instVbGpuVa     = st.vbViews[layout.instSlot].BufferLocation;
-                    draw.instVbStride    = st.vbViews[layout.instSlot].StrideInBytes;
-                    draw.instVbSizeBytes = st.vbViews[layout.instSlot].SizeInBytes;
-                }
-                for (UINT rp = 0u; rp < 16u; ++rp) {
-                    if (st.rootCbvs[rp] != 0ull) { draw.cb0GpuVa = st.rootCbvs[rp]; break; }
-                }
-                if (draw.cb0GpuVa == 0ull && st.cbvSrvUavHeap != nullptr) {
-                    const D3D12_GPU_DESCRIPTOR_HANDLE gStart = st.cbvSrvUavHeap->GetGPUDescriptorHandleForHeapStart();
-                    const D3D12_CPU_DESCRIPTOR_HANDLE cStart = st.cbvSrvUavHeap->GetCPUDescriptorHandleForHeapStart();
-                    for (UINT rp = 0u; rp < 16u; ++rp) {
-                        if (st.rootTables[rp].ptr >= gStart.ptr) {
-                            const SIZE_T cpuPtr = cStart.ptr + static_cast<SIZE_T>(st.rootTables[rp].ptr - gStart.ptr);
-                            const D3D12_GPU_VIRTUAL_ADDRESS va = dxr::ActorGeometryCapture::Instance().LookupCbvDescriptor(cpuPtr);
-                            if (va != 0ull) { draw.cb0GpuVa = va; draw.cbvFromTable = true; break; }
+        if (VertexCountPerInstance <= 30000u && InstanceCount > 0u && InstanceCount <= 512u &&
+            RenderDragonFrontend::Instance().IsCommandListMainOpaqueGbuf(self)) {
+            auto& shard = hook.GetCmdListShard(self);
+            std::lock_guard<std::mutex> lock(shard.mutex);
+            auto it = shard.map.find(self);
+            if (it != shard.map.end()) {
+                const auto& st = it->second;
+                dxr::ActorPsoLayout layout{};
+                if (dxr::ActorGeometryCapture::Instance().LookupActorPsoLayout(st.pipelineState, layout) &&
+                    layout.posSlot < 8u && ((st.vbValidMask & (1u << layout.posSlot)) != 0u)) {
+                    const UINT vbStride = st.vbViews[layout.posSlot].StrideInBytes;
+                    if (vbStride >= 24u && vbStride <= 128u) {
+                        dxr::CapturedActorDraw draw{};
+                        draw.layout            = layout;
+                        draw.isIndexed         = false;
+                        draw.indexCountPerInst = VertexCountPerInstance;
+                        draw.instanceCount     = InstanceCount;
+                        draw.startIndex        = StartVertexLocation;
+                        draw.startInstance     = StartInstanceLocation;
+                        draw.vbGpuVa           = st.vbViews[layout.posSlot].BufferLocation;
+                        draw.vbStride          = vbStride;
+                        draw.vbSizeBytes       = st.vbViews[layout.posSlot].SizeInBytes;
+                        if (layout.isInstanced && layout.instSlot < 8u && ((st.vbValidMask & (1u << layout.instSlot)) != 0u)) {
+                            draw.instVbGpuVa     = st.vbViews[layout.instSlot].BufferLocation;
+                            draw.instVbStride    = st.vbViews[layout.instSlot].StrideInBytes;
+                            draw.instVbSizeBytes = st.vbViews[layout.instSlot].SizeInBytes;
+                        }
+                        for (UINT rp = 0u; rp < 16u; ++rp) {
+                            if (st.rootCbvs[rp] != 0ull) { draw.cb0GpuVa = st.rootCbvs[rp]; break; }
+                        }
+                        if (draw.cb0GpuVa == 0ull && st.cbvSrvUavHeap != nullptr) {
+                            const D3D12_GPU_DESCRIPTOR_HANDLE gStart = st.cbvSrvUavHeap->GetGPUDescriptorHandleForHeapStart();
+                            const D3D12_CPU_DESCRIPTOR_HANDLE cStart = st.cbvSrvUavHeap->GetCPUDescriptorHandleForHeapStart();
+                            for (UINT rp = 0u; rp < 16u; ++rp) {
+                                if (st.rootTables[rp].ptr >= gStart.ptr) {
+                                    const SIZE_T cpuPtr = cStart.ptr + static_cast<SIZE_T>(st.rootTables[rp].ptr - gStart.ptr);
+                                    const D3D12_GPU_VIRTUAL_ADDRESS va = dxr::ActorGeometryCapture::Instance().LookupCbvDescriptor(cpuPtr);
+                                    if (va != 0ull) { draw.cb0GpuVa = va; draw.cbvFromTable = true; break; }
+                                }
+                            }
+                        }
+                        if (draw.cb0GpuVa != 0ull) {
+                            dxr::ActorGeometryCapture::Instance().CaptureDraw(self, draw);
                         }
                     }
-                }
-                if (draw.cb0GpuVa != 0ull) {
-                    dxr::ActorGeometryCapture::Instance().CaptureDraw(self, draw);
                 }
             }
         }
@@ -1921,49 +1927,55 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawIndexedInstanced(
         const bool skip = RenderDragonFrontend::Instance().ShouldSkipDraw(self);
         if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordDraw(self, skip);
         if (skip) return;
-        auto& shard = hook.GetCmdListShard(self);
-        std::lock_guard<std::mutex> lock(shard.mutex);
-        auto it = shard.map.find(self);
-        if (it != shard.map.end()) {
-            const auto& st = it->second;
-            dxr::ActorPsoLayout layout{};
-            if (st.ibValid && dxr::ActorGeometryCapture::Instance().LookupActorPsoLayout(st.pipelineState, layout) &&
-                layout.posSlot < 8u && ((st.vbValidMask & (1u << layout.posSlot)) != 0u)) {
-                dxr::CapturedActorDraw draw{};
-                draw.layout            = layout;
-                draw.isIndexed         = true;
-                draw.indexCountPerInst = IndexCountPerInstance;
-                draw.instanceCount     = InstanceCount;
-                draw.startIndex        = StartIndexLocation;
-                draw.baseVertex        = BaseVertexLocation;
-                draw.startInstance     = StartInstanceLocation;
-                draw.vbGpuVa           = st.vbViews[layout.posSlot].BufferLocation;
-                draw.vbStride          = st.vbViews[layout.posSlot].StrideInBytes;
-                draw.vbSizeBytes       = st.vbViews[layout.posSlot].SizeInBytes;
-                draw.ibGpuVa           = st.ibView.BufferLocation;
-                draw.ibSizeBytes       = st.ibView.SizeInBytes;
-                draw.is16BitIndex      = (st.ibView.Format == DXGI_FORMAT_R16_UINT);
-                if (layout.isInstanced && layout.instSlot < 8u && ((st.vbValidMask & (1u << layout.instSlot)) != 0u)) {
-                    draw.instVbGpuVa     = st.vbViews[layout.instSlot].BufferLocation;
-                    draw.instVbStride    = st.vbViews[layout.instSlot].StrideInBytes;
-                    draw.instVbSizeBytes = st.vbViews[layout.instSlot].SizeInBytes;
-                }
-                for (UINT rp = 0u; rp < 16u; ++rp) {
-                    if (st.rootCbvs[rp] != 0ull) { draw.cb0GpuVa = st.rootCbvs[rp]; break; }
-                }
-                if (draw.cb0GpuVa == 0ull && st.cbvSrvUavHeap != nullptr) {
-                    const D3D12_GPU_DESCRIPTOR_HANDLE gStart = st.cbvSrvUavHeap->GetGPUDescriptorHandleForHeapStart();
-                    const D3D12_CPU_DESCRIPTOR_HANDLE cStart = st.cbvSrvUavHeap->GetCPUDescriptorHandleForHeapStart();
-                    for (UINT rp = 0u; rp < 16u; ++rp) {
-                        if (st.rootTables[rp].ptr >= gStart.ptr) {
-                            const SIZE_T cpuPtr = cStart.ptr + static_cast<SIZE_T>(st.rootTables[rp].ptr - gStart.ptr);
-                            const D3D12_GPU_VIRTUAL_ADDRESS va = dxr::ActorGeometryCapture::Instance().LookupCbvDescriptor(cpuPtr);
-                            if (va != 0ull) { draw.cb0GpuVa = va; draw.cbvFromTable = true; break; }
+        if (IndexCountPerInstance <= 30000u && InstanceCount > 0u && InstanceCount <= 512u &&
+            RenderDragonFrontend::Instance().IsCommandListMainOpaqueGbuf(self)) {
+            auto& shard = hook.GetCmdListShard(self);
+            std::lock_guard<std::mutex> lock(shard.mutex);
+            auto it = shard.map.find(self);
+            if (it != shard.map.end()) {
+                const auto& st = it->second;
+                dxr::ActorPsoLayout layout{};
+                if (st.ibValid && dxr::ActorGeometryCapture::Instance().LookupActorPsoLayout(st.pipelineState, layout) &&
+                    layout.posSlot < 8u && ((st.vbValidMask & (1u << layout.posSlot)) != 0u)) {
+                    const UINT vbStride = st.vbViews[layout.posSlot].StrideInBytes;
+                    if (vbStride >= 24u && vbStride <= 128u) {
+                        dxr::CapturedActorDraw draw{};
+                        draw.layout            = layout;
+                        draw.isIndexed         = true;
+                        draw.indexCountPerInst = IndexCountPerInstance;
+                        draw.instanceCount     = InstanceCount;
+                        draw.startIndex        = StartIndexLocation;
+                        draw.baseVertex        = BaseVertexLocation;
+                        draw.startInstance     = StartInstanceLocation;
+                        draw.vbGpuVa           = st.vbViews[layout.posSlot].BufferLocation;
+                        draw.vbStride          = vbStride;
+                        draw.vbSizeBytes       = st.vbViews[layout.posSlot].SizeInBytes;
+                        draw.ibGpuVa           = st.ibView.BufferLocation;
+                        draw.ibSizeBytes       = st.ibView.SizeInBytes;
+                        draw.is16BitIndex      = (st.ibView.Format == DXGI_FORMAT_R16_UINT);
+                        if (layout.isInstanced && layout.instSlot < 8u && ((st.vbValidMask & (1u << layout.instSlot)) != 0u)) {
+                            draw.instVbGpuVa     = st.vbViews[layout.instSlot].BufferLocation;
+                            draw.instVbStride    = st.vbViews[layout.instSlot].StrideInBytes;
+                            draw.instVbSizeBytes = st.vbViews[layout.instSlot].SizeInBytes;
+                        }
+                        for (UINT rp = 0u; rp < 16u; ++rp) {
+                            if (st.rootCbvs[rp] != 0ull) { draw.cb0GpuVa = st.rootCbvs[rp]; break; }
+                        }
+                        if (draw.cb0GpuVa == 0ull && st.cbvSrvUavHeap != nullptr) {
+                            const D3D12_GPU_DESCRIPTOR_HANDLE gStart = st.cbvSrvUavHeap->GetGPUDescriptorHandleForHeapStart();
+                            const D3D12_CPU_DESCRIPTOR_HANDLE cStart = st.cbvSrvUavHeap->GetCPUDescriptorHandleForHeapStart();
+                            for (UINT rp = 0u; rp < 16u; ++rp) {
+                                if (st.rootTables[rp].ptr >= gStart.ptr) {
+                                    const SIZE_T cpuPtr = cStart.ptr + static_cast<SIZE_T>(st.rootTables[rp].ptr - gStart.ptr);
+                                    const D3D12_GPU_VIRTUAL_ADDRESS va = dxr::ActorGeometryCapture::Instance().LookupCbvDescriptor(cpuPtr);
+                                    if (va != 0ull) { draw.cb0GpuVa = va; draw.cbvFromTable = true; break; }
+                                }
+                            }
+                        }
+                        if (draw.cb0GpuVa != 0ull) {
+                            dxr::ActorGeometryCapture::Instance().CaptureDraw(self, draw);
                         }
                     }
-                }
-                if (draw.cb0GpuVa != 0ull) {
-                    dxr::ActorGeometryCapture::Instance().CaptureDraw(self, draw);
                 }
             }
         }
@@ -3088,14 +3100,16 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         }
     }
 
+    const bool unlockVsync = core::SettingsStore::Instance().Snapshot().unlockVsync;
+    const UINT effSyncInterval = unlockVsync ? 0u : SyncInterval;
     if (hook.mStreamline != nullptr && !IsProcessTerminating()) {
-        hook.mStreamline->OnBeforePresent(self, SyncInterval, Flags);
+        hook.mStreamline->OnBeforePresent(self, effSyncInterval, Flags);
     }
     static bool sPresentPaceLogged = false;
     if (!sPresentPaceLogged && RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
         sPresentPaceLogged = true;
         char pbuf[128]{};
-        std::snprintf(pbuf, sizeof(pbuf), "[PRESENT_PACE] SyncInterval=%u Flags=0x%X", SyncInterval, Flags);
+        std::snprintf(pbuf, sizeof(pbuf), "[PRESENT_PACE] SyncInterval=%u eff=%u Flags=0x%X", SyncInterval, effSyncInterval, Flags);
         WriteCalibrationLine(pbuf);
         if (hook.mServices.logInfo != nullptr) {
             hook.mServices.logInfo(pbuf);
@@ -3103,7 +3117,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     }
     LARGE_INTEGER presQpc0{}, presQpc1{};
     QueryPerformanceCounter(&presQpc0);
-    const HRESULT hr = hook.mOrigPresent(self, SyncInterval, Flags);
+    const HRESULT hr = hook.mOrigPresent(self, effSyncInterval, Flags);
     QueryPerformanceCounter(&presQpc1);
     if (hook.mStreamline != nullptr && !IsProcessTerminating()) {
         hook.mStreamline->OnAfterPresent(Flags);

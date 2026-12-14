@@ -334,23 +334,33 @@ void ActorGeometryCapture::OnCmdListReset(ID3D12GraphicsCommandList* cmdList) no
     std::lock_guard<std::mutex> lk(mDrawsMutex);
     auto it = mCmdListDraws.find(cmdList);
     if (it != mCmdListDraws.end()) {
-        it->second.clear();
+        it->second.draws.clear();
     }
 }
 
 void ActorGeometryCapture::CaptureDraw(ID3D12GraphicsCommandList* cmdList, const CapturedActorDraw& draw) noexcept {
     if (cmdList == nullptr) return;
-    std::lock_guard<std::mutex> lk(mDrawsMutex);
-    auto& vec = mCmdListDraws[cmdList];
-    if (vec.capacity() < 32u) {
-        vec.reserve(64u);
+    if (draw.indexCountPerInst > 30000u || draw.instanceCount == 0u || draw.instanceCount > 512u ||
+        draw.vbStride < 24u || draw.vbStride > 128u) {
+        return;
     }
-    if (vec.size() < kMaxActorDrawsPerList) {
-        vec.push_back(draw);
+    const uint32_t curEpoch = mFrameEpoch.load(std::memory_order_acquire);
+    std::lock_guard<std::mutex> lk(mDrawsMutex);
+    auto& bucket = mCmdListDraws[cmdList];
+    if (bucket.frameEpoch != curEpoch) {
+        bucket.draws.clear();
+        bucket.frameEpoch = curEpoch;
+    }
+    if (bucket.draws.capacity() < 32u) {
+        bucket.draws.reserve(64u);
+    }
+    if (bucket.draws.size() < kMaxActorDrawsPerList) {
+        bucket.draws.push_back(draw);
     }
 }
 
 void ActorGeometryCapture::ResetFrameCaptures() noexcept {
+    mFrameEpoch.fetch_add(1u, std::memory_order_acq_rel);
     std::lock_guard<std::mutex> lk(mDrawsMutex);
     mCmdListDraws.clear();
     mDiagLogCount = 0u;
@@ -374,18 +384,29 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
 
     std::vector<CapturedActorDraw> frameDraws;
     uint32_t matchedCmdLists = 0u;
+    const uint32_t curEpoch = mFrameEpoch.fetch_add(1u, std::memory_order_acq_rel);
     {
         std::lock_guard<std::mutex> lk(mDrawsMutex);
         for (uint32_t i = actorStartIdx; i <= opaqueDoneIdx; ++i) {
             auto* gcl = static_cast<ID3D12GraphicsCommandList*>(submittedLists[i]);
             auto it = mCmdListDraws.find(gcl);
-            if (it != mCmdListDraws.end() && !it->second.empty()) {
-                ++matchedCmdLists;
-                for (const auto& d : it->second) {
-                    if (frameDraws.size() >= kMaxActorDraws) break;
-                    frameDraws.push_back(d);
+            if (it != mCmdListDraws.end()) {
+                if (it->second.frameEpoch == curEpoch && !it->second.draws.empty()) {
+                    ++matchedCmdLists;
+                    for (const auto& d : it->second.draws) {
+                        if (frameDraws.size() >= kMaxActorDraws) break;
+                        frameDraws.push_back(d);
+                    }
                 }
-                it->second.clear();
+                it->second.draws.clear();
+            }
+        }
+        // Purge any unconsumed command-list buckets from this/previous epochs so closed/offscreen lists never leak.
+        for (auto it = mCmdListDraws.begin(); it != mCmdListDraws.end(); ) {
+            if (it->second.frameEpoch <= curEpoch) {
+                it = mCmdListDraws.erase(it);
+            } else {
+                ++it;
             }
         }
     }
@@ -400,12 +421,13 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
     }
 
     // Validate draws & compute total triangle count
-    uint32_t validDraws = 0u;
-    uint32_t totalTris  = 0u;
-    uint32_t instCount  = 0u;
-    uint32_t nonInstCnt = 0u;
-    uint32_t rootCbvCnt = 0u;
-    uint32_t tblCbvCnt  = 0u;
+    uint32_t validDraws  = 0u;
+    uint32_t totalTris   = 0u;
+    uint32_t maxDrawTris = 0u;
+    uint32_t instCount   = 0u;
+    uint32_t nonInstCnt  = 0u;
+    uint32_t rootCbvCnt  = 0u;
+    uint32_t tblCbvCnt   = 0u;
     uint32_t firstPosFmt = 0u, firstBoneFmt = 0u, firstStride = 0u, firstBonesBase = 28u;
 
     uint32_t validIndices[kMaxActorDraws]{};
@@ -415,7 +437,8 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
     for (uint32_t i = 0u; i < drawCount; ++i) {
         const auto& d = frameDraws[i];
         if (!d.layout.valid || d.cb0GpuVa == 0ull || d.vbGpuVa == 0ull ||
-            d.vbSizeBytes == 0u || d.vbStride == 0u ||
+            d.vbSizeBytes == 0u || d.vbStride < 24u || d.vbStride > 128u ||
+            d.indexCountPerInst > 30000u || d.instanceCount == 0u || d.instanceCount > 512u ||
             (d.cb0GpuVa & 3ull) != 0ull || (d.vbGpuVa & 3ull) != 0ull) {
             continue;
         }
@@ -425,9 +448,10 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
         const uint32_t trisPerInst = d.indexCountPerInst / 3u;
         const uint32_t insts       = std::max(d.instanceCount, 1u);
         const uint32_t tris        = trisPerInst * insts;
-        if (tris == 0u || totalTris + tris > kMaxActorTris) {
+        if (tris == 0u || tris > 24000u || totalTris + tris > kMaxActorTris) {
             continue;
         }
+        maxDrawTris = std::max(maxDrawTris, tris);
         if (validDraws == 0u) {
             firstPosFmt    = d.layout.posFmt;
             firstBoneFmt   = d.layout.boneFmt;
@@ -542,6 +566,17 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
             firstPosFmt, firstBoneFmt, firstStride, firstBonesBase
         );
         core::AsyncLogger::Instance().LogCalibration(buf);
+    }
+    static bool sLoggedSpike = false;
+    if (!sLoggedSpike && (drawCount > 400u || totalTris > 60000u)) {
+        sLoggedSpike = true;
+        char sbuf[192]{};
+        std::snprintf(
+            sbuf, sizeof(sbuf),
+            "[ACTOR_CAP_SPIKE] draws=%u valid=%u tris=%u cmdLists=%u maxDrawTris=%u",
+            drawCount, validDraws, totalTris, matchedCmdLists, maxDrawTris
+        );
+        core::AsyncLogger::Instance().LogCalibration(sbuf);
     }
 
     res.blasVa       = buildDesc.DestAccelerationStructureData;

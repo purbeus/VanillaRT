@@ -64,7 +64,7 @@ float3 EstimateColdHitIrradianceTexel(float3 hWorld, float3 hN, float3 blScale, 
                     float invDist = rsqrt(max(d2, 1e-6));
                     float nl = saturate(ndlRaw * invDist);
                     float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25)); float win = saturate(1.0 - r2 * r2);
-                    localSum += (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.45) * nl);
+                    localSum += (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
                 }
             }
             irr += min(localSum * 0.55, float3(3.2, 3.2, 3.2));
@@ -191,7 +191,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                     float nl = saturate(ndlRaw * invDist);
                     float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25));
                     float win = saturate(1.0 - r2 * r2);
-                    float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.35) * nl);
+                    float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
                     float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
                     uint evSlot = lSlot; float evSc = sc; float3 evC = contrib;
                     if (sc > bestSc[1]) {
@@ -248,7 +248,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                                 float3 L = toL * invDist; float nl = saturate(ndlRaw * invDist);
                                 float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25));
                                 float win = saturate(1.0 - r2 * r2);
-                                float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.35) * nl);
+                                float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
                                 float pHat = dot(contrib, float3(0.2126, 0.7152, 0.0722)), w = pHat * rcp(max(cPdf, 1e-6));
                                 wSum += w;
                                 if (w > 0.0 && NextFloat(rng) * wSum < w) { bestSlot = cSlot; bestTarget = pHat; bestContrib = contrib; bestL = L; }

@@ -305,6 +305,7 @@ bool SettingsStore::Save() const {
     out << "  \"skipDuplicateWaterPrepass\": " << bStr(s.skipDuplicateWaterPrepass) << ",\n";
     out << "  \"stripVanillaVertexAO\": " << bStr(s.stripVanillaVertexAO) << ",\n";
     out << "  \"skipNativeShadows\": " << bStr(s.skipNativeShadows) << ",\n";
+    out << "  \"unlockVsync\": " << bStr(s.unlockVsync) << ",\n";
     out << "  \"sunBrightness\": " << s.sunBrightness << ",\n";
     out << "  \"moonBrightness\": " << s.moonBrightness << ",\n";
     out << "  \"giBounceStrength\": " << s.giBounceStrength << ",\n";
@@ -486,6 +487,7 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getBool("skipDuplicateWaterPrepass", out.skipDuplicateWaterPrepass);
     getBool("stripVanillaVertexAO", out.stripVanillaVertexAO);
     getBool("skipNativeShadows", out.skipNativeShadows);
+    getBool("unlockVsync", out.unlockVsync);
     getFloat("sunBrightness", out.sunBrightness);
     getFloat("moonBrightness", out.moonBrightness);
     getFloat("giBounceStrength", out.giBounceStrength);
@@ -614,6 +616,7 @@ bool SettingsStore::ImportLegacyShaderpackTxt(const std::filesystem::path& path,
         else if (k == "ENABLE_DLSS_RR")        out.enableDlssRr = (v != 0);
         else if (k == "DLSS_RR_PRESET")        out.dlssRrPreset = v;
         else if (k == "HALF_RATE_GI")          out.halfRateGi = (v != 0);
+        else if (k == "UNLOCK_VSYNC")          out.unlockVsync = (v != 0);
         else if (k == "DIRECT_LIGHT_SAMPLES")  out.directLightSamples = v;
         else if (k == "VOLUMETRIC_QUALITY")    out.volumetricQuality = v;
         else if (k == "REFLECTION_QUALITY")    out.reflectionQuality = v;

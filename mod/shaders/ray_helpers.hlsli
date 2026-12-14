@@ -129,15 +129,17 @@ float TraceOpaqueShadowVisibility(
     return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
 }
 
-// Unified 3-band 16x16 WIC texture alpha cutout (g_CutoutAlphaMasks, t17):
-//   uv.x >= 4095.5 -> Band 3 Structural (4096 + id): doors, trapdoors, copper grates (never skipped)
-//   uv.x >= 2099.5 -> Band 2 Canopy     (2100 + id): leaves, vines (commit solid > 44 m)
-//   uv.x >=   99.5 -> Band 1 Flora      ( 100 + id): grass, flowers, crops, saplings (skip > 26 m)
+// Unified 4-band 16x16 WIC texture alpha cutout (g_CutoutAlphaMasks, t17):
+//   uv.x >= 6143.5 -> Band 4 Copper Grates (6144 + id): solid metal cutout grates (never skipped)
+//   uv.x >= 4095.5 -> Band 3 Structural    (4096 + id): doors, trapdoors (never skipped)
+//   uv.x >= 2099.5 -> Band 2 Canopy        (2100 + id): leaves, vines (commit solid > 44 m)
+//   uv.x >=   99.5 -> Band 1 Flora         ( 100 + id): grass, flowers, crops, saplings (skip > 26 m)
 // Compact fallbacks when maskId == 0: uv.x >= 1.5 generic grass, uv.x <= -2.5 porous leaves.
 float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas) {
     if (uv.x >= 99.5) {
         uint uInt   = uint(floor(uv.x));
-        uint maskId = (uInt >= 4096u) ? (uInt - 4096u)
+        uint maskId = (uInt >= 6144u) ? (uInt - 6144u)
+                    : (uInt >= 4096u) ? (uInt - 4096u)
                     : (uInt >= 2100u) ? (uInt - 2100u)
                                       : (uInt - 100u);
         uint wordCount = 0u, stride = 0u;

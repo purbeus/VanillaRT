@@ -967,7 +967,8 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.voxelClass = 3u; info.matIdTop = resolveMat64(0); info.matIdSide = resolveMat64(2); info.transTintId = resolveGlassTint();
     } else if (isTorchShadowBlk) {
         DecodedBlockStates tds{}; TryReadBlockStatesSafe(blkPtr, tds);
-        info.voxelClass = 4u; info.shapeKind = 8u; info.shapeMeta = tds.torchFacing; info.matIdTop = 3u; info.matIdSide = 3u;
+        // w76: Non-occluding point emitters (zero base self-shadow cutout square) while preserving emitter offset metadata.
+        info.voxelClass = 0u; info.shapeKind = 8u; info.shapeMeta = tds.torchFacing; info.matIdTop = 3u; info.matIdSide = 3u;
         static std::atomic<uint32_t> sTorchLogs{ 0u };
         if (sTorchLogs.fetch_add(1u, std::memory_order_relaxed) < 4u && g_LogFn != nullptr) {
             char tbuf[192]{};
@@ -976,7 +977,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         }
     } else if (isLanternShadowBlk) {
         DecodedBlockStates lds{}; TryReadBlockStatesSafe(blkPtr, lds);
-        info.voxelClass = 4u; info.shapeKind = 9u; info.shapeMeta = lds.hanging ? 1u : 0u; info.matIdTop = 4u; info.matIdSide = 4u;
+        info.voxelClass = 0u; info.shapeKind = 9u; info.shapeMeta = lds.hanging ? 1u : 0u; info.matIdTop = 4u; info.matIdSide = 4u;
     } else if (isBambooStalk) {
         info.voxelClass = 4u;
         info.shapeKind  = 10u; // Slim 3-texel centered bamboo stalk
@@ -1495,13 +1496,13 @@ bool BuildSubchunkMesh(
         }
         BridgeEmissiveLight l{};
         float ox = 0.5f, oy = info.isSmallEmit ? 0.62f : 0.50f, oz = 0.5f;
-        if (info.voxelClass == 4u && info.shapeKind == 8u && info.shapeMeta >= 1u && info.shapeMeta <= 4u) {
+        if (info.shapeKind == 8u && info.shapeMeta >= 1u && info.shapeMeta <= 4u) {
             oy = 0.76f;
             if (info.shapeMeta == 1u) ox = 0.72f;
             else if (info.shapeMeta == 2u) ox = 0.28f;
             else if (info.shapeMeta == 3u) oz = 0.72f;
             else if (info.shapeMeta == 4u) oz = 0.28f;
-        } else if (info.voxelClass == 4u && info.shapeKind == 9u) {
+        } else if (info.shapeKind == 9u) {
             oy = (info.shapeMeta != 0u) ? 0.34f : 0.28f;
         }
         l.position[0] = outMesh.origin[0] + static_cast<float>(x) + ox;
@@ -1542,8 +1543,8 @@ bool BuildSubchunkMesh(
                 if (c.voxelClass == 0u) continue;
                 if (c.voxelClass == 7u) {
                     if (c.shapeKind == 3u) {
-                        // w66c: Full-cube copper grate (WIC 16x16 bitmask 4096+id, fallback 12.0 lattice)
-                        const float gBase = (c.cutoutMaskId > 0u) ? (4096.0f + static_cast<float>(c.cutoutMaskId)) : 12.0f;
+                        // w66c/w76: Full-cube copper grate (Band 4: 6144+id, fallback 12.0 lattice; isolated from doors/trapdoors!)
+                        const float gBase = (c.cutoutMaskId > 0u) ? (6144.0f + static_cast<float>(c.cutoutMaskId)) : 12.0f;
                         const size_t s = outMesh.cutoutVerts.size();
                         EmitSubBox(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
                         for (size_t i = 0u; i < 24u && (s + i) < outMesh.cutoutVerts.size(); ++i) {

@@ -909,39 +909,13 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             }
         }
         if (isFwdOverlayHand) {
-            // w54: Self-referenced hand auto-exposure preserves 100% of Mojang 3D face shading day/night & indoors/outdoors!
-            float envL = 0.0;
-            [unroll] for (uint ei = 0u; ei < 4u; ++ei) {
-                float2 euv = float2(0.18 + float(ei) * 0.21, 0.42);
-                envL += Luminance(max(g_Color0.SampleLevel(g_LinearClamp, euv, 0).rgb, 0.0));
-            }
-            envL *= 0.25;
-            float handSumL = Luminance(hdr);
-            float handW    = 1.0;
-            float2 hStep   = float2(36.0, 36.0) * rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
-            static const float2 kHandOff[8] = {
-                float2(-1.0, 0.0), float2(1.0, 0.0), float2(0.0, -1.0), float2(0.0, 1.0),
-                float2(-2.2, -1.2), float2(2.2, -1.2), float2(-2.2, 1.2), float2(2.2, 1.2)
-            };
-            [unroll] for (uint hi = 0u; hi < 8u; ++hi) {
-                float2 huv = clamp(uv + kHandOff[hi] * hStep, 0.002, 0.998);
-                bool hOk = true;
-                if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) {
-                    float hdS = g_HandDepth.SampleLevel(g_PointClamp, huv, 0);
-                    hOk = (hdS > 1e-5 && hdS < (1.0 - 1e-5));
-                }
-                if (hOk) {
-                    handSumL += Luminance(max(g_SrcColor5.SampleLevel(g_LinearClamp, huv, 0).rgb, 0.0));
-                    handW    += 1.0;
-                }
-            }
-            float handMeanL  = handSumL * rcp(handW);
-            float targetMean = clamp(envL * 1.08 + 0.055, 0.075, 0.56);
-            float autoGain   = clamp(targetMean * rcp(max(handMeanL, 0.10)), 0.004, 1.35);
-            hdr *= autoGain;
+            // w76: Temporally constant hand exposure on Frame-0 locked ItemInHandForwardPBR
+            // (zero sparse handMeanL / envL taps -> eliminates walking/panning exposure jumps and glint flicker).
+            const float handGain = 1.05;
+            hdr *= handGain;
             float hLum = Luminance(hdr);
-            if (hLum > 0.85) {
-                float targetL = 0.85 + (hLum - 0.85) * rcp(1.0 + (hLum - 0.85) * 1.40);
+            if (hLum > 1.35) {
+                float targetL = 1.35 + (hLum - 1.35) * rcp(1.0 + (hLum - 1.35) * 0.85);
                 hdr *= targetL * rcp(max(hLum, 1e-4));
             }
         } else if (!isRailRelit && g_DebugView != 2u) {

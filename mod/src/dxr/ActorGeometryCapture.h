@@ -113,9 +113,14 @@ private:
     mutable std::shared_mutex                                   mCbvMutex;
     std::unordered_map<SIZE_T, D3D12_GPU_VIRTUAL_ADDRESS>       mCpuCbvMap;
 
-    std::mutex                                                                 mDrawsMutex;
-    std::unordered_map<ID3D12GraphicsCommandList*, std::vector<CapturedActorDraw>> mCmdListDraws;
-    uint32_t                                                                   mDiagLogCount = 0u;
+    struct CmdListBucket {
+        uint32_t                       frameEpoch = 0u;
+        std::vector<CapturedActorDraw> draws;
+    };
+    std::mutex                                                      mDrawsMutex;
+    std::unordered_map<ID3D12GraphicsCommandList*, CmdListBucket>   mCmdListDraws;
+    std::atomic<uint32_t>                                           mFrameEpoch{ 1u };
+    uint32_t                                                        mDiagLogCount = 0u;
 };
 
 } // namespace vanillart::dxr

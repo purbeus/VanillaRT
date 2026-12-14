@@ -148,9 +148,11 @@ void CSActorSkin(uint3 dtid : SV_DispatchThreadID) {
         float4 bc1 = g_Regs[bReg + 1u];
         float4 bc2 = g_Regs[bReg + 2u];
         float4 bc3 = g_Regs[bReg + 3u];
+        float  bDiag = dot(bc0.xyz, bc0.xyz) + dot(bc1.xyz, bc1.xyz) + dot(bc2.xyz, bc2.xyz);
         if (any(isnan(localPos)) || any(isinf(localPos)) ||
             any(isnan(bc0)) || any(isnan(bc1)) || any(isnan(bc2)) || any(isnan(bc3)) ||
             any(isinf(bc0)) || any(isinf(bc1)) || any(isinf(bc2)) || any(isinf(bc3)) ||
+            bDiag < 1e-5 ||
             dot(bc0.xyz, bc0.xyz) > 256.0 || dot(bc1.xyz, bc1.xyz) > 256.0 || dot(bc2.xyz, bc2.xyz) > 256.0) {
             valid = false;
         }
@@ -161,6 +163,8 @@ void CSActorSkin(uint3 dtid : SV_DispatchThreadID) {
         if (g_IsInstanced != 0u) {
             relPos = float3(dot(instRow0, skinned), dot(instRow1, skinned), dot(instRow2, skinned));
         } else {
+            float mDiag = dot(g_Regs[8].xyz, g_Regs[8].xyz) + dot(g_Regs[9].xyz, g_Regs[9].xyz) + dot(g_Regs[10].xyz, g_Regs[10].xyz);
+            if (mDiag < 1e-5) valid = false;
             float4 wp = MulColMajor(g_Regs[8], g_Regs[9], g_Regs[10], g_Regs[11], skinned);
             relPos = wp.xyz;
         }
@@ -169,18 +173,18 @@ void CSActorSkin(uint3 dtid : SV_DispatchThreadID) {
             relPos -= float3(g_CamPosX, g_CamPosY, g_CamPosZ);
         }
 
-        if (any(isnan(relPos)) || any(isinf(relPos)) || dot(relPos, relPos) > (160.0 * 160.0)) {
+        if (any(isnan(relPos)) || any(isinf(relPos)) || any(abs(relPos) > 128.0)) {
             valid = false;
         }
         outP[k] = relPos;
     }
 
-    // w65/w73: Anti-stretch guard — collapse any corrupted/stale-CBV triangle with edge > 8m
+    // w65/w73/w76: Anti-stretch guard — collapse any corrupted/stale-CBV triangle with edge > 6m
     if (valid) {
         float e01 = length(outP[1] - outP[0]);
         float e12 = length(outP[2] - outP[1]);
         float e20 = length(outP[0] - outP[2]);
-        if (max(e01, max(e12, e20)) > 8.0) {
+        if (max(e01, max(e12, e20)) > 6.0) {
             valid = false;
         }
     }

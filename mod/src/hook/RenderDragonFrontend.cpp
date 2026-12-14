@@ -37,9 +37,10 @@ bool IsDeadVvFormat(DXGI_FORMAT fmt) noexcept {
     }
 }
 
-thread_local ID3D12GraphicsCommandList* tl_LastCmd = nullptr;
-thread_local uint8_t                    tl_OmSkip  = 0u;
-thread_local uint8_t                    tl_PsoSkip = 0u;
+thread_local ID3D12GraphicsCommandList* tl_LastCmd     = nullptr;
+thread_local uint8_t                    tl_OmSkip      = 0u;
+thread_local uint8_t                    tl_PsoSkip     = 0u;
+thread_local uint8_t                    tl_IsOpaqueMrt = 0u;
 ID3D12GraphicsCommandList*              g_HandForwardCmdList = nullptr;
 std::unordered_set<std::string>         g_SkipMatDigests;
 std::unordered_set<std::string>         g_ActorPrepassDigests;
@@ -253,6 +254,7 @@ void RenderDragonFrontend::ClearCmdSkipTable() noexcept {
     for (auto& slot : mCmdSkipTable) {
         slot.omSkip.store(0u, std::memory_order_relaxed);
         slot.psoSkip.store(0u, std::memory_order_relaxed);
+        slot.isOpaqueMrt.store(0u, std::memory_order_relaxed);
         slot.cmdPtr.store(0u, std::memory_order_release);
     }
 }
@@ -365,12 +367,14 @@ void RenderDragonFrontend::OnCreatePipelineStateStream(const D3D12_PIPELINE_STAT
 void RenderDragonFrontend::OnCommandListReset(ID3D12GraphicsCommandList* cmdList) noexcept {
     if (!mEnabled || cmdList == nullptr) return;
     if (tl_LastCmd == cmdList) {
-        tl_OmSkip  = 0u;
-        tl_PsoSkip = 0u;
+        tl_OmSkip      = 0u;
+        tl_PsoSkip     = 0u;
+        tl_IsOpaqueMrt = 0u;
     }
     if (auto* e = FindOrInsertCmdEntry(cmdList)) {
         e->omSkip.store(0u, std::memory_order_relaxed);
         e->psoSkip.store(0u, std::memory_order_relaxed);
+        e->isOpaqueMrt.store(0u, std::memory_order_relaxed);
     }
 }
 
@@ -384,13 +388,16 @@ void RenderDragonFrontend::OnSetPipelineState(ID3D12GraphicsCommandList* cmdList
             pSkip = static_cast<uint8_t>(it->second);
         }
     }
+    uint8_t isOpq = 0u;
     if (tl_LastCmd == cmdList) {
         tl_PsoSkip = pSkip;
+        isOpq      = tl_IsOpaqueMrt;
     }
     if (auto* e = FindOrInsertCmdEntry(cmdList)) {
         e->psoSkip.store(pSkip, std::memory_order_relaxed);
+        isOpq = e->isOpaqueMrt.load(std::memory_order_relaxed);
     }
-    if (pSkip == static_cast<uint8_t>(PsoClass::ActorPrepass)) {
+    if (pSkip == static_cast<uint8_t>(PsoClass::ActorPrepass) && isOpq != 0u) {
         std::lock_guard<std::mutex> lock(mMutex);
         if (mTargets.firstActorPrepassCmdList == nullptr) {
             mTargets.firstActorPrepassCmdList = cmdList;
@@ -530,6 +537,12 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
         }
     }
 
+    if (cmdList != nullptr) {
+        if (auto* e = FindOrInsertCmdEntry(cmdList)) {
+            e->isOpaqueMrt.store(0u, std::memory_order_relaxed);
+            if (tl_LastCmd == cmdList) tl_IsOpaqueMrt = 0u;
+        }
+    }
     if (rtvs == nullptr) {
         return;
     }
@@ -558,9 +571,10 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 mSkipVvActive.store(false, std::memory_order_relaxed);
                 mForwardSpliceActive.store(false, std::memory_order_relaxed);
                 ClearCmdSkipTable();
-                tl_LastCmd = nullptr;
-                tl_OmSkip  = 0u;
-                tl_PsoSkip = 0u;
+                tl_LastCmd     = nullptr;
+                tl_OmSkip      = 0u;
+                tl_PsoSkip     = 0u;
+                tl_IsOpaqueMrt = 0u;
             }
             mTargets.gbuf0Uint16 = rtvs[0];
             mTargets.gbuf1Unorm8 = rtvs[1];
@@ -576,6 +590,17 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 }
             } else if (mTargets.translucentDepth == nullptr && dsv != mTargets.opaqueDepth) {
                 mTargets.translucentDepth = dsv;
+            }
+            const bool isMainOpaque = (dsv == mTargets.opaqueDepth);
+            if (cmdList != nullptr) {
+                if (auto* e = FindOrInsertCmdEntry(cmdList)) {
+                    const uint8_t opqFlag = isMainOpaque ? 1u : 0u;
+                    e->isOpaqueMrt.store(opqFlag, std::memory_order_relaxed);
+                    tl_LastCmd     = cmdList;
+                    tl_IsOpaqueMrt = opqFlag;
+                    tl_OmSkip      = e->omSkip.load(std::memory_order_relaxed);
+                    tl_PsoSkip     = e->psoSkip.load(std::memory_order_relaxed);
+                }
             }
             return;
         }
@@ -793,6 +818,17 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
     return false;
 }
 
+bool RenderDragonFrontend::IsCommandListMainOpaqueGbuf(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    if (!mEnabled || cmdList == nullptr) return false;
+    if (tl_LastCmd == cmdList) {
+        return tl_IsOpaqueMrt != 0u;
+    }
+    if (const auto* e = FindCmdEntry(cmdList)) {
+        return e->isOpaqueMrt.load(std::memory_order_relaxed) != 0u;
+    }
+    return false;
+}
+
 bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept {
     if (!mEnabled || !mSkipVvComputeEnabled || cmdList == nullptr ||
         !mLastFrameSpliced.load(std::memory_order_relaxed) ||
@@ -890,9 +926,10 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mDisqualifiedDeadVvCmdLists.clear();
     }
     ClearCmdSkipTable();
-    tl_LastCmd = nullptr;
-    tl_OmSkip  = 0u;
-    tl_PsoSkip = 0u;
+    tl_LastCmd     = nullptr;
+    tl_OmSkip      = 0u;
+    tl_PsoSkip     = 0u;
+    tl_IsOpaqueMrt = 0u;
 
     const uint32_t sd = mSkippedShadowDraws.exchange(0u, std::memory_order_relaxed);
     const uint32_t vd = mSkippedVvDraws.exchange(0u, std::memory_order_relaxed);
@@ -948,9 +985,10 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mCurrentFrameHasForwardSplice.store(false, std::memory_order_relaxed);
     mSplicedWorldFrames.store(0u, std::memory_order_relaxed);
     ClearCmdSkipTable();
-    tl_LastCmd = nullptr;
-    tl_OmSkip  = 0u;
-    tl_PsoSkip = 0u;
+    tl_LastCmd     = nullptr;
+    tl_OmSkip      = 0u;
+    tl_PsoSkip     = 0u;
+    tl_IsOpaqueMrt = 0u;
     mLocked    = false;
     mLoggedW   = 0u;
     mLoggedH   = 0u;

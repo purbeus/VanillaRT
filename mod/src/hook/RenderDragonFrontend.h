@@ -85,6 +85,7 @@ public:
     void SetCurrentFrameHasForwardSplice(bool active) noexcept { mCurrentFrameHasForwardSplice.store(active, std::memory_order_relaxed); }
     [[nodiscard]] bool CurrentFrameHasForwardSplice() const noexcept { return mCurrentFrameHasForwardSplice.load(std::memory_order_relaxed); }
     [[nodiscard]] bool ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] bool IsCommandListMainOpaqueGbuf(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
 
@@ -126,8 +127,9 @@ private:
     static constexpr uint32_t kCmdSkipTableMask = kCmdSkipTableSize - 1u;
     struct alignas(16) CmdSkipEntry {
         std::atomic<uintptr_t> cmdPtr{ 0u };
-        std::atomic<uint8_t>   omSkip{ 0u };  // 0=none, 1=shadow, 2=deadVv
-        std::atomic<uint8_t>   psoSkip{ 0u }; // 0=unknown, 1=shadow, 2=deadVv, 3=forceAllow, 4=vvCompute
+        std::atomic<uint8_t>   omSkip{ 0u };      // 0=none, 1=shadow, 2=deadVv
+        std::atomic<uint8_t>   psoSkip{ 0u };     // 0=unknown, 1=shadow, 2=deadVv, 3=forceAllow, 4=vvCompute
+        std::atomic<uint8_t>   isOpaqueMrt{ 0u }; // 1=main 3-MRT G-buffer + opaqueDepth bound on this cmdList
     };
 
     [[nodiscard]] CmdSkipEntry* FindOrInsertCmdEntry(ID3D12GraphicsCommandList* cmdList) noexcept;
