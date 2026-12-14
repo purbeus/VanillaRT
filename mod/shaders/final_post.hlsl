@@ -211,11 +211,14 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                                 static const float2 kDiag[4] = {
                                     float2(-0.85, -0.85), float2(0.85, -0.85), float2(-0.85, 0.85), float2(0.85, 0.85)
                                 };
+                                float snapLinD = LinearizeDist(depthSnap);
+                                float2 mvPx    = g_Color4.Load(int3(herePx, 0)) * float2(g_GbufSize);
                                 [unroll]
                                 for (uint i = 0u; i < 4u; ++i) {
                                     float2 suv = clamp(snapUv + kDiag[i] * outTexel, 0.001, 0.999);
                                     int2   gp  = clamp(int2(floor(suv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
-                                    if (abs(g_Depth0.Load(int3(gp, 0)) - depthSnap) < 0.002) {
+                                    float  tapLinD = LinearizeDist(g_Depth0.Load(int3(gp, 0)));
+                                    if (abs(tapLinD - snapLinD) <= max(snapLinD * 0.015, 0.02)) {
                                         float3 nt      = g_Color3.Load(int3(gp, 0)).rgb;
                                         float  ntLenSq = dot(nt, nt);
                                         if (ntLenSq > 1e-5 && dot(nt * rsqrt(ntLenSq), geoN) > 0.78) {
@@ -230,7 +233,6 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                                 float3 snappedGlossy = (radSum / wSum);
                                 float3 snappedHdr    = lerp(snappedMatte, snappedGlossy, glossyMask);
 
-                                float2 mvPx       = g_Color4.Load(int3(herePx, 0)) * float2(g_GbufSize);
                                 float  motionFade = 1.0 - 0.15 * smoothstep(12.0, 36.0, length(mvPx));
                                 baseHdr           = lerp(hdrHere, snappedHdr, snapWeight * motionFade);
                             }
@@ -281,7 +283,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     if (!all(nUv > 0.001) || !all(nUv < 0.999)) continue;
                     int2   nGp  = clamp(int2(floor(nUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
                     float  nD   = g_Depth0.Load(int3(nGp, 0));
-                    if (abs(nD - depth) > 0.008) continue;
+                    if (abs(LinearizeDist(nD) - viewDist) > max(viewDist * 0.025, 0.03)) continue;
                     float  hN   = sqrt(max(Luminance(g_Color1.Load(int3(nGp, 0)).rgb), 0.0));
                     float  dh   = hC - hN;
                     float  stepMag = smoothstep(0.014, 0.090, abs(dh));

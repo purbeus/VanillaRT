@@ -81,7 +81,7 @@ public:
 
     void RecordCpuTimings(double preDxrMs, double dxrMs, double presentMs) noexcept;
     void RecordStreamerMs(double ms) noexcept;
-    void RecordSceneCounts(uint32_t tlasInst, uint32_t emitters, uint32_t actorDraws = 0u, uint32_t actorTris = 0u) noexcept;
+    void RecordSceneCounts(uint32_t tlasInst, uint32_t emitters, uint32_t actorDraws = 0xFFFFFFFFu, uint32_t actorTris = 0xFFFFFFFFu) noexcept;
 
     /// Consumes the oldest completed ring slot, updates rolling history, logs hitches,
     /// appends benchmark rows if active, and publishes TelemetrySnapshot to SettingsStore.

@@ -144,7 +144,14 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
                 g_RdNeedsCamDrain.store(true, std::memory_order_release);
                 mResetDlssHistory         = true;
                 mPendingResizeResetFrames = 6u;
+                mResizeDiagLogFrames      = 10u;
                 mCamera.InvalidateHistory();
+            }
+            {
+                char rdbuf[192]{};
+                std::snprintf(rdbuf, sizeof(rdbuf), "[RESIZE_DIAG] MRT resize %ux%u -> %ux%u (reset=6)",
+                    mRdOutputW, mRdOutputH, outW, outH);
+                WriteCalibrationLine(rdbuf);
             }
         }
         mRdOutputLdr.Reset();
@@ -270,14 +277,15 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     {
         std::lock_guard<std::mutex> lock(mMutex);
         if (!g_PendingCamQueue.empty()) {
-            // w39h: True FIFO (front/pop_front) in steady state so GPU G-buffer frame N matches CPU camera N
+            // w39h/w68: True FIFO (front/pop_front) in steady state so GPU G-buffer frame N matches CPU camera N
             // (zero shadow detachment/pan flicker), with automatic drain on startup, resize, or skipped frames.
             const size_t qBefore = g_PendingCamQueue.size();
             const bool frameGap  = (g_RdLastSpliceFrame != 0u) &&
                                    (mFrameIndex < g_RdLastSpliceFrame || (mFrameIndex - g_RdLastSpliceFrame) > 2u);
             PendingCameraFrame f{};
-            if (g_RdNeedsCamDrain.exchange(false, std::memory_order_acq_rel) || frameGap ||
-                mPendingResizeResetFrames > 0u || g_PendingCamQueue.size() >= 3u) {
+            const bool didDrain = g_RdNeedsCamDrain.exchange(false, std::memory_order_acq_rel) ||
+                                  frameGap || mPendingResizeResetFrames > 0u || qBefore >= 3u;
+            if (didDrain) {
                 f = g_PendingCamQueue.back();
                 g_PendingCamQueue.clear();
             } else {
@@ -289,6 +297,17 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             mCamera.SetCurrentCamera(
                 f.view, f.proj, f.pos, f.nearP, f.farP, f.fov, f.aspect, f.depthInverted
             );
+            if (mResizeDiagLogFrames > 0u) {
+                --mResizeDiagLogFrames;
+                const float fx = -f.view[2], fy = -f.view[6], fz = -f.view[10];
+                char rdbuf[280]{};
+                std::snprintf(rdbuf, sizeof(rdbuf),
+                    "[RESIZE_DIAG] splice frame=%u qBefore=%zu drain=%d resetLeft=%u hasPrev=%d aspect=%.4f fov=%.3f mrt=%ux%u fwd=(%.3f,%.3f,%.3f) pos=(%.2f,%.2f,%.2f)",
+                    mFrameIndex, qBefore, didDrain ? 1 : 0, mPendingResizeResetFrames,
+                    mCamera.HasPrevFrame() ? 1 : 0, f.aspect, f.fov, targets.width, targets.height,
+                    fx, fy, fz, f.pos[0], f.pos[1], f.pos[2]);
+                WriteCalibrationLine(rdbuf);
+            }
             static float sLastPopFwd[3]{ 0.0f, 0.0f, 0.0f };
             static uint32_t sRdRotPopLogs = 0u;
             const float fx = -f.view[2], fy = -f.view[6], fz = -f.view[10];

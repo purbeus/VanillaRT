@@ -1668,6 +1668,10 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                 WriteCalibrationLine(skBuf);
                             }
                             rdFe.SetLastFrameSpliced(true, sSkipShadows, sSkipDeadVv, hasForwardSplice);
+                            {
+                                std::lock_guard<std::mutex> lk(hook.mMutex);
+                                hook.mRdSplicedThisFrame = true;
+                            }
                             hook.mOrigExecuteCommandLists(self, static_cast<UINT>(spliced.size()), spliced.data());
                             self->Signal(hook.mRdSpliceFence.Get(), ++hook.mRdSpliceFenceVal);
                             slot.fenceValue = hook.mRdSpliceFenceVal;
@@ -2534,7 +2538,17 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
                             hook.mSwapchainBackbuffers.push_back(bb.Get());
                         }
                     }
-                    hook.mResetDlssHistory = true;
+                    hook.mResetDlssHistory         = true;
+                    hook.mPendingResizeResetFrames = 6u;
+                    hook.mResizeDiagLogFrames      = 10u;
+                    g_PendingCamQueue.clear();
+                    g_RdNeedsCamDrain.store(true, std::memory_order_release);
+                    hook.mCamera.InvalidateHistory();
+                    if (sizeChanged) {
+                        char rbBuf[160]{};
+                        std::snprintf(rbBuf, sizeof(rbBuf), "[RESIZE_DIAG] Present sizeChanged out=%ux%u (reset=6)", scDesc.Width, scDesc.Height);
+                        WriteCalibrationLine(rbBuf);
+                    }
                 }
             }
         }
@@ -2648,6 +2662,18 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
 
         if (!hook.mGbufferSeenThisFrame && !RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
             g_PendingCamQueue.clear();
+        } else if (RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
+            // w68: If this Present frame had NO spliced world ExecuteCommandLists (e.g. mid-resize dimOk skip or hitch),
+            // trim unconsumed cameras down to newest so g_PendingCamQueue never gains permanent +1 frame phase lag!
+            if (!hook.mRdSplicedThisFrame) {
+                while (g_PendingCamQueue.size() > 1u) {
+                    g_PendingCamQueue.pop_front();
+                }
+                if (hook.mPendingResizeResetFrames > 0u) {
+                    g_RdNeedsCamDrain.store(true, std::memory_order_release);
+                }
+            }
+            hook.mRdSplicedThisFrame = false;
         }
         g_HasLatchedGbufferCamera    = false;
         hook.mLastRgba16fToSrv       = nullptr;
@@ -3199,6 +3225,8 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             g_PendingCamQueue.clear();
             g_RdNeedsCamDrain.store(true, std::memory_order_release);
             hook.mPendingResizeResetFrames = 6u;
+            hook.mResizeDiagLogFrames      = 10u;
+            hook.mRdSplicedThisFrame       = false;
             hook.mFrameRes.colortex0    = nullptr;
             hook.mFrameRes.colortex1    = nullptr;
             hook.mFrameRes.colortex2    = nullptr;
@@ -3244,6 +3272,11 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             hook.mHdrReadbackC5.Reset();
             hook.mHdrBytesC5             = 0ull;
             hook.mCamera.InvalidateHistory();
+            {
+                char rbBuf[160]{};
+                std::snprintf(rbBuf, sizeof(rbBuf), "[RESIZE_DIAG] ResizeBuffers out=%ux%u (reset=6)", outW, outH);
+                WriteCalibrationLine(rbBuf);
+            }
         }
         if (hook.mStateTracker != nullptr) {
             hook.mStateTracker->DeferReleaseResources();

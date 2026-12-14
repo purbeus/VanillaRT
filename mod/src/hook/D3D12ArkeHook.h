@@ -596,6 +596,8 @@ private:
     bool     mDeviceReadyFired  = false;
     bool     mResetDlssHistory         = true;
     uint32_t mPendingResizeResetFrames = 0u;
+    bool     mRdSplicedThisFrame       = false;
+    uint32_t mResizeDiagLogFrames      = 0u;
     bool     mCameraUpdated     = false;
     bool     mLastDlssOk        = false;
     bool     mCalibCameraLogged = false;

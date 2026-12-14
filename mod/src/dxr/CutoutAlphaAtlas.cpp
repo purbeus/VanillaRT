@@ -145,40 +145,73 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
             packs.push_back(entry.path());
         }
     }
-    std::sort(packs.begin(), packs.end());
+    // Natural version-aware pack ordering: vanilla < vanilla_1.16 < vanilla_1.21.50 < vanilla_1.21.110 < vanilla_1.26.50
+    auto parseVer = [](const std::filesystem::path& p) noexcept {
+        std::vector<int> segs;
+        const std::string s = p.filename().string();
+        size_t i = 0;
+        if (s.rfind("experimental", 0) == 0) segs.push_back(1);
+        else segs.push_back(0);
+        while (i < s.size()) {
+            if (s[i] >= '0' && s[i] <= '9') {
+                int v = 0;
+                while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+                    v = v * 10 + (s[i] - '0');
+                    ++i;
+                }
+                segs.push_back(v);
+            } else {
+                ++i;
+            }
+        }
+        return std::pair<std::vector<int>, std::string>{ std::move(segs), s };
+    };
+    std::sort(packs.begin(), packs.end(), [&](const auto& a, const auto& b) {
+        return parseVer(a) < parseVer(b);
+    });
 
     // Collect latest PNG bytes per block texture stem across packs:
-    // Bedrock 1.26 stores block PNGs in <pack>/__brarchive/textures/blocks.brarchive (plus optional loose PNGs).
+    // Bedrock 1.26 stores block PNGs in <pack>/__brarchive/textures/blocks.brarchive + subdirectories (huge_fungus.brarchive, etc.).
     std::unordered_map<std::string, std::vector<uint8_t>> stemToPngBytes;
+    auto loadBrarchive = [&](const std::filesystem::path& brPath) {
+        std::vector<uint8_t> ar;
+        HRESULT arHr = S_OK;
+        if (ReadFileBytes(brPath.wstring(), ar, arHr) && ar.size() >= 16u) {
+            uint32_t entryCount = 0u, version = 0u;
+            std::memcpy(&entryCount, ar.data() + 8u, sizeof(uint32_t));
+            std::memcpy(&version, ar.data() + 12u, sizeof(uint32_t));
+            const uint64_t dataBase = 16ull + static_cast<uint64_t>(entryCount) * 256ull;
+            if (version == 1u && entryCount > 0u && entryCount <= 32768u && dataBase <= ar.size()) {
+                for (uint32_t ei = 0u; ei < entryCount; ++ei) {
+                    const uint8_t* ent = ar.data() + 16u + static_cast<size_t>(ei) * 256u;
+                    const uint8_t nameLen = ent[0];
+                    if (nameLen < 5u || nameLen > 240u) continue;
+                    std::string fname(reinterpret_cast<const char*>(ent + 1u), nameLen);
+                    if (!fname.ends_with(".png")) continue;
+                    uint32_t relOff = 0u, sz = 0u;
+                    std::memcpy(&relOff, ent + 248u, sizeof(uint32_t));
+                    std::memcpy(&sz, ent + 252u, sizeof(uint32_t));
+                    const uint64_t absOff = dataBase + relOff;
+                    if (sz < 8u || absOff + sz > ar.size()) continue;
+                    std::string stem = fname.substr(0, fname.size() - 4u);
+                    if (const size_t slash = stem.find_last_of("/\\"); slash != std::string::npos) {
+                        stem.erase(0, slash + 1u);
+                    }
+                    stemToPngBytes[stem].assign(ar.data() + absOff, ar.data() + absOff + sz);
+                }
+            }
+        }
+    };
     for (const auto& pack : packs) {
-        // 1. Read __brarchive/textures/blocks.brarchive (16B header + 256B/entry table + uncompressed PNG payloads)
         const std::filesystem::path brPath = pack / L"__brarchive" / L"textures" / L"blocks.brarchive";
         if (std::filesystem::is_regular_file(brPath, ec)) {
-            std::vector<uint8_t> ar;
-            HRESULT arHr = S_OK;
-            if (ReadFileBytes(brPath.wstring(), ar, arHr) && ar.size() >= 16u) {
-                uint32_t entryCount = 0u, version = 0u;
-                std::memcpy(&entryCount, ar.data() + 8u, sizeof(uint32_t));
-                std::memcpy(&version, ar.data() + 12u, sizeof(uint32_t));
-                const uint64_t dataBase = 16ull + static_cast<uint64_t>(entryCount) * 256ull;
-                if (version == 1u && entryCount > 0u && entryCount <= 32768u && dataBase <= ar.size()) {
-                    for (uint32_t ei = 0u; ei < entryCount; ++ei) {
-                        const uint8_t* ent = ar.data() + 16u + static_cast<size_t>(ei) * 256u;
-                        const uint8_t nameLen = ent[0];
-                        if (nameLen < 5u || nameLen > 240u) continue;
-                        std::string fname(reinterpret_cast<const char*>(ent + 1u), nameLen);
-                        if (!fname.ends_with(".png")) continue;
-                        uint32_t relOff = 0u, sz = 0u;
-                        std::memcpy(&relOff, ent + 248u, sizeof(uint32_t));
-                        std::memcpy(&sz, ent + 252u, sizeof(uint32_t));
-                        const uint64_t absOff = dataBase + relOff;
-                        if (sz < 8u || absOff + sz > ar.size()) continue;
-                        std::string stem = fname.substr(0, fname.size() - 4u);
-                        if (const size_t slash = stem.find_last_of("/\\"); slash != std::string::npos) {
-                            stem.erase(0, slash + 1u);
-                        }
-                        stemToPngBytes[stem].assign(ar.data() + absOff, ar.data() + absOff + sz);
-                    }
+            loadBrarchive(brPath);
+        }
+        const std::filesystem::path brSubDir = pack / L"__brarchive" / L"textures" / L"blocks";
+        if (std::filesystem::is_directory(brSubDir, ec)) {
+            for (const auto& f : std::filesystem::recursive_directory_iterator(brSubDir, ec)) {
+                if (f.is_regular_file(ec) && f.path().extension() == L".brarchive") {
+                    loadBrarchive(f.path());
                 }
             }
         }
@@ -238,7 +271,7 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
         char buf[384]{};
         std::snprintf(
             buf, sizeof(buf),
-            "[CUTOUT_ATLAS] Loaded %u masks (%u KB) from %zu packs (pngs=%zu opaque=%u facHr=0x%08X errHr=0x%08X): grass=%u poppy=%u wheat7=%u oak_leaves=%u mangrove_trapdoor=%u copper_door_top=%u copper_grate=%u",
+            "[CUTOUT_ATLAS] Loaded %u masks (%u KB) from %zu packs (pngs=%zu opaque=%u facHr=0x%08X errHr=0x%08X): grass=%u poppy=%u wheat7=%u warped_trapdoor=%u mangrove_trapdoor=%u copper_door_top=%u copper_grate=%u",
             mMaskCount > 0u ? (mMaskCount - 1u) : 0u,
             static_cast<uint32_t>((mPackedMasks.size() * sizeof(uint32_t) + 1023u) / 1024u),
             packs.size(),
@@ -249,7 +282,7 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
             LookupMaskId("short_grass"),
             LookupMaskId("poppy"),
             LookupMaskId("wheat_stage_7"),
-            LookupMaskId("oak_leaves"),
+            LookupMaskId("warped_trapdoor"),
             idOf("mangrove_trapdoor"),
             idOf("copper_door_top"),
             idOf("copper_grate")
@@ -272,6 +305,10 @@ uint32_t CutoutAlphaAtlas::LookupMaskId(std::string_view shortName) const noexce
 
     // Common Bedrock texture stem aliases across flora, tall plants, saplings, crops, and leaves
     static const std::pair<const char*, const char*> kAliases[] = {
+        { "oak_door_top",       "door_wood_upper" },
+        { "oak_door_bottom",    "door_wood_lower" },
+        { "wooden_door_top",    "door_wood_upper" },
+        { "wooden_door_bottom", "door_wood_lower" },
         { "oak_trapdoor",       "trapdoor" },
         { "short_grass",        "tallgrass" },
         { "poppy",              "flower_rose" },
@@ -310,6 +347,14 @@ uint32_t CutoutAlphaAtlas::LookupMaskId(std::string_view shortName) const noexce
     }
     if (key.size() > 7 && key.ends_with("_leaves")) {
         if (uint32_t id = findKey("leaves_" + key.substr(0, key.size() - 7))) return id;
+    }
+    if (key.size() > 9 && key.ends_with("_door_top")) {
+        if (uint32_t id = findKey("door_" + key.substr(0, key.size() - 9) + "_upper")) return id;
+    }
+    if (key.size() > 12 && key.ends_with("_door_bottom")) {
+        std::string w = key.substr(0, key.size() - 12);
+        if (uint32_t id = findKey("door_" + w + "_lower")) return id;
+        if (uint32_t id = findKey(w + "_door_lower")) return id;
     }
     return 0u;
 }

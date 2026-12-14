@@ -277,7 +277,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         // 3. Glass / Ice: smooth dielectric
         ipbrF0 = float3(0.035, 0.035, 0.035);
         ipbrR  = 0.06;
-    } else if (blkClass == 30u || (metalness > 0.45 && blkClass != 38u && blkClass != 39u)) {
+    } else if (blkClass == 30u || blkClass == 28u || (metalness > 0.45 && blkClass != 38u && blkClass != 39u)) {
         // 4. Native Metals (uses Mojang/pack MERS metalness + roughness; weathered copper patina auto-matte)
         float patina = smoothstep(0.02, 0.14, s.g - s.r) * smoothstep(0.01, 0.08, s.g - s.b * 0.90);
         float3 mF0   = clamp(lerp(float3(0.20, 0.20, 0.20), linearAlbedo * 0.88, 0.85) * metalReflBoost, float3(0.18, 0.18, 0.18), float3(0.88, 0.88, 0.88));

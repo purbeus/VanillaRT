@@ -136,9 +136,10 @@ float TraceOpaqueShadowVisibility(
 // Compact fallbacks when maskId == 0: uv.x >= 1.5 generic grass, uv.x <= -2.5 porous leaves.
 float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas) {
     if (uv.x >= 99.5) {
-        uint maskId = (uv.x >= 4095.5) ? uint(floor(uv.x - 4096.0 + 0.0001))
-                    : (uv.x >= 2099.5) ? uint(floor(uv.x - 2100.0 + 0.0001))
-                                       : uint(floor(uv.x - 100.0 + 0.0001));
+        uint uInt   = uint(floor(uv.x));
+        uint maskId = (uInt >= 4096u) ? (uInt - 4096u)
+                    : (uInt >= 2100u) ? (uInt - 2100u)
+                                      : (uInt - 100u);
         uint wordCount = 0u, stride = 0u;
         g_CutoutAlphaMasks.GetDimensions(wordCount, stride);
         uint maxMasks = wordCount >> 3u;

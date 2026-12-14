@@ -155,8 +155,12 @@ void FrameTelemetry::RecordStreamerMs(double ms) noexcept {
 void FrameTelemetry::RecordSceneCounts(uint32_t tlasInst, uint32_t emitters, uint32_t actorDraws, uint32_t actorTris) noexcept {
     mTlasInstances.store(tlasInst, std::memory_order_relaxed);
     mActiveEmitters.store(emitters, std::memory_order_relaxed);
-    mActorDraws.store(actorDraws, std::memory_order_relaxed);
-    mActorTris.store(actorTris, std::memory_order_relaxed);
+    if (actorDraws != 0xFFFFFFFFu) {
+        mActorDraws.store(actorDraws, std::memory_order_relaxed);
+    }
+    if (actorTris != 0xFFFFFFFFu) {
+        mActorTris.store(actorTris, std::memory_order_relaxed);
+    }
 }
 
 void FrameTelemetry::StartBenchmark(uint32_t targetFrames, const std::string& csvPath) noexcept {

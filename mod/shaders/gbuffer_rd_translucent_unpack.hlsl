@@ -21,6 +21,7 @@ Texture2D<uint4>  g_RdEmissiveAmbRough : register(t1);
 Texture2D<float4> g_RdNormal           : register(t2);
 Texture2D<float>  g_RdTransDepth       : register(t3);
 Texture2D<float>  g_OpaqueDepthCopy    : register(t4);
+Texture3D<uint>   g_VoxelBlockIdTex    : register(t5);
 
 RWTexture2D<unorm float4> g_OutC6 : register(u0);
 RWTexture2D<float4>       g_OutC7 : register(u1);
@@ -72,8 +73,27 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float3 worldN = (wnLen2 > 1e-8) ? (wn * rsqrt(wnLen2)) : float3(0.0, 1.0, 0.0);
 
     float metalness = saturate((c0.a - (128.0 / 255.0)) * (255.0 / 127.0));
-    // w66: Metallic alpha-test blocks (e.g. copper grates) are 100% opaque metal, NOT translucent glass!
-    if (metalness >= 0.35 && emissive <= 0.35) {
+    float2 currUv = (float2(px) + 0.5) / float2(max(g_SrcSize, uint2(1u, 1u)));
+    float2 ndc    = float2(currUv.x * 2.0 - 1.0, 1.0 - currUv.y * 2.0);
+    float4 relH   = mul(float4(ndc, transD, 1.0), g_InvViewProj);
+    float3 relP   = relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0);
+    float3 worldPos = g_CameraPos.xyz + relP;
+    float  maxRelAxis = max(abs(relP.x), max(abs(relP.y), abs(relP.z)));
+    uint   blkClass = 0u;
+    if (maxRelAxis < 116.0) {
+        uint3 vc1 = uint3(int3(floor(worldPos - worldN * 0.06))) & 255u;
+        blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc1), 0));
+        if (blkClass == 0u) {
+            uint3 vc2 = uint3(int3(floor(worldPos + worldN * 0.06))) & 255u;
+            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc2), 0));
+        }
+        if (blkClass == 0u) {
+            uint3 vc3 = uint3(int3(floor(worldPos - worldN * 0.22))) & 255u;
+            blkClass = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
+        }
+    }
+    // w66/w68: Metallic/weathered alpha-test copper grates (ipbrClass=28) are 100% opaque cutout metal, NOT translucent glass!
+    if (blkClass == 28u || (metalness >= 0.35 && emissive <= 0.35)) {
         g_OutC6[px] = float4(0.0, 0.0, 0.0, 0.0);
         g_OutC7[px] = float4(0.0, 0.0, 0.0, 0.0);
         return;

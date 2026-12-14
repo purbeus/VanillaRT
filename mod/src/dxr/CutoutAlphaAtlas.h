@@ -38,6 +38,7 @@ public:
     [[nodiscard]] ID3D12Resource* Buffer() const noexcept { return mGpuBuffer.Get(); }
     [[nodiscard]] uint32_t        WordCount() const noexcept { return mUploadedWordCount; }
     [[nodiscard]] uint32_t        MaskCount() const noexcept { return mMaskCount; }
+    [[nodiscard]] const std::vector<uint32_t>& PackedMasks() const noexcept { return mPackedMasks; }
 
 private:
     CutoutAlphaAtlas() = default;

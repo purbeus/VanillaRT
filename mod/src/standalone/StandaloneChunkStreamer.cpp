@@ -216,7 +216,8 @@ void EmitCubeFace(
     int                             by,
     int                             bz,
     int                             faceDir,
-    uint8_t                         flags
+    uint8_t                         flags,
+    bool                            padTangent = false
 ) {
     static constexpr float kFaceNorms[6][3] = {
         {  0.0f,  1.0f,  0.0f }, // +Y
@@ -235,6 +236,7 @@ void EmitCubeFace(
         { {0,0,0}, {0,1,0}, {1,1,0}, {1,0,0} }, // -Z
     };
     static constexpr float kQuadUv[4][2] = { {0,0}, {0,1}, {1,1}, {1,0} };
+    constexpr float kEdgePad = 0.002f;
 
     const uint32_t base = static_cast<uint32_t>(verts.size());
     const uint32_t pnf  = PackNormal24(
@@ -243,9 +245,13 @@ void EmitCubeFace(
 
     for (int c = 0; c < 4; ++c) {
         BridgeChunkVertex v{};
-        v.position[0]       = static_cast<float>(bx) + kFaceCorners[faceDir][c][0];
-        v.position[1]       = static_cast<float>(by) + kFaceCorners[faceDir][c][1];
-        v.position[2]       = static_cast<float>(bz) + kFaceCorners[faceDir][c][2];
+        for (int a = 0; a < 3; ++a) {
+            float coord = kFaceCorners[faceDir][c][a];
+            if (padTangent && kFaceNorms[faceDir][a] == 0.0f) {
+                coord = (coord < 0.5f) ? -kEdgePad : (1.0f + kEdgePad);
+            }
+            v.position[a] = static_cast<float>(a == 0 ? bx : (a == 1 ? by : bz)) + coord;
+        }
         v.uv[0]             = kQuadUv[c][0];
         v.uv[1]             = kQuadUv[c][1];
         v.packedNormalFlags = pnf;
@@ -365,14 +371,14 @@ void EmitOrientedTrapdoorCutout(
             const float ly = vert.position[1] - static_cast<float>(by);
             const float lz = vert.position[2] - static_cast<float>(bz);
             if (!open) {
-                vert.uv[0] = uBase + std::clamp(lx, 0.001f, 0.999f);
-                vert.uv[1] = std::clamp(lz, 0.001f, 0.999f);
+                vert.uv[0] = uBase + std::clamp(lx, 0.004f, 0.996f);
+                vert.uv[1] = std::clamp(lz, 0.004f, 0.996f);
             } else if (dir <= 1u) {
-                vert.uv[0] = uBase + std::clamp(lz, 0.001f, 0.999f);
-                vert.uv[1] = std::clamp(ly, 0.001f, 0.999f);
+                vert.uv[0] = uBase + std::clamp(lz, 0.004f, 0.996f);
+                vert.uv[1] = std::clamp(ly, 0.004f, 0.996f);
             } else {
-                vert.uv[0] = uBase + std::clamp(lx, 0.001f, 0.999f);
-                vert.uv[1] = std::clamp(ly, 0.001f, 0.999f);
+                vert.uv[0] = uBase + std::clamp(lx, 0.004f, 0.996f);
+                vert.uv[1] = std::clamp(ly, 0.004f, 0.996f);
             }
         } else {
             vert.uv[0] = 0.0f;
@@ -408,10 +414,10 @@ void EmitCrossQuadFlora(
             { fx + x0, fy + height, fz + z0 },
         };
         const float uvs[4][2] = {
-            { uBase,        0.0f },
-            { uBase + 1.0f, 0.0f },
-            { uBase + 1.0f, 1.0f },
-            { uBase,        1.0f },
+            { uBase + 0.004f, 0.0f },
+            { uBase + 0.996f, 0.0f },
+            { uBase + 0.996f, 1.0f },
+            { uBase + 0.004f, 1.0f },
         };
         for (int k = 0; k < 4; ++k) {
             BridgeChunkVertex vert{};
@@ -423,12 +429,11 @@ void EmitCrossQuadFlora(
             vert.packedNormalFlags = pnf;
             v.push_back(vert);
         }
-        idx.push_back(base + 0u);
-        idx.push_back(base + 1u);
-        idx.push_back(base + 2u);
-        idx.push_back(base + 0u);
-        idx.push_back(base + 2u);
-        idx.push_back(base + 3u);
+        // Double-sided indices so TraceShadowVisibility (back-face culling enabled) never skips reverse-lit grass/flowers
+        idx.push_back(base + 0u); idx.push_back(base + 1u); idx.push_back(base + 2u);
+        idx.push_back(base + 0u); idx.push_back(base + 2u); idx.push_back(base + 3u);
+        idx.push_back(base + 0u); idx.push_back(base + 2u); idx.push_back(base + 1u);
+        idx.push_back(base + 0u); idx.push_back(base + 3u); idx.push_back(base + 2u);
     };
 
     emitQuad(kLo, kLo, kHi, kHi, 0.70710678f, -0.70710678f);
@@ -469,26 +474,86 @@ const uint8_t* FindCompoundMapValueNoSeh(const uint8_t* compoundTag, const char*
 }
 
 struct DecodedBlockStates {
-    int     weirdoDir    = 0;
-    int     direction    = 0;
-    uint8_t cardinalDir  = 0u; // 0=north, 1=south, 2=west, 3=east
-    bool    openBit      = false;
-    bool    doorHingeBit = false;
-    bool    upperBlock   = false;
-    uint8_t snowHeight   = 0u;
-    uint8_t growth       = 7u;
-    bool    upsideDown   = false;
-    bool topSlab     = false;
-    bool wallPost    = true;
-    bool validStates = false;
-    bool    extinguished = false;
-    uint8_t torchFacing  = 0u;
-    bool    hanging      = false;
+    int     weirdoDir      = 0;
+    int     direction      = 0;
+    bool    hasDirection   = false;
+    uint8_t cardinalDir    = 0u; // 0=north, 1=south, 2=west, 3=east
+    bool    hasCardinalDir = false;
+    bool    openBit        = false;
+    bool    doorHingeBit   = false;
+    bool    upperBlock     = false;
+    uint8_t snowHeight     = 0u;
+    uint8_t growth         = 7u;
+    bool    upsideDown     = false;
+    bool    topSlab        = false;
+    bool    wallPost       = true;
+    bool    validStates    = false;
+    bool    extinguished   = false;
+    uint8_t torchFacing    = 0u;
+    bool    hanging        = false;
 };
+
+void DumpCompoundMapStatesNoSeh(const uint8_t* compoundTag, const char* blockName, const DecodedBlockStates& ds) noexcept {
+    if (compoundTag == nullptr || g_LogFn == nullptr) return;
+    const auto* head   = *reinterpret_cast<const uint8_t* const*>(compoundTag + 8u);
+    const size_t mSize = *reinterpret_cast<const size_t*>(compoundTag + 16u);
+    if (head == nullptr || mSize == 0u || mSize > 64u || *(head + 25u) != 1u) return;
+
+    char msg[512]{};
+    int pos = std::snprintf(msg, sizeof(msg), "[STANDALONE_NBT_STATE] name=%s dir=%d(%d) card=%u(%d) open=%d hinge=%d upper=%d raw=[",
+        blockName ? blockName : "?", ds.direction, ds.hasDirection ? 1 : 0,
+        static_cast<unsigned>(ds.cardinalDir), ds.hasCardinalDir ? 1 : 0,
+        ds.openBit ? 1 : 0, ds.doorHingeBit ? 1 : 0, ds.upperBlock ? 1 : 0);
+
+    const uint8_t* stack[32]{};
+    int sp = 0;
+    const uint8_t* cur = *reinterpret_cast<const uint8_t* const*>(head + 8u);
+    int visited = 0;
+    while ((cur != nullptr && cur != head && *(cur + 25u) == 0u) || sp > 0) {
+        while (cur != nullptr && cur != head && *(cur + 25u) == 0u && sp < 32) {
+            stack[sp++] = cur;
+            cur = *reinterpret_cast<const uint8_t* const*>(cur + 0u);
+        }
+        if (sp <= 0) break;
+        const uint8_t* node = stack[--sp];
+        if (++visited > 24 || pos >= static_cast<int>(sizeof(msg)) - 64) break;
+        char kbuf[64]{};
+        size_t klen = 0u;
+        if (ReadStdStringRawNoSeh(node + 32u, kbuf, sizeof(kbuf), klen)) {
+            const uint8_t* v = node + 64u;
+            char sbuf[40]{};
+            size_t slen = 0u;
+            if (ReadStdStringRawNoSeh(v + 8u, sbuf, sizeof(sbuf), slen)) {
+                pos += std::snprintf(msg + pos, sizeof(msg) - pos, "%s=\"%s\" ", kbuf, sbuf);
+            } else {
+                const int32_t iv = *reinterpret_cast<const int32_t*>(v + 8u);
+                const uint8_t bv = *reinterpret_cast<const uint8_t*>(v + 8u);
+                pos += std::snprintf(msg + pos, sizeof(msg) - pos, "%s=i:%d/b:%u ", kbuf, iv, static_cast<unsigned>(bv));
+            }
+        }
+        cur = *reinterpret_cast<const uint8_t* const*>(node + 16u);
+    }
+    if (pos > 0 && pos < static_cast<int>(sizeof(msg)) - 2) {
+        msg[pos++] = ']';
+        msg[pos] = '\0';
+    }
+    g_LogFn(msg);
+}
 
 std::atomic<int32_t>  g_DiscoveredSerIdOff{ -1 };
 std::atomic<uint32_t> g_SerIdProbeTries{ 0u };
 std::atomic<bool>     g_SerIdDiagLogged{ false };
+
+void TryDumpCompoundMapStatesSafe(const void* blkPtr, const char* blockName, const DecodedBlockStates& ds) noexcept {
+    if (blkPtr == nullptr || g_LogFn == nullptr) return;
+    const int32_t serOff = g_DiscoveredSerIdOff.load(std::memory_order_acquire);
+    if (serOff < 0) return;
+    __try {
+        const uint8_t* sv = FindCompoundMapValueNoSeh(static_cast<const uint8_t*>(blkPtr) + serOff, "states");
+        DumpCompoundMapStatesNoSeh(sv, blockName, ds);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 
 bool ProbeCompoundTagAtNoSeh(const uint8_t* base, size_t mapOff, const uint8_t*& outStatesVar) noexcept {
     outStatesVar = nullptr;
@@ -564,7 +629,7 @@ bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcep
         }
         if (const uint8_t* dr = FindCompoundMapValueNoSeh(statesVar, "direction"); dr != nullptr) {
             const int32_t v = *reinterpret_cast<const int32_t*>(dr + 8u);
-            if (v >= 0 && v <= 3) { out.direction = v; out.validStates = true; }
+            if (v >= 0 && v <= 3) { out.direction = v; out.hasDirection = true; out.validStates = true; }
         }
         if (const uint8_t* ob = FindCompoundMapValueNoSeh(statesVar, "open_bit"); ob != nullptr) {
             out.openBit     = (*reinterpret_cast<const uint8_t*>(ob + 8u)) != 0u;
@@ -594,6 +659,7 @@ bool TryReadBlockStatesSafe(const void* blkPtr, DecodedBlockStates& out) noexcep
                 else if (std::strcmp(cbuf, "west") == 0)  out.cardinalDir = 2u;
                 else if (std::strcmp(cbuf, "east") == 0)  out.cardinalDir = 3u;
                 else                                      out.cardinalDir = 0u;
+                out.hasCardinalDir = true;
                 out.validStates = true;
             }
         }
@@ -778,7 +844,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         if (has("diamond") || has("prismarine")) return 56u;
         if (has("emerald") || has("slime")) return 57u;
         if (has("lapis")) return 23u;
-        if (has("iron_block") || has("iron_door") || has("iron_bars") || has("iron_trapdoor")) return 25u;
+        if (has("grate")) return 28u;         if (has("iron_block") || has("iron_door") || has("iron_bars") || has("iron_trapdoor")) return 25u;
         if (has("quartz") || has("calcite") || has("snow") || has("diorite") || has("ice")) return 5u;
         if (has("red_sand")) return 58u;
         if (has("sand") || has("end_stone")) return 12u;
@@ -903,21 +969,22 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.matIdSide  = info.matIdTop;
     } else if (isTrapdoorBlk) {
         DecodedBlockStates trds{}; TryReadBlockStatesSafe(blkPtr, trds);
+        static std::atomic<uint32_t> sTrapNbtLogs{ 0u };
+        if (sTrapNbtLogs.fetch_add(1u, std::memory_order_relaxed) < 4u) {
+            TryDumpCompoundMapStatesSafe(blkPtr, nameBuf, trds);
+        }
         const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
         const uint32_t wicMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName);
         info.cutoutMaskId = static_cast<uint16_t>(wicMask);
-        const bool isSolidTrapdoor = (wicMask == 0u) && (
-            has("spruce_trapdoor") || has("dark_oak_trapdoor") || has("crimson_trapdoor") ||
-            has("warped_trapdoor"));
-        info.matIdTop  = resolveMat64(0);
-        info.matIdSide = resolveMat64(2);
-        info.shapeMeta = static_cast<uint8_t>((trds.openBit ? 8u : 0u) | (trds.upsideDown ? 4u : 0u) | (trds.direction & 3));
-        if (isSolidTrapdoor) {
+        info.matIdTop     = resolveMat64(0);
+        info.matIdSide    = resolveMat64(2);
+        info.shapeMeta    = static_cast<uint8_t>((trds.openBit ? 8u : 0u) | (trds.upsideDown ? 4u : 0u) | (trds.direction & 3));
+        if (wicMask > 0u) {
+            info.voxelClass = 7u; // Perforated cutout trapdoor (automatic WIC 16x16 bitmask)
+            info.shapeKind  = 1u;
+        } else {
             info.voxelClass = 4u;
             info.shapeKind  = 11u;
-        } else {
-            info.voxelClass = 7u; // Perforated cutout trapdoor
-            info.shapeKind  = has("copper") ? 1u : 2u; // 1=copper 4-window grate (uBase=8), 2=wood/iron 6-window (uBase=10)
         }
     } else if (isShelfBlk) {
         DecodedBlockStates sds{}; TryReadBlockStatesSafe(blkPtr, sds);
@@ -934,38 +1001,40 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         }
     } else if (isDoorBlk) {
         DecodedBlockStates dds{}; TryReadBlockStatesSafe(blkPtr, dds);
-        const bool isSolidDoor = has("spruce_door") || has("dark_oak_door") || has("crimson_door") ||
-                                 has("warped_door") || has("mangrove_door") || has("pale_oak_door");
+        static std::atomic<uint32_t> sDoorNbtLogs{ 0u };
+        if (sDoorNbtLogs.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+            TryDumpCompoundMapStatesSafe(blkPtr, nameBuf, dds);
+        }
         info.matIdTop  = resolveMat64(0);
         info.matIdSide = resolveMat64(2);
-        // w66: Bedrock door direction is CW (0=West, 1=North, 2=East, 3=South).
-        // Map CW -> GetTrapdoorBounds (0=West, 1=East, 2=North, 3=South) so North/East are never swapped!
-        uint8_t cw = static_cast<uint8_t>(dds.direction & 3);
-        if (dds.openBit) {
-            cw = static_cast<uint8_t>((cw + (dds.doorHingeBit ? 3u : 1u)) & 3u);
+        int effDir = dds.direction & 3;
+        if (!dds.hasDirection && dds.hasCardinalDir) {
+            // cardinalDir: 0=north, 1=south, 2=west, 3=east -> legacy CW (0=east, 1=south, 2=west, 3=north)
+            static constexpr int kCardToCw[4] = { 3, 1, 2, 0 };
+            effDir = kCardToCw[dds.cardinalDir & 3u];
         }
-        static constexpr uint8_t kCwToBounds[4] = { 0u, 2u, 1u, 3u };
-        info.shapeMeta = static_cast<uint8_t>(8u | kCwToBounds[cw]); // open=1 vertical panel
-        static std::atomic<uint32_t> sDoorLogs{ 0u };
-        if (sDoorLogs.fetch_add(1u, std::memory_order_relaxed) < 4u && g_LogFn != nullptr) {
-            char dbuf[192]{};
-            std::snprintf(dbuf, sizeof(dbuf), "[STANDALONE_DOOR] name=%s dir=%d open=%d hinge=%d upper=%d wall=%u",
-                nameBuf, dds.direction, dds.openBit ? 1 : 0, dds.doorHingeBit ? 1 : 0, dds.upperBlock ? 1 : 0,
-                static_cast<unsigned>(kCwToBounds[cw]));
-            g_LogFn(dbuf);
-        }
+        // Raw door bits synced with companion upper/lower half in BuildSubchunkMesh (kind=21):
+        // [0..1]=dir, [2]=openBit, [3]=doorHingeBit, [4]=upperBlock
+        info.shapeMeta = static_cast<uint8_t>(
+            (effDir & 3) |
+            (dds.openBit ? 4u : 0u) |
+            (dds.doorHingeBit ? 8u : 0u) |
+            (dds.upperBlock ? 16u : 0u)
+        );
         const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
         std::string halfKey(shortName);
         halfKey += dds.upperBlock ? "_top" : "_bottom";
         uint32_t wicMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(halfKey);
-        if (wicMask == 0u) wicMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName);
+        if (wicMask == 0u && dds.upperBlock) {
+            wicMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName);
+        }
         info.cutoutMaskId = static_cast<uint16_t>(wicMask);
-        if (wicMask > 0u || (!isSolidDoor && dds.upperBlock)) {
+        if (wicMask > 0u) {
             info.voxelClass = 7u;
-            info.shapeKind  = has("copper") ? 1u : 2u;
+            info.shapeKind  = 21u;
         } else {
             info.voxelClass = 4u;
-            info.shapeKind  = 11u; // Reuse oriented 3/16-thick solid vertical panel
+            info.shapeKind  = 21u; // Solid vertical door panel (synced with upper/lower companion half)
         }
     } else if (isFenceGateBlk) {
         DecodedBlockStates fgds{}; TryReadBlockStatesSafe(blkPtr, fgds);
@@ -999,7 +1068,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         else if (has("snow_layer")) { info.shapeKind = 18u; info.shapeMeta = pds.snowHeight; }
         else if (isLowPropBlk)   { info.shapeKind = 19u; info.shapeMeta = has("daylight_detector") ? 1u : (has("enchanting_table") || has("end_portal_frame") ? 2u : 0u); }
         else                     { info.shapeKind = 20u; info.shapeMeta = has("hopper") ? 1u : ((has("cauldron") || has("composter")) ? 2u : 0u); }
-    } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk || has("end_rod")) {
+    } else if (isStairBlk || isHalfSlabBlk || isWallBlk || isFenceBlk || isBarsBlk || isChainBlk) {
         DecodedBlockStates ds{};
         if (isStairBlk || isHalfSlabBlk || isWallBlk) {
             TryReadBlockStatesSafe(blkPtr, ds);
@@ -1184,7 +1253,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             ((group & 7u) << 24u);
     }
 
-    auto classifyIpbr = [&]() noexcept -> uint8_t {         if (isWaterBlk) return 2u; if (has("portal")) return 4u; if (has("glass") || has("ice")) return 3u; if ((isTrueFoliageCutout || has("leaves") || has("azalea") || has("fern") || has("flower") || has("sapling") || has("kelp") || has("seagrass") || has("moss_carpet")) && !has("with_berries") && !has("glow_berries")) return 1u;         if (has("rail")) return 29u;         if (has("iron_ore")) return 40u; if (has("nether_gold_ore")) return 48u; if (has("gold_ore")) return 41u;         if (has("copper_ore")) return 42u; if (has("redstone_ore")) return 43u; if (has("lapis_ore")) return 44u;         if (has("emerald_ore")) return 45u; if (has("diamond_ore")) return 46u; if (has("quartz_ore")) return 47u;         if (has("gilded_blackstone")) return 49u; if (has("ancient_debris")) return 50u;         if (has("redstone_block")) return 33u; if (has("lapis_block")) return 34u; if (has("emerald_block")) return 35u;         if (has("amethyst_cluster") || has("amethyst_bud")) return 36u; if (has("glow_lichen")) return 37u;         if (has("enchanting_table") || has("sculk")) return 11u; if (has("dragon_egg") || has("chorus_flower")) return 12u;         if (has("end_portal_frame") || has("ender_chest") || has("firefly_bush") || has("eyeblossom")) return 13u;         if (has("candle")) return 14u; if (has("crying_obsidian") || has("respawn_anchor")) return 15u;         if (has("brewing_stand")) return 26u; if (has("magma") || has("lava_cauldron") || has("with_berries") || has("glow_berries")) return 16u;         if (has("redstone_torch") || has("powered_repeater") || has("powered_comparator")) return 17u;         if (has("lit_furnace") || has("lit_blast_furnace") || has("lit_smoker") || has("end_rod")) return 18u;         if (isExtinguishedCampfire) return 38u; if (has("soul_torch") || has("soul_lantern") || has("soul_fire") || has("soul_campfire")) return 19u;         if (has("torch") || has("campfire") || has("jack_o_lantern") || has("lit_pumpkin") || has("fire")) return 20u;         if (has("sea_lantern") || has("conduit") || has("sea_pickle")) return 24u;         if (has("lantern") || has("ochre_froglight") || has("copper_bulb") || has("creaking_heart")) return 21u;         if (has("glowstone") || has("redstone_lamp") || has("shroomlight")) return 22u;         if (has("verdant_froglight") || has("pearlescent_froglight")) return 23u; if (has("lava") || has("beacon")) return 25u;         if (has("iron_block") || has("gold_block") || has("netherite") || has("copper") || has("lightning_rod") || has("raw_iron") || has("raw_gold") || has("anvil") || has("cauldron") || has("hopper") || has("chain") || has("_bars") || has("iron_door") || has("iron_trapdoor") || has("pressure_plate") || has("rail") || has("bell") || has("lodestone") || has("heavy_core") || has("smithing_table") || has("blast_furnace")) return 30u;         if (has("diamond_block") || has("quartz") || has("prismarine") || has("amethyst_block") || has("budding_amethyst")) return 31u;         if (has("polished_") || has("smooth_stone") || has("chiseled_") || has("deepslate_brick") || has("deepslate_tile") || has("reinforced_deepslate") || has("blackstone") || has("smooth_basalt") || has("tuff_brick") || has("obsidian") || has("purpur") || has("glazed_terracotta") || has("stone_block_slab")) return 32u;         if (has("planks") || has("_log") || has("_wood") || has("wooden_") || has("barrel") || has("bookshelf") || has("crafting_table") || has("lectern") || has("composter") || has("note_block") || has("jukebox") || has("chest") || has("oak_") || has("spruce_") || has("birch_") || has("jungle_") || has("acacia_") || has("mangrove_") || has("cherry_") || has("bamboo_") || has("crimson_") || has("warped_")) return 38u;         if (has("wool") || has("carpet") || has("concrete") || has("terracotta") || has("hardened_clay") || has("dirt") || has("podzol") || has("mycelium") || has("grass_block") || has("_path") || has("farmland") || has("mud") || has("moss_block") || has("sand") || has("gravel") || has("clay") || has("snow") || has("hay_block") || has("sponge") || has("netherrack") || has("end_stone")) return 39u;         if (has("banner")) return 0u;         if (has("grass")) return 1u;         return (info.voxelClass != 0u) ? 51u : 0u;     };     info.ipbrClass = classifyIpbr();     if (g_BlockCache.size() > 8192u) {
+    auto classifyIpbr = [&]() noexcept -> uint8_t {         if (isWaterBlk) return 2u; if (has("portal")) return 4u; if (has("glass") || has("ice")) return 3u; if ((isTrueFoliageCutout || has("leaves") || has("azalea") || has("fern") || has("flower") || has("sapling") || has("kelp") || has("seagrass") || has("moss_carpet")) && !has("with_berries") && !has("glow_berries")) return 1u;         if (has("rail")) return 29u;         if (has("iron_ore")) return 40u; if (has("nether_gold_ore")) return 48u; if (has("gold_ore")) return 41u;         if (has("copper_ore")) return 42u; if (has("redstone_ore")) return 43u; if (has("lapis_ore")) return 44u;         if (has("emerald_ore")) return 45u; if (has("diamond_ore")) return 46u; if (has("quartz_ore")) return 47u;         if (has("gilded_blackstone")) return 49u; if (has("ancient_debris")) return 50u;         if (has("redstone_block")) return 33u; if (has("lapis_block")) return 34u; if (has("emerald_block")) return 35u;         if (has("amethyst_cluster") || has("amethyst_bud")) return 36u; if (has("glow_lichen")) return 37u;         if (has("enchanting_table") || has("sculk")) return 11u; if (has("dragon_egg") || has("chorus_flower")) return 12u;         if (has("end_portal_frame") || has("ender_chest") || has("firefly_bush") || has("eyeblossom")) return 13u;         if (has("candle")) return 14u; if (has("crying_obsidian") || has("respawn_anchor")) return 15u;         if (has("brewing_stand")) return 26u; if (has("magma") || has("lava_cauldron") || has("with_berries") || has("glow_berries")) return 16u;         if (has("redstone_torch") || has("powered_repeater") || has("powered_comparator")) return 17u;         if (has("lit_furnace") || has("lit_blast_furnace") || has("lit_smoker") || has("end_rod")) return 18u;         if (isExtinguishedCampfire) return 38u; if (has("soul_torch") || has("soul_lantern") || has("soul_fire") || has("soul_campfire")) return 19u;         if (has("torch") || has("campfire") || has("jack_o_lantern") || has("lit_pumpkin") || has("fire")) return 20u;         if (has("sea_lantern") || has("conduit") || has("sea_pickle")) return 24u;         if (has("lantern") || has("ochre_froglight") || has("copper_bulb") || has("creaking_heart")) return 21u;         if (has("glowstone") || has("redstone_lamp") || has("shroomlight")) return 22u;         if (has("verdant_froglight") || has("pearlescent_froglight")) return 23u; if (has("lava") || has("beacon")) return 25u;         if (has("grate")) return 28u;         if (has("iron_block") || has("gold_block") || has("netherite") || has("copper") || has("lightning_rod") || has("raw_iron") || has("raw_gold") || has("anvil") || has("cauldron") || has("hopper") || has("chain") || has("_bars") || has("iron_door") || has("iron_trapdoor") || has("pressure_plate") || has("rail") || has("bell") || has("lodestone") || has("heavy_core") || has("smithing_table") || has("blast_furnace")) return 30u;         if (has("diamond_block") || has("quartz") || has("prismarine") || has("amethyst_block") || has("budding_amethyst")) return 31u;         if (has("polished_") || has("smooth_stone") || has("chiseled_") || has("deepslate_brick") || has("deepslate_tile") || has("reinforced_deepslate") || has("blackstone") || has("smooth_basalt") || has("tuff_brick") || has("obsidian") || has("purpur") || has("glazed_terracotta") || has("stone_block_slab")) return 32u;         if (has("planks") || has("_log") || has("_wood") || has("wooden_") || has("barrel") || has("bookshelf") || has("crafting_table") || has("lectern") || has("composter") || has("note_block") || has("jukebox") || has("chest") || has("oak_") || has("spruce_") || has("birch_") || has("jungle_") || has("acacia_") || has("mangrove_") || has("cherry_") || has("bamboo_") || has("crimson_") || has("warped_")) return 38u;         if (has("wool") || has("carpet") || has("concrete") || has("terracotta") || has("hardened_clay") || has("dirt") || has("podzol") || has("mycelium") || has("grass_block") || has("_path") || has("farmland") || has("mud") || has("moss_block") || has("sand") || has("gravel") || has("clay") || has("snow") || has("hay_block") || has("sponge") || has("netherrack") || has("end_stone")) return 39u;         if (has("banner")) return 0u;         if (has("grass")) return 1u;         return (info.voxelClass != 0u) ? 51u : 0u;     };     info.ipbrClass = classifyIpbr();     if (g_BlockCache.size() > 8192u) {
         g_BlockCache.clear();
     }
     g_BlockCache.emplace(blkPtr, info);
@@ -1394,6 +1463,22 @@ bool BuildSubchunkMesh(
     auto sampleNeighborClass = [&](int nx, int ny, int nz) noexcept -> uint8_t {
         return sampleNeighborInfo(nx, ny, nz).voxelClass;
     };
+    auto resolveDoorBoundsMeta = [&](int x, int y, int z, uint8_t rawMeta) noexcept -> uint8_t {
+        const bool isUpper = (rawMeta & 16u) != 0u;
+        const CachedBlockInfo comp = sampleNeighborInfo(x, isUpper ? (y - 1) : (y + 1), z);
+        const bool hasComp = (comp.shapeKind == 21u) && (comp.voxelClass == 4u || comp.voxelClass == 7u);
+        // Lower half carries authoritative dir + open_bit; upper half carries door_hinge_bit (combine safely).
+        const uint8_t lowerMeta = isUpper ? (hasComp ? comp.shapeMeta : rawMeta) : rawMeta;
+        const uint8_t upperMeta = isUpper ? rawMeta : (hasComp ? comp.shapeMeta : rawMeta);
+        uint8_t cw = static_cast<uint8_t>(lowerMeta & 3u);
+        const bool open  = (lowerMeta & 4u) != 0u;
+        const bool hinge = ((lowerMeta | upperMeta) & 8u) != 0u;
+        if (open) {
+            cw = static_cast<uint8_t>((cw + (hinge ? 3u : 1u)) & 3u);
+        }
+        static constexpr uint8_t kCwToBounds[4] = { 0u, 2u, 1u, 3u };
+        return static_cast<uint8_t>(8u | kCwToBounds[cw]);
+    };
 
     static constexpr int kDirs[6][3] = {
         { 0,  1,  0 }, { 0, -1,  0 },
@@ -1415,18 +1500,19 @@ bool BuildSubchunkMesh(
                         EmitSubBox(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
                         for (size_t i = 0u; i < 24u && (s + i) < outMesh.cutoutVerts.size(); ++i) {
                             auto& vert = outMesh.cutoutVerts[s + i];
-                            const float lx = std::clamp(vert.position[0] - static_cast<float>(x), 0.001f, 0.999f);
-                            const float ly = std::clamp(vert.position[1] - static_cast<float>(y), 0.001f, 0.999f);
-                            const float lz = std::clamp(vert.position[2] - static_cast<float>(z), 0.001f, 0.999f);
+                            const float lx = std::clamp(vert.position[0] - static_cast<float>(x), 0.004f, 0.996f);
+                            const float ly = std::clamp(vert.position[1] - static_cast<float>(y), 0.004f, 0.996f);
+                            const float lz = std::clamp(vert.position[2] - static_cast<float>(z), 0.004f, 0.996f);
                             if (i < 8u)       { vert.uv[0] = gBase + lx; vert.uv[1] = lz; }
                             else if (i < 16u) { vert.uv[0] = gBase + lz; vert.uv[1] = ly; }
                             else              { vert.uv[0] = gBase + lx; vert.uv[1] = ly; }
                         }
                     } else {
+                        const uint8_t panelMeta = (c.shapeKind == 21u) ? resolveDoorBoundsMeta(x, y, z, c.shapeMeta) : c.shapeMeta;
                         const float uBase = (c.cutoutMaskId > 0u)
                             ? (4096.0f + static_cast<float>(c.cutoutMaskId))
-                            : ((c.shapeKind == 1u) ? 8.0f : 10.0f);
-                        EmitOrientedTrapdoorCutout(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, c.shapeMeta, c.matIdTop, c.matIdSide, uBase);
+                            : 10.0f;
+                        EmitOrientedTrapdoorCutout(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, panelMeta, c.matIdTop, c.matIdSide, uBase);
                     }
                     if (waterloggedGrid[x][y][z]) {
                         for (int d = 0; d < 6; ++d) {
@@ -1624,10 +1710,11 @@ bool BuildSubchunkMesh(
                 } else if (c.shapeKind == 10u) {
                     // w64: Slim 3-texel centered bamboo stalk
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.40625f, 0.0f, 0.40625f, 0.59375f, 1.0f, 0.59375f, c.matIdTop, c.matIdSide, 0u);
-                } else if (c.shapeKind == 11u) {
-                    // w64/w65: Solid oriented 3/16-thick trapdoor or door panel
+                } else if (c.shapeKind == 11u || c.shapeKind == 21u) {
+                    // w64/w65/w68: Solid oriented 3/16-thick trapdoor or synced door panel
+                    const uint8_t panelMeta = (c.shapeKind == 21u) ? resolveDoorBoundsMeta(x, y, z, c.shapeMeta) : c.shapeMeta;
                     float x0, y0, z0, x1, y1, z1;
-                    GetTrapdoorBounds(c.shapeMeta, x0, y0, z0, x1, y1, z1);
+                    GetTrapdoorBounds(panelMeta, x0, y0, z0, x1, y1, z1);
                     EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, x0, y0, z0, x1, y1, z1, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 12u) {
                     // w65: Oriented 5/16-deep wall-mounted shelf (0=north->z[0.6875..1], 1=south->z[0..0.3125], 2=west->x[0.6875..1], 3=east->x[0..0.3125])
@@ -1730,7 +1817,7 @@ bool BuildSubchunkMesh(
                     if (emit) {
                         const uint8_t faceMatId = static_cast<uint8_t>(((d == 0) ? c.matIdTop : c.matIdSide) & 0x3Fu);
                         if (c.voxelClass == 3u && c.transTintId > 0u) EmitCubeFaceUv(verts, indices, x, y, z, d, faceMatId, -static_cast<float>(c.transTintId));
-                        else EmitCubeFace(verts, indices, x, y, z, d, faceMatId);
+                        else EmitCubeFace(verts, indices, x, y, z, d, faceMatId, c.voxelClass == 1u);
                     }
                     if (waterloggedGrid[x][y][z] && nb == 0u) EmitCubeFace(outMesh.waterVerts, outMesh.waterIdx, x, y, z, d, 2u);
                 }
@@ -2262,18 +2349,10 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     static uint32_t sReseedTickCounter = 0u;
     const bool movedChunk = (!g_HasSeededOnce || camCx != mLastSeedCx || camCy != g_LastSeedCy || camCz != mLastSeedCz);
     bool periodicRetry = false;
-    static uint32_t sEmptyClearCycle = 0u;
-    // w56: Throttle idle reseed/swap sweep to 90 ticks (~1.5s) to keep steady-state CPU usage low
     if (!movedChunk && (++sReseedTickCounter >= 90u)) {
         sReseedTickCounter = 0u;
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         periodicRetry = (g_DirtyQueue.size() < 64u);
-        if (periodicRetry && (++sEmptyClearCycle >= 5u)) {
-            sEmptyClearCycle = 0u;
-            g_EmptyBuildCounts.clear();
-            g_EmptyRetryFrame.clear();
-            g_SettledEmptySet.clear();
-        }
     }
     if (movedChunk || periodicRetry) {
         if (movedChunk) {
