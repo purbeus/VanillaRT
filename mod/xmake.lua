@@ -228,7 +228,7 @@ target("vanillart-standalone")
             {tools = {"clang_cl"}}
         )
         set_toolchains("clang-cl")
-        add_syslinks("d3d12", "dxgi", "dxguid", "d3dcompiler", "user32", "kernel32", "gdi32", "advapi32", "shell32", "ole32")
+        add_syslinks("d3d12", "dxgi", "dxguid", "d3dcompiler", "user32", "kernel32", "gdi32", "advapi32", "shell32", "ole32", "windowscodecs")
     end
 
     local sl_dir = get_config("streamline_dir")

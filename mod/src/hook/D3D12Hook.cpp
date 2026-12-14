@@ -1608,7 +1608,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                 targets, hasPreActorCopy, hasTranslucentSplice, hasForwardSplice,
                                 ppCommandLists,
                                 hasPreActorCopy ? static_cast<uint32_t>(actorIdx) : 0u,
-                                static_cast<uint32_t>(opaqueIdx)
+                                hasTranslucentSplice ? static_cast<uint32_t>(transIdx) : static_cast<uint32_t>(opaqueIdx)
                             )) {
                             static const bool sSkipShadowsEnv = []() noexcept {
                                 char buf[16]{};
@@ -3215,8 +3215,17 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
             g_DeferredOpaqueDepths.clear();
             hook.mFrameRes.renderWidth  = 0u;
             hook.mFrameRes.renderHeight = 0u;
-            hook.mFrameRes.outputWidth  = Width;
-            hook.mFrameRes.outputHeight = Height;
+            UINT outW = Width;
+            UINT outH = Height;
+            if ((outW == 0u || outH == 0u) && self != nullptr) {
+                DXGI_SWAP_CHAIN_DESC scDesc{};
+                if (SUCCEEDED(self->GetDesc(&scDesc))) {
+                    outW = scDesc.BufferDesc.Width;
+                    outH = scDesc.BufferDesc.Height;
+                }
+            }
+            hook.mFrameRes.outputWidth  = outW;
+            hook.mFrameRes.outputHeight = outH;
             hook.mResetDlssHistory       = true;
             hook.mLastRgba16fToSrv       = nullptr;
             hook.mGbufferSeenThisFrame   = false;

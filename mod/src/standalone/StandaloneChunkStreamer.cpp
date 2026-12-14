@@ -1,5 +1,6 @@
 #include "standalone/StandaloneChunkStreamer.h"
 #include "core/SettingsStore.h"
+#include "dxr/CutoutAlphaAtlas.h"
 #include "EmissivePalette.h"
 #include "dxr/RenderDragonUnpackPass.h"
 #include "dxr/AccelerationStructureManager.h"
@@ -49,6 +50,7 @@ struct CachedBlockInfo {
     uint8_t isSmallEmit   = 0u;
     uint8_t ipbrClass     = 0u;
     uint8_t transTintId   = 0u;
+    uint16_t cutoutMaskId = 0u; // w66c: 1-based CutoutAlphaAtlas 16x16 WIC bitmask ID (0=procedural fallback)
     float   radiance[3]{};
     float   radius        = 14.0f;
     uint32_t blockTypeId  = 0u;
@@ -363,14 +365,14 @@ void EmitOrientedTrapdoorCutout(
             const float ly = vert.position[1] - static_cast<float>(by);
             const float lz = vert.position[2] - static_cast<float>(bz);
             if (!open) {
-                vert.uv[0] = uBase + lx;
-                vert.uv[1] = lz;
+                vert.uv[0] = uBase + std::clamp(lx, 0.001f, 0.999f);
+                vert.uv[1] = std::clamp(lz, 0.001f, 0.999f);
             } else if (dir <= 1u) {
-                vert.uv[0] = uBase + lz;
-                vert.uv[1] = ly;
+                vert.uv[0] = uBase + std::clamp(lz, 0.001f, 0.999f);
+                vert.uv[1] = std::clamp(ly, 0.001f, 0.999f);
             } else {
-                vert.uv[0] = uBase + lx;
-                vert.uv[1] = ly;
+                vert.uv[0] = uBase + std::clamp(lx, 0.001f, 0.999f);
+                vert.uv[1] = std::clamp(ly, 0.001f, 0.999f);
             }
         } else {
             vert.uv[0] = 0.0f;
@@ -896,9 +898,12 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.matIdSide  = info.matIdTop;
     } else if (isTrapdoorBlk) {
         DecodedBlockStates trds{}; TryReadBlockStatesSafe(blkPtr, trds);
-        const bool isSolidTrapdoor =
+        const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
+        const uint32_t wicMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName);
+        info.cutoutMaskId = static_cast<uint16_t>(wicMask);
+        const bool isSolidTrapdoor = (wicMask == 0u) && (
             has("spruce_trapdoor") || has("dark_oak_trapdoor") || has("crimson_trapdoor") ||
-            has("warped_trapdoor");
+            has("warped_trapdoor"));
         info.matIdTop  = resolveMat64(0);
         info.matIdSide = resolveMat64(2);
         info.shapeMeta = static_cast<uint8_t>((trds.openBit ? 8u : 0u) | (trds.upsideDown ? 4u : 0u) | (trds.direction & 3));
@@ -944,7 +949,13 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
                 static_cast<unsigned>(kCwToBounds[cw]));
             g_LogFn(dbuf);
         }
-        if (!isSolidDoor && dds.upperBlock) {
+        const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
+        std::string halfKey(shortName);
+        halfKey += dds.upperBlock ? "_top" : "_bottom";
+        uint32_t wicMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(halfKey);
+        if (wicMask == 0u) wicMask = dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName);
+        info.cutoutMaskId = static_cast<uint16_t>(wicMask);
+        if (wicMask > 0u || (!isSolidDoor && dds.upperBlock)) {
             info.voxelClass = 7u;
             info.shapeKind  = has("copper") ? 1u : 2u;
         } else {
@@ -959,11 +970,13 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.matIdTop   = resolveMat64(0);
         info.matIdSide  = resolveMat64(2);
     } else if (isGrateBlk) {
-        info.voxelClass = 7u;
-        info.shapeKind  = 3u; // Full-cube copper 4-window grate (uBase = 8.0 on all 6 faces)
-        info.shapeMeta  = 0u;
-        info.matIdTop   = resolveMat64(0);
-        info.matIdSide  = resolveMat64(2);
+        const char* shortName = (std::strncmp(nameBuf, "minecraft:", 10) == 0) ? (nameBuf + 10) : nameBuf;
+        info.voxelClass   = 7u;
+        info.shapeKind    = 3u; // Full-cube copper grate (WIC 16x16 bitmask or uBase=12.0 lattice fallback)
+        info.shapeMeta    = 0u;
+        info.cutoutMaskId = static_cast<uint16_t>(dxr::CutoutAlphaAtlas::Instance().LookupMaskId(shortName));
+        info.matIdTop     = resolveMat64(0);
+        info.matIdSide    = resolveMat64(2);
     } else if (isScaffoldBlk) {
         info.voxelClass = 4u;
         info.shapeKind  = 14u;
@@ -1367,20 +1380,23 @@ bool BuildSubchunkMesh(
                 if (c.voxelClass == 0u) continue;
                 if (c.voxelClass == 7u) {
                     if (c.shapeKind == 3u) {
-                        // w66: Full-cube copper 16x16 lattice grate (uBase = 12.0 on all 6 faces)
+                        // w66c: Full-cube copper grate (WIC 16x16 bitmask 4096+id, fallback 12.0 lattice)
+                        const float gBase = (c.cutoutMaskId > 0u) ? (4096.0f + static_cast<float>(c.cutoutMaskId)) : 12.0f;
                         const size_t s = outMesh.cutoutVerts.size();
                         EmitSubBox(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
                         for (size_t i = 0u; i < 24u && (s + i) < outMesh.cutoutVerts.size(); ++i) {
                             auto& vert = outMesh.cutoutVerts[s + i];
-                            const float lx = vert.position[0] - static_cast<float>(x);
-                            const float ly = vert.position[1] - static_cast<float>(y);
-                            const float lz = vert.position[2] - static_cast<float>(z);
-                            if (i < 8u)       { vert.uv[0] = 12.0f + lx; vert.uv[1] = lz; }
-                            else if (i < 16u) { vert.uv[0] = 12.0f + lz; vert.uv[1] = ly; }
-                            else              { vert.uv[0] = 12.0f + lx; vert.uv[1] = ly; }
+                            const float lx = std::clamp(vert.position[0] - static_cast<float>(x), 0.001f, 0.999f);
+                            const float ly = std::clamp(vert.position[1] - static_cast<float>(y), 0.001f, 0.999f);
+                            const float lz = std::clamp(vert.position[2] - static_cast<float>(z), 0.001f, 0.999f);
+                            if (i < 8u)       { vert.uv[0] = gBase + lx; vert.uv[1] = lz; }
+                            else if (i < 16u) { vert.uv[0] = gBase + lz; vert.uv[1] = ly; }
+                            else              { vert.uv[0] = gBase + lx; vert.uv[1] = ly; }
                         }
                     } else {
-                        const float uBase = (c.shapeKind == 1u) ? 8.0f : 10.0f;
+                        const float uBase = (c.cutoutMaskId > 0u)
+                            ? (4096.0f + static_cast<float>(c.cutoutMaskId))
+                            : ((c.shapeKind == 1u) ? 8.0f : 10.0f);
                         EmitOrientedTrapdoorCutout(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, c.shapeMeta, c.matIdTop, c.matIdSide, uBase);
                     }
                     if (waterloggedGrid[x][y][z]) {
@@ -1757,6 +1773,7 @@ bool StandaloneChunkStreamer::Install(
         std::snprintf(buf, sizeof(buf), "[STANDALONE_CHUNKS] Stage 2 active; hooked RenderChunkBuilder::build at %p", target);
         logFn(buf);
     }
+    dxr::CutoutAlphaAtlas::Instance().InitializeFromHostExe(logFn);
 
     // w66-ao: Install verified Smooth Lighting AO strip detour on RenderChunkBuilder::build_ao (RVA 0x77BB600)
     if (void* aoTarget = reinterpret_cast<void*>(offsets.ResolveVA("RenderChunkBuilder::build_ao")); aoTarget != nullptr) {

@@ -356,6 +356,9 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 reflCol = 0.0; float rSky = 0.0;
         HitInfo rHit;
         if (TraceClosestHit(reflOriginRel, R, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            if ((rHit.instanceFlags & 4u) != 0u) {
+                rHit.worldNormal = normalize(float3(-R.x, max(-R.y, 0.35), -R.z));
+            }
             float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
             reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
@@ -379,6 +382,9 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 R = reflect(-V, gN), reflCol = 0.0; float rSky = 0.0;
         HitInfo rHit;
         if (TraceClosestHit(relPos + gN * 0.03, R, 0.01, 48.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            if ((rHit.instanceFlags & 4u) != 0u) {
+                rHit.worldNormal = normalize(float3(-R.x, max(-R.y, 0.35), -R.z));
+            }
             float3 rw = g_CameraPos.xyz + rHit.worldPos;
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
             reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);

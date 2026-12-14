@@ -360,6 +360,15 @@ bool StylePackManager::ActivatePack(const std::string& packId, core::VanillaRTSe
             else if (k == "exposure" || k == "exposurePct") settings.exposurePct = v;
             else if (k == "saturation" || k == "saturationPct") settings.saturationPct = v;
             else if (k == "contrast" || k == "contrastPct") settings.contrastPct = v;
+            else if (k == "vibrance") settings.vibrance = v;
+            else if (k == "lowerCurve") settings.lowerCurve = v;
+            else if (k == "upperCurve") settings.upperCurve = v;
+            else if (k == "shadowLift") settings.shadowLift = v;
+            else if (k == "highlightDesat") settings.highlightDesat = v;
+            else if (k == "colorTemp") settings.colorTemp = v;
+            else if (k == "colorTint") settings.colorTint = v;
+            else if (k == "vignetteStrength") settings.vignetteStrength = v;
+            else if (k == "toneMapMode") settings.toneMapMode = static_cast<int>(v);
             else if (k == "purkinjeStrength") settings.purkinjeStrength = v;
             else if (k == "starGlareStrength") settings.starGlareStrength = v;
             else if (k == "blocklightWarmth" || k == "blocklightR") settings.blocklightR = v;

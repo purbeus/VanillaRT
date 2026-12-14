@@ -138,6 +138,24 @@ float TraceOpaqueShadowVisibility(
 //   uv.x >= 1.5  -> Class 1: Grass / Ferns / Bushes (uBase = 2.0)
 // and porous 3D tree leaf blocks (uv.x <= -2.5), producing crisp silhouettes without atlas UVs.
 float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas) {
+    // w66c: Automatic 16x16 WIC texture alpha bitmask (100+id = flora, 4096+id = structural doors/trapdoors/grates)
+    if (uv.x >= 99.5) {
+        uint maskId = (uv.x >= 4095.5)
+            ? uint(floor(uv.x - 4096.0 + 0.0001))
+            : uint(floor(uv.x - 100.0 + 0.0001));
+        uint wordCount = 0u, stride = 0u;
+        g_CutoutAlphaMasks.GetDimensions(wordCount, stride);
+        uint maxMasks = wordCount >> 3u;
+        if (maskId > 0u && maskId < maxMasks) {
+            float2 luv = saturate(float2(frac(uv.x), uv.y));
+            uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
+            uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
+            uint   w   = g_CutoutAlphaMasks[maskId * 8u + (iy >> 1u)];
+            uint   bit = ((iy & 1u) * 16u) + ix;
+            return ((w >> bit) & 1u) != 0u ? 1.0 : 0.0;
+        }
+        return 1.0;
+    }
     if (uv.x >= 11.5) {
         float2 luv = saturate(float2(uv.x - 12.0, uv.y));
         uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
@@ -257,7 +275,7 @@ float TraceShadowVisibility(
                 q.CandidateTriangleBarycentrics()
             );
             // w59: Distant upright cross-quad flora (>26m) is sub-pixel: skip without committing to keep meadows fast & clean
-            if (uv.x >= 1.5 && uv.x < 7.5 && candT > 26.0) {
+            if (uv.x >= 1.5 && uv.x < 4000.0 && candT > 26.0) {
                 continue;
             }
             // Far porous canopy leaves (>44m) are sub-pixel: commit immediately to avoid forest Proceed() stalls
@@ -305,7 +323,7 @@ float TraceLocalShadowVisibility(
                 q.CandidatePrimitiveIndex(),
                 q.CandidateTriangleBarycentrics()
             );
-            if (uv.x >= 1.5 && uv.x < 7.5 && candT > 26.0) {
+            if (uv.x >= 1.5 && uv.x < 4000.0 && candT > 26.0) {
                 continue;
             }
             if (uv.x <= -2.5 && candT > 44.0) {
@@ -475,7 +493,7 @@ bool TraceClosestHit(
                 q.CandidatePrimitiveIndex(),
                 q.CandidateTriangleBarycentrics()
             );
-            if (uv.x >= 1.5 && uv.x < 7.5 && candT > 26.0) {
+            if (uv.x >= 1.5 && uv.x < 4000.0 && candT > 26.0) {
                 continue;
             }
             if (uv.x <= -2.5 && candT > 44.0) {

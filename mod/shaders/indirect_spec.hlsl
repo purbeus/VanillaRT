@@ -205,6 +205,9 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
                 ? TraceClosestHit(directOrigin, L, 0.01, reflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, hit)
                 : TraceClosestHitOpaque(directOrigin, L, 0.01, reflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, hit);
             if (gotRefl) {
+                if ((hit.instanceFlags & 4u) != 0u) {
+                    hit.worldNormal = normalize(float3(-L.x, max(-L.y, 0.35), -L.z));
+                }
                 float hSky;
                 specReflRad += F * (hit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + hit.worldPos, hit.worldNormal, length(hit.worldPos), hSky) + DecodeHitEmissive(hit.instanceFlags)) * fadeR;
                 g_OutSpecHitDist[px] = hit.t;

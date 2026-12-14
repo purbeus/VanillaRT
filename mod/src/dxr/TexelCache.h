@@ -80,9 +80,9 @@ public:
 
 private:
     static constexpr uint32_t kFrameSlots          = 3u;
-    static constexpr uint32_t kSrvCount            = 16u; // t1..t16
+    static constexpr uint32_t kSrvCount            = 17u; // t1..t17
     static constexpr uint32_t kUavCount            = 11u; // u0..u10
-    static constexpr uint32_t kDescriptorsPerFrame = 32u; // 16 SRVs + 11 UAVs + 5 pad
+    static constexpr uint32_t kDescriptorsPerFrame = 32u; // 17 SRVs + 11 UAVs + 4 pad
     static constexpr uint32_t kMaxSharcWorkItems   = 131072u;
     static constexpr uint32_t kParamsSlotBytes     = 1024u; // >= sizeof(TexelCacheParams) (896B), 256B aligned
     static_assert(sizeof(abi::TexelCacheParams) <= kParamsSlotBytes, "TexelCacheParams exceeds kParamsSlotBytes");

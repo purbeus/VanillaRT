@@ -277,10 +277,11 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
                                    (mFrameIndex < g_RdLastSpliceFrame || (mFrameIndex - g_RdLastSpliceFrame) > 2u);
             PendingCameraFrame f{};
             if (g_RdNeedsCamDrain.exchange(false, std::memory_order_acq_rel) || frameGap ||
-                mPendingResizeResetFrames > 0u || g_PendingCamQueue.size() > 1u) {
+                mPendingResizeResetFrames > 0u || g_PendingCamQueue.size() >= 3u) {
                 f = g_PendingCamQueue.back();
                 g_PendingCamQueue.clear();
             } else {
+                // w66c: Preserve steady-state true FIFO (size == 1 or 2) for 0-lag G-buffer/camera lock
                 f = g_PendingCamQueue.front();
                 g_PendingCamQueue.pop_front();
             }

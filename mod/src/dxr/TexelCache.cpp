@@ -1,4 +1,5 @@
 #include "dxr/TexelCache.h"
+#include "dxr/CutoutAlphaAtlas.h"
 
 #include "dxr/CompositeDXIL.h"
 #include "dxr/IndirectSpecDXIL.h"
@@ -477,6 +478,8 @@ void TexelCache::Dispatch(
     ID3D12Resource* currVolSrv = currVolumetric ? currVolumetric : blockAtlas;
     CreateTex2DSRV(mDevice.Get(), prevVolSrv, prevVolSrv->GetDesc().Format, cpuAt(14));
     CreateTex2DSRV(mDevice.Get(), currVolSrv, currVolSrv->GetDesc().Format, cpuAt(15));
+    CutoutAlphaAtlas::Instance().EnsureGpuBuffer(mDevice.Get(), cmdList);
+    CreateStructBufSRV(mDevice.Get(), CutoutAlphaAtlas::Instance().Buffer(), sizeof(uint32_t), cpuAt(16));
 
     // UAVs u0..u10 -> slots 16..26
     CreateTex2DUAV(mDevice.Get(), arkeRes.colortex0, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(16));
@@ -706,6 +709,8 @@ void TexelCache::DispatchTranslucent(
         CreateTex2DSRV(mDevice.Get(), currVolumetric, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(15));
     } else {
         CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(15));
+    CutoutAlphaAtlas::Instance().EnsureGpuBuffer(mDevice.Get(), cmdList);
+    CreateStructBufSRV(mDevice.Get(), CutoutAlphaAtlas::Instance().Buffer(), sizeof(uint32_t), cpuAt(16));
     }
     CreateTex2DUAV(mDevice.Get(), arkeRes.colortex5, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(16));
     CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(17));
@@ -771,6 +776,8 @@ void TexelCache::DispatchGlassComposite(
     CreateTex2DSRV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, cpuAt(13));
     CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(14));
     CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(15));
+    CutoutAlphaAtlas::Instance().EnsureGpuBuffer(mDevice.Get(), cmdList);
+    CreateStructBufSRV(mDevice.Get(), CutoutAlphaAtlas::Instance().Buffer(), sizeof(uint32_t), cpuAt(16));
     CreateTex2DUAV(mDevice.Get(), glassRes.colortex5, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(16));
     CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(17));
     CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(18));

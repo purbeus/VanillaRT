@@ -53,6 +53,7 @@ static const uint SHARC_WORK_COUNT_IDX = SHARC_MAX_WORK_ITEMS;
 Texture2D<uint>                     g_InTexelSlot       : register(t14, space0);
 Texture2D<float4>                   g_PrevVolumetric    : register(t15, space0);
 Texture2D<float4>                   g_CurrVolumetricSrv : register(t16, space0);
+StructuredBuffer<uint>              g_CutoutAlphaMasks  : register(t17, space0);
 RWTexture2D<uint>                   g_OutTexelSlot      : register(u5, space0);
 RWStructuredBuffer<TexelCacheEntry> g_TexelCache        : register(u6, space0);
 RWStructuredBuffer<uint2>           g_SharcWorkList     : register(u7, space0);
