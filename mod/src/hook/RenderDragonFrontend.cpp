@@ -3,6 +3,7 @@
 #include "dxr/ActorGeometryCapture.h"
 #include "dxr/RdNeutralExposureDXIL.h"
 #include "dxr/RdNeutralVolumeDXIL.h"
+#include "dxr/RdSelectionOutlinePsDXIL.h"
 #include "hook/D3D12ArkeHook.h"
 
 #include <cstdio>
@@ -217,6 +218,20 @@ bool IsWaterPrepassShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BY
     if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && g_WaterPrepassDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
     return false;
 }
+bool IsSelectionOutlineShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
+    // w89: Exact unique BlockSelectionOutline.material.bin VS/PS digests (0 collisions across all 158 retail materials)
+    static const std::unordered_set<std::string> kSelDigests = {
+        "494DF6244A03E43F2E151EB32125D702",
+        "1C5D9A4FF319239B2021F75A85011F2A",
+        "EFF19279E3C162EC4DA066FCD5DB193D",
+        "BC05F730FD5EF0C90D1974E9BD429CC6",
+        "72EAA9C8E6AEA26216710E12FA746FBE",
+        "F437942F51FE28405ED14E3B1DE59303",
+    };
+    if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && kSelDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
+    if (ps.pShaderBytecode && ps.BytecodeLength >= 32u && kSelDigests.count(ExtractDxbcHex16(ps.pShaderBytecode, ps.BytecodeLength))) return true;
+    return false;
+}
 struct FeSubobjLayout {
     size_t innerOff  = 0u;
     size_t innerSize = 0u;
@@ -338,14 +353,15 @@ void RenderDragonFrontend::ClearCmdSkipTable() noexcept {
 }
 
 void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso, const D3D12_PIPELINE_STATE_STREAM_DESC* streamDesc) noexcept {
-    (void)device;
-    (void)streamDesc;
+    static thread_local bool tl_CreatingSelPso = false;
     InitializeOnce();
-    if (!mEnabled || desc == nullptr || pso == nullptr) return;
+    if (tl_CreatingSelPso || !mEnabled || desc == nullptr || pso == nullptr) return;
     EnsureSkipMaterialDigestsLoaded();
     PsoClass cls = PsoClass::Unknown;
     if (IsUiKeepShader(desc->VS, desc->PS)) {
         cls = PsoClass::UiKeep;
+    } else if (IsSelectionOutlineShader(desc->VS, desc->PS)) {
+        cls = PsoClass::SelectionOutline;
     } else if (IsExactSkipShader(desc->VS, desc->PS)) {
         cls = PsoClass::ExactSkip;
     } else if (desc->NumRenderTargets == 0u &&
@@ -381,9 +397,75 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
         }
     }
 
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> selCompPso;
+    if (cls == PsoClass::SelectionOutline && device != nullptr && desc->NumRenderTargets >= 1u &&
+        (desc->RTVFormats[0] == DXGI_FORMAT_R11G11B10_FLOAT || desc->RTVFormats[0] == DXGI_FORMAT_R16G16B16A16_FLOAT)) {
+        const D3D12_SHADER_BYTECODE newPs{ kRdSelectionOutlinePsDXIL, sizeof(kRdSelectionOutlinePsDXIL) };
+        HRESULT hr = E_FAIL;
+        if (streamDesc != nullptr && streamDesc->pPipelineStateSubobjectStream != nullptr && streamDesc->SizeInBytes >= 8u) {
+            Microsoft::WRL::ComPtr<ID3D12Device2> dev2;
+            if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dev2))) && dev2 != nullptr) {
+                std::vector<uint8_t> streamCopy(
+                    static_cast<const uint8_t*>(streamDesc->pPipelineStateSubobjectStream),
+                    static_cast<const uint8_t*>(streamDesc->pPipelineStateSubobjectStream) + streamDesc->SizeInBytes
+                );
+                bool patchedPs = false;
+                size_t off = 0u;
+                while (off + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) <= streamCopy.size()) {
+                    D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st{};
+                    std::memcpy(&st, streamCopy.data() + off, sizeof(st));
+                    const FeSubobjLayout lay = GetFeSubobjLayout(st);
+                    if (lay.stride == 0u || off + lay.innerOff + lay.innerSize > streamCopy.size()) break;
+                    if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS) {
+                        std::memcpy(streamCopy.data() + off + lay.innerOff, &newPs, sizeof(newPs));
+                        patchedPs = true;
+                    } else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND) {
+                        D3D12_BLEND_DESC bd{};
+                        std::memcpy(&bd, streamCopy.data() + off + lay.innerOff, sizeof(bd));
+                        bd.RenderTarget[0].BlendEnable           = FALSE;
+                        bd.RenderTarget[0].LogicOpEnable         = FALSE;
+                        bd.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+                        std::memcpy(streamCopy.data() + off + lay.innerOff, &bd, sizeof(bd));
+                    }
+                    off += lay.stride;
+                }
+                if (patchedPs) {
+                    D3D12_PIPELINE_STATE_STREAM_DESC modStream{};
+                    modStream.SizeInBytes                   = streamCopy.size();
+                    modStream.pPipelineStateSubobjectStream = streamCopy.data();
+                    tl_CreatingSelPso = true;
+                    hr = dev2->CreatePipelineState(&modStream, IID_PPV_ARGS(&selCompPso));
+                    tl_CreatingSelPso = false;
+                }
+            }
+        } else if (desc->pRootSignature != nullptr) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC gd = *desc;
+            gd.PS = newPs;
+            gd.BlendState.RenderTarget[0].BlendEnable           = FALSE;
+            gd.BlendState.RenderTarget[0].LogicOpEnable         = FALSE;
+            gd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+            gd.CachedPSO = {};
+            tl_CreatingSelPso = true;
+            hr = device->CreateGraphicsPipelineState(&gd, IID_PPV_ARGS(&selCompPso));
+            tl_CreatingSelPso = false;
+        }
+        if (FAILED(hr)) selCompPso.Reset();
+        static std::atomic<uint32_t> sSelLogCnt{ 0u };
+        if (sSelLogCnt.fetch_add(1u, std::memory_order_relaxed) < 4u) {
+            char sbuf[224]{};
+            std::snprintf(sbuf, sizeof(sbuf), "[RD_SEL_PSO] via=%s orig=%p comp=%p rtv0=%u dsv=%u hr=0x%08X",
+                (streamDesc != nullptr) ? "stream" : "gfxDesc", static_cast<void*>(pso), static_cast<void*>(selCompPso.Get()),
+                static_cast<unsigned>(desc->RTVFormats[0]), static_cast<unsigned>(desc->DSVFormat), static_cast<unsigned>(hr));
+            D3D12ArkeHook::LogInfoLine(sbuf);
+            D3D12ArkeHook::LogCalibrationLine(sbuf);
+        }
+    }
     if (cls != PsoClass::Unknown) {
         std::unique_lock<std::shared_mutex> lk(mPsoMutex);
         mPsoClasses[pso] = cls;
+        if (selCompPso != nullptr) {
+            mSelectionPsoMap[pso] = std::move(selCompPso);
+        }
         mClassifiedGfxPsos.fetch_add(1u, std::memory_order_relaxed);
     }
 }
@@ -920,6 +1002,7 @@ bool RenderDragonFrontend::ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) co
         return false;
     }
     if (pso == static_cast<uint8_t>(PsoClass::UiKeep) ||
+        pso == static_cast<uint8_t>(PsoClass::SelectionOutline) ||
         om == 4u) {
         return false;
     }
@@ -1041,6 +1124,22 @@ ID3D12PipelineState* RenderDragonFrontend::ResolveNeutralPsoForDispatch(ID3D12Gr
         }
     }
     return neutralPso;
+}
+
+ID3D12PipelineState* RenderDragonFrontend::ResolveSelectionOutlinePso(ID3D12PipelineState* origPso) const noexcept {
+    if (!mEnabled || origPso == nullptr || !mLastFrameSpliced.load(std::memory_order_relaxed)) {
+        return nullptr;
+    }
+    std::shared_lock<std::shared_mutex> lk(mPsoMutex);
+    auto it = mSelectionPsoMap.find(origPso);
+    if (it == mSelectionPsoMap.end()) {
+        return nullptr;
+    }
+    static std::atomic<bool> sLoggedSelBind{ false };
+    if (!sLoggedSelBind.exchange(true, std::memory_order_acq_rel)) {
+        D3D12ArkeHook::LogInfoLine("[RD_SEL_OUTLINE] Active companion HDR sentinel PSO bound on spliced frame");
+    }
+    return it->second.Get();
 }
 
 bool RenderDragonFrontend::IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {

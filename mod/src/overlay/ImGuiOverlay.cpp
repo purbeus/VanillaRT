@@ -427,6 +427,14 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 const char* reflexModes[] = { "Off", "On (Low Latency)", "On + Boost" };
                 changed |= ImGui::Combo("NVIDIA Reflex Low Latency", &s.reflexMode, reflexModes, 3);
                 if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Eliminates CPU-to-GPU render queue latency via Streamline Reflex/PCL."); }
+                const char* postAaModes[] = { "Off", "Silhouette (DitherTracer)", "Full FXAA (VibrantPT)" };
+                changed |= ImGui::Combo("Post-Pass Anti-Aliasing", &s.postAaMode, postAaModes, 3);
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Smooths post-DLSS 4K edges (glass, grates, water, forward items, silhouettes) in ~0.2ms without a second DLSS pass."); }
+                changed |= ImGui::Checkbox("Sub-Pixel 4K Unpack Jitter (DLSS-RR AA)", &s.subpixelUnpackJitter);
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Cycles exact 3x3 (Ultra Perf) / 2x2 (Perf) native-4K G-buffer taps with matching DLSS-RR jitterOffset for ~0.00ms temporal AA."); }
+                const char* selModes[] = { "Dynamic Contrast", "White", "Classic Black", "Off" };
+                changed |= ImGui::Combo("Block Selection Outline", &s.selectionOutlineMode, selModes, 4);
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Dynamic Contrast auto-switches between crisp white on dark blocks and charcoal on bright blocks."); }
 
                 changed |= ImGui::Checkbox("Half-Rate GI (DLSS-RR)", &s.halfRateGi);
                 if (ImGui::IsItemHovered()) {

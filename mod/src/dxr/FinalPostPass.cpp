@@ -4,6 +4,7 @@
 #include "dxr/BloomPrefilterDXIL.h"
 #include "dxr/BloomDownsampleDXIL.h"
 #include "dxr/BloomUpsampleDXIL.h"
+#include "dxr/PostAaDXIL.h"
 #include "dxr/HdrBlitVSDXIL.h"
 #include "dxr/HdrBlitPSDXIL.h"
 
@@ -208,7 +209,8 @@ bool FinalPostPass::Initialize(ID3D12Device* device) {
     if (!makePso(kFinalPostDXIL,       sizeof(kFinalPostDXIL),       mPipelineState) ||
         !makePso(kBloomPrefilterDXIL,  sizeof(kBloomPrefilterDXIL),  mBloomPrefilterPSO) ||
         !makePso(kBloomDownsampleDXIL, sizeof(kBloomDownsampleDXIL), mBloomDownsamplePSO) ||
-        !makePso(kBloomUpsampleDXIL,   sizeof(kBloomUpsampleDXIL),   mBloomUpsamplePSO)) {
+        !makePso(kBloomUpsampleDXIL,   sizeof(kBloomUpsampleDXIL),   mBloomUpsamplePSO) ||
+        !makePso(kPostAaDXIL,          sizeof(kPostAaDXIL),          mPostAaPSO)) {
         Shutdown();
         return false;
     }
@@ -344,6 +346,7 @@ void FinalPostPass::Shutdown() noexcept {
     mBloomQtrA.Reset();
     mBloomEighth.Reset();
     mBloomQtrB.Reset();
+    mPostAaScratch.Reset();
     mDummyTex.Reset();
     mCbUpload.Reset();
     mBlitRtvHeap.Reset();
@@ -351,6 +354,7 @@ void FinalPostPass::Shutdown() noexcept {
     mDescriptorHeap.Reset();
     mBlitPSO.Reset();
     mBlitRootSignature.Reset();
+    mPostAaPSO.Reset();
     mBloomUpsamplePSO.Reset();
     mBloomDownsamplePSO.Reset();
     mBloomPrefilterPSO.Reset();
@@ -374,6 +378,7 @@ void FinalPostPass::DeferReleaseSizedResources() noexcept {
     mBloomQtrA.Reset();
     mBloomEighth.Reset();
     mBloomQtrB.Reset();
+    mPostAaScratch.Reset();
     mScratchW     = 0u;
     mScratchH     = 0u;
     mBloomQtrW    = 0u;
@@ -595,8 +600,8 @@ void FinalPostPass::Dispatch(
     cb.bloomEighthSize[1]  = mBloomEighthH;
     cb.biomeGradeParams[0] = biomeGradeTemp;
     cb.biomeGradeParams[1] = biomeGradeSat;
-    cb.biomeGradeParams[2] = 0.0f;
-    cb.biomeGradeParams[3] = 0.0f;
+    cb.biomeGradeParams[2] = static_cast<float>(std::clamp(settings.postAaMode, 0, 2));
+    cb.biomeGradeParams[3] = static_cast<float>(std::clamp(settings.selectionOutlineMode, 0, 3));
     cb.postGradeA[0] = settings.contrastPct;
     cb.postGradeA[1] = settings.agxPunch;
     cb.postGradeA[2] = settings.bloomThreshold;
@@ -724,12 +729,36 @@ void FinalPostPass::Dispatch(
     CreateTexSRV(mDevice.Get(), specAlbRes,          DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(3u, 10u));
     CreateTexSRV(mDevice.Get(), handDepthInput ? handDepthInput : mDummyTex.Get(),
                  handDepthInput ? ResolveDepthSrvFmt(handDepthInput->GetDesc().Format) : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 11u));
-    CreateTexUAV(mDevice.Get(), nativeRes.colortex5, nativeRes.colortex5->GetDesc().Format, cpuAt(3u, 12u));
+    bool runPostAa = (settings.postAaMode > 0) && (cb.debugView == 0u) && (mPostAaPSO != nullptr);
+    if (runPostAa && !mPostAaScratch) {
+        runPostAa = CreateUavTex2D(mDevice.Get(), outW, outH, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, mPostAaScratch);
+    }
+    ID3D12Resource* finalOutRes = runPostAa ? mPostAaScratch.Get() : nativeRes.colortex5;
+    CreateTexUAV(mDevice.Get(), finalOutRes, finalOutRes->GetDesc().Format, cpuAt(3u, 12u));
 
     cmdList->SetPipelineState(mStyleOverridePso ? mStyleOverridePso : mPipelineState.Get());
     cmdList->SetComputeRootDescriptorTable(1u, gpuAt(3u, 0u));
     cmdList->SetComputeRootDescriptorTable(2u, gpuAt(3u, 12u));
     cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);
+
+    if (runPostAa) {
+        D3D12_RESOURCE_BARRIER aaToSrv = MakeTransition(mPostAaScratch.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        cmdList->ResourceBarrier(1u, &aaToSrv);
+        CreateTexSRV(mDevice.Get(), mPostAaScratch.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(4u, 0u));
+        for (uint32_t k = 1u; k <= 11u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(4u, k));
+        CreateTexSRV(mDevice.Get(), nativeRes.colortex3,  DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(4u, 4u));
+        CreateTexSRV(mDevice.Get(), nativeRes.depthtex0,  depthFmt,                       cpuAt(4u, 8u));
+        if (handDepthInput != nullptr) {
+            CreateTexSRV(mDevice.Get(), handDepthInput, ResolveDepthSrvFmt(handDepthInput->GetDesc().Format), cpuAt(4u, 11u));
+        }
+        CreateTexUAV(mDevice.Get(), nativeRes.colortex5, nativeRes.colortex5->GetDesc().Format, cpuAt(4u, 12u));
+        cmdList->SetPipelineState(mPostAaPSO.Get());
+        cmdList->SetComputeRootDescriptorTable(1u, gpuAt(4u, 0u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(4u, 12u));
+        cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);
+        D3D12_RESOURCE_BARRIER aaToUav = MakeTransition(mPostAaScratch.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        cmdList->ResourceBarrier(1u, &aaToUav);
+    }
 
     // 5. Restore mHdrTarget -> UNORDERED_ACCESS for next frame's DLSS-RR + CSTranslucent
     if (externalHdrInput == nullptr || bindPreFwdHdr) {

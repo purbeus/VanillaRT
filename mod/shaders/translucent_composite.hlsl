@@ -375,10 +375,22 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         g_OutColor0[px] = float4((any(isnan(radiance)) || any(isinf(radiance))) ? behindCol : clamp(radiance, 0.0, 64.0), 1.0);
         return;
     } else if (c7.a > 0.88) {
-        // 1.00: Emissive translucent portal (Nether portal swirl): vivid violet-magenta glow over dimmed backdrop
-        float swirlLum = max(albedo.r, max(albedo.g, albedo.b));
-        float3 portalCore = albedo * float3(1.45, 0.55, 1.65) * 4.4 + float3(0.32, 0.02, 0.62) * (0.45 + 0.85 * swirlLum);
-        radiance = behindCol * (1.0 - saturate(alpha * 0.78)) + portalCore * saturate(alpha * 1.15);
+        // w89: Multi-layer parallax Nether portal dimensional vortex
+        float  pTime = float(g_FrameIndex & 0xFFFFu) * 0.032;
+        bool   pSnap = IsDitherTracerTexelSnap();
+        float3 vortex = float3(0.0, 0.0, 0.0);
+        [unroll] for (uint li = 0u; li < 4u; ++li) {
+            float  dL  = 0.25 + float(li) * 0.38;
+            float3 qP  = worldPos - V * dL;
+            if (pSnap) qP = floor(qP * 16.0) * (1.0 / 16.0);
+            float  ang = pTime * (0.75 + 0.35 * float(li)) + float(li) * 1.7;
+            float  s1  = sin(qP.x * 4.2 + qP.z * 4.2 + ang) * cos(qP.y * 4.5 - ang * 0.8);
+            float  s2  = sin((qP.x - qP.z) * 7.5 - qP.y * 5.2 + ang * 1.3);
+            float  ed  = smoothstep(0.05, 0.92, 0.5 + 0.32 * s1 + 0.28 * s2);
+            vortex    += lerp(float3(0.28, 0.02, 0.62), float3(1.25, 0.32, 1.75), ed) * (ed * rcp(1.0 + float(li) * 0.55) * 0.75);
+        }
+        float3 portalCore = albedo * float3(1.35, 0.45, 1.55) * 2.8 + vortex;
+        radiance = behindCol * (1.0 - saturate(alpha * 0.82)) + portalCore * saturate(alpha * 1.10);
     } else if (c7.a > 0.62) {
         // 0.75: Crisp reflective glass & ice (w59: 16x16 texel-locked in DitherTracer, smooth in VibrantPT)
         float3 gN = (dot(N, V) < 0.0) ? -N : N;
@@ -511,15 +523,14 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         }
         float3 reflCol = 0.0; float rSky = 0.0;
         uint   reflQ   = GetReflectionQuality();
-        float  waterReflMaxDist = (reflQ >= 1u) ? 160.0 : 0.0;
+        // w89: Honor Performance (56m) / High (96m) reflection budgets and quad-share mid/far 4K water reflections
+        float  waterReflMaxDist = (reflQ >= 2u) ? 96.0 : ((reflQ == 1u) ? 56.0 : 0.0);
         bool   doTrace = true;
-        if (useWaterTexelSnap && quadAllTopWater) {
+        if (quadAllTopWater) {
             int  l0x = QuadReadLaneAt(texId.x, 0u);
             int  l0y = QuadReadLaneAt(texId.y, 0u);
             bool sameAsL0 = (texId.x == l0x && texId.y == l0y);
-            // w70: Lane 0 of every 2x2 quad must ALWAYS trace (WaveGetLaneIndex() & 3u) == 0u;
-            // gating on (dtid.x & 1)==0 && (dtid.y & 1)==0 left every odd row Lane 0 un-traced -> black horizontal stripes!
-            doTrace = (((WaveGetLaneIndex() & 3u) == 0u) || (!sameAsL0 && distToCam < 18.0));
+            doTrace = (((WaveGetLaneIndex() & 3u) == 0u) || (useWaterTexelSnap && !sameAsL0 && distToCam < 10.0));
         }
         if (doTrace) {
             HitInfo rHit;
@@ -535,12 +546,12 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
                 float3 sDirT = normalize(g_SunDir.xyz);
                 float  glint = pow(saturate(dot(wN, normalize(V_w + sDirT))), 160.0) * ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z);
                 if (glint > 0.005) {
-                    float gVis = TraceOpaqueShadowVisibility(snapRelPos + wN * 0.04, sDirT, 0.02, 160.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                    float gVis = TraceOpaqueShadowVisibility(snapRelPos + wN * 0.04, sDirT, 0.02, max(waterReflMaxDist, 32.0), RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
                     reflCol += g_SunRadiance.rgb * (glint * gVis * 1.8);
                 }
             }
         }
-        if (useWaterTexelSnap && quadAllTopWater) {
+        if (quadAllTopWater) {
             float3 l0Refl = QuadReadLaneAt(reflCol, 0u);
             float  l0Sky  = QuadReadLaneAt(rSky, 0u);
             if (!doTrace) { reflCol = l0Refl; rSky = l0Sky; }

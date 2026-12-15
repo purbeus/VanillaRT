@@ -40,7 +40,10 @@ public:
         uint32_t                            srcHeight,
         uint32_t                            dstWidth,
         uint32_t                            dstHeight,
-        ID3D12Resource*                     preActorDepth = nullptr
+        ID3D12Resource*                     preActorDepth = nullptr,
+        bool                                useExactSubPx = false,
+        uint32_t                            subOx         = 0u,
+        uint32_t                            subOy         = 0u
     );
 
     void DispatchTranslucent(

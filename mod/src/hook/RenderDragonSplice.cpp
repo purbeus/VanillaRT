@@ -431,6 +431,29 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         entSnap = g_EntityMotionBoxes;
         D3D12ArkeHook::NotifyEntityMotionConsumed();
     }
+    uint32_t subOx = 0u, subOy = 0u;
+    bool useExactSubPx = false;
+    if (core::SettingsStore::Instance().Snapshot().subpixelUnpackJitter &&
+        !srOff && mStreamline->IsDLSSRRSupported() && !resetHist &&
+        scaledW > 0u && scaledH > 0u && scaledW < targets.width && scaledH < targets.height) {
+        if (targets.width == scaledW * 3u && targets.height == scaledH * 3u) {
+            static constexpr uint32_t kSub3[9][2] = {
+                {1u,1u}, {0u,0u}, {2u,2u}, {0u,2u}, {2u,0u}, {1u,0u}, {2u,1u}, {0u,1u}, {1u,2u}
+            };
+            const uint32_t sIdx = frameIdx % 9u;
+            subOx = kSub3[sIdx][0]; subOy = kSub3[sIdx][1];
+            jitter.xPx = 0.5f - (static_cast<float>(subOx) + 0.5f) / 3.0f;
+            jitter.yPx = 0.5f - (static_cast<float>(subOy) + 0.5f) / 3.0f;
+            useExactSubPx = true;
+        } else if (targets.width == scaledW * 2u && targets.height == scaledH * 2u) {
+            static constexpr uint32_t kSub2[4][2] = { {0u,0u}, {1u,1u}, {1u,0u}, {0u,1u} };
+            const uint32_t sIdx = frameIdx % 4u;
+            subOx = kSub2[sIdx][0]; subOy = kSub2[sIdx][1];
+            jitter.xPx = 0.5f - (static_cast<float>(subOx) + 0.5f) / 2.0f;
+            jitter.yPx = 0.5f - (static_cast<float>(subOy) + 0.5f) / 2.0f;
+            useExactSubPx = true;
+        }
+    }
     g_RdUnpackPass.Dispatch(
         listA1,
         targets.gbuf1Unorm8,
@@ -444,7 +467,8 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         liveTuning.entityMotionVectors,
         targets.width, targets.height,
         scaledW, scaledH,
-        (hasPreActorCopy && mPreActorDepth != nullptr) ? mPreActorDepth.Get() : nullptr
+        (hasPreActorCopy && mPreActorDepth != nullptr) ? mPreActorDepth.Get() : nullptr,
+        useExactSubPx, subOx, subOy
     );
 
     mStateTracker->TransitionPostRenderDragonUnpack(listA1, targets.opaqueDepth);

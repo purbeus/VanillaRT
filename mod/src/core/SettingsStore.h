@@ -19,6 +19,9 @@ struct VanillaRTSettings {
     int   dlssMode            = 1; // 0=UltraPerf, 1=Perf, 2=Balanced, 3=Quality, 4=DLAA
     int   dlssRrPreset        = 1; // 0=PresetD, 1=PresetE (Balanced), 2=PresetF (Transformer HQ), 3=eDefault
     int   reflexMode          = 1; // w88: 0=Off, 1=On (Low Latency), 2=On + Boost
+    int   postAaMode          = 1; // w89: 0=Off, 1=Silhouette (DitherTracer), 2=Full FXAA
+    bool  subpixelUnpackJitter = true; // w89: Exact 2x2/3x3 native-4K sub-pixel unpack jitter for DLSS-RR AA
+    int   selectionOutlineMode = 0; // w89: 0=Dynamic Contrast, 1=White, 2=Classic Black, 3=Off
     bool  halfRateGi          = false; // w75: Checkerboard 0.5 spp quad-shared 1-bounce GI under DLSS-RR (default off for v1.0.0 fidelity)
     int   directLightSamples  = 1; // 0=Low(2+2), 1=Balanced(4+2), 2=High(8+4)
     int   volumetricQuality   = 1; // 0=Off, 1=Performance, 2=High

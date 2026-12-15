@@ -1464,7 +1464,13 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetPipelineState(
         std::lock_guard<std::mutex> lock(shard.mutex);
         shard.map[self].pipelineState = pPipelineState;
     }
-    hook.mOrigSetPipelineState(self, pPipelineState);
+    ID3D12PipelineState* effectivePso = pPipelineState;
+    if (g_InternalCallDepth == 0 && pPipelineState != nullptr) {
+        if (ID3D12PipelineState* compPso = RenderDragonFrontend::Instance().ResolveSelectionOutlinePso(pPipelineState)) {
+            effectivePso = compPso;
+        }
+    }
+    hook.mOrigSetPipelineState(self, effectivePso);
 }
 
 void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(

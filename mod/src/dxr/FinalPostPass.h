@@ -57,7 +57,7 @@ public:
 
 private:
     static constexpr uint32_t kFrameSlots         = 4u;
-    static constexpr uint32_t kSubTablesPerSlot   = 4u;  // Prefilter, Downsample, Upsample, FinalPost
+    static constexpr uint32_t kSubTablesPerSlot   = 5u;  // Prefilter, Downsample, Upsample, FinalPost, PostAA
     static constexpr uint32_t kDescriptorsPerSub  = 13u; // 12 SRVs (t0..t11) + 1 UAV (u0)
     static constexpr uint32_t kDescriptorsPerSlot = kSubTablesPerSlot * kDescriptorsPerSub;
     static constexpr uint64_t kCbSlotBytes        = 512ull;
@@ -71,6 +71,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomPrefilterPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomDownsamplePSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBloomUpsamplePSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>  mPostAaPSO;
     Microsoft::WRL::ComPtr<ID3D12RootSignature>  mBlitRootSignature;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>  mBlitPSO;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mDescriptorHeap;
@@ -81,6 +82,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomQtrA;     // Invariant state: NON_PIXEL_SHADER_RESOURCE
     Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomEighth;   // Invariant state: NON_PIXEL_SHADER_RESOURCE
     Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomQtrB;     // Invariant state: NON_PIXEL_SHADER_RESOURCE
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mPostAaScratch; // Lazy RGBA8 intermediate when postAaMode > 0 (UNORDERED_ACCESS)
     Microsoft::WRL::ComPtr<ID3D12Resource>       mDummyTex;
     uint8_t*                                     mMappedCb = nullptr;
     uint32_t                                     mScratchW = 0u;

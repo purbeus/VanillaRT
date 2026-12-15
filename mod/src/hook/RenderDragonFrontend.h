@@ -99,6 +99,7 @@ public:
     [[nodiscard]] bool IsCommandListMainOpaqueGbuf(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept;
     [[nodiscard]] ID3D12PipelineState* ResolveNeutralPsoForDispatch(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState** outOrigPso = nullptr) noexcept;
+    [[nodiscard]] ID3D12PipelineState* ResolveSelectionOutlinePso(ID3D12PipelineState* origPso) const noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
 
     void OnPresent(uint32_t frameIndex) noexcept;
@@ -134,6 +135,7 @@ private:
         UiKeep            = 8u,  // Exact UI* / UIText / Gameface digests (NEVER skipped across resize/menu)
         VvNeutralVolume       = 9u,  // VolumeScattering output pass -> swapped to deterministic (0,0,0,1) Neutral PSO on spliced frames
         VvNeutralExposure     = 10u, // LuminanceHistogram output pass -> swapped to deterministic 0.18f Neutral PSO on spliced frames
+        SelectionOutline      = 11u, // w89: BlockSelectionOutline.material.bin -> companion HDR sentinel PS for dynamic-contrast outlines
     };
 
     static constexpr uint32_t kCmdSkipTableSize = 512u;
@@ -196,6 +198,7 @@ private:
     mutable std::shared_mutex                                                     mPsoMutex;
     std::unordered_map<ID3D12PipelineState*, PsoClass>                            mPsoClasses;
     std::unordered_map<ID3D12PipelineState*, Microsoft::WRL::ComPtr<ID3D12PipelineState>> mNeutralPsoMap;
+    std::unordered_map<ID3D12PipelineState*, Microsoft::WRL::ComPtr<ID3D12PipelineState>> mSelectionPsoMap;
     std::array<CmdSkipEntry, kCmdSkipTableSize>    mCmdSkipTable{};
 };
 

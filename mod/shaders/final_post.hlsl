@@ -506,6 +506,9 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
         float2 suv   = clamp(uv + kBox[i] * srcTexel, 0.001, 0.999);
         float3 s     = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
         if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+            if (max(s.r, max(s.g, s.b)) > 120.0) {
+                s = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+            }
             float c7b = g_Color7.SampleLevel(g_PointClamp, suv, 0).a;
             if (c7b > 0.10 && c7b < 0.85) {
                 // w46: Sample clean DXR glass/water (g_Color0) instead of Mojang hazy cyan glass pane in deferredHdr
@@ -799,12 +802,22 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     }
 
     float3 hdr;
+    bool isSelOutlinePx = false;
     if (g_DebugView == 1u) {
         hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
     } else {
         float handD   = ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) ? g_HandDepth.Load(int3(px, 0)) : 1.0;
         bool isHandPx = ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) && (handD > 1e-5 && handD < (1.0 - 1e-5));
-        hdr = max(g_SrcColor5.SampleLevel(g_LinearClamp, isHandPx ? uv : sampleUv, 0).rgb, 0.0);
+        if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && !isHandPx) {
+            float3 exactFwd = max(g_SrcColor5.Load(int3(px, 0)).rgb, 0.0);
+            isSelOutlinePx  = (exactFwd.r > 120.0 && exactFwd.g > 120.0 && exactFwd.b > 120.0);
+        }
+        hdr = isSelOutlinePx
+            ? max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0)
+            : max(g_SrcColor5.SampleLevel(g_LinearClamp, isHandPx ? uv : sampleUv, 0).rgb, 0.0);
+        if (!isSelOutlinePx && !isHandPx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && max(hdr.r, max(hdr.g, hdr.b)) > 120.0) {
+            hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+        }
         if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && !isHandPx) {
             float c7a = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
             if (c7a > 0.10 && c7a < 0.85) {
@@ -825,7 +838,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         bool isFwdOverlayHand = isHandPx;
         bool isRailRelit      = false;
         float beaconW         = 0.0;
-        if (!isFwdOverlayHand && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
+        if (!isFwdOverlayHand && !isSelOutlinePx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             float c7Chk = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
             if (c7Chk <= 0.10) {
                 float3 preF    = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
@@ -909,8 +922,28 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                             ? smoothstep(1.45, 2.75, hdrPeak)
                             : 0.0;
                         if (isPortalFwd) {
-                            // Vivid purple emissive Nether portal compensation at 0.20x pre-exposure
-                            hdr = preF + fwdAdd * (3.20 * rcp(1.0 + fLum * 0.85));
+                            // w89: Multi-layer parallax dimensional Nether portal vortex (16x16 quantized in DitherTracer, smooth in VibrantPT)
+                            float  pDep   = (g_GbufSize.x > 1u && g_GbufSize.y > 1u) ? g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0) : 0.5;
+                            float3 pRel   = ReconstructRelPos(sampleUv, pDep);
+                            float3 pDir   = (dot(pRel, pRel) > 1e-6) ? normalize(pRel) : float3(0.0, 0.0, 1.0);
+                            float3 pW     = g_CamPos.xyz + pRel;
+                            float  pTime  = g_CamUp.w * 1.15;
+                            bool   pSnap  = ((g_Flags & POST_FLAG_TEXEL_SNAP) != 0u);
+                            float3 vortex = float3(0.0, 0.0, 0.0);
+                            [unroll] for (uint li = 0u; li < 4u; ++li) {
+                                float  depthL = 0.25 + float(li) * 0.38;
+                                float3 qP     = pW + pDir * depthL;
+                                if (pSnap) qP = floor(qP * 16.0) * (1.0 / 16.0);
+                                float  ang    = pTime * (0.75 + 0.35 * float(li)) + float(li) * 1.7;
+                                float  s1     = sin(qP.x * 4.2 + qP.z * 4.2 + ang) * cos(qP.y * 4.5 - ang * 0.8);
+                                float  s2     = sin((qP.x - qP.z) * 7.5 - qP.y * 5.2 + ang * 1.3);
+                                float  eddy   = smoothstep(0.05, 0.92, 0.5 + 0.32 * s1 + 0.28 * s2);
+                                float  layerW = rcp(1.0 + float(li) * 0.55);
+                                float3 lCol   = lerp(float3(0.28, 0.02, 0.62), float3(1.15, 0.28, 1.65), eddy);
+                                vortex       += lCol * (eddy * layerW * 0.52);
+                            }
+                            float3 basePortal = fwdAdd * (2.60 * rcp(1.0 + fLum * 0.85));
+                            hdr = preF * 0.32 + basePortal + vortex * saturate(0.45 + fLum * 1.8);
                         } else if (!isSkyDepth && beaconW <= 0.001 && ((!isActorFwd && max(preLum, prePeak * 0.72) > 2.0 && hdrLum < preLum) || (prePeak > 2.8 && hdrPeak < prePeak * 0.88))) {
                             // w83/w86: Preserve glowing VanillaRT cores & full-height HDR beacon beams (white & saturated stained-glass hues) if forward 0.20x overlay darkened hdr < preF
                             hdr = preF;
@@ -1111,6 +1144,18 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     float  dither   = (InterleavedGradientNoise(fragCoord) - 0.5) / 255.0;
     float3 finalCol = saturate(srgb + dither);
 
+    if (isSelOutlinePx && g_DebugView == 0u) {
+        uint selMode = uint(round(g_BiomeGradeParams.w));
+        if (selMode == 0u) {
+            float  bgL     = Luminance(finalCol);
+            float3 lineCol = (bgL > 0.42) ? float3(0.03, 0.03, 0.04) : float3(0.98, 0.99, 1.00);
+            finalCol       = lerp(finalCol, lineCol, (bgL > 0.42) ? 0.90 : 0.92);
+        } else if (selMode == 1u) {
+            finalCol = lerp(finalCol, float3(1.0, 1.0, 1.0), 0.92);
+        } else if (selMode == 2u) {
+            finalCol = lerp(finalCol, float3(0.0, 0.0, 0.0), 0.85);
+        }
+    }
     if ((g_Flags & POST_FLAG_VERSION_BADGE) != 0u) {
         finalCol = ApplyVersionBadge(finalCol, fragCoord);
     }

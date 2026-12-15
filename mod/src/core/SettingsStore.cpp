@@ -25,6 +25,8 @@ void ClampSettings(VanillaRTSettings& s) noexcept {
     s.dlssMode             = std::clamp(s.dlssMode, 0, 4);
     s.dlssRrPreset         = std::clamp(s.dlssRrPreset, 0, 3);
     s.reflexMode           = std::clamp(s.reflexMode, 0, 2);
+    s.postAaMode           = std::clamp(s.postAaMode, 0, 2);
+    s.selectionOutlineMode = std::clamp(s.selectionOutlineMode, 0, 3);
     s.directLightSamples   = std::clamp(s.directLightSamples, 0, 2);
     s.volumetricQuality    = std::clamp(s.volumetricQuality, 0, 2);
     s.reflectionQuality    = std::clamp(s.reflectionQuality, 0, 2);
@@ -294,6 +296,9 @@ bool SettingsStore::Save() const {
     out << "  \"dlssMode\": " << s.dlssMode << ",\n";
     out << "  \"dlssRrPreset\": " << s.dlssRrPreset << ",\n";
     out << "  \"reflexMode\": " << s.reflexMode << ",\n";
+    out << "  \"postAaMode\": " << s.postAaMode << ",\n";
+    out << "  \"subpixelUnpackJitter\": " << bStr(s.subpixelUnpackJitter) << ",\n";
+    out << "  \"selectionOutlineMode\": " << s.selectionOutlineMode << ",\n";
     out << "  \"halfRateGi\": " << bStr(s.halfRateGi) << ",\n";
     out << "  \"directLightSamples\": " << s.directLightSamples << ",\n";
     out << "  \"volumetricQuality\": " << s.volumetricQuality << ",\n";
@@ -477,6 +482,9 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getInt("dlssMode", out.dlssMode);
     getInt("dlssRrPreset", out.dlssRrPreset);
     getInt("reflexMode", out.reflexMode);
+    getInt("postAaMode", out.postAaMode);
+    getBool("subpixelUnpackJitter", out.subpixelUnpackJitter);
+    getInt("selectionOutlineMode", out.selectionOutlineMode);
     getBool("halfRateGi", out.halfRateGi);
     getInt("directLightSamples", out.directLightSamples);
     getInt("volumetricQuality", out.volumetricQuality);

@@ -122,14 +122,19 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     }
 
     float2 scale = float2(g_SrcSize) / float2(g_DstSize);
-    uint2  srcPx = min(uint2((float2(dstPx) + 0.5) * scale), g_SrcSize - 1u);
-
-    // Unpack packed PBR precedence & boost controls from g_Pad0
+    // Unpack packed PBR precedence, boost & w89 exact 2x2/3x3 sub-pixel jitter controls from g_Pad0
     float packPbrBlend     = float(g_Pad0 & 0xFFu) * (1.0 / 255.0);
     float metalReflBoost   = 0.5 + float((g_Pad0 >> 8u) & 0xFFu) * (1.0 / 255.0);
     float dielecGlossBoost = 0.5 + float((g_Pad0 >> 16u) & 0xFFu) * (1.0 / 255.0);
     bool  genNormEnabled   = ((g_Pad0 >> 24u) & 1u) != 0u;
     bool  hasPreActorDepth = ((g_Pad0 >> 25u) & 1u) != 0u;
+    uint  subOx            = (g_Pad0 >> 26u) & 3u;
+    uint  subOy            = (g_Pad0 >> 28u) & 3u;
+    bool  useExactSubPx    = ((g_Pad0 >> 30u) & 1u) != 0u;
+    uint2 intScale         = max(g_SrcSize / max(g_DstSize, uint2(1u, 1u)), uint2(1u, 1u));
+    uint2 srcPx            = useExactSubPx
+        ? min(dstPx * intScale + uint2(subOx, subOy), g_SrcSize - 1u)
+        : min(uint2((float2(dstPx) + 0.5) * scale), g_SrcSize - 1u);
 
     float depth     = g_RdDepth.Load(int3(srcPx, 0));
     bool  isActorPx = false;
@@ -162,7 +167,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     if (isSky) {
         // w66/w72: Analytical infinite-distance rotational sky motion vectors aligned to output texel center
         // (zero downsample subpixel shift, zero translation parallax, neutral sky guide buffers for DLSS-RR).
-        float2 currUv = (float2(dstPx) + 0.5) / float2(g_DstSize);
+        float2 currUv = (float2(srcPx) + 0.5) / float2(g_SrcSize);
         float2 ndc    = float2(currUv.x * 2.0 - 1.0, 1.0 - currUv.y * 2.0);
         float  farZ   = (g_DepthInverted == 0u) ? 0.999 : 0.001;
         float4 relH   = mul(float4(ndc, farZ, 1.0), g_InvViewProj);
@@ -288,7 +293,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         // w82: Ender Chest / Beacon block-entity pixels (entityMask == 0.75); recover voxel block class.
         uint3 vcEnt = uint3(int3(floor(worldPos - origWorldN * 0.08))) & 255u;
         uint  eCls  = g_VoxelBlockIdTex.Load(int4(int3(vcEnt), 0));
-        if (eCls == 13u || eCls == 25u) {
+        if (eCls == 13u || eCls == 25u || eCls == 56u) {
             blkClass = eCls;
         }
     }
@@ -317,6 +322,29 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         // 2. Foliage & vegetation: strictly matte
         ipbrF0 = float3(0.020, 0.020, 0.020);
         ipbrR  = clamp(0.96 - albLum * 0.04, 0.90, 0.98);
+    } else if (blkClass == 56u) {
+        // w89: End Portal / End Gateway multi-layer parallax cosmic void starfield
+        float3 vDir = (dot(relP, relP) > 1e-6) ? normalize(relP) : float3(0.0, -1.0, 0.0);
+        float3 voidCol = float3(0.004, 0.008, 0.016);
+        [unroll] for (uint li = 0u; li < 5u; ++li) {
+            float  layerD = 2.0 + float(li) * 2.4;
+            float3 pL     = worldPos + vDir * layerD;
+            float2 uvL    = pL.xz * (1.2 + float(li) * 0.45) + float2(float(li) * 13.7, -float(li) * 9.3);
+            int2   cell   = int2(floor(uvL));
+            float2 fCell  = frac(uvL);
+            uint   h      = (uint(cell.x) * 374761393u) ^ (uint(cell.y) * 668265263u) ^ (li * 1442695041u);
+            h = (h ^ (h >> 13u)) * 1274126177u; h ^= (h >> 16u);
+            float  spark  = step(0.915, float(h & 0xFFFFu) * (1.0 / 65535.0));
+            float2 ctr    = float2(float((h >> 8u) & 255u), float((h >> 16u) & 255u)) * (0.6 / 255.0) + 0.2;
+            float  rad    = length(fCell - ctr);
+            float  star   = spark * smoothstep(0.24, 0.04, rad);
+            float3 hue    = (li == 0u) ? float3(0.18, 0.72, 0.78) : ((li == 2u) ? float3(0.58, 0.34, 0.95) : float3(0.32, 0.88, 0.82));
+            voidCol      += hue * (star * (0.95 / (1.0 + float(li) * 0.35)));
+        }
+        linearAlbedo = saturate(voidCol);
+        ipbrF0       = float3(0.04, 0.04, 0.04);
+        ipbrR        = 0.12;
+        ipbrEmT      = 12u;
     } else if (blkClass == 3u) {
         // 3. Glass / Ice: smooth dielectric
         ipbrF0 = float3(0.035, 0.035, 0.035);
