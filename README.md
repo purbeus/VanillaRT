@@ -1,35 +1,43 @@
-# VibrantPT 1.0
+# VibrantPT `v1.0.0`
 
-**VibrantPT** is a standalone native **DXR 1.1 (`cs_6_5` inline `RayQuery`) + 2-Bounce SHaRC GI + ReSTIR DI + NVIDIA Streamline DLSS Ray Reconstruction** path-tracing engine for retail **Minecraft Bedrock (`1.26.7003.0`)** with **zero LeviLamina and zero Arke dependencies**.
+**VibrantPT** is a standalone native **DXR 1.1 (`cs_6_5` inline `RayQuery`) + 2-Bounce SHaRC GI + ReSTIR DI + NVIDIA Streamline DLSS Ray Reconstruction** path-tracing engine for retail **Minecraft Bedrock (`1.26.7003.0`, PE key `6AFF85C6_149C6000`)** with **zero LeviLamina and zero Arke dependencies**.
 
-**DitherTracer** is shipped as a built-in **drop-in Style Pack** (`packs/dithertracer/`), proving the public VibrantPT Style Pack ecosystem so creators can build and share their own stylized packs.
+**DitherTracer** ships as a built-in **drop-in Style Pack** (`packs/dithertracer/`), demonstrating the public VibrantPT Style Pack SDK (`sdk/vibrantpt_style_sdk.hlsli`) for retro world-locked 16×16 texel-snapped stylization.
 
 ---
 
-## Key Features (Release 1.0)
-- **Standalone Native RenderDragon 1.26.7003.0 Splice:** 5-point `ExecuteCommandLists` splice (`listA1` -> `listA2` -> `listCPre` -> Mojang forward -> `listC` -> `listB`), delayed MRT resize recovery, menu-exit watchdog, F1 parity, and automatic `CS:Volumetrics*` & duplicate `WaterPrepass` reclamation.
+## Key Features (`v1.0.0`)
+- **Pure VibrantPT vs. DitherTracer Mode:** Switch seamlessly between smooth native-res path tracing (**VibrantPT**) and retro 16×16 world-locked texel snapping, beveled normals, Bayer crush, and stepped sky/clouds (**DitherTracer**).
+- **Standalone Native RenderDragon `1.26.7003.0` Engine:** 5-point `ExecuteCommandLists` splice, automatic `CS:Volumetrics*` & duplicate `WaterPrepass` reclamation, Companion Neutral Exposure/Volumetrics PSOs, HDR Companion `BeaconBeam` PSOs across day/night sky & terrain, native 4K analytical interior-sky bypass, delayed resize recovery, and atomic `[WORLD_RESET]`.
 - **Full-Scene DXR 1.1 Path Tracing:**
-  - **GPU `ActorPrepass` Entity Shadows (`ActorGeometryCapture` + `CSActorSkin`):** Real-time GPU skinning and per-frame `PREFER_FAST_BUILD` dynamic entity BLAS with live F8 Entity Self-Shadowing.
-  - **3-Class Cutout Cross-Quad Flora Shadows:** Procedural 16×16 grass/ferns, flowers/stems, and crops/saplings/reeds (`26 m` meadow cutoff, `TRIANGLE_CULL_DISABLE`).
-  - **2-Bounce SHaRC GI + ReSTIR DI + Half-Res Temporal Volumetrics + DLSS-RR + Khronos PBR-Neutral Tonemapper.**
-- **Drop-In Style Pack Ecosystem (`packs/`, `sdk/`):**
-  - Switch live in `F8` between **VibrantPT (Pure PT)**, **DitherTracer**, **Retro Amber (Sample)**, or any third-party Tier 1 JSON / Tier 2 `cs_6_5` shader pack.
-  - See [docs/STYLE_PACK_SDK.md](docs/STYLE_PACK_SDK.md) and [sdk/vibrantpt_style_sdk.hlsli](sdk/vibrantpt_style_sdk.hlsli).
-- **24-Query Full-Splice Telemetry & Live `F8` Graphs:** Stacked horizontal GPU stage bar, 240-frame rolling sparklines, P50/P95/P99/1%-low FPS, 600-frame CSV capture, and offline [tools/plot_bench.py](tools/plot_bench.py).
-- **Compact Native Win32 Launcher:** Run `build\standalone\VibrantPT-Launcher.exe` (or `--silent`) for 1-click launch, Style Pack selection, PE/offset status, and automatic AppContainer ACL setup.
+  - `ActorGeometryCapture` + `CSActorSkin` dynamic entity shadows + native per-bone entity motion vectors.
+  - `543`-mask 16×16 `CutoutAlphaAtlas` foliage/cutout shadows + Band-4 copper grates.
+  - 2-Bounce SHaRC GI + ReSTIR DI + smooth temporal volumetrics + DLSS-RR + `CSGlassComposite` + Khronos/Soft-Filmic/AgX tonemapping.
+- **Drop-In Style Pack Ecosystem (`packs/`, `sdk/`):** Live switching & hot-reload in `F8` across **VibrantPT**, **DitherTracer**, **Retro Amber**, or custom Tier 1/Tier 2 packs.
+- **24-Query Telemetry & `F8` Overlay:** Live stage breakdown bar, rolling sparklines, 600-frame CSV export to `build\standalone\logs\`, and [tools/plot_bench.py](file:///C:/Users/kaize/Documents/Projects/VanillaRT/tools/plot_bench.py).
 
 ---
 
-## Building from Source
+## Requirements & 1-Click Launch
+- **Host:** Windows 10/11 x64, retail **Minecraft Bedrock `1.26.7003.0`** (Xbox/UWP), DXR 1.1 RTX GPU (calibrated on RTX 3050 4 GB 4K DLSS-RR Performance `~13.3–13.9 ms`), up-to-date NVIDIA driver.
+- **Launch:** Run `build\standalone\VibrantPT-Launcher.exe` (or the Desktop shortcut `Launch VibrantPT.lnk`). Click **Launch** to check offsets/AppContainer ACLs, start Minecraft, and inject automatically.
+- **In-Game (`F8`):** Press `F8` to open the Settings, Style Pack & Live Telemetry overlay (`Unlock VSync`, Quality Presets, Biome/Cloud controls, Style Pack reload).
+
+---
+
+## Building & Porting Offsets from Source
 ```powershell
 xmake f -P mod -m release --with_legacy=n
 xmake build -P mod -v vanillart-standalone vanillart-inject vibrantpt-launcher
 ```
-- `mod/xmake.lua` automatically runs `python tools/check_abi.py` and compiles all 26 HLSL shaders (`-WX -O3`) into gitignored `build/generated/dxil/dxr/`.
-- Archived `1.26.60.05` LeviLamina/Arke target lives under `legacy/` (gated behind `--with_legacy=y`).
+- Runs [tools/check_abi.py](file:///C:/Users/kaize/Documents/Projects/VanillaRT/tools/check_abi.py) and compiles all **30** HLSL shaders (`-WX -O3`) into gitignored `build/generated/dxil/dxr/`.
+- When a new Bedrock update ships, run `python tools/port_bedrock_offsets.py` (and `python tools/port_bedrock_offsets.py --verify-actor-prepass`) to update `offsets.json` / verify `ActorPrepass.material.bin` bone registers; `BedrockOffsets` also falls back cleanly to Tier-2 runtime AOB caching in `logs/offsets_cache.json`.
+
+---
 
 ## Documentation
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- [docs/CONTRACT.md](docs/CONTRACT.md)
-- [docs/STYLE_PACK_SDK.md](docs/STYLE_PACK_SDK.md)
-- [docs/WORKFLOW.md](docs/WORKFLOW.md)
+- [docs/AUDIT_v1.0.0.md](file:///C:/Users/kaize/Documents/Projects/VanillaRT/docs/AUDIT_v1.0.0.md)
+- [docs/ARCHITECTURE.md](file:///C:/Users/kaize/Documents/Projects/VanillaRT/docs/ARCHITECTURE.md)
+- [docs/CONTRACT.md](file:///C:/Users/kaize/Documents/Projects/VanillaRT/docs/CONTRACT.md)
+- [docs/STYLE_PACK_SDK.md](file:///C:/Users/kaize/Documents/Projects/VanillaRT/docs/STYLE_PACK_SDK.md)
+- [docs/WORKFLOW.md](file:///C:/Users/kaize/Documents/Projects/VanillaRT/docs/WORKFLOW.md)

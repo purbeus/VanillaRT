@@ -273,7 +273,14 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
                 specReflRad += F * (hit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + hit.worldPos, hit.worldNormal, length(hit.worldPos), hSky) + DecodeHitEmissive(hit.instanceFlags)) * fadeR;
                 g_OutSpecHitDist[px] = hit.t;
             } else {
-                specReflRad += F * EvaluateSkyEx(L, true, skySteps, sunsetW, cloudSss) * fadeR;
+                float3 missSkyRad = EvaluateSkyEx(L, true, skySteps, sunsetW, cloudSss);
+                if (c3.a <= 0.5 && slot != TEXEL_SLOT_INVALID && slotAge >= 2u && skyVis < 0.20) {
+                    float  indoorSkyGate    = smoothstep(0.02, 0.20, skyVis);
+                    float3 cacheIrr         = UnpackRGB9E5(g_TexelCache[slot].historyRGB9E5);
+                    float3 enclosedFallback = max(cacheIrr * 0.30, float3(0.008, 0.008, 0.010));
+                    missSkyRad = lerp(enclosedFallback, missSkyRad, indoorSkyGate);
+                }
+                specReflRad += F * missSkyRad * fadeR;
                 g_OutSpecHitDist[px] = reflMaxDist;
             }
         }

@@ -90,6 +90,13 @@ std::unordered_map<SubchunkKey, uint8_t, SubchunkKeyHash> g_EmptyBuildCounts;
 std::unordered_map<SubchunkKey, uint32_t, SubchunkKeyHash> g_EmptyRetryFrame;
 std::unordered_set<SubchunkKey, SubchunkKeyHash>           g_SettledEmptySet;
 std::unordered_set<SubchunkKey, SubchunkKeyHash>           g_BlockEditKeys;
+std::unordered_set<SubchunkKey, SubchunkKeyHash>           g_NearResetRetriedSet;
+struct NearResetRetryItem {
+    SubchunkKey key{};
+    uint32_t    dueTick = 0u;
+};
+std::deque<NearResetRetryItem>                             g_NearResetRetryQueue;
+uint32_t                                                   g_TicksSinceWorldReset = 0u;
 uint32_t                                                   g_EmptyRetryTick = 0u;
 
 // w54: Toroidal-safe 256^3 voxel-ID cache + SubChunk storage-pointer tracker + camera block pos
@@ -2401,6 +2408,9 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             g_EmptyRetryFrame.clear();
             g_SettledEmptySet.clear();
             g_BlockEditKeys.clear();
+            g_NearResetRetriedSet.clear();
+            g_NearResetRetryQueue.clear();
+            g_TicksSinceWorldReset = 0u;
         }
         g_BlockCache.clear();
         g_VoxelSliceCache.clear();
@@ -2422,6 +2432,20 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             char rbuf[160]{};
             std::snprintf(rbuf, sizeof(rbuf), "[STANDALONE_CHUNKS] World/dimension reset: evicted %zu stale subchunks", stale.size());
             mLogFn(rbuf);
+        }
+    }
+
+    ++g_TicksSinceWorldReset;
+    {
+        std::lock_guard<std::mutex> lk(g_QueueMutex);
+        while (!g_NearResetRetryQueue.empty() && g_NearResetRetryQueue.front().dueTick <= g_TicksSinceWorldReset) {
+            const SubchunkKey rk = g_NearResetRetryQueue.front().key;
+            g_NearResetRetryQueue.pop_front();
+            if (g_BuiltSet.find(rk) == g_BuiltSet.end() && g_QueuedSet.find(rk) == g_QueuedSet.end() &&
+                g_DirtyQueue.size() < 8192u) {
+                g_QueuedSet.insert(rk);
+                g_DirtyQueue.push_front(rk);
+            }
         }
     }
 
@@ -2586,12 +2610,18 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                     g_EmptyBuildCounts.erase(key);
                     g_EmptyRetryFrame.erase(key);
                 } else {
-                    // w47/w64: Exponential cooldown for empty subchunks (prevents 3.6ms idle CPU burn while keeping flight streaming instant).
-                    uint8_t& cnt = g_EmptyBuildCounts[key];
-                    if (cnt < 250u) ++cnt;
-                    if (cnt >= 4u) g_SettledEmptySet.insert(key);
-                    const uint32_t jitter = (static_cast<uint32_t>(key.cx * 73856093 ^ key.cy * 19349663 ^ key.cz * 83492791)) & 63u;
-                    g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u)) + jitter;
+                    const bool nearCam = (std::abs(key.cx - camCx) <= 2 && std::abs(key.cz - camCz) <= 2);
+                    if (nearCam && g_TicksSinceWorldReset <= 120u && g_NearResetRetriedSet.insert(key).second) {
+                        // w84: Allow one deferred retry (~15 ticks later) for near-camera subchunks during initial world load
+                        g_NearResetRetryQueue.push_back(NearResetRetryItem{ key, g_TicksSinceWorldReset + 15u });
+                    } else {
+                        // w47/w64: Exponential cooldown for empty subchunks (prevents 3.6ms idle CPU burn while keeping flight streaming instant).
+                        uint8_t& cnt = g_EmptyBuildCounts[key];
+                        if (cnt < 250u) ++cnt;
+                        if (cnt >= 4u) g_SettledEmptySet.insert(key);
+                        const uint32_t jitter = (static_cast<uint32_t>(key.cx * 73856093 ^ key.cy * 19349663 ^ key.cz * 83492791)) & 63u;
+                        g_EmptyRetryFrame[key] = g_EmptyRetryTick + std::min<uint32_t>(600u, 30u << std::min<uint8_t>(cnt, 4u)) + jitter;
+                    }
                 }
             }
             if (hasData) {

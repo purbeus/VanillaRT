@@ -248,29 +248,54 @@ uint8_t ClassifyBeaconBeamPixelShader(const D3D12_SHADER_BYTECODE& ps) noexcept 
     if (g_BeaconBeamTransparentDigests.count(hex) > 0u) return 2u;
     return 0u;
 }
-size_t FeSubobjSize(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
+struct FeSubobjLayout {
+    size_t innerOff  = 0u;
+    size_t innerSize = 0u;
+    size_t stride    = 0u;
+};
+template <typename T>
+constexpr FeSubobjLayout MakeFeSubobjLayout() noexcept {
+    struct alignas(void*) StreamSubobjProbe {
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type;
+        T                                   inner;
+    };
+    return FeSubobjLayout{
+        offsetof(StreamSubobjProbe, inner),
+        sizeof(T),
+        sizeof(StreamSubobjProbe)
+    };
+}
+FeSubobjLayout GetFeSubobjLayout(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st) noexcept {
     switch (st) {
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE: return sizeof(ID3D12RootSignature*);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS:
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS:
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS:
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS: return sizeof(D3D12_SHADER_BYTECODE);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT: return sizeof(D3D12_STREAM_OUTPUT_DESC);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND: return sizeof(D3D12_BLEND_DESC);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK: case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK: return sizeof(UINT);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER: return sizeof(D3D12_RASTERIZER_DESC);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL: return sizeof(D3D12_DEPTH_STENCIL_DESC);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT: return sizeof(D3D12_INPUT_LAYOUT_DESC);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE: return sizeof(D3D12_INDEX_BUFFER_STRIP_CUT_VALUE);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY: return sizeof(D3D12_PRIMITIVE_TOPOLOGY_TYPE);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: return sizeof(D3D12_RT_FORMAT_ARRAY);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT: return sizeof(DXGI_FORMAT);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC: return sizeof(DXGI_SAMPLE_DESC);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO: return sizeof(D3D12_CACHED_PIPELINE_STATE);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS: return sizeof(D3D12_PIPELINE_STATE_FLAGS);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1: return sizeof(D3D12_DEPTH_STENCIL_DESC1);
-    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VIEW_INSTANCING: return sizeof(D3D12_VIEW_INSTANCING_DESC);
-    default: return 0u;
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE:        return MakeFeSubobjLayout<ID3D12RootSignature*>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS:                    return MakeFeSubobjLayout<D3D12_SHADER_BYTECODE>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT:         return MakeFeSubobjLayout<D3D12_STREAM_OUTPUT_DESC>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND:                 return MakeFeSubobjLayout<D3D12_BLEND_DESC>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK:
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK:             return MakeFeSubobjLayout<UINT>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER:            return MakeFeSubobjLayout<D3D12_RASTERIZER_DESC>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER1:           return MakeFeSubobjLayout<D3D12_RASTERIZER_DESC1>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER2:           return MakeFeSubobjLayout<D3D12_RASTERIZER_DESC2>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL:         return MakeFeSubobjLayout<D3D12_DEPTH_STENCIL_DESC>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1:        return MakeFeSubobjLayout<D3D12_DEPTH_STENCIL_DESC1>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2:        return MakeFeSubobjLayout<D3D12_DEPTH_STENCIL_DESC2>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT:          return MakeFeSubobjLayout<D3D12_INPUT_LAYOUT_DESC>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE:    return MakeFeSubobjLayout<D3D12_INDEX_BUFFER_STRIP_CUT_VALUE>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY:    return MakeFeSubobjLayout<D3D12_PRIMITIVE_TOPOLOGY_TYPE>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: return MakeFeSubobjLayout<D3D12_RT_FORMAT_ARRAY>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT:  return MakeFeSubobjLayout<DXGI_FORMAT>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC:           return MakeFeSubobjLayout<DXGI_SAMPLE_DESC>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO:            return MakeFeSubobjLayout<D3D12_CACHED_PIPELINE_STATE>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS:                 return MakeFeSubobjLayout<D3D12_PIPELINE_STATE_FLAGS>();
+    case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VIEW_INSTANCING:       return MakeFeSubobjLayout<D3D12_VIEW_INSTANCING_DESC>();
+    default: return {};
     }
 }
 
@@ -407,14 +432,14 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
                 while (off + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) <= streamCopy.size()) {
                     D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st{};
                     std::memcpy(&st, streamCopy.data() + off, sizeof(st));
-                    const size_t sz = FeSubobjSize(st);
-                    if (sz == 0u || off + 8u + sz > streamCopy.size()) break;
+                    const FeSubobjLayout lay = GetFeSubobjLayout(st);
+                    if (lay.stride == 0u || off + lay.innerOff + lay.innerSize > streamCopy.size()) break;
                     if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS) {
-                        std::memcpy(streamCopy.data() + off + 8u, &newPs, sizeof(newPs));
+                        std::memcpy(streamCopy.data() + off + lay.innerOff, &newPs, sizeof(newPs));
                         patchedPs = true;
                         break;
                     }
-                    off += 8u + ((sz + 7u) & ~size_t(7u));
+                    off += lay.stride;
                 }
                 if (patchedPs) {
                     D3D12_PIPELINE_STATE_STREAM_DESC modStream{};
@@ -434,19 +459,22 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
             tl_CreatingBeaconPso = false;
         }
         char bbuf[224]{};
+        const char* viaLabel = (streamDesc != nullptr) ? "stream" : "gfxDesc";
         if (SUCCEEDED(hr) && companionPso != nullptr) {
             std::snprintf(bbuf, sizeof(bbuf),
-                "[RD_BEACON_PSO] Created companion HDR PSO for %s (orig=%p comp=%p rtv0=%u dsv=%u stream=%d)",
-                passLabel, static_cast<void*>(pso), static_cast<void*>(companionPso.Get()),
-                static_cast<unsigned>(desc->NumRenderTargets > 0u ? desc->RTVFormats[0] : DXGI_FORMAT_UNKNOWN),
-                static_cast<unsigned>(desc->DSVFormat), streamDesc != nullptr ? 1 : 0);
+                "[RD_BEACON_PSO] class=%s via=%s orig=0x%p comp=0x%p hr=0x%08X",
+                passLabel, viaLabel, static_cast<void*>(pso), static_cast<void*>(companionPso.Get()),
+                static_cast<unsigned>(hr));
         } else {
             companionPso.Reset();
             std::snprintf(bbuf, sizeof(bbuf),
-                "[RD_BEACON_PSO] WARN: Create PSO failed for %s (hr=0x%08X orig=%p rtv0=%u dsv=%u stream=%d)",
-                passLabel, static_cast<unsigned>(hr), static_cast<void*>(pso),
-                static_cast<unsigned>(desc->NumRenderTargets > 0u ? desc->RTVFormats[0] : DXGI_FORMAT_UNKNOWN),
-                static_cast<unsigned>(desc->DSVFormat), streamDesc != nullptr ? 1 : 0);
+                "[RD_BEACON_PSO] class=%s via=%s orig=0x%p comp=0x0000000000000000 hr=0x%08X",
+                passLabel, viaLabel, static_cast<void*>(pso), static_cast<unsigned>(hr));
+        }
+        static std::atomic<bool> sLoggedOpq{ false }, sLoggedTrn{ false };
+        auto& loggedFlag = (cls == PsoClass::BeaconBeamOpaque) ? sLoggedOpq : sLoggedTrn;
+        if (!loggedFlag.exchange(true, std::memory_order_acq_rel)) {
+            D3D12ArkeHook::LogInfoLine(bbuf);
         }
         D3D12ArkeHook::LogCalibrationLine(bbuf);
     }
@@ -519,17 +547,19 @@ void RenderDragonFrontend::OnCreatePipelineStateStream(ID3D12Device* device, con
     const auto* cur = static_cast<const uint8_t*>(desc->pPipelineStateSubobjectStream); const auto* end = cur + desc->SizeInBytes;
     while (cur + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) <= end) {
         D3D12_PIPELINE_STATE_SUBOBJECT_TYPE st{}; std::memcpy(&st, cur, sizeof(st));
-        const size_t sz = FeSubobjSize(st); if (sz == 0u) break;
-        const uint8_t* pay = cur + 8u; if (pay + sz > end) break;
-        if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE) std::memcpy(&rootSig, pay, sz);
-        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK) std::memcpy(&nodeMask, pay, sz);
-        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS) std::memcpy(&vs, pay, sz);
-        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS) std::memcpy(&ps, pay, sz);
-        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) { std::memcpy(&cs, pay, sz); isCs = true; }
-        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT) std::memcpy(&il, pay, sz);
-        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS) std::memcpy(&rta, pay, sz);
-        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT) std::memcpy(&dsv, pay, sz);
-        cur = pay + ((sz + 7u) & ~size_t(7u));
+        const FeSubobjLayout lay = GetFeSubobjLayout(st);
+        if (lay.stride == 0u) break;
+        const uint8_t* pay = cur + lay.innerOff;
+        if (pay + lay.innerSize > end) break;
+        if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE) std::memcpy(&rootSig, pay, lay.innerSize);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK) std::memcpy(&nodeMask, pay, lay.innerSize);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS) std::memcpy(&vs, pay, lay.innerSize);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS) std::memcpy(&ps, pay, lay.innerSize);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS) { std::memcpy(&cs, pay, lay.innerSize); isCs = true; }
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT) std::memcpy(&il, pay, lay.innerSize);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS) std::memcpy(&rta, pay, lay.innerSize);
+        else if (st == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT) std::memcpy(&dsv, pay, lay.innerSize);
+        cur += lay.stride;
     }
     if (isCs) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC csDesc{};

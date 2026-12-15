@@ -314,6 +314,13 @@ void D3D12ArkeHook::LogCalibrationLine(const char* line) noexcept {
     WriteCalibrationLine(line);
 }
 
+void D3D12ArkeHook::LogInfoLine(const char* line) noexcept {
+    if (line == nullptr) return;
+    if (auto logFn = Instance().mServices.logInfo; logFn != nullptr) {
+        logFn(line);
+    }
+}
+
 void D3D12ArkeHook::UpdateCamera(
     const float rowMajorView[16],
     const float rowMajorProjUnjittered[16],

@@ -1,16 +1,18 @@
-# VibrantPT Milestones & Release 1.0 Roadmap (`.agents/milestones.md`)
+# VibrantPT Milestones & Release `v1.0.0` Roadmap (`.agents/milestones.md`)
 
 **Branch:** `feat/renderdragon-native` | **Target Host:** Retail Minecraft Bedrock `1.26.7003.0` (`6AFF85C6_149C6000`)
-**Last Verified Build:** **w65** (2026-12-14) - Per-cmdlist `ActorGeometryCapture` + anti-stretch guard, round-trip resize target guard, exhaustive Bedrock `1.26.7003.0` 1,551-block audit & shelves/doors/grates/partial geometry, F8 perf UI readout fix, and streamer plateau fix.
+**Current Wave:** **`w84` (`v1.0.0` Release Candidate)** — Pending final live check before `git tag v1.0.0`.
 
 ## Completed Milestones
-- [x] **M1-M4 (Legacy Arke 1.26.60.05):** DXR 1.1 + SHaRC GI + ReSTIR DI + DLSS-RR 15.19 ms 4K DLSS-RR Perf baseline.
-- [x] **w28-w57 (Standalone Native RenderDragon 1.26.7003.0 Core):** Zero-LeviLamina DLL, 5-point splice, 0 untracked PSOs, live 3D biome/weather/ToD, 256^3 toroidal voxel-ID volume, kRad=11 streaming, resize flush recovery, F1 parity, held item shading, Khronos PBR-Neutral tonemapper, unified forward rails.
-- [x] **w58a (Foundation):** Gated `vanillart-mod`, xmake HLSL -> `build/generated/dxil/`, `tools/check_abi.py`, split `D3D12ArkeHook.cpp`, `FrameSnapshot`, sharded cmd-list map, `AsyncLogger`, 24-query telemetry + live F8 graphs + `tools/plot_bench.py`.
-- [x] **w59 (Phase A1):** 3-class cutout cross-quad flora shadows (26 m cutoff) + `dithertracer.hlsli` + 16x16 snapped glass reflections & Fresnel.
-- [x] **w60 (Phase A2):** GPU `ActorPrepass` skinning (`ActorGeometryCapture` + `CSActorSkin`) -> per-frame dynamic entity BLAS + F8 Entity Self-Shadow toggle.
-- [x] **w61 (Phase B1 Ecosystem):** `StylePackManager` + `packs/dithertracer/` & `packs/retro_amber/` drop-in Style Packs + `sdk/`.
-- [x] **w62 (Phase B2):** Reclaimed `CS:Volumetrics*`/`WaterPrepass` + 4K benchmark + `mojang_pre_ms + mojang_fwd_ms ~0.34-0.46 ms`.
-- [x] **w63 (Phase C Release 1.0):** Automatic Tier 2 runtime AOB, `legacy/` archival, compact Win32 `VibrantPT-Launcher.exe`.
-- [x] **w64 (Stabilization Wave):** World-reload RTV/DSV preservation, resize 4-frame DLSS-RR reset, `OnCreatePipelineStateStream` InputLayout fix + `listA0`/`mPreActorDepth` hardware entity mask, copper/wood trapdoor cutout occlusion, slim bamboo stalks, flora blocklight shadows, stationary sky flicker fix, and idle streamer cooldown.
-- [x] **w65 (Pre-1.0 Final Polish):** Per-cmdlist `ActorGeometryCapture` (1024 draws / 196,608 tris) + 16 m anti-stretch guard, round-trip resize dimension guard (6-frame reset), exhaustive 1,551-block `1.26.7003.0` audit (`tools/audit_blocks.py`, `docs/BLOCK_COVERAGE_AUDIT.md`) + shelves/doors/fence gates/grates/props, F8 perf UI readout & sparkline label fix, staggered streamer retries, and dead AO checkbox cleanup.
+- [x] **M1-M4 (Legacy Arke 1.26.60.05):** DXR 1.1 + SHaRC GI + ReSTIR DI + DLSS-RR `15.19 ms` 4K DLSS-RR Perf baseline.
+- [x] **w28-w57 (Standalone Native RenderDragon 1.26.7003.0 Core):** Zero-LeviLamina DLL, 5-point splice, 0 untracked PSOs, live 3D biome/weather/ToD, `256^3` toroidal voxel-ID volume, `kRad=11` streaming, resize flush recovery, F1 parity, held item shading, Khronos PBR-Neutral tonemapper, unified forward rails.
+- [x] **w58a-w65 (Foundation -> Phase C RC):** Gated `vanillart-mod`, xmake DXIL codegen, `tools/check_abi.py`, GPU `ActorPrepass` entity shadows (`CSActorSkin`), 3-class cutout cross-quad flora shadows, `StylePackManager` (`packs/dithertracer/`, `packs/retro_amber/`), `WaterPrepass`/`CS:Volumetrics*` reclamation, runtime AOB, `VibrantPT-Launcher.exe`, 1,551-block `1.26.7003.0` audit.
+- [x] **w66-w76 (`CutoutAlphaAtlas` & Stability):** `543`-mask 16x16 WIC `CutoutAlphaAtlas`, Band-4 copper grates, atomic `[WORLD_RESET]`, balanced `F8` `ShowCursor`, `Unlock VSync`, GPU tuning (`13.32 ms` VPT / `13.92 ms` GPU total, `5.21 ms` DLSS-RR floor in `w76`).
+- [x] **w79-w81 (Companion Neutral PSOs, Exposure & Native MVs):** Deterministic Companion Neutral `VolumeScattering` & `LuminanceHistogram` PSOs (`CSNeutralExposure = 0.90`, `0.20x` forward calibration), secondary GI firefly clamp, motion-adaptive Half-Rate GI (`halfRateGi = false` shipping default), native `gbuf2.zw` entity MVs + `NotifyEntityMotionConsumed()`.
+- [x] **w82 / `03c3f68` / `d7961b9` (Post-DLSS Texel Snap & World Polish):** Continuous pre-DLSS inputs + restored post-DLSS 16x16 texel snapping & `ApplyStageDBayerCrush`, Ender Chest `ActorPrepass` glow & solid-cube emitter clearance, fence gate `cardinal_direction` alignment, torch/lantern BLAS self-shadowing.
+- [x] **w83 (`03d7420` — Native 4K Analytical Sky & Beacon Forensics):** Native 4K interior-sky `EvaluateSkyEx` + smooth sky volumetrics bypass in `translucent_composite.hlsl`, `volumetrics.hlsl` high-elevation damping, `final_post.hlsl` `R11G11B10_FLOAT` 5-bit Blue `qEps` (`0.035`), forensic `BeaconBeam.material.bin` (`Opaque`/`Transparent`) companion PSO integration & beacon block core/glass fixes.
+- [x] **w84 (Final `v1.0.0` Wrap-Up):**
+  - Fixed `CD3DX12_PIPELINE_STATE_STREAM_SUBOBJECT` alignment (`GetFeSubobjLayout` + `DEPTH_STENCIL2`/`RASTERIZER1`/`RASTERIZER2`) in `RenderDragonFrontend.cpp` so graphics streams reliably classify `BeaconBeam` PSOs and log `[RD_BEACON_PSO]`.
+  - Updated `beacon_beam_opaque_ps.hlsl` & `beacon_beam_transparent_ps.hlsl` (removed `COLOR1` tile-light & `COLOR2` fog attenuation; peak-normalized vivid HDR) and smooth max-channel `beaconW` (`1.85..3.20`) in `final_post.hlsl`.
+  - Guarded indoor specular reflection sky bleed (`indoorSkyGate` for `skyVis < 0.20`) in `indirect_spec.hlsl` + near-camera post-reset empty-subchunk deferred retry in `StandaloneChunkStreamer.cpp`.
+  - Completed 6-pillar pre-`v1.0.0` audit ([docs/AUDIT_v1.0.0.md](file:///C:/Users/kaize/Documents/Projects/VanillaRT/docs/AUDIT_v1.0.0.md)) and synced all project docs + Desktop shortcut.

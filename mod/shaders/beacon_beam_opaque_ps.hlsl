@@ -1,6 +1,6 @@
 // VanillaRT Companion PS for retail BeaconBeam Opaque pass (ps_6_3)
-// Verified via BeaconBeam.material.bin DXIL: avoids Mojang TileLightColor night dimming & LDR FogColor washout
-// and outputs un-pre-exposed vivid HDR beam core radiance directly into deferredHdr.
+// Verified via BeaconBeam.material.bin DXIL: bypasses Mojang TileLightColor (COLOR1) night dimming
+// and FogColor (COLOR2) distance/rain washout so beams glow uniformly from Y=0 to Y=320 in clear & rainy weather.
 cbuffer FragmentUniforms : register(b1) {
     float4 OverlayColor;
 };
@@ -14,7 +14,9 @@ struct PSInput {
 };
 
 float4 main(PSInput input) : SV_Target0 {
-    float3 tint = max(lerp(input.color0.rgb, OverlayColor.rgb, OverlayColor.a), 0.0);
-    float3 lin  = tint * sqrt(max(tint, 1e-6));
-    return float4(lin * 12.0, input.color0.a);
+    float3 rawTint = lerp(input.color0.rgb, OverlayColor.rgb, saturate(OverlayColor.a));
+    float  peakC   = max(rawTint.r, max(rawTint.g, rawTint.b));
+    float3 vivid   = (peakC > 0.02) ? (rawTint * rcp(max(peakC, 0.20))) : float3(1.0, 1.0, 1.0);
+    float3 coreCol = lerp(vivid, float3(1.0, 1.0, 1.0), 0.22);
+    return float4(coreCol * 11.0, 1.0);
 }

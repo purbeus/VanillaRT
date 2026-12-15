@@ -110,6 +110,7 @@ public:
     static void NotifyEntityMotionConsumed() noexcept;
 
     static void LogCalibrationLine(const char* line) noexcept;
+    static void LogInfoLine(const char* line) noexcept;
     [[nodiscard]] static uint32_t ResizeResetFramesRemaining() noexcept;
     static void SetResizeResetFramesRemaining(uint32_t frames) noexcept;
 
