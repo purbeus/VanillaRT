@@ -59,7 +59,11 @@ inline RevoxEmitterSpec LookupRevoxEmitter(
     if (has("glowstone"))              return { { 1.00f, 0.60f, 0.40f }, 22.0f, false };
     if (has("shroomlight"))            return { { 1.00f, 0.50f, 0.20f }, 22.0f, false };
     if (has("furnace") || has("smoker")) return { { 0.95f, 0.50f, 0.20f }, 17.0f, false };
-    if (has("copper_bulb"))            return { { 1.00f, 0.60f, 0.40f }, 22.0f, false };
+    // w86: Copper bulbs (all 8 waxed/unwaxed oxidation tiers scaled proportionally to vanilla 15/12/8/4 light levels)
+    if (has("oxidized_copper_bulb"))     return { { 1.00f, 0.62f, 0.24f },  7.5f, false };
+    if (has("weathered_copper_bulb"))    return { { 1.00f, 0.62f, 0.24f }, 10.5f, false };
+    if (has("exposed_copper_bulb"))      return { { 1.00f, 0.62f, 0.24f }, 14.0f, false };
+    if (has("copper_bulb"))              return { { 1.00f, 0.62f, 0.24f }, 18.0f, false };
 
     // End / Beacon / Conduit / Portal / Amethyst / Nether
     if (has("beacon"))         return { { 0.35f, 1.00f, 0.95f }, 24.0f, false };

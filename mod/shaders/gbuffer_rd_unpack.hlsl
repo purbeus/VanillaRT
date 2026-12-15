@@ -333,6 +333,25 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         float f0S = clamp(lerp(0.06, 0.13, smoothstep(0.04, 0.55, albLum)) * dielecGlossBoost, 0.04, 0.16);
         ipbrF0 = float3(f0S, f0S, f0S);
         ipbrR  = clamp((0.26 - albLum * 0.08) * rcp(max(dielecGlossBoost, 0.5)), 0.14, 0.34);
+    } else if (blkClass == 54u || blkClass == 55u) {
+        // w86: Lit Copper Bulb (all 8 waxed/unwaxed variants) — keep copper/oxidized outer frame crisp metallic while lighting inner bulb window
+        float patina = smoothstep(0.02, 0.14, s.g - s.r) * smoothstep(0.01, 0.08, s.g - s.b * 0.90);
+        float3 mF0   = clamp(lerp(float3(0.20, 0.20, 0.20), linearAlbedo * 0.88, 0.85) * metalReflBoost, float3(0.18, 0.18, 0.18), float3(0.88, 0.88, 0.88));
+        float  mR    = clamp(lerp(0.26, linearRoughness, 0.55) * rcp(max(metalReflBoost, 0.5)), 0.14, 0.48);
+        ipbrF0 = lerp(mF0, float3(0.045, 0.045, 0.045), patina);
+        ipbrR  = lerp(mR, clamp(0.64 - albLum * 0.08, 0.52, 0.72), patina);
+        float3 absNw = abs(origWorldN);
+        float3 fracP = frac(worldPos);
+        float2 faceUv = (absNw.y > absNw.x && absNw.y > absNw.z) ? fracP.xz
+                      : (absNw.x > absNw.z)                     ? fracP.zy
+                                                                 : fracP.xy;
+        bool inBulbWin = (faceUv.x >= 0.28 && faceUv.x <= 0.72 && faceUv.y >= 0.28 && faceUv.y <= 0.72);
+        bool warmCore  = (s.r > 0.40 && s.g > 0.18 && s.r > s.b * 1.35);
+        if (emissive > 0.04 || (inBulbWin && (emissive > 0.01 || warmCore))) {
+            ipbrF0  = float3(0.032, 0.032, 0.032);
+            ipbrR   = 0.62;
+            ipbrEmT = (blkClass == 55u) ? 14u : 11u;
+        }
     } else if (blkClass >= 11u && blkClass <= 25u) {
         // Emitter blocks: trust native MERS emissive from gbuf0Uint16.x; only suppress lower wooden torch sticks
         uint bEm = blkClass - 10u;

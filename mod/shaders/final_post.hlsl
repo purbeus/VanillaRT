@@ -911,8 +911,8 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         if (isPortalFwd) {
                             // Vivid purple emissive Nether portal compensation at 0.20x pre-exposure
                             hdr = preF + fwdAdd * (3.20 * rcp(1.0 + fLum * 0.85));
-                        } else if (!isSkyDepth && !isActorFwd && beaconW <= 0.001 && preLum > 2.5 && hdrLum < preLum) {
-                            // w83: Preserve emissive VanillaRT cores (e.g., beacon inner star) if forward glass overlay darkened hdr < preF
+                        } else if (!isSkyDepth && beaconW <= 0.001 && ((!isActorFwd && max(preLum, prePeak * 0.72) > 2.0 && hdrLum < preLum) || (prePeak > 2.8 && hdrPeak < prePeak * 0.88))) {
+                            // w83/w86: Preserve glowing VanillaRT cores & full-height HDR beacon beams (white & saturated stained-glass hues) if forward 0.20x overlay darkened hdr < preF
                             hdr = preF;
                         } else {
                             // w80: Calibrated for 0.90 neutral adaptation (0.20x pre-exposure) + deterministic sun-elevation scaling

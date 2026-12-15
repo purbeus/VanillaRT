@@ -1,7 +1,7 @@
 # VibrantPT Milestones & Release `v1.0.0` Roadmap (`.agents/milestones.md`)
 
 **Branch:** `feat/renderdragon-native` | **Target Host:** Retail Minecraft Bedrock `1.26.7003.0` (`6AFF85C6_149C6000`)
-**Current Wave:** **`w85` (`v1.0.0` Release Candidate)** — Pending final live check of full-height beacons before `git tag v1.0.0`.
+**Current Wave:** **`w86` (`v1.0.0` Release Candidate)** — Pending final live check of full-height beacons & lit copper bulbs before `git tag v1.0.0`.
 
 ## Completed Milestones
 - [x] **M1-M4 (Legacy Arke 1.26.60.05):** DXR 1.1 + SHaRC GI + ReSTIR DI + DLSS-RR `15.19 ms` 4K DLSS-RR Perf baseline.
@@ -16,3 +16,7 @@
   - Eager `RenderDragonFrontend::InitializeOnce()` inside `LazyHookDevice` and all `OnCreate*PipelineState` entry points so startup-cached `BeaconBeam` PSOs classify & swap cleanly + `[RD_PSO_DIGESTS]` / `[RD_BEACON_DRAW]` proof logging; lifted `+48` `isBeamCol` cutoff to `320` with smooth attenuation (`composite.hlsl`); streamed `sy=-4..-1` near camera (`StandaloneChunkStreamer.cpp`); boosted transparent companion halo (`14.0x`) + lowered `beaconW` ramp (`1.45..2.75`, `excessPeak > 0.28`).
   - Fixed substring collisions in `StandaloneChunkStreamer.cpp` & `tools/audit_blocks.py` (`bedrock`, `invisible_bedrock`, `underwater_tnt`, `underwater_torch`, `bamboo_shelf`, `cave_vines_head_with_berries`) and regenerated [docs/BLOCK_COVERAGE_AUDIT.md](../docs/BLOCK_COVERAGE_AUDIT.md).
   - Cleaned all local-drive file URI links to relative paths across every `.md` file, deduplicated `ARCHITECTURE.md`, and aligned `CONTRACT.md` & `AUDIT_v1.0.0.md`.
+- [x] **w86 (Forensic Beacon Beam Full-Height `Y=-58..320` Fix & Lit Copper Bulbs Across All 8 Variants):**
+  - Proved from `w85` logs + binary disassembly that `BeaconBeam.material.bin` is unused in Vibrant Visuals `1.26.7003.0` (`"BeaconBeam"` 0 hits in `Minecraft.Windows.exe`, 0 `[RD_BEACON_PSO]` hits) and `beacon_beam_mers.tga` carries `Emissive = 0`; `light_tree_build.hlsl` clamped `r = min(l.radius, 20.0)` and 3D `d2`, dropping `Top4Grid` beacon coverage ~20 blocks above the beacon block. Extended `Top4Grid` `isBeaconSrc` columns vertically to `Y=320` (even when `l.position.y < gMin.y`), fixed `composite.hlsl` `isBeamCol` peak-normalized stained-glass radiance (`albPeak > 0.03`, no cyan `emitTint` wash), and preserved HDR cores/beams in `final_post.hlsl`.
+  - Decoded `"lit"` block-state bit on all 8 waxed/unwaxed copper bulb variants in `StandaloneChunkStreamer.cpp`, scaled 4 oxidation tiers (`18.0/14.0/10.5/7.5`) in `EmissivePalette.h`, and lit the `[0.28..0.72]` center bulb window (`14u`/`11u`) while preserving metallic/patina frames in `gbuffer_rd_unpack.hlsl`.
+  - Updated [docs/AUDIT_v1.0.0.md](../docs/AUDIT_v1.0.0.md) (`A-02` & `A-10`).

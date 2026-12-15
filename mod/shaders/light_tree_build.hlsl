@@ -112,8 +112,12 @@ void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
             [loop] for (uint j = s; j < nCell0; ++j) {
                 uint lSlot = g_Top4Grid[cBase + 1u + j];
                 EmissiveLight cl = g_EmissiveLights[lSlot];
-                float3 clamped = clamp(cl.position, cellMin, cellMax);
-                float3 delta   = cl.position - clamped;
+                float3 clPos = cl.position;
+                if (((cl.blockTypeId & 0x08000000u) != 0u) && cellMax.y > cl.position.y) {
+                    clPos.y = clamp(cellMin.y + 4.0, cl.position.y, 320.0);
+                }
+                float3 clamped = clamp(clPos, cellMin, cellMax);
+                float3 delta   = clPos - clamped;
                 float  d2Box   = dot(delta, delta);
                 float  lLum    = dot(max(cl.radiance, 0.0), float3(0.2126, 0.7152, 0.0722));
                 float  lPeak   = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
@@ -141,22 +145,30 @@ void CSBuildTop4Grid(uint3 dtid : SV_DispatchThreadID) {
     if (g_LevelStart <= 4u && !isPrimary) return;
     if ((g_LevelStart == 5u || g_LevelStart == 7u) && grp != 3u) return;
     if ((g_LevelStart == 6u || g_LevelStart == 8u) && grp < 4u) return;
+    bool  isBeaconSrc = ((l.blockTypeId & 0x08000000u) != 0u);
     float r = min(l.radius, 20.0);
-    float rScan = r;
+    float rScan = isBeaconSrc ? min(r, 8.0) : r;
     if (g_LevelStart == 1u)      rScan = 0.05;
-    else if (g_LevelStart == 2u) rScan = min(r, 4.0);
-    else if (g_LevelStart == 3u) rScan = min(r, 10.0);
-    else if (g_LevelStart == 5u || g_LevelStart == 6u) rScan = min(r, 6.0);
+    else if (g_LevelStart == 2u) rScan = min(rScan, 4.0);
+    else if (g_LevelStart == 3u) rScan = min(rScan, 10.0);
+    else if (g_LevelStart == 5u || g_LevelStart == 6u) rScan = min(rScan, 6.0);
     float r2Max = r * r;
     float3 gMin = float3(float(g_GridMinX), float(g_GridMinY), float(g_GridMinZ));
     int3 c0 = max(int3(floor((l.position - rScan - gMin) * 0.125)), int3(0, 0, 0));
     int3 c1 = min(int3(floor((l.position + rScan - gMin) * 0.125)), int3(31, 31, 31));
+    if (isBeaconSrc) {
+        c1.y = min(int(floor((320.0 - gMin.y) * 0.125)), 31);
+    }
     if (any(c0 > c1)) return;
     [loop] for (int cz = c0.z; cz <= c1.z; ++cz) {
         [loop] for (int cy = c0.y; cy <= c1.y; ++cy) {
             [loop] for (int cx = c0.x; cx <= c1.x; ++cx) {
                 float3 cellMin = gMin + float3(float(cx), float(cy), float(cz)) * 8.0;
-                float3 d = max(max(cellMin - l.position, l.position - (cellMin + 8.0)), 0.0);
+                float3 lEffPos = l.position;
+                if (isBeaconSrc && (cellMin.y + 8.0) > l.position.y) {
+                    lEffPos.y = clamp(cellMin.y + 4.0, l.position.y, 320.0);
+                }
+                float3 d = max(max(cellMin - lEffPos, lEffPos - (cellMin + 8.0)), 0.0);
                 float d2 = dot(d, d);
                 if (d2 >= r2Max) continue;
                 if (g_LevelStart == 1u && d2 > 0.0001) continue;

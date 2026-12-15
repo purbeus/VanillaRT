@@ -1,6 +1,6 @@
 # VibrantPT / DitherTracer `v1.0.0` Pre-Release Code Audit (`docs/AUDIT_v1.0.0.md`)
 
-**Date:** 2026-12-15 | **Wave:** `w85` (`v1.0.0` Release Candidate) | **Target:** Retail Minecraft Bedrock `1.26.7003.0` (`6AFF85C6_149C6000`) | **Branch:** `feat/renderdragon-native`
+**Date:** 2026-12-15 | **Wave:** `w86` (`v1.0.0` Release Candidate) | **Target:** Retail Minecraft Bedrock `1.26.7003.0` (`6AFF85C6_149C6000`) | **Branch:** `feat/renderdragon-native`
 
 ---
 
@@ -9,7 +9,7 @@
 | ID | Pillar | Severity | Status | Summary |
 |----|--------|----------|--------|---------|
 | A-01 | D3D12 Pipeline Stream Parsing | **P0** | **FIXED (`w84`->`w85`)** | `w84` fixed `GetFeSubobjLayout()` (`offsetof(StreamSubobjProbe, inner)` + `DEPTH_STENCIL2`/`RASTERIZER1`/`RASTERIZER2`); `w85` added eager `InitializeOnce()` in `LazyHookDevice` & all `OnCreate*PipelineState` entry points so startup-cached PSOs are never missed before `CreateCommittedResource`. |
-| A-02 | Beacon Beams (`Y=-58..320`, Color, Rain) | **P0** | **Pending Live Verification (`w85`)** | `w84` live logs proved 0 `[RD_BEACON_PSO]` matches (`InitializeOnce()` race) + `composite.hlsl` had a hardcoded `+48` `isBeamCol` cutoff + `StandaloneChunkStreamer` omitted `sy=-4..-1` near `Y=64`. `w85` fixed all 3 causes + boosted transparent companion halo to `14.0x` and lowered `beaconW` ramp (`1.45..2.75`). |
+| A-02 | Beacon Beams (`Y=-58..320`, Color, Rain) | **P0** | **Pending Live Verification (`w86`)** | `w85` logs/disassembly proved `BeaconBeam.material.bin` is unused in Vibrant Visuals `1.26.7003.0` (0 `"BeaconBeam"` refs in `Minecraft.Windows.exe`, 0 `[RD_BEACON_PSO]` hits); `"beacon_beam"` draws into `gbuf` with `Emissive=0` in `beacon_beam_mers.tga`. `light_tree_build.hlsl` clamped `r = min(l.radius, 20.0)` and 3D `d2`, dropping `Top4Grid` beam entries ~20 blocks above the beacon block, while `composite.hlsl` rejected `albPeak <= 0.28` stained glass & mixed cyan `emitTint`, and `final_post.hlsl` dimmed saturated/`isActorFwd` beams. `w86` extends `Top4Grid` `isBeaconSrc` columns to `Y=320` (including below-`gMin.y` buried `Y=-58` beacons), emits peak-normalized stained-glass radiance (`5.2 * beamAttn`), and preserves HDR beams in `final_post.hlsl`. |
 | A-03 | Indoor Specular Sky Bleed & Load Gaps | **P0** | **VERIFIED (`w84`)** | Confirmed fixed in live Storage Hall testing (`indoorSkyGate` on `skyVis < 0.20` in `indirect_spec.hlsl` + near-camera post-reset retry in `StandaloneChunkStreamer.cpp`). |
 | A-04 | Shipping Defaults & Log Routing | Pass | Verified | `halfRateGi=false`, `unlockVsync=false`, `preDlssShadowSnap=false`, `debugView=0`, logs routed via `LogDir.h` strictly to `build\standalone\logs\`. |
 | A-05 | 30-Shader HLSL Wave & RayQuery Audit | P2 | Acceptable | All 30 shaders compile clean (`-WX -O3`); wave ops uniform/safe. In `glass_composite.hlsl`, `grQ` executes only after `q` finishes (`CommittedStatus()`); tighter block scoping is optional post-1.0 cleanup. |
@@ -17,8 +17,9 @@
 | A-07 | Standalone Binary & ABI Cleanliness | Pass | Verified | `check_abi.py` (`33` bitflags, `5` structs), `port_bedrock_offsets.py --verify-actor-prepass`, zero `LeviLamina.dll` / `bedrock_runtime_api.dll` imports. |
 | A-08 | Block-Classifier Substring Collisions | **P0** | **FIXED (`w85`)** | Fixed bare substring matches in `StandaloneChunkStreamer.cpp` & `tools/audit_blocks.py`: `bedrock` (`1` solid), `invisible_bedrock` (`0`), `underwater_tnt` (`1` solid), `underwater_torch` (`4` torch), `bamboo_shelf` (`4` shelf), `cave_vines_head_with_berries` (`2`). |
 | A-09 | `R11G11B10_FLOAT` Forward Diff Heuristic | P2 | Post-1.0 Debt | `CSFinalPost` uses `qEps` (`0.035` Blue) forward-diff against Mojang `R11G11B10_FLOAT` `deferredHdr`; planned replacement with a dedicated `RGBA16F` forward/stencil mask in v1.1. |
+| A-10 | Lit Copper Bulbs (All 8 Variants) | **P0** | **Pending Live Verification (`w86`)** | `StandaloneChunkStreamer.cpp` decodes `"lit"` block-state bit on all 8 waxed/unwaxed copper bulb variants (`isKnownEmitter` + `EMITTER_FLAG_SOLID_CUBE` when `lit=1`, `30u` metal when unlit, `54u`/`55u` when lit), `EmissivePalette.h` scales 4 oxidation tiers (`18.0/14.0/10.5/7.5`), and `gbuffer_rd_unpack.hlsl` lights the `[0.28..0.72]` center bulb window (`14u`/`11u`) while keeping metal/patina frames non-emissive. |
 
-**Audit Decision:** **APPROVED for `w85` live verification prior to `v1.0.0` tag.**
+**Audit Decision:** **APPROVED for `w86` live verification prior to `v1.0.0` tag.**
 
 ---
 
