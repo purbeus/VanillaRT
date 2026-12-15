@@ -40,10 +40,11 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
     float  invSteps  = rcp(float(steps));
     float  ignSky    = frac(52.9829189 * frac(dot(pixCoord, float2(0.06711056, 0.00583715))));
     float  xi        = isSkyRay ? (0.5 + (ignSky - 0.5) * 0.20) : NextFloat(rng);
-    float  lowSunAtt = lowSunSky ? lerp(0.52, 1.0, smoothstep(-0.02, 0.25, sunEl)) : 1.0;
-    uint   visMask   = isSkyRay ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY) : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
-    float  visAcc    = 0.0;
-    float  tPrev     = 1.2;
+    float  lowSunAtt   = lowSunSky ? lerp(0.52, 1.0, smoothstep(-0.02, 0.25, sunEl)) : 1.0;
+    uint   visMask     = isSkyRay ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY) : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
+    bool   hasAtlasVol = HasRealBlockAtlas();
+    float3 visAcc      = float3(0.0, 0.0, 0.0);
+    float  tPrev       = 1.2;
     [loop] for (uint s = 0u; s < steps; ++s) {
         float u0   = (float(s) + xi) * invSteps;
         float u1   = float(s + 1u) * invSteps;
@@ -52,15 +53,25 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
         float dt   = max(tEnd - tPrev, 0.25);
         tPrev      = tEnd;
         float3 pRel = viewDir * t;
-        float  vis  = TraceOpaqueShadowVisibility(pRel, sunDir, 0.05, 96.0, visMask);
+        float3 visRGB;
+        if (!isSkyRay && !isNight && t <= 44.0) {
+            float3 tVis = TraceTintedShadowVisibility(pRel, sunDir, 0.05, 96.0, visMask, hasAtlasVol);
+            float  tMaxC = max(tVis.r, max(tVis.g, tVis.b));
+            float  tMinC = min(tVis.r, min(tVis.g, tVis.b));
+            float  chromaW = smoothstep(0.10, 0.38, tMaxC - tMinC);
+            visRGB = tVis * (1.0 + 0.75 * chromaW);
+        } else {
+            float visS = TraceOpaqueShadowVisibility(pRel, sunDir, 0.05, 96.0, visMask);
+            visRGB = float3(visS, visS, visS);
+        }
         float  hDen = isNight
             ? (0.42 + 0.88 * exp(-max(g_CameraPos.y + pRel.y - 63.0, 0.0) * 0.032))
             : (0.65 + 0.55 * exp(-max(g_CameraPos.y + pRel.y - 64.0, 0.0) * 0.025));
         float  stepAttn = lerp(lowSunAtt * (0.65 + 0.35 * (float(s) * invSteps)), 1.0, smoothstep(-0.02, 0.25, sunEl));
-        visAcc     += vis * dt * hDen * exp(-t * (isNight ? 0.011 : 0.014)) * (lowSunSky ? stepAttn : 1.0);
+        visAcc     += visRGB * (dt * hDen * exp(-t * (isNight ? 0.011 : 0.014)) * (lowSunSky ? stepAttn : 1.0));
     }
     visAcc *= skyElevMask;
-    if (visAcc <= 1e-4) return float3(0.0, 0.0, 0.0);
+    if (max(visAcc.r, max(visAcc.g, visAcc.b)) <= 1e-4) return float3(0.0, 0.0, 0.0);
 
     float fogBoost = 0.70 + 0.45 * saturate(g_FogParams.y);
     if (isNight) {

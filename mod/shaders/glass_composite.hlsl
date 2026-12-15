@@ -145,20 +145,23 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     bool hitCutoutGrate = false; HitInfo grHit;
     bool hasAtlas = HasRealBlockAtlas();
     if (canTraceGlass) {
-        RayDesc ray; ray.Origin = 0.0; ray.Direction = rayDir; ray.TMin = 0.02;
-        ray.TMax = isWaterOrMetal ? max(stopDist - 0.015, 0.01) : min(stopDist + 0.06, 96.0);
-        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-        q.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, ray);
-        while (q.Proceed()) {
-            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
-                float2 candUv = FetchHitUV(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
-                if (candUv.x <= -0.5) q.CommitNonOpaqueTriangleHit();
+        {
+            RayDesc ray; ray.Origin = 0.0; ray.Direction = rayDir; ray.TMin = 0.02;
+            ray.TMax = isWaterOrMetal ? max(stopDist - 0.015, 0.01) : min(stopDist + 0.06, 96.0);
+            RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+            q.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, ray);
+            while (q.Proceed()) {
+                if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+                    float2 candUv = FetchHitUV(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
+                    if (candUv.x <= -0.5) q.CommitNonOpaqueTriangleHit();
+                }
+            }
+            if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+                hitGlass = true; hitT = q.CommittedRayT(); hitInst = q.CommittedInstanceID();
+                hitPrim = q.CommittedPrimitiveIndex(); hitBary = q.CommittedTriangleBarycentrics();
             }
         }
-        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-            hitGlass = true; hitT = q.CommittedRayT(); hitInst = q.CommittedInstanceID();
-            hitPrim = q.CommittedPrimitiveIndex(); hitBary = q.CommittedTriangleBarycentrics();
-        } else if (!isWaterOrMetal && curC7.a <= 0.10 && stopDist > 0.08) {
+        if (!hitGlass && !isWaterOrMetal && curC7.a <= 0.10 && stopDist > 0.08) {
             // w74/w76: RenderChunkForwardPBR copper grates sit ONLY in Band 4 (uv.x >= 6144 or 12..13) in front of opaqueDepth;
             // trace unconditionally whenever not water/translucent so doors/trapdoors (Band 3: 4096..6143) are NEVER touched and bars NEVER blotch!
             RayDesc grRay; grRay.Origin = 0.0; grRay.Direction = rayDir; grRay.TMin = 0.02; grRay.TMax = min(stopDist - 0.005, 64.0);
@@ -255,12 +258,42 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
     } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
 
+    // w87: Sequential single-live-RayQuery Snell-refracted thickness & multi-pane stack probe (zero UAV read-write race)
+    float  behindGap = max(opqDist - hitT, 0.0);
+    float  glassThick = 0.125;
+    float3 stackTint = float3(1.0, 1.0, 1.0);
+    if (behindGap > 0.05) {
+        float  ior     = (tintId >= 18u) ? 1.45 : 1.50;
+        float3 refrDir = refract(rayDir, gN, 1.0 / ior);
+        if (dot(refrDir, refrDir) < 1e-4) refrDir = rayDir;
+        RayDesc tRay; tRay.Origin = relPos + refrDir * 0.03; tRay.Direction = refrDir; tRay.TMin = 0.01; tRay.TMax = min(max(behindGap - 0.02, 0.02), 3.5);
+        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> tQ;
+        tQ.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, tRay);
+        while (tQ.Proceed()) {
+            if (tQ.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+                float2 cUv2 = FetchHitUV(tQ.CandidateInstanceID(), tQ.CandidatePrimitiveIndex(), tQ.CandidateTriangleBarycentrics());
+                if (cUv2.x <= -0.5) tQ.CommitNonOpaqueTriangleHit();
+            }
+        }
+        if (tQ.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+            float t2 = tQ.CommittedRayT();
+            glassThick = clamp(0.03 + t2, 0.125, 3.5);
+            float2 uv2 = FetchHitUV(tQ.CommittedInstanceID(), tQ.CommittedPrimitiveIndex(), tQ.CommittedTriangleBarycentrics());
+            uint tintId2 = (uv2.x < -0.5) ? uint(round(-uv2.x)) : 17u;
+            if (tintId2 > 0u && tintId2 != tintId && tintId2 != 17u) {
+                stackTint = lerp(float3(1.0, 1.0, 1.0), DecodeTransmissiveTint(tintId2), 0.52);
+            }
+        }
+    }
+
     float pSky = 0.0; float3 pIrr = ShadeHitG(SnapHitWorldDT(worldPos, gN), gN, hitT, pSky);
     float transSkyVis = max(rSky, pSky);
     float3 tintCol = DecodeTransmissiveTint(tintId);
-    // Neutral physical dielectric Fresnel (no water thin-film rainbow on glass/tinted glass)
+    float  thickOpt = saturate((glassThick - 0.125) * 0.55);
+    // Neutral physical dielectric Fresnel + subtle internal back-face reflection on thick blocks
     float3 glassF0 = (tintId == 17u) ? float3(0.055, 0.055, 0.055) : float3(0.058, 0.058, 0.058);
     float3 F = F_SchlickG(ndotv, glassF0);
+    float3 F2 = saturate(F + (1.0 - F) * F * (0.28 * thickOpt));
     // Pure 16x16 texel-snapped outer frame border (never diff Mojang forward vs DXR HDR, which caused full-pane haze)
     uint faceIdx = DominantFaceIndex(gN); int3 bpG; float2 uvG; FacePlaneCoords(worldPos - gN * 0.01, faceIdx, bpG, uvG);
     int2 cellG = clamp(int2(floor(uvG * 16.0)), int2(0, 0), int2(15, 15));
@@ -271,32 +304,34 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
 
     float3 radiance = behindCol;
     if (tintId >= 18u) {
-        float bodyA = saturate(0.68 * g_MaterialParams.z);
-        float3 gelTint = lerp(1.0, saturate(tintCol * 1.12 + 0.08), saturate(bodyA * 0.76));
+        float bodyA = saturate((0.68 + 0.16 * thickOpt) * g_MaterialParams.z);
+        float3 gelTint = lerp(1.0, saturate(tintCol * 1.12 + 0.08), saturate(bodyA * 0.78)) * stackTint;
         float3 litBody = tintCol * pIrr;
         float3 transMix = lerp(behindCol * gelTint, litBody, bodyA * 0.58) + litBody * (0.10 * (1.0 - bodyA * 0.58));
-        radiance = ApplyFogG(transMix * (1.0 - F * 0.55) + reflCol * (F * 0.55), worldPos, hitT, transSkyVis);
+        radiance = ApplyFogG(transMix * (1.0 - F2 * 0.55) + reflCol * (F2 * 0.55), worldPos, hitT, transSkyVis);
     } else if (tintId == 17u) {
-        // Crystal-clear glass interior + subtle neutral 1-texel border (zero hazy night/day glow)
+        // Crystal-clear glass interior + Beer-Lambert thick-block depth tint + subtle 1-texel border
+        float3 clearAbsorb = exp(-float3(0.08, 0.03, 0.02) * max(glassThick - 0.125, 0.0)) * stackTint;
         float3 fCol = float3(0.84, 0.88, 0.92) * (pIrr * 0.78 + float3(0.012, 0.014, 0.018));
-        float3 gBody = lerp(behindCol, fCol, borderW * saturate(g_MaterialParams.z));
-        float3 Fg = saturate(F * 1.05);
+        float3 gBody = lerp(behindCol * clearAbsorb, fCol, borderW * saturate(g_MaterialParams.z));
+        float3 Fg = saturate(F2 * 1.05);
         radiance = ApplyFogG(gBody * (1.0 - Fg) + reflCol * Fg, worldPos, hitT, transSkyVis);
     } else if (tintId == 16u) {
-        // Tinted / black stained glass: clean neutral smoked transmission + crisp neutral reflection (zero rainbow, zero haze)
-        float tOpac = saturate(0.58 * g_MaterialParams.z);
-        float3 tBody = behindCol * lerp(1.0, float3(0.28, 0.28, 0.31), tOpac);
+        // Tinted / black stained glass: clean neutral smoked Beer-Lambert transmission + crisp neutral reflection
+        float tOpac = saturate((0.58 + 0.22 * thickOpt) * g_MaterialParams.z);
+        float3 tBody = behindCol * lerp(1.0, float3(0.28, 0.28, 0.31), tOpac) * stackTint;
         float3 fCol = float3(0.16, 0.16, 0.19) * (pIrr * 0.75 + float3(0.006, 0.006, 0.008));
         float3 gBody = lerp(tBody, fCol, isEdge ? 0.42 : 0.0);
-        radiance = ApplyFogG(gBody * (1.0 - F) + reflCol * F, worldPos, hitT, transSkyVis);
+        radiance = ApplyFogG(gBody * (1.0 - F2) + reflCol * F2, worldPos, hitT, transSkyVis);
     } else {
-        // 15 stained-glass colors + ice: rich colored Beer-Lambert transmission + crisp edge border + clean reflection
-        float gOpac = saturate(0.42 * g_MaterialParams.z);
-        float3 sTint = lerp(1.0, saturate(tintCol * 1.08 + 0.06), gOpac * 0.85);
+        // 15 stained-glass colors + ice: physical Beer-Lambert colored transmission + multi-pane stack + crisp border
+        float gOpac = saturate((0.42 + 0.24 * thickOpt) * g_MaterialParams.z);
+        float3 beerTint = exp(-(1.0 - saturate(tintCol * 0.92 + 0.06)) * (0.75 + 0.85 * thickOpt) * gOpac);
+        float3 sTint = lerp(float3(1.0, 1.0, 1.0), saturate(tintCol * 1.08 + 0.06), gOpac * 0.55) * beerTint * stackTint;
         float3 tBody = behindCol * sTint + tintCol * pIrr * (gOpac * 0.12);
         float3 fCol = tintCol * (pIrr * 0.82 + float3(0.008, 0.010, 0.014));
         float3 gBody = lerp(tBody, fCol, isEdge ? 0.38 : 0.0);
-        radiance = ApplyFogG(gBody * (1.0 - F) + reflCol * F, worldPos, hitT, transSkyVis);
+        radiance = ApplyFogG(gBody * (1.0 - F2) + reflCol * F2, worldPos, hitT, transSkyVis);
     }
     g_OutColor0[px] = float4((any(isnan(radiance)) || any(isinf(radiance))) ? behindCol : clamp(radiance, 0.0, 64.0), 1.0);
     g_OutVolumetric[px] = float4(gN * 0.5 + 0.5, 0.75);

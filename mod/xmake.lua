@@ -115,8 +115,6 @@ rule("vanillart.dxil")
             { "actor_skin.hlsl",                 "CSActorSkin",       "cs_6_5", "ActorSkinDXIL.h",                   "kActorSkinDXIL" },
             { "rd_neutral_volume.hlsl",          "CSNeutralVolume",   "cs_6_5", "RdNeutralVolumeDXIL.h",             "kRdNeutralVolumeDXIL" },
             { "rd_neutral_exposure.hlsl",        "CSNeutralExposure", "cs_6_5", "RdNeutralExposureDXIL.h",           "kRdNeutralExposureDXIL" },
-            { "beacon_beam_opaque_ps.hlsl",      "main",              "ps_6_3", "BeaconBeamOpaqueDXIL.h",            "kBeaconBeamOpaqueDXIL" },
-            { "beacon_beam_transparent_ps.hlsl", "main",              "ps_6_3", "BeaconBeamTransparentDXIL.h",       "kBeaconBeamTransparentDXIL" },
         }
 
         local compiled = 0
