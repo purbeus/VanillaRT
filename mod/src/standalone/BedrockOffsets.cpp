@@ -159,14 +159,23 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
             }
         }
         const std::string quotedKey = "\"" + mHostPeKey + "\"";
-        if (const size_t verPos = text.find(quotedKey); verPos != std::string::npos) {
-            const size_t vb = text.find('{', verPos);
+        size_t verPos = text.find(quotedKey);
+        const bool exactPeMatch = (verPos != std::string::npos);
+        if (!exactPeMatch) {
+            const size_t lastVer = text.rfind("\"offsetsVerified\": true");
+            if (lastVer != std::string::npos) {
+                const size_t openB = text.rfind('{', lastVer);
+                if (openB != std::string::npos) verPos = openB;
+            }
+        }
+        if (verPos != std::string::npos) {
+            const size_t vb = exactPeMatch ? text.find('{', verPos) : verPos;
             const std::string verBlock = (vb != std::string::npos) ? ExtractBraceBlock(text, vb) : std::string{};
-            if (verBlock.find("\"offsetsVerified\": true") != std::string::npos ||
-                verBlock.find("\"offsetsVerified\":true") != std::string::npos) {
+            if (exactPeMatch && (verBlock.find("\"offsetsVerified\": true") != std::string::npos ||
+                verBlock.find("\"offsetsVerified\":true") != std::string::npos)) {
                 mOffsetsVerified = true;
             }
-            if (const size_t rp = verBlock.find("\"rvas\""); rp != std::string::npos) {
+            if (exactPeMatch) if (const size_t rp = verBlock.find("\"rvas\""); rp != std::string::npos) {
                 const size_t rb = verBlock.find('{', rp);
                 if (rb != std::string::npos) {
                     for (const auto& [k, v] : ParseFlatStringObject(ExtractBraceBlock(verBlock, rb))) {
@@ -354,6 +363,19 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
         }
     }
 
+    // Tier-2 automatic arming: if an unseen hotfix uniquely matched all 4 critical hooks via .pdata,
+    // auto-verify so path tracing works on first launch without waiting for a manual offsets update.
+    if (!mOffsetsVerified &&
+        ResolveVA("LevelRendererCamera::$render") != 0u &&
+        ResolveVA("LevelRendererCamera::$preRenderUpdate") != 0u &&
+        ResolveVA("MouseDevice::feed") != 0u &&
+        ResolveVA("RenderChunkBuilder::build") != 0u) {
+        mOffsetsVerified = true;
+        if (sigLog.is_open()) {
+            sigLog << "\n[TIER2_AUTO_ARM] All 4 critical hooks resolved uniquely via .pdata; Stage 1+2 armed.\n";
+        }
+    }
+
     // Write logs\vanillart_discovered_offsets.json for Orchestrator lookahead
     std::ofstream disc(TempPathOf("vanillart_discovered_offsets.json"), std::ios::out | std::ios::trunc);
     if (disc.is_open()) {
@@ -371,10 +393,8 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
 }
 
 bool BedrockOffsets::HasMinimumRequiredHooks() const noexcept {
-    // Tier 3 safe CFG-free check: require camera/render hook to be resolved
-    return ResolveVA("LevelRendererCamera::render") != 0u ||
-           ResolveVA("LevelRendererPlayer::render") != 0u ||
-           !mResolvedRvas.empty();
+    return ResolveVA("LevelRendererCamera::$render") != 0u &&
+           ResolveVA("LevelRendererCamera::$preRenderUpdate") != 0u;
 }
 
 uintptr_t BedrockOffsets::ResolveVA(const char* symbolName) const noexcept {

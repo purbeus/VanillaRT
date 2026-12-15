@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -27,7 +29,8 @@ constexpr int kIdBtnLaunch   = 102;
 constexpr int kIdBtnFixAcl   = 103;
 constexpr int kIdBtnPacks    = 104;
 constexpr int kIdBtnLogs     = 105;
-constexpr int kIdBtnRescan   = 106;
+constexpr int kIdBtnRescan    = 106;
+constexpr int kIdBtnUpdateOff = 107;
 constexpr int kIdLblPeStatus = 201;
 constexpr int kIdLblAclStat  = 202;
 constexpr int kIdLblPackDesc = 203;
@@ -102,37 +105,357 @@ bool ExtractJsonBool(const std::string& text, const std::string& key, bool& out)
     return false;
 }
 
-std::string DetectBedrockPeKey() {
-    std::vector<std::filesystem::path> cands;
+struct BedrockDetectInfo {
+    std::string           peKey;
+    std::string           fileVersion;
+    std::filesystem::path exePath;
+};
+
+std::string ExtractBraceBlockL(const std::string& json, size_t openPos) {
+    if (openPos >= json.size() || json[openPos] != '{') return {};
+    int depth = 0;
+    bool inStr = false;
+    for (size_t i = openPos; i < json.size(); ++i) {
+        const char c = json[i];
+        if (c == '"' && (i == 0u || json[i - 1u] != '\\')) { inStr = !inStr; continue; }
+        if (inStr) continue;
+        if (c == '{') ++depth;
+        else if (c == '}') {
+            --depth;
+            if (depth == 0) return json.substr(openPos, i - openPos + 1u);
+        }
+    }
+    return {};
+}
+
+std::vector<std::pair<std::string, std::string>> ParseFlatStringsL(const std::string& obj) {
+    std::vector<std::pair<std::string, std::string>> out;
+    size_t i = 0u;
+    auto skipWs = [&]() { while (i < obj.size() && (obj[i] == ' ' || obj[i] == '\t' || obj[i] == '\r' || obj[i] == '\n')) ++i; };
+    auto readQ = [&]() -> std::string {
+        skipWs();
+        if (i >= obj.size() || obj[i] != '"') return {};
+        ++i;
+        std::string s;
+        while (i < obj.size() && obj[i] != '"') {
+            if (obj[i] == '\\' && i + 1u < obj.size()) ++i;
+            s.push_back(obj[i++]);
+        }
+        if (i < obj.size() && obj[i] == '"') ++i;
+        return s;
+    };
+    while (i < obj.size()) {
+        skipWs();
+        if (i < obj.size() && obj[i] == '"') {
+            std::string k = readQ();
+            skipWs();
+            if (i < obj.size() && obj[i] == ':') {
+                ++i;
+                skipWs();
+                if (i < obj.size() && obj[i] == '"') {
+                    std::string v = readQ();
+                    if (!k.empty()) out.emplace_back(std::move(k), std::move(v));
+                }
+            }
+        }
+        ++i;
+    }
+    return out;
+}
+
+bool ReadPeKeyFromFile(const std::filesystem::path& exePath, std::string& outKey) {
+    std::ifstream f(exePath, std::ios::binary);
+    if (!f.is_open()) return false;
+    IMAGE_DOS_HEADER dos{};
+    f.read(reinterpret_cast<char*>(&dos), sizeof(dos));
+    if (!f || dos.e_magic != IMAGE_DOS_SIGNATURE) return false;
+    f.seekg(dos.e_lfanew, std::ios::beg);
+    IMAGE_NT_HEADERS64 nt{};
+    f.read(reinterpret_cast<char*>(&nt), sizeof(nt));
+    if (!f || nt.Signature != IMAGE_NT_SIGNATURE) return false;
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%08X_%08X",
+        static_cast<unsigned>(nt.FileHeader.TimeDateStamp),
+        static_cast<unsigned>(nt.OptionalHeader.SizeOfImage));
+    outKey = buf;
+    return true;
+}
+
+BedrockDetectInfo DetectBedrockInfo() {
+    BedrockDetectInfo info{};
     std::error_code ec;
+    const std::string discTxt = ReadTextFile(g_State.logsDir / L"vanillart_discovered_offsets.json");
+    std::string livePeKey;
+    if (!discTxt.empty() && ExtractJsonStr(discTxt, "peKey", livePeKey) && !livePeKey.empty()) {
+        info.peKey = livePeKey;
+    }
+
+    std::vector<std::pair<std::string, std::filesystem::path>> cands;
     const std::filesystem::path wa(L"C:\\Program Files\\WindowsApps");
     if (std::filesystem::is_directory(wa, ec)) {
         for (const auto& e : std::filesystem::directory_iterator(wa, ec)) {
             const std::wstring fn = e.path().filename().wstring();
             if (fn.rfind(L"Microsoft.MinecraftUWP_", 0) == 0) {
                 const auto exe = e.path() / L"Minecraft.Windows.exe";
-                if (std::filesystem::is_regular_file(exe, ec)) cands.push_back(exe);
+                if (std::filesystem::is_regular_file(exe, ec)) {
+                    std::string ver;
+                    const size_t p1 = fn.find(L'_');
+                    const size_t p2 = (p1 != std::wstring::npos) ? fn.find(L'_', p1 + 1u) : std::wstring::npos;
+                    if (p1 != std::wstring::npos && p2 != std::wstring::npos && p2 > p1 + 1u) {
+                        for (size_t k = p1 + 1u; k < p2; ++k) ver.push_back(static_cast<char>(fn[k]));
+                    }
+                    cands.emplace_back(ver, exe);
+                }
             }
         }
     }
+    std::sort(cands.begin(), cands.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     const std::filesystem::path xb(L"C:\\XboxGames\\Minecraft for Windows\\Content\\Minecraft.Windows.exe");
-    if (std::filesystem::is_regular_file(xb, ec)) cands.push_back(xb);
-    if (cands.empty()) return {};
+    if (std::filesystem::is_regular_file(xb, ec)) cands.emplace_back("", xb);
 
-    std::ifstream f(cands[0], std::ios::binary);
-    if (!f.is_open()) return {};
+    for (const auto& [ver, exe] : cands) {
+        std::string fileKey;
+        if (ReadPeKeyFromFile(exe, fileKey)) {
+            if (!livePeKey.empty() && fileKey == livePeKey) {
+                info.peKey = fileKey;
+                info.fileVersion = ver.empty() ? "auto" : ver;
+                info.exePath = exe;
+                return info;
+            }
+            if (info.exePath.empty()) {
+                info.exePath = exe;
+                if (info.fileVersion.empty()) info.fileVersion = ver;
+                if (info.peKey.empty()) info.peKey = fileKey;
+            }
+        } else if (info.fileVersion.empty() && !ver.empty()) {
+            info.fileVersion = ver;
+        }
+    }
+    if (info.fileVersion.empty()) info.fileVersion = "auto";
+    return info;
+}
+
+bool ScanExeForSignatures(
+    const std::filesystem::path& exePath,
+    const std::vector<std::pair<std::string, std::string>>& sigs,
+    std::string& outPeKey,
+    std::vector<std::pair<std::string, std::string>>& outRvas
+) {
+    outRvas.clear();
+    std::ifstream f(exePath, std::ios::binary);
+    if (!f.is_open()) return false;
     IMAGE_DOS_HEADER dos{};
     f.read(reinterpret_cast<char*>(&dos), sizeof(dos));
-    if (dos.e_magic != IMAGE_DOS_SIGNATURE) return {};
+    if (!f || dos.e_magic != IMAGE_DOS_SIGNATURE) return false;
     f.seekg(dos.e_lfanew, std::ios::beg);
     IMAGE_NT_HEADERS64 nt{};
     f.read(reinterpret_cast<char*>(&nt), sizeof(nt));
-    if (nt.Signature != IMAGE_NT_SIGNATURE) return {};
-    char buf[32]{};
-    std::snprintf(buf, sizeof(buf), "%08X_%08X",
+    if (!f || nt.Signature != IMAGE_NT_SIGNATURE) return false;
+    char keyBuf[32]{};
+    std::snprintf(keyBuf, sizeof(keyBuf), "%08X_%08X",
         static_cast<unsigned>(nt.FileHeader.TimeDateStamp),
         static_cast<unsigned>(nt.OptionalHeader.SizeOfImage));
-    return buf;
+    outPeKey = keyBuf;
+
+    f.seekg(dos.e_lfanew + sizeof(DWORD) + sizeof(IMAGE_FILE_HEADER) + nt.FileHeader.SizeOfOptionalHeader, std::ios::beg);
+    IMAGE_SECTION_HEADER textSec{}, pdataSec{};
+    bool hasText = false, hasPdata = false;
+    for (WORD i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
+        IMAGE_SECTION_HEADER sh{};
+        f.read(reinterpret_cast<char*>(&sh), sizeof(sh));
+        if (std::strncmp(reinterpret_cast<const char*>(sh.Name), ".text", 5) == 0)  { textSec = sh;  hasText = true; }
+        if (std::strncmp(reinterpret_cast<const char*>(sh.Name), ".pdata", 6) == 0) { pdataSec = sh; hasPdata = true; }
+    }
+    if (!hasText || textSec.SizeOfRawData == 0u) return false;
+
+    std::vector<uint8_t> textBuf(textSec.SizeOfRawData);
+    f.seekg(textSec.PointerToRawData, std::ios::beg);
+    f.read(reinterpret_cast<char*>(textBuf.data()), static_cast<std::streamsize>(textBuf.size()));
+    if (!f) return false;
+
+    struct RtFunc { uint32_t beginAddr; uint32_t endAddr; uint32_t unwind; };
+    std::vector<RtFunc> pdata;
+    if (hasPdata && pdataSec.SizeOfRawData >= sizeof(RtFunc)) {
+        pdata.resize(pdataSec.SizeOfRawData / sizeof(RtFunc));
+        f.seekg(pdataSec.PointerToRawData, std::ios::beg);
+        f.read(reinterpret_cast<char*>(pdata.data()), static_cast<std::streamsize>(pdata.size() * sizeof(RtFunc)));
+    }
+    auto resolveStart = [&](uint32_t hitRva) -> uint32_t {
+        if (pdata.empty()) return hitRva;
+        size_t lo = 0u, hi = pdata.size();
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2u;
+            if (pdata[mid].endAddr <= hitRva) lo = mid + 1u;
+            else hi = mid;
+        }
+        if (lo < pdata.size() && hitRva >= pdata[lo].beginAddr && hitRva < pdata[lo].endAddr) return pdata[lo].beginAddr;
+        return hitRva;
+    };
+
+    for (const auto& [sym, patStr] : sigs) {
+        std::vector<int> pat;
+        size_t p = 0u;
+        while (p < patStr.size()) {
+            while (p < patStr.size() && patStr[p] == ' ') ++p;
+            if (p >= patStr.size()) break;
+            if (patStr[p] == '?') {
+                pat.push_back(-1);
+                while (p < patStr.size() && patStr[p] != ' ') ++p;
+            } else {
+                char* endP = nullptr;
+                const unsigned long b = std::strtoul(patStr.c_str() + p, &endP, 16);
+                if (endP == patStr.c_str() + p) break;
+                pat.push_back(static_cast<int>(b & 0xFFu));
+                p = static_cast<size_t>(endP - patStr.c_str());
+            }
+        }
+        if (pat.size() < 8u || pat.size() > textBuf.size()) continue;
+        size_t anchor = 0u;
+        while (anchor < pat.size() && pat[anchor] < 0) ++anchor;
+        if (anchor >= pat.size()) continue;
+        const uint8_t anchorByte = static_cast<uint8_t>(pat[anchor]);
+
+        uint32_t hitOff = 0u, hits = 0u;
+        const size_t limit = textBuf.size() - pat.size();
+        for (size_t pos = 0u; pos <= limit; ) {
+            const uint8_t* found = static_cast<const uint8_t*>(
+                std::memchr(textBuf.data() + pos + anchor, anchorByte, (limit - pos) + 1u));
+            if (found == nullptr) break;
+            const size_t cand = static_cast<size_t>(found - textBuf.data()) - anchor;
+            bool ok = true;
+            for (size_t j = 0u; j < pat.size(); ++j) {
+                if (pat[j] >= 0 && textBuf[cand + j] != static_cast<uint8_t>(pat[j])) { ok = false; break; }
+            }
+            if (ok) { hitOff = static_cast<uint32_t>(cand); if (++hits > 1u) break; }
+            pos = cand + 1u;
+        }
+        if (hits == 1u) {
+            const uint32_t entryRva = resolveStart(textSec.VirtualAddress + hitOff);
+            char rbuf[32]{};
+            std::snprintf(rbuf, sizeof(rbuf), "0x%X", static_cast<unsigned>(entryRva));
+            outRvas.emplace_back(sym, rbuf);
+        }
+    }
+    return !outRvas.empty();
+}
+
+bool HasCriticalRvas(const std::vector<std::pair<std::string, std::string>>& rvas) {
+    auto has = [&](const char* k) {
+        for (const auto& kv : rvas) if (kv.first == k && !kv.second.empty()) return true;
+        return false;
+    };
+    return has("LevelRendererCamera::$render") &&
+           has("LevelRendererCamera::$preRenderUpdate") &&
+           has("MouseDevice::feed") &&
+           has("RenderChunkBuilder::build");
+}
+
+bool AutoUpdateOffsets(bool silentMode, std::wstring& outMsg) {
+    const auto offPath = g_State.exeDir / L"offsets.json";
+    const std::string offTxt = ReadTextFile(offPath);
+    if (offTxt.empty()) { outMsg = L"offsets.json not found in launcher directory."; return false; }
+
+    const BedrockDetectInfo info = DetectBedrockInfo();
+    std::string targetKey = info.peKey;
+    std::string targetVer = info.fileVersion;
+    std::vector<std::pair<std::string, std::string>> newRvas;
+
+    if (!targetKey.empty() && offTxt.find("\"" + targetKey + "\"") != std::string::npos) {
+        outMsg = L"Offsets already verified for " + Utf8ToWide(targetKey) + L".";
+        return true;
+    }
+
+    auto tryLoadCache = [&](const std::filesystem::path& p, bool isDisc) -> bool {
+        const std::string txt = ReadTextFile(p);
+        if (txt.empty()) return false;
+        std::string key = targetKey;
+        if (isDisc) {
+            std::string dk;
+            if (!ExtractJsonStr(txt, "peKey", dk) || dk.empty()) return false;
+            if (!key.empty() && dk != key) return false;
+            const size_t rp = txt.find("\"rvas\"");
+            const size_t rb = (rp != std::string::npos) ? txt.find('{', rp) : std::string::npos;
+            if (rb == std::string::npos) return false;
+            auto parsed = ParseFlatStringsL(ExtractBraceBlockL(txt, rb));
+            if (HasCriticalRvas(parsed)) { targetKey = dk; newRvas = std::move(parsed); return true; }
+        } else if (!key.empty()) {
+            const size_t kp = txt.find("\"" + key + "\"");
+            const size_t kb = (kp != std::string::npos) ? txt.find('{', kp) : std::string::npos;
+            if (kb == std::string::npos) return false;
+            const std::string blk = ExtractBraceBlockL(txt, kb);
+            const size_t rp = blk.find("\"rvas\"");
+            const size_t rb = (rp != std::string::npos) ? blk.find('{', rp) : std::string::npos;
+            if (rb == std::string::npos) return false;
+            auto parsed = ParseFlatStringsL(ExtractBraceBlockL(blk, rb));
+            if (HasCriticalRvas(parsed)) { newRvas = std::move(parsed); return true; }
+        }
+        return false;
+    };
+
+    bool foundRvas = tryLoadCache(g_State.logsDir / L"vanillart_discovered_offsets.json", true) ||
+                     tryLoadCache(g_State.logsDir / L"offsets_cache.json", false);
+
+    if (!foundRvas && !info.exePath.empty()) {
+        const size_t sp = offTxt.find("\"signatures\"");
+        const size_t sb = (sp != std::string::npos) ? offTxt.find('{', sp) : std::string::npos;
+        if (sb != std::string::npos) {
+            const auto sigs = ParseFlatStringsL(ExtractBraceBlockL(offTxt, sb));
+            std::string scannedKey;
+            std::vector<std::pair<std::string, std::string>> scannedRvas;
+            if (ScanExeForSignatures(info.exePath, sigs, scannedKey, scannedRvas) && HasCriticalRvas(scannedRvas)) {
+                targetKey = scannedKey;
+                newRvas   = std::move(scannedRvas);
+                foundRvas = true;
+            }
+        }
+    }
+
+    if (!foundRvas || targetKey.empty()) {
+        outMsg = silentMode
+            ? L"New Bedrock build will auto-scan & arm inside Minecraft on launch."
+            : L"WindowsApps ACL blocked offline scan. Click Launch VibrantPT once: Tier-2 auto-AOB will arm path tracing & cache offsets automatically, then Update Offsets saves them permanently.";
+        return false;
+    }
+
+    if (offTxt.find("\"" + targetKey + "\"") != std::string::npos) {
+        outMsg = L"Offsets already verified for " + Utf8ToWide(targetKey) + L".";
+        return true;
+    }
+
+    const size_t lastStructs = offTxt.rfind("\"structs\"");
+    const size_t stOpen      = (lastStructs != std::string::npos) ? offTxt.find('{', lastStructs) : std::string::npos;
+    const std::string structsBlock = (stOpen != std::string::npos) ? ExtractBraceBlockL(offTxt, stOpen) : std::string{};
+    const size_t verPos      = offTxt.find("\"versions\"");
+    const size_t verOpen     = (verPos != std::string::npos) ? offTxt.find('{', verPos) : std::string::npos;
+    if (structsBlock.empty() || verOpen == std::string::npos) { outMsg = L"offsets.json format unexpected."; return false; }
+    const std::string verFull = ExtractBraceBlockL(offTxt, verOpen);
+    if (verFull.size() < 2u) { outMsg = L"offsets.json versions block invalid."; return false; }
+    const size_t verCloseIdx = verOpen + verFull.size() - 1u;
+
+    size_t prevObjEnd = verCloseIdx;
+    while (prevObjEnd > verOpen && offTxt[prevObjEnd - 1u] != '}') --prevObjEnd;
+    if (prevObjEnd <= verOpen) { outMsg = L"offsets.json has no version entry to clone."; return false; }
+
+    std::ostringstream entry;
+    entry << ",\n    \"" << targetKey << "\": {\n"
+          << "      \"fileVersion\": \"" << (targetVer.empty() ? "auto" : targetVer) << "\",\n"
+          << "      \"offsetsVerified\": true,\n"
+          << "      \"rvas\": {\n";
+    for (size_t i = 0u; i < newRvas.size(); ++i) {
+        entry << "        \"" << newRvas[i].first << "\": \"" << newRvas[i].second << "\"";
+        if (i + 1u < newRvas.size()) entry << ",";
+        entry << "\n";
+    }
+    entry << "      },\n      \"structs\": " << structsBlock << "\n    }\n  ";
+
+    const std::string updated = offTxt.substr(0u, prevObjEnd) + entry.str() + offTxt.substr(verCloseIdx);
+    std::ofstream ofs(offPath, std::ios::out | std::ios::trunc | std::ios::binary);
+    if (!ofs.is_open()) { outMsg = L"Failed to write offsets.json."; return false; }
+    ofs.write(updated.data(), static_cast<std::streamsize>(updated.size()));
+    ofs.close();
+
+    outMsg = L"Updated offsets.json for " + Utf8ToWide(targetKey) + L" (" + std::to_wstring(newRvas.size()) + L" hooks verified)!";
+    return true;
 }
 
 bool CheckAppContainerAcl(const std::filesystem::path& dirPath) {
@@ -220,7 +543,8 @@ void ScanState() {
         g_State.activePackId = "dithertracer";
     }
 
-    const std::string peKey = DetectBedrockPeKey();
+    const BedrockDetectInfo det = DetectBedrockInfo();
+    const std::string peKey = det.peKey;
     if (peKey.empty()) {
         g_State.peStatusText = L"Bedrock PE: Minecraft Bedrock not found";
     } else {
@@ -229,7 +553,7 @@ void ScanState() {
         const bool verified = (offTxt.find("\"" + peKey + "\"") != std::string::npos);
         const bool cached   = (cacheTxt.find("\"" + peKey + "\"") != std::string::npos);
         if (verified)      g_State.peStatusText = L"Bedrock PE: " + Utf8ToWide(peKey) + L" (Verified)";
-        else if (cached)   g_State.peStatusText = L"Bedrock PE: " + Utf8ToWide(peKey) + L" (Tier-2 Cached)";
+        else if (cached)   g_State.peStatusText = L"Bedrock PE: " + Utf8ToWide(peKey) + L" (Cached — Click Update)";
         else               g_State.peStatusText = L"Bedrock PE: " + Utf8ToWide(peKey) + L" (New Build — Auto-AOB Ready)";
     }
 
@@ -276,6 +600,9 @@ bool LaunchAndMonitor(bool silentMode, std::wstring& outMsg) {
         outMsg = L"Missing vanillart-standalone.dll or vanillart-inject.exe in launcher directory.";
         return false;
     }
+
+    std::wstring autoOffMsg;
+    AutoUpdateOffsets(true, autoOffMsg);
 
     if (!g_State.aclOk) {
         if (silentMode || MessageBoxW(g_State.hwnd, L"AppContainer permissions need to be granted for Minecraft to load VibrantPT. Fix now?", L"VibrantPT Launcher", MB_YESNO | MB_ICONQUESTION) == IDYES) {
@@ -343,9 +670,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         addCtrl(L"STATIC", L"VibrantPT 1.0", 0, 18, 14, 410, 26, 0, g_State.fontTitle);
         addCtrl(L"STATIC", L"Standalone Native DXR 1.1 Path-Tracing Engine for Minecraft Bedrock", 0, 18, 42, 420, 20, 0, g_State.fontUi);
-        addCtrl(L"STATIC", L"", 0, 18, 72, 420, 20, kIdLblPeStatus, g_State.fontUi);
-        addCtrl(L"STATIC", L"", 0, 18, 96, 290, 20, kIdLblAclStat, g_State.fontUi);
-        addCtrl(L"BUTTON", L"Fix Permissions", BS_PUSHBUTTON, 320, 92, 118, 26, kIdBtnFixAcl, g_State.fontUi);
+        addCtrl(L"STATIC", L"", 0, 18, 72, 296, 20, kIdLblPeStatus, g_State.fontUi);
+        addCtrl(L"BUTTON", L"Update Offsets", BS_PUSHBUTTON, 320, 66, 118, 24, kIdBtnUpdateOff, g_State.fontUi);
+        addCtrl(L"STATIC", L"", 0, 18, 98, 296, 20, kIdLblAclStat, g_State.fontUi);
+        addCtrl(L"BUTTON", L"Fix Permissions", BS_PUSHBUTTON, 320, 94, 118, 24, kIdBtnFixAcl, g_State.fontUi);
 
         addCtrl(L"STATIC", L"Style Pack:", 0, 18, 132, 80, 20, 0, g_State.fontUi);
         addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 100, 128, 338, 160, kIdComboPack, g_State.fontUi);
@@ -373,6 +701,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                          (p.version.empty() ? "1.0" : p.version) + " — " + p.description;
                 SetDlgItemTextW(hwnd, kIdLblPackDesc, Utf8ToWide(line).c_str());
             }
+        } else if (id == kIdBtnUpdateOff) {
+            SetDlgItemTextW(hwnd, kIdLblStatus, L"Scanning and updating Bedrock offsets...");
+            std::wstring upMsg;
+            const bool ok = AutoUpdateOffsets(false, upMsg);
+            ScanState();
+            RefreshUiControls();
+            SetDlgItemTextW(hwnd, kIdLblStatus, upMsg.c_str());
+            if (!ok) MessageBoxW(hwnd, upMsg.c_str(), L"VibrantPT Update Offsets", MB_OK | MB_ICONINFORMATION);
         } else if (id == kIdBtnFixAcl) {
             RunFixPermissionsElevated();
             ScanState();

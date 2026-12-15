@@ -8,15 +8,15 @@
 namespace vanillart::standalone {
 
 struct BedrockStructOffsets {
-    // LevelRendererPlayer
-    uint32_t lrpCameraPos       = 1612u;
-    uint32_t lrpCameraTargetPos = 1624u;
-    uint32_t lrpDimension       = 2440u;
+    // LevelRendererPlayer (1.26.7003.0+ defaults)
+    uint32_t lrpCameraPos       = 1620u;
+    uint32_t lrpCameraTargetPos = 1632u;
+    uint32_t lrpDimension       = 2448u;
 
-    // LevelRendererCamera
-    uint32_t lrcCameraPos         = 1612u;
-    uint32_t lrcWorldSpaceCamera  = 1848u;
-    uint32_t lrcDimension         = 2440u;
+    // LevelRendererCamera (1.26.7003.0+ defaults)
+    uint32_t lrcCameraPos         = 1620u;
+    uint32_t lrcWorldSpaceCamera  = 1856u;
+    uint32_t lrcDimension         = 2448u;
 
     // ViewRenderObject / ViewRenderData
     uint32_t vroViewData          = 0u;

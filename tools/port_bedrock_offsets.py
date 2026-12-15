@@ -106,6 +106,7 @@ BINARIES = [
     ("1.26.60.5", Path(r"C:\Users\kaize\AppData\Local\LeviLauncher\Instances\1.26.60.05\Minecraft.Windows.exe")),
     ("1.26.65.1", Path(r"C:\XboxGames\Minecraft for Windows\Content\Minecraft.Windows.exe")),
     ("1.26.7003.0", Path(r"C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_1.26.7003.0_x64__8wekyb3d8bbwe\Minecraft.Windows.exe")),
+    ("1.26.7101.0", Path(r"C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe\Minecraft.Windows.exe")),
 ]
 
 # Compiler-verified struct field offsets & vtable indices from LeviLamina 26.60.12 headers (dump_offsets.exe).
