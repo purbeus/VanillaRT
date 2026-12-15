@@ -314,6 +314,8 @@ void D3D12ArkeHook::LazyHookDevice(ID3D12Device* device) {
         return;
     }
 
+    RenderDragonFrontend::Instance().InitializeOnce();
+
     mRtvDescriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     mCbvDescriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 

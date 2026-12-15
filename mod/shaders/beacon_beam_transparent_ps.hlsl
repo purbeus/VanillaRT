@@ -23,5 +23,5 @@ float4 main(PSInput input) : SV_Target0 {
     float3 vivid   = (peakC > 0.02) ? (rawTint * rcp(max(peakC, 0.20))) : float3(1.0, 1.0, 1.0);
     float3 haloCol = lerp(vivid, float3(1.0, 1.0, 1.0), 0.12);
     float  outA    = saturate(tex.a * input.color0.a);
-    return float4(haloCol * 9.0, outA);
+    return float4(haloCol * 14.0, outA);
 }

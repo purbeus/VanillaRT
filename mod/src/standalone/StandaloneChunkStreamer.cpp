@@ -893,7 +893,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         return 8u;
     };
 
-    const bool isWaterBlk = (has("water") || has("bubble_column")) && !has("waterlily") && !has("lily_pad");
+    const bool isWaterBlk = (typeName == "minecraft:water" || typeName == "minecraft:flowing_water" || typeName == "minecraft:bubble_column");
     const bool isSolidEmitter =
         has("sea_lantern") || has("glowstone") || has("shroomlight") || has("froglight") ||
         has("lit_redstone_lamp") || has("redstone_lamp") || has("copper_bulb") ||
@@ -917,14 +917,14 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("lever") || has("redstone_wire") || has("repeater") || has("comparator") ||
         has("tripwire") || has("sign") || has("banner") || has("waterlily") ||
         has("lily_pad") || has("moss_carpet") ||
-        has("chain") || has("ladder") ||
+        has("chain") || has("ladder") || has("invisible_bedrock") ||
         has("web") || has("crop") || has("wheat") || has("cane") ||
         has("reeds") || has("sapling") || has("portal") ||
         has("amethyst_bud") || has("amethyst_cluster") || has("lantern");
     const bool isTrueFoliageCutout =
         has("leaves") || has("vine") || has("azalea") || has("cactus") || has("mangrove_roots");
     const bool isBambooStalk =
-        has("bamboo") && !has("planks") && !has("block") && !has("mosaic") && !has("slab") &&
+        has("bamboo") && !has("shelf") && !has("planks") && !has("block") && !has("mosaic") && !has("slab") &&
         !has("stairs") && !has("fence") && !has("door") && !has("trapdoor") && !has("sign") &&
         !has("button") && !has("pressure_plate") && !has("sapling");
     const bool isTrapdoorBlk  = has("trapdoor");
@@ -933,14 +933,14 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     const bool isFenceGateBlk = has("fence_gate");
     const bool isScaffoldBlk  = has("scaffolding");
     const bool isChestPropBlk = has("chest") || has("decorated_pot");
-    const bool isBedPropBlk   = has("bed") && !has("bedrock");
+    const bool isBedPropBlk   = (typeName == "minecraft:bed") || (has("_bed") && !has("bedrock"));
     const bool isCampfireBlk  = has("campfire");
     const bool isLowPropBlk   = has("enchanting_table") || has("daylight_detector") || has("stonecutter") ||
                                 has("sculk_sensor") || has("sculk_shrieker") || has("end_portal_frame") ||
                                 has("cake") || has("snow_layer") || has("dirt_path") || has("grass_path") || has("farmland");
     const bool isMidPropBlk   = has("hopper") || has("cauldron") || has("composter") || has("anvil") ||
                                 has("grindstone") || has("lectern") || has("brewing_stand") || has("bell") ||
-                                has("heavy_core") || has("flower_pot") || has("skull") || has("_head") ||
+                                has("heavy_core") || has("flower_pot") || has("skull") || (has("_head") && !has("cave_vines")) ||
                                 has("conduit") || has("copper_golem_statue") || has("pointed_dripstone") ||
                                 has("chorus_plant") || has("chorus_flower") || has("sniffer_egg") ||
                                 has("turtle_egg") || has("dragon_egg");
@@ -952,7 +952,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     const bool isChainBlk    = has("chain") || has("lightning_rod");
     const bool isGrateBlk    = has("grate");
 
-    const bool isTorchShadowBlk   = has("torch") && !has("redstone_torch") && !has("unlit_redstone_torch");
+    const bool isTorchShadowBlk   = has("torch") && !has("redstone_torch") && !has("unlit_redstone_torch") && !has("torchflower");
     const bool isLanternShadowBlk = has("lantern") && !has("sea_lantern") && !has("jack_o_lantern");
     const bool isGlassPaneBlk = has("glass_pane");
     const bool isGlassCubeBlk = (has("glass") && !has("glass_pane")) || (has("ice") && !has("packed_ice") && !has("blue_ice") && !has("frosted_ice")) || has("slime") || has("honey_block");
@@ -985,6 +985,19 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     } else if (isLanternShadowBlk) {
         DecodedBlockStates lds{}; TryReadBlockStatesSafe(blkPtr, lds);
         info.voxelClass = 4u; info.shapeKind = 9u; info.shapeMeta = lds.hanging ? 1u : 0u; info.matIdTop = 4u; info.matIdSide = 4u;
+    } else if (isShelfBlk) {
+        DecodedBlockStates sds{}; TryReadBlockStatesSafe(blkPtr, sds);
+        info.voxelClass = 4u;
+        info.shapeKind  = 12u; // Oriented 5/16-deep wall-mounted shelf
+        info.shapeMeta  = sds.cardinalDir & 3u;
+        info.matIdTop   = resolveMat64(0);
+        info.matIdSide  = resolveMat64(2);
+        static std::atomic<uint32_t> sShelfLogs{ 0u };
+        if (sShelfLogs.fetch_add(1u, std::memory_order_relaxed) < 4u && g_LogFn != nullptr) {
+            char sbuf[192]{};
+            std::snprintf(sbuf, sizeof(sbuf), "[STANDALONE_SHELF] name=%s cardinal=%u valid=%d", nameBuf, static_cast<unsigned>(sds.cardinalDir), sds.validStates ? 1 : 0);
+            g_LogFn(sbuf);
+        }
     } else if (isBambooStalk) {
         info.voxelClass = 4u;
         info.shapeKind  = 10u; // Slim 3-texel centered bamboo stalk
@@ -1008,19 +1021,6 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         } else {
             info.voxelClass = 4u;
             info.shapeKind  = 11u;
-        }
-    } else if (isShelfBlk) {
-        DecodedBlockStates sds{}; TryReadBlockStatesSafe(blkPtr, sds);
-        info.voxelClass = 4u;
-        info.shapeKind  = 12u; // Oriented 5/16-deep wall-mounted shelf
-        info.shapeMeta  = sds.cardinalDir & 3u;
-        info.matIdTop   = resolveMat64(0);
-        info.matIdSide  = resolveMat64(2);
-        static std::atomic<uint32_t> sShelfLogs{ 0u };
-        if (sShelfLogs.fetch_add(1u, std::memory_order_relaxed) < 4u && g_LogFn != nullptr) {
-            char sbuf[192]{};
-            std::snprintf(sbuf, sizeof(sbuf), "[STANDALONE_SHELF] name=%s cardinal=%u valid=%d", nameBuf, static_cast<unsigned>(sds.cardinalDir), sds.validStates ? 1 : 0);
-            g_LogFn(sbuf);
         }
     } else if (isDoorBlk) {
         DecodedBlockStates dds{}; TryReadBlockStatesSafe(blkPtr, dds);
@@ -2554,6 +2554,14 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                         if (canQueue(k)) {
                             g_QueuedSet.insert(k);
                             g_DirtyQueue.push_front(k);
+                        }
+                    }
+                    // w85: Ensure bedrock-floor subchunks (Y=-64..-1, e.g. beacons buried at Y=-58) stream right below player
+                    for (int32_t sy = -4; sy <= -1; ++sy) {
+                        const SubchunkKey k{ camCx + dx, sy, camCz + dz };
+                        if (canQueue(k)) {
+                            g_QueuedSet.insert(k);
+                            g_DirtyQueue.push_back(k);
                         }
                     }
                 }

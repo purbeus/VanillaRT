@@ -533,7 +533,7 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
                 float  sPeak      = max(s.r, max(s.g, s.b));
                 float  preHPeak   = max(preH.r, max(preH.g, preH.b));
                 float  excessPeak = max(abs(s.r - preH.r), max(abs(s.g - preH.g), abs(s.b - preH.b)));
-                float  beaconWB   = (excessPeak > 0.35 && sPeak > preHPeak + 0.35) ? smoothstep(1.85, 3.20, sPeak) : 0.0;
+                float  beaconWB   = (excessPeak > 0.28 && sPeak > preHPeak + 0.28) ? smoothstep(1.45, 2.75, sPeak) : 0.0;
                 float3 bBloomCol  = s * ((sPeak > 6.0) ? ((6.0 + (sPeak - 6.0) * 0.25) * rcp(sPeak)) : 1.0);
                 float3 nBloomCol  = s;
                 if (fL > 0.03) {
@@ -905,8 +905,8 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         float excessPeak  = max(fwdExcess.r, max(fwdExcess.g, fwdExcess.b));
                         float minChanDrop = min(fwdSigned.r, min(fwdSigned.g, fwdSigned.b));
                         float hdrChroma   = max(hdr.r, max(hdr.g, hdr.b)) - min(hdr.r, min(hdr.g, hdr.b));
-                        beaconW           = (!isActorFwd && !isPortalFwd && excessPeak > 0.35 && hdrPeak > prePeak + 0.35)
-                            ? smoothstep(1.85, 3.20, hdrPeak)
+                        beaconW           = (!isActorFwd && !isPortalFwd && excessPeak > 0.28 && hdrPeak > prePeak + 0.28)
+                            ? smoothstep(1.45, 2.75, hdrPeak)
                             : 0.0;
                         if (isPortalFwd) {
                             // Vivid purple emissive Nether portal compensation at 0.20x pre-exposure

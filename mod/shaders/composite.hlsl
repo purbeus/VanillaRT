@@ -569,12 +569,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             bool isBeaconSrc = ((ecl.blockTypeId & 0x08000000u) != 0u);
                             bool isBeamCol   = isBeaconSrc &&
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
-                                                surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
+                                                surfVoxel.y > cVox.y && surfVoxel.y <= 320);
                             if (all(cVox == surfVoxel) || isBeamCol) {
                                 if (isSolidSrc || isBeamCol || (albPeak > 0.72 && albLuma > 0.48)) {
                                     float  peakC        = max(ecl.radiance.r, max(ecl.radiance.g, ecl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (ecl.radiance / peakC) : float3(1.0, 1.0, 1.0);
-                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : (isSolidSrc ? clamp(peakC * 0.40, 1.3, 4.4) : clamp(peakC * 0.62, 1.6, 8.5));
+                                    float  beamAttn     = isBeamCol ? lerp(0.55, 1.0, saturate(1.0 - float(surfVoxel.y - cVox.y) * (1.0 / 384.0))) : 1.0;
+                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42 * beamAttn, 1.2, 5.5) : (isSolidSrc ? clamp(peakC * 0.40, 1.3, 4.4) : clamp(peakC * 0.62, 1.6, 8.5));
                                     emissive            = max(emissive, albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength);
                                     needSurfEmit        = false;
                                     break;
@@ -593,12 +594,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             bool isBeaconSrc = ((cl.blockTypeId & 0x08000000u) != 0u);
                             bool isBeamCol   = isBeaconSrc &&
                                                (cVox.x == surfVoxel.x && cVox.z == surfVoxel.z &&
-                                                surfVoxel.y > cVox.y && surfVoxel.y <= cVox.y + 48);
+                                                surfVoxel.y > cVox.y && surfVoxel.y <= 320);
                             if (all(cVox == surfVoxel) || isBeamCol) {
                                 if (isSolidSrc || isBeamCol || (albPeak > 0.72 && albLuma > 0.48)) {
                                     float  peakC        = max(cl.radiance.r, max(cl.radiance.g, cl.radiance.b));
                                     float3 emitTint     = (peakC > 1e-4) ? (cl.radiance / peakC) : float3(1.0, 1.0, 1.0);
-                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42, 1.4, 5.5) : (isSolidSrc ? clamp(peakC * 0.40, 1.3, 4.4) : clamp(peakC * 0.62, 1.6, 8.5));
+                                    float  beamAttn     = isBeamCol ? lerp(0.55, 1.0, saturate(1.0 - float(surfVoxel.y - cVox.y) * (1.0 / 384.0))) : 1.0;
+                                    float  emitStrength = isBeamCol ? clamp(peakC * 0.42 * beamAttn, 1.2, 5.5) : (isSolidSrc ? clamp(peakC * 0.40, 1.3, 4.4) : clamp(peakC * 0.62, 1.6, 8.5));
                                     emissive            = max(emissive, albedo * lerp(float3(1.0, 1.0, 1.0), emitTint, 0.45) * emitStrength);
                                     needSurfEmit        = false;
                                 }

@@ -72,5 +72,6 @@ Compile against `sdk/vibrantpt_style_sdk.hlsli`:
 ```powershell
 dxc.exe -T cs_6_5 -E CSFinalPost -O3 -I sdk -Fo packs\my_pack\shaders\my_post.cso my_post.hlsl
 ```
+- **Exact Bindings:** See [sdk/vibrantpt_style_sdk.hlsli](../sdk/vibrantpt_style_sdk.hlsli) for exact `b0` (`FinalPostCBData`), `t0..t8`, and `u0` register bindings.
 - **Hot-Reload:** Click **Rescan Packs** or **Reload Pack** in the in-game `F8` overlay.
 - **Safe Fallback:** Invalid JSON, missing files, or incompatible root signatures log a `[STYLE_PACK]` warning, display the error in `F8`, and automatically fall back to VibrantPT Core without crashing.

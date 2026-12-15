@@ -207,6 +207,12 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
     for (const auto& d : csSkipCand)    { if (csKeepUsed.find(d) == csKeepUsed.end()) g_SkipComputeDigests.insert(d); }
     for (const auto& d : csNeutVolCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_NeutralVolumeDigests.insert(d); }
     for (const auto& d : csNeutExpCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_NeutralExposureDigests.insert(d); }
+    char mdbuf[224]{};
+    std::snprintf(mdbuf, sizeof(mdbuf),
+        "[RD_PSO_DIGESTS] matDir=\"%s\" beaconOpq=%zu beaconTrn=%zu actor=%zu vol=%zu exp=%zu",
+        matDir.string().c_str(), g_BeaconBeamOpaqueDigests.size(), g_BeaconBeamTransparentDigests.size(),
+        g_ActorPrepassDigests.size(), g_NeutralVolumeDigests.size(), g_NeutralExposureDigests.size());
+    D3D12ArkeHook::LogInfoLine(mdbuf);
 }
 bool IsUiKeepShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
     if (g_KeepUiDigests.empty()) return false;
@@ -370,6 +376,7 @@ void RenderDragonFrontend::ClearCmdSkipTable() noexcept {
 
 void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso, const D3D12_PIPELINE_STATE_STREAM_DESC* streamDesc) noexcept {
     static thread_local bool tl_CreatingBeaconPso = false;
+    InitializeOnce();
     if (tl_CreatingBeaconPso || !mEnabled || desc == nullptr || pso == nullptr) return;
     EnsureSkipMaterialDigestsLoaded();
     PsoClass cls = PsoClass::Unknown;
@@ -491,6 +498,7 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
 
 void RenderDragonFrontend::OnCreateComputePipelineState(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, ID3D12PipelineState* pso) noexcept {
     static thread_local bool tl_CreatingNeutralPso = false;
+    InitializeOnce();
     if (tl_CreatingNeutralPso || !mEnabled || desc == nullptr || pso == nullptr) return;
     EnsureSkipMaterialDigestsLoaded();
     const uint8_t clsCode = ClassifySkipComputeShader(desc->CS);
@@ -541,6 +549,7 @@ void RenderDragonFrontend::OnCreateComputePipelineState(ID3D12Device* device, co
     mClassifiedCsPsos.fetch_add(1u, std::memory_order_relaxed);
 }
 void RenderDragonFrontend::OnCreatePipelineStateStream(ID3D12Device* device, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, ID3D12PipelineState* pso) noexcept {
+    InitializeOnce();
     if (!mEnabled || desc == nullptr || desc->pPipelineStateSubobjectStream == nullptr || desc->SizeInBytes < 8u || pso == nullptr) return;
     D3D12_SHADER_BYTECODE vs{}, ps{}, cs{}; bool isCs = false; D3D12_RT_FORMAT_ARRAY rta{}; DXGI_FORMAT dsv = DXGI_FORMAT_UNKNOWN;
     D3D12_INPUT_LAYOUT_DESC il{}; ID3D12RootSignature* rootSig = nullptr; UINT nodeMask = 0u;
@@ -1263,7 +1272,8 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
     if (!sLoggedBeaconSwap && bbs > 0u) {
         sLoggedBeaconSwap = true;
         char bbBuf[160]{};
-        std::snprintf(bbBuf, sizeof(bbBuf), "[RD_BEACON_PSO] Companion HDR BeaconBeam swaps active: swaps=%u", bbs);
+        std::snprintf(bbBuf, sizeof(bbBuf), "[RD_BEACON_DRAW] swaps=%u", bbs);
+        D3D12ArkeHook::LogInfoLine(bbBuf);
         D3D12ArkeHook::LogCalibrationLine(bbBuf);
     }
 

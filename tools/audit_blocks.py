@@ -54,13 +54,13 @@ def load_all_blocks(data_root: str) -> list[str]:
 
 
 def classify_block(name: str) -> tuple[int, str]:
-    """Mirrors StandaloneChunkStreamer.cpp w65 classification."""
+    """Mirrors StandaloneChunkStreamer.cpp w85 classification."""
     def has(sub: str) -> bool:
         return sub in name
 
     if name in ("minecraft:air", "minecraft:cave_air", "minecraft:void_air", "minecraft:structure_void", "minecraft:light_block", "minecraft:barrier"):
         return (0, "air_or_invisible")
-    if has("water") and not has("waterlily") and not has("watermelon"):
+    if name in ("minecraft:water", "minecraft:flowing_water"):
         return (3, "water")
     if has("glass_pane"):
         return (5, "glass_pane")
@@ -70,14 +70,14 @@ def classify_block(name: str) -> tuple[int, str]:
         return (4, "torch")
     if has("lantern") and not has("sea_lantern") and not has("jack_o_lantern"):
         return (4, "lantern")
-    if has("bamboo") and not any(has(x) for x in ("planks", "block", "mosaic", "slab", "stairs", "fence", "door", "trapdoor", "sign", "button", "pressure_plate", "sapling")):
+    if has("_shelf") and not has("bookshelf"):
+        return (4, "shelf")
+    if has("bamboo") and not any(has(x) for x in ("shelf", "planks", "block", "mosaic", "slab", "stairs", "fence", "door", "trapdoor", "sign", "button", "pressure_plate", "sapling")):
         return (4, "bamboo_stalk")
     if has("trapdoor"):
         if any(has(x) for x in ("spruce_trapdoor", "dark_oak_trapdoor", "crimson_trapdoor", "warped_trapdoor", "mangrove_trapdoor")):
             return (4, "trapdoor_solid")
         return (7, "trapdoor_cutout")
-    if has("_shelf") and not has("bookshelf"):
-        return (4, "shelf")
     if has("_door") or name in ("minecraft:wooden_door", "minecraft:iron_door"):
         if any(has(x) for x in ("spruce_door", "dark_oak_door", "crimson_door", "warped_door", "mangrove_door", "pale_oak_door")):
             return (4, "door_solid")
@@ -90,12 +90,12 @@ def classify_block(name: str) -> tuple[int, str]:
         return (7, "scaffolding_cutout")
     if any(has(x) for x in ("stairs", "slab", "wall", "fence", "_bars", "chain", "lightning_rod", "end_rod")) and not any(has(x) for x in ("double_", "sign", "banner", "fan", "coral")):
         return (4, "structural_partial")
-    if any(has(x) for x in (
-        "chest", "bed", "campfire", "enchanting_table", "daylight_detector", "hopper",
+    if name == "minecraft:bed" or (has("_bed") and not has("bedrock")) or (has("_head") and not has("cave_vines")) or any(has(x) for x in (
+        "chest", "campfire", "enchanting_table", "daylight_detector", "hopper",
         "cauldron", "composter", "anvil", "grindstone", "lectern", "stonecutter",
         "brewing_stand", "decorated_pot", "bell", "heavy_core", "cake", "end_portal_frame",
         "pointed_dripstone", "chorus_plant", "chorus_flower", "sculk_sensor", "sculk_shrieker",
-        "flower_pot", "skull", "_head", "conduit", "copper_golem_statue", "sniffer_egg",
+        "flower_pot", "skull", "conduit", "copper_golem_statue", "sniffer_egg",
         "turtle_egg", "dragon_egg", "cocoa", "snow_layer", "amethyst_cluster", "amethyst_bud",
         "big_dripleaf", "spore_blossom"
     )):
@@ -107,7 +107,7 @@ def classify_block(name: str) -> tuple[int, str]:
         "cornflower", "wither_rose", "lily_of_the_valley", "torchflower", "pitcher_plant",
         "eyeblossom", "sunflower", "lilac", "rose_bush", "peony", "crop", "wheat", "carrots",
         "potatoes", "beetroot", "sapling", "cane", "reeds", "sugar_cane", "nether_wart",
-        "short_grass", "tall_grass", "tallgrass", "fern", "dead_bush", "bush", "sprouts",
+        "short_grass", "tall_grass", "tallgrass", "fern", "dead_bush", "deadbush", "bush", "sprouts",
         "roots", "seagrass", "dry_grass", "propagule", "kelp", "fungus", "mushroom"
     )) and not has("mushroom_block") and not has("mushroom_stem") and not has("potted_"):
         return (6, "flora_cross_quad")
@@ -121,7 +121,7 @@ def classify_block(name: str) -> tuple[int, str]:
         "light_block", "structure_void", "moving_block", "piston_arm_collision", "unknown",
         "info_update", "reserved6", "client_request_placeholder_block", "invisible_bedrock",
         "border_block", "allow", "deny", "camera", "chalkboard", "chemical_heat",
-        "underwater_torch", "colored_torch", "hard_glass", "element_", "compound_creator"
+        "colored_torch", "hard_glass", "element_", "compound_creator"
     )):
         return (0, "thin_decal_or_non_occluding")
     return (1, "solid_full_cube")
@@ -140,7 +140,7 @@ def main() -> int:
     out_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "BLOCK_COVERAGE_AUDIT.md")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
-        f.write("# Bedrock `1.26.7003.0` Exhaustive Block Coverage Audit (`w65`)\n\n")
+        f.write("# Bedrock `1.26.7003.0` Exhaustive Block Coverage Audit (`w85`)\n\n")
         f.write(f"- **Data Root:** `{data_root}`\n")
         f.write(f"- **Total Shipped Block IDs Scanned:** `{len(blocks)}`\n\n")
         f.write("## Summary by `voxelClass`\n\n")

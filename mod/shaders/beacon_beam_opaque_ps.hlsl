@@ -18,5 +18,5 @@ float4 main(PSInput input) : SV_Target0 {
     float  peakC   = max(rawTint.r, max(rawTint.g, rawTint.b));
     float3 vivid   = (peakC > 0.02) ? (rawTint * rcp(max(peakC, 0.20))) : float3(1.0, 1.0, 1.0);
     float3 coreCol = lerp(vivid, float3(1.0, 1.0, 1.0), 0.22);
-    return float4(coreCol * 11.0, 1.0);
+    return float4(coreCol * 12.0, 1.0);
 }
