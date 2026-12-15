@@ -900,9 +900,20 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                                 : 0.0;
                             float opaqueFwdW   = isActorFwd ? 1.0 : saturate(max(max(darkOverlayW, dropW), max(chromaW, opaqueDarkW)));
 
+                            bool isSkyDepth = (g_GbufSize.x > 1u && g_GbufSize.y > 1u)
+                                ? IsFarSkyDepth(g_Depth0.Load(int3(clamp(int2(floor(sampleUv * float2(g_GbufSize))), int2(0, 0), int2(g_GbufSize) - 1), 0)))
+                                : false;
                             float  fwdDayCal = lerp(1.55, 0.80, dayFwdW);
-                            float  roomCeil  = lerp(max(preLum * 2.6 + 0.16, 0.30), 2.50, smoothstep(0.35, 0.95, preLum));
+                            float  roomCeil  = isSkyDepth
+                                ? 2.80
+                                : lerp(max(preLum * 2.6 + 0.16, 0.30), 2.50, smoothstep(0.35, 0.95, preLum));
                             float3 opaqueCol = hdr * fwdDayCal;
+                            if (isSkyDepth && opaqueFwdW > 0.65 && (dayFwdW < 0.35 || hdrChroma > 0.04)) {
+                                // w82: Un-pre-expose sky-spanning emissive BeaconBeams (0.20x Mojang adaptation) and prevent dark silhouettes over bright moon/clouds
+                                float  beamBoost = lerp(3.40, 1.85, dayFwdW);
+                                float3 beamTint  = max(hdr - min(hdr.r, min(hdr.g, hdr.b)) * 0.65, 0.0);
+                                opaqueCol = max(hdr * beamBoost, preF + beamTint * lerp(2.40, 1.25, dayFwdW));
+                            }
                             float  fOutLum   = Luminance(opaqueCol);
                             if (fOutLum > roomCeil) {
                                 opaqueCol *= (roomCeil + (fOutLum - roomCeil) * 0.20) * rcp(max(fOutLum, 1e-4));

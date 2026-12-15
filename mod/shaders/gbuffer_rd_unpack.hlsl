@@ -284,6 +284,13 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         if (blkClass == 0u && blkAbove != 29u) {
             blkClass = blkAbove;
         }
+    } else if (entityMask >= 0.5 && maxRelAxis < 116.0) {
+        // w82: Ender Chest renders as an ActorPrepass block entity (entityMask == 0.75); recover blkClass == 13u from voxel grid.
+        uint3 vcEnt = uint3(int3(floor(worldPos - origWorldN * 0.08))) & 255u;
+        uint  eCls  = g_VoxelBlockIdTex.Load(int4(int3(vcEnt), 0));
+        if (eCls == 13u) {
+            blkClass = 13u;
+        }
     }
     // w56: Systematic Native-MERS + 5-Tier Physical Material Model (replaces fragile per-block RGB heuristics!)
     bool isFoliageMat = (blkClass == 1u) || (subsurface > 0.15 && blkClass != 26u && emissive <= 0.02 && blkClass == 0u);
@@ -331,6 +338,18 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         uint bEm = blkClass - 10u;
         ipbrF0 = float3(0.032, 0.032, 0.032);
         ipbrR  = (bEm == 4u || bEm == 7u || bEm == 9u || bEm == 10u) ? 0.94 : 0.62;
+        if (blkClass == 13u && entityMask >= 0.5) {
+            // w82: Ender Chest (ActorPrepass block entity) -> subtle mystical glow on teal eye & dark obsidian shell (keep silver latch metallic)
+            bool isTealEye = (s.g > s.r + 0.08 && s.b > s.r + 0.04 && s.g > 0.25);
+            if (isTealEye) {
+                ipbrEmT = 7u;
+            } else if (albLum < 0.16) {
+                ipbrEmT = 2u;
+            }
+        } else if (blkClass == 25u && albLum > 0.20 && s.b > 0.18 && s.g > 0.18 && s.b >= s.r * 0.65) {
+            // w82: Beacon inner star core -> crisp glowing cyan-white emission (leaves obsidian base & orange lava untouched)
+            ipbrEmT = 14u;
+        }
         if ((bEm == 9u || bEm == 10u) && frac(worldPos.y) <= 0.47 && emissive <= 0.04) {
             matFlags &= ~MAT_EMISSIVE_TIER_MASK;
             emissive = 0.0;

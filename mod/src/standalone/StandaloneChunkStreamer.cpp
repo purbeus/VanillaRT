@@ -1276,7 +1276,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         } else if (has("glow_lichen") || has("firefly_bush") || has("eyeblossom")) {
             group = 5u;
         }
-        const bool solidClearance = (!spec.smallEmitter) && isSolidOrLiq;
+        const bool solidClearance = (!spec.smallEmitter) && (isSolidOrLiq || has("ender_chest"));
         info.blockTypeId =
             (solidClearance ? 0x80000000u : 0u) |
             (isBeaconBeamSrc ? 0x08000000u : 0u) |
