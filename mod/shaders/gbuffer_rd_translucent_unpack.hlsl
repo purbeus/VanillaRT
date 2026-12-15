@@ -118,6 +118,9 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     } else if (blkClass == 52u) {
         classId = 0.68; // Tinted glass (smoked darkened glass in (0.62, 0.85))
         alpha   = 0.72;
+    } else if (blkClass == 25u) {
+        classId = 0.75; // w83: Beacon outer glass shell -> crystal clear so glowing inner star core shines cleanly
+        alpha   = 0.08;
     } else if (emissive > 0.35) {
         classId = 1.0; // Portal
         alpha   = 0.75;

@@ -29,15 +29,17 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
     }
 
     bool   lowSunSky = (isSkyRay && !isNight && sunEl > -0.02 && sunEl < 0.25);
+    // w83: Smoothly damp high-elevation sky volumetric scattering (zero terrain godrays above viewDir.y > 0.28)
+    // and avoid full-amplitude quarter-res IGN spatial jumps on sky rays so 8x upsampling never creates rings under clouds.
+    float  skyElevMask = isSkyRay ? (1.0 - smoothstep(0.10, 0.28, viewDir.y)) : 1.0;
+    if (skyElevMask <= 1e-4) return float3(0.0, 0.0, 0.0);
     uint   steps     = lowSunSky
         ? ((volQ >= 2u) ? 6u : 4u)
         : ((volQ >= 2u) ? ((!isNight && cosT > 0.40) ? 4u : 3u)
                         : ((!isNight && cosT > 0.55) ? 3u : 2u));
     float  invSteps  = rcp(float(steps));
-    // w73: Static spatial IGN on sky rays breaks concentric sunset shell planes with zero temporal shimmer
-    float  xi        = isSkyRay
-        ? frac(52.9829189 * frac(dot(pixCoord, float2(0.06711056, 0.00583715))))
-        : NextFloat(rng);
+    float  ignSky    = frac(52.9829189 * frac(dot(pixCoord, float2(0.06711056, 0.00583715))));
+    float  xi        = isSkyRay ? (0.5 + (ignSky - 0.5) * 0.20) : NextFloat(rng);
     float  lowSunAtt = lowSunSky ? lerp(0.52, 1.0, smoothstep(-0.02, 0.25, sunEl)) : 1.0;
     uint   visMask   = isSkyRay ? (RAY_MASK_OPAQUE | RAY_MASK_ENTITY) : (RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY);
     float  visAcc    = 0.0;
@@ -57,6 +59,7 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
         float  stepAttn = lerp(lowSunAtt * (0.65 + 0.35 * (float(s) * invSteps)), 1.0, smoothstep(-0.02, 0.25, sunEl));
         visAcc     += vis * dt * hDen * exp(-t * (isNight ? 0.011 : 0.014)) * (lowSunSky ? stepAttn : 1.0);
     }
+    visAcc *= skyElevMask;
     if (visAcc <= 1e-4) return float3(0.0, 0.0, 0.0);
 
     float fogBoost = 0.70 + 0.45 * saturate(g_FogParams.y);

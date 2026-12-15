@@ -346,8 +346,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             } else if (albLum < 0.16) {
                 ipbrEmT = 2u;
             }
-        } else if (blkClass == 25u && albLum > 0.14 && s.b > 0.14 && s.g > 0.14 && s.b >= s.r * 0.55) {
-            // w82: Beacon inner star core -> crisp glowing cyan-white emission (leaves obsidian base & orange lava untouched)
+        } else if (blkClass == 25u && albLum > 0.06 && s.b > 0.10 && s.g > 0.10 && s.b >= s.r * 0.50) {
+            // w82/w83: Beacon inner star core -> crisp glowing cyan-white emission (leaves obsidian base & orange lava untouched)
             ipbrEmT = 15u;
         }
         if ((bEm == 9u || bEm == 10u) && frac(worldPos.y) <= 0.47 && emissive <= 0.04) {

@@ -300,12 +300,52 @@ float3 ReconstructOutRelPos(uint2 px, float depth) {
 }
 [numthreads(8, 8, 1)]
 void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
-    bool  inBounds = (dtid.x < g_OutputSize.x && dtid.y < g_OutputSize.y);
-    uint2 px = min(dtid.xy, g_OutputSize - 1u);
-    float4 c7 = g_Colortex2.Load(int3(px, 0));
-    float4 c6 = g_Colortex1.Load(int3(px, 0));
-    if (WaveActiveAllTrue(!inBounds || (c7.a < 0.05 && c6.a <= 0.01))) return;
-    bool   isRainOnly  = inBounds && (c7.a < 0.05 && c6.a > 0.01);
+    bool   inBounds = (dtid.x < g_OutputSize.x && dtid.y < g_OutputSize.y);
+    uint2  px       = min(dtid.xy, g_OutputSize - 1u);
+    float4 c7       = g_Colortex2.Load(int3(px, 0));
+    float4 c6       = g_Colortex1.Load(int3(px, 0));
+    float  opqDepth = g_Colortex3.Load(int3(px, 0)).r;
+    bool   opqIsSky = (g_DepthInverted != 0u) ? (opqDepth <= 1e-6) : (opqDepth >= 1.0 - 1e-6);
+    bool   hasTrans = inBounds && (c7.a >= 0.05 || c6.a > 0.01);
+    if (WaveActiveAllTrue(!hasTrans && !(inBounds && opqIsSky))) return;
+
+    float skySteps = ((g_CacheFlags & TEXEL_CACHE_FLAG_STEPPED_SKY) != 0u) ? g_SkyCloudParams.x : 0.0;
+    float sunsetW  = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
+    bool  isRainOnly = inBounds && (c7.a < 0.05 && c6.a > 0.01);
+
+    // w83: Native 4K analytical sky + smooth sky volumetrics bypass on interior sky pixels (all 3x3 g_Colortex3 opaqueDepth neighbors are far sky).
+    // Preserves DLSS-RR's 1px anti-aliased silhouettes on trees, mountains & buildings while eliminating DLSS-RR sky marbling!
+    float3 nativeSkyBehind = float3(0.0, 0.0, 0.0);
+    bool   hasNativeSky    = false;
+    if (inBounds && opqIsSky && c7.a < 0.05) {
+        int2 outMax      = int2(g_OutputSize) - 1;
+        bool interiorSky = true;
+        [unroll] for (int dy = -1; dy <= 1; ++dy) {
+            [unroll] for (int dx = -1; dx <= 1; ++dx) {
+                float nd    = g_Colortex3.Load(int3(clamp(int2(px) + int2(dx, dy), int2(0, 0), outMax), 0)).r;
+                bool  ndSky = (g_DepthInverted != 0u) ? (nd <= 1e-6) : (nd >= 1.0 - 1e-6);
+                if (!ndSky) { interiorSky = false; }
+            }
+        }
+        if (interiorSky) {
+            float  farZ    = (g_DepthInverted != 0u) ? 0.001 : 0.999;
+            float2 outUv   = (float2(px) + 0.5) / float2(g_OutputSize);
+            float2 ndc     = ScreenUvToNdc(outUv);
+            float4 relH    = mul(float4(ndc, farZ, 1.0), g_InvViewProj);
+            float3 skyDir  = normalize(relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0));
+            float3 skyCol  = EvaluateSkyEx(skyDir, true, skySteps, sunsetW, cloudSss);
+            float3 volSky  = SampleVolumetricBilateralUv(outUv, 128.0);
+            float  volL    = dot(volSky, float3(0.2126, 0.7152, 0.0722));
+            skyCol         = skyCol * rcp(1.0 + volL * 0.40) + volSky;
+            nativeSkyBehind = (any(isnan(skyCol)) || any(isinf(skyCol))) ? float3(0.0, 0.0, 0.0) : clamp(skyCol, 0.0, 64.0);
+            hasNativeSky    = true;
+            if (!isRainOnly) {
+                g_OutColor0[px] = float4(nativeSkyBehind, 1.0);
+                return;
+            }
+        }
+    }
+
     bool   isTrueWater = inBounds && !isRainOnly && (c7.a >= 0.05 && c7.a <= 0.37);
     float3 rawN   = c7.rgb * 2.0 - 1.0;
     float  nLenSq = dot(rawN, rawN);
@@ -315,17 +355,13 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
     if (!inBounds || (!isRainOnly && c7.a < 0.05)) return;
     float3 albedo = c6.rgb; float alpha = c6.a;
     float transDepth = g_DepthTex0.Load(int3(px, 0));
-    float opqDepth = g_Colortex3.Load(int3(px, 0)).r;
     float3 relPos = ReconstructOutRelPos(px, transDepth);
     float distToCam = length(relPos);
     float3 V = -relPos * rcp(max(distToCam, 1e-5));
     float3 worldPos = g_CameraPos.xyz + relPos;
-    bool opqIsSky = (g_DepthInverted != 0u) ? (opqDepth <= 1e-5) : (opqDepth >= 0.99999);
     float opqDist = opqIsSky ? 128.0 : length(ReconstructOutRelPos(px, opqDepth));
-    float3 behindCol = max(g_OutColor0[px].rgb, 0.0);
+    float3 behindCol = hasNativeSky ? nativeSkyBehind : max(g_OutColor0[px].rgb, 0.0);
     bool hasAtlas = HasRealBlockAtlas();
-    float skySteps = ((g_CacheFlags & TEXEL_CACHE_FLAG_STEPPED_SKY) != 0u) ? g_SkyCloudParams.x : 0.0;
-    float sunsetW = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
     float3 radiance = behindCol;
     float  transSkyVis = 0.0; float volMissFrac = 0.0;
     if (isRainOnly) {

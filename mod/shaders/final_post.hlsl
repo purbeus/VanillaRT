@@ -524,18 +524,21 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
             }
         }
         if (!isHandBloomPx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
-            // w53/w82: Bounded Reinhard forward-overlay bloom cap, exempting sky-spanning BeaconBeams
+            // w53/w83: Bounded Reinhard forward-overlay bloom cap, preserving vivid Companion BeaconBeam HDR across sky & terrain
             float c7h = g_Color7.SampleLevel(g_PointClamp, suv, 0).a;
             if (c7h <= 0.10) {
-                float3 preH       = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
-                float3 fwdAdd     = max(s - preH, 0.0);
-                float  fL         = Luminance(fwdAdd);
-                bool   isSkyBloom = IsFarSkyDepth(g_Depth0.SampleLevel(g_PointClamp, suv, 0));
-                if (isSkyBloom && (abs(s.r - preH.r) + abs(s.g - preH.g) + abs(s.b - preH.b)) > 0.02) {
-                    float bChroma = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
-                    float3 bTint  = max(s - min(s.r, min(s.g, s.b)) * 0.50, 0.0);
-                    float3 bWhite = (bChroma < 0.04) ? max(s, float3(0.08, 0.08, 0.08)) : bTint;
-                    s = max(s * lerp(2.20, 3.60, nightBloomFogW), preH * 0.72 + bWhite * lerp(2.60, 3.80, nightBloomFogW));
+                float3 preH      = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+                float3 fwdAdd    = max(s - preH, 0.0);
+                float  fL        = Luminance(fwdAdd);
+                float  sPeak     = max(s.r, max(s.g, s.b));
+                float  aPeak     = max(fwdAdd.r, max(fwdAdd.g, fwdAdd.b));
+                float  diffH     = abs(s.r - preH.r) + abs(s.g - preH.g) + abs(s.b - preH.b);
+                bool   isBeaconB = (sPeak > 2.6 && diffH > 0.05) || (aPeak > 0.65);
+                if (isBeaconB) {
+                    float bL = Luminance(s);
+                    if (bL > 6.0) {
+                        s *= (6.0 + (bL - 6.0) * 0.25) * rcp(bL);
+                    }
                 } else if (fL > 0.03) {
                     float fCap = lerp(0.14, 0.28, nightBloomFogW);
                     s = preH + fwdAdd * (fCap * rcp(1.0 + fL * 1.10));
@@ -823,6 +826,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         float dayFwdW = smoothstep(-0.08, 0.25, sunEl);
         bool isFwdOverlayHand = isHandPx;
         bool isRailRelit      = false;
+        bool isBeaconBeamFwd  = false;
         if (!isFwdOverlayHand && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             float c7Chk = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
             if (c7Chk <= 0.10) {
@@ -875,26 +879,47 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     isRailRelit = true;
                 } else if (!isRailU) {
                     float3 fwdSigned = hdr - preF;
-                    float3 qEps      = max(preF, 0.0) * float3(0.012, 0.012, 0.024) + 0.003;
+                    // w83: R11G11B10_FLOAT Blue has 5 mantissa bits (1/32 = 0.03125/bin); prevent bright blue sky from false-triggering forward overlay
+                    float3 qEps      = max(preF, 0.0) * float3(0.016, 0.016, 0.035) + 0.004;
                     float3 fwdExcess = max(abs(fwdSigned) - qEps, 0.0);
                     float  excessMag = fwdExcess.r + fwdExcess.g + fwdExcess.b;
                     float3 fwdAdd    = max(fwdSigned, 0.0);
                     float  fLum      = Luminance(fwdAdd);
+                    bool   isSkyDepth = (g_GbufSize.x > 1u && g_GbufSize.y > 1u)
+                        ? IsFarSkyDepth(g_Depth0.Load(int3(clamp(int2(floor(sampleUv * float2(g_GbufSize))), int2(0, 0), int2(g_GbufSize) - 1), 0)))
+                        : false;
                     if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) == 0u && sampleUv.y > 0.32 && (diffSum * rcp(preF.r + preF.g + preF.b + 0.04)) > 0.28) {
                         // Note: Only fallback-classify bottom-right hand if handDepth unavailable AND not F1 soft particle
                         bool isPortalSkip = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35);
                         if (!isPortalSkip && sampleUv.x > 0.45 && fLum > 0.08) { isFwdOverlayHand = true; }
+                    }
+                    if (!isFwdOverlayHand && excessMag <= 0.002 && isSkyDepth) {
+                        // w83: Sky pixels with no forward beam/particle read full 16-bit float preF (never 5-bit Blue R11G11B10_FLOAT)
+                        hdr = preF;
                     }
                     if (!isFwdOverlayHand && excessMag > 0.002) {
                         bool  isPortalFwd = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.005);
                         bool  isActorFwd  = (c3Mask.a > 0.60 && c3Mask.a < 0.88);
                         float preLum      = Luminance(preF);
                         float hdrLum      = Luminance(hdr);
+                        float hdrPeak     = max(hdr.r, max(hdr.g, hdr.b));
+                        float addPeak     = max(fwdAdd.r, max(fwdAdd.g, fwdAdd.b));
                         float minChanDrop = min(fwdSigned.r, min(fwdSigned.g, fwdSigned.b));
                         float hdrChroma   = max(hdr.r, max(hdr.g, hdr.b)) - min(hdr.r, min(hdr.g, hdr.b));
+                        bool  isBeaconB   = !isActorFwd && ((hdrPeak > 2.6 && excessMag > 0.04) || (addPeak > 0.65));
                         if (isPortalFwd) {
                             // Vivid purple emissive Nether portal compensation at 0.20x pre-exposure
                             hdr = preF + fwdAdd * (3.20 * rcp(1.0 + fLum * 0.85));
+                        } else if (isBeaconB) {
+                            // w83: Companion BeaconBeam HDR output across sky & terrain, day & night, white & tinted
+                            float bLum = Luminance(hdr);
+                            if (bLum > 5.0) {
+                                hdr *= (5.0 + (bLum - 5.0) * 0.25) * rcp(bLum);
+                            }
+                            isBeaconBeamFwd = true;
+                        } else if (!isSkyDepth && !isActorFwd && preLum > 2.5 && hdrLum < preLum) {
+                            // w83: Preserve emissive VanillaRT cores (e.g., beacon inner star) if forward glass overlay darkened hdr < preF
+                            hdr = preF;
                         } else {
                             // w80: Calibrated for 0.90 neutral adaptation (0.20x pre-exposure) + deterministic sun-elevation scaling
                             // and indoor room-anchored ceiling so unshadowed Mojang sun never makes indoor banners/cauldrons/smoke glow.
@@ -906,21 +931,11 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                                 : 0.0;
                             float opaqueFwdW   = isActorFwd ? 1.0 : saturate(max(max(darkOverlayW, dropW), max(chromaW, opaqueDarkW)));
 
-                            bool isSkyDepth = (g_GbufSize.x > 1u && g_GbufSize.y > 1u)
-                                ? IsFarSkyDepth(g_Depth0.Load(int3(clamp(int2(floor(sampleUv * float2(g_GbufSize))), int2(0, 0), int2(g_GbufSize) - 1), 0)))
-                                : false;
                             float  fwdDayCal = lerp(1.55, 0.80, dayFwdW);
                             float  roomCeil  = isSkyDepth
                                 ? 4.00
                                 : lerp(max(preLum * 2.6 + 0.16, 0.30), 2.50, smoothstep(0.35, 0.95, preLum));
                             float3 opaqueCol = hdr * fwdDayCal;
-                            if (isSkyDepth && opaqueFwdW > 0.65) {
-                                // w82: Un-pre-expose sky-spanning emissive BeaconBeams (0.20x Mojang adaptation) and prevent dark silhouettes over bright daytime/night clouds & halos
-                                float  beamBoost  = lerp(4.80, 3.60, dayFwdW);
-                                float3 beamChroma = max(hdr - min(hdr.r, min(hdr.g, hdr.b)) * 0.50, 0.0);
-                                float3 beamWhite  = (hdrChroma < 0.04) ? max(hdr, float3(0.08, 0.08, 0.08)) : beamChroma;
-                                opaqueCol = max(hdr * beamBoost, max(preF, float3(0.0, 0.0, 0.0)) * 0.72 + beamWhite * lerp(4.20, 3.20, dayFwdW));
-                            }
                             float  fOutLum   = Luminance(opaqueCol);
                             if (fOutLum > roomCeil) {
                                 opaqueCol *= (roomCeil + (fOutLum - roomCeil) * 0.20) * rcp(max(fOutLum, 1e-4));
@@ -978,7 +993,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 float roll = (1.20 + (hLum - 1.20) * 0.25) * rcp(hLum);
                 hdr *= roll;
             }
-        } else if (!isRailRelit && g_DebugView != 2u) {
+        } else if (!isRailRelit && !isBeaconBeamFwd && g_DebugView != 2u) {
             bool doDetailPost = true;
             if (g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
                 int2   gpChk = clamp(int2(floor(sampleUv * float2(g_GbufSize))), int2(0, 0), int2(g_GbufSize) - 1);
