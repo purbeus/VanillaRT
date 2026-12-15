@@ -524,13 +524,19 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
             }
         }
         if (!isHandBloomPx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
-            // w53: Bounded Reinhard forward-overlay bloom cap (stops unshadowed morning *ForwardPBR overlays from blooming)
+            // w53/w82: Bounded Reinhard forward-overlay bloom cap, exempting sky-spanning BeaconBeams
             float c7h = g_Color7.SampleLevel(g_PointClamp, suv, 0).a;
             if (c7h <= 0.10) {
-                float3 preH   = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
-                float3 fwdAdd = max(s - preH, 0.0);
-                float  fL     = Luminance(fwdAdd);
-                if (fL > 0.03) {
+                float3 preH       = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+                float3 fwdAdd     = max(s - preH, 0.0);
+                float  fL         = Luminance(fwdAdd);
+                bool   isSkyBloom = IsFarSkyDepth(g_Depth0.SampleLevel(g_PointClamp, suv, 0));
+                if (isSkyBloom && (abs(s.r - preH.r) + abs(s.g - preH.g) + abs(s.b - preH.b)) > 0.02) {
+                    float bChroma = max(s.r, max(s.g, s.b)) - min(s.r, min(s.g, s.b));
+                    float3 bTint  = max(s - min(s.r, min(s.g, s.b)) * 0.50, 0.0);
+                    float3 bWhite = (bChroma < 0.04) ? max(s, float3(0.08, 0.08, 0.08)) : bTint;
+                    s = max(s * lerp(2.20, 3.60, nightBloomFogW), preH * 0.72 + bWhite * lerp(2.60, 3.80, nightBloomFogW));
+                } else if (fL > 0.03) {
                     float fCap = lerp(0.14, 0.28, nightBloomFogW);
                     s = preH + fwdAdd * (fCap * rcp(1.0 + fL * 1.10));
                 }
@@ -905,14 +911,15 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                                 : false;
                             float  fwdDayCal = lerp(1.55, 0.80, dayFwdW);
                             float  roomCeil  = isSkyDepth
-                                ? 2.80
+                                ? 4.00
                                 : lerp(max(preLum * 2.6 + 0.16, 0.30), 2.50, smoothstep(0.35, 0.95, preLum));
                             float3 opaqueCol = hdr * fwdDayCal;
-                            if (isSkyDepth && opaqueFwdW > 0.65 && (dayFwdW < 0.35 || hdrChroma > 0.04)) {
-                                // w82: Un-pre-expose sky-spanning emissive BeaconBeams (0.20x Mojang adaptation) and prevent dark silhouettes over bright moon/clouds
-                                float  beamBoost = lerp(3.40, 1.85, dayFwdW);
-                                float3 beamTint  = max(hdr - min(hdr.r, min(hdr.g, hdr.b)) * 0.65, 0.0);
-                                opaqueCol = max(hdr * beamBoost, preF + beamTint * lerp(2.40, 1.25, dayFwdW));
+                            if (isSkyDepth && opaqueFwdW > 0.65) {
+                                // w82: Un-pre-expose sky-spanning emissive BeaconBeams (0.20x Mojang adaptation) and prevent dark silhouettes over bright daytime/night clouds & halos
+                                float  beamBoost  = lerp(4.80, 3.60, dayFwdW);
+                                float3 beamChroma = max(hdr - min(hdr.r, min(hdr.g, hdr.b)) * 0.50, 0.0);
+                                float3 beamWhite  = (hdrChroma < 0.04) ? max(hdr, float3(0.08, 0.08, 0.08)) : beamChroma;
+                                opaqueCol = max(hdr * beamBoost, max(preF, float3(0.0, 0.0, 0.0)) * 0.72 + beamWhite * lerp(4.20, 3.20, dayFwdW));
                             }
                             float  fOutLum   = Luminance(opaqueCol);
                             if (fOutLum > roomCeil) {

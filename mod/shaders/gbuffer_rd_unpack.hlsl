@@ -285,11 +285,11 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             blkClass = blkAbove;
         }
     } else if (entityMask >= 0.5 && maxRelAxis < 116.0) {
-        // w82: Ender Chest renders as an ActorPrepass block entity (entityMask == 0.75); recover blkClass == 13u from voxel grid.
+        // w82: Ender Chest / Beacon block-entity pixels (entityMask == 0.75); recover voxel block class.
         uint3 vcEnt = uint3(int3(floor(worldPos - origWorldN * 0.08))) & 255u;
         uint  eCls  = g_VoxelBlockIdTex.Load(int4(int3(vcEnt), 0));
-        if (eCls == 13u) {
-            blkClass = 13u;
+        if (eCls == 13u || eCls == 25u) {
+            blkClass = eCls;
         }
     }
     // w56: Systematic Native-MERS + 5-Tier Physical Material Model (replaces fragile per-block RGB heuristics!)
@@ -346,9 +346,9 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             } else if (albLum < 0.16) {
                 ipbrEmT = 2u;
             }
-        } else if (blkClass == 25u && albLum > 0.20 && s.b > 0.18 && s.g > 0.18 && s.b >= s.r * 0.65) {
+        } else if (blkClass == 25u && albLum > 0.14 && s.b > 0.14 && s.g > 0.14 && s.b >= s.r * 0.55) {
             // w82: Beacon inner star core -> crisp glowing cyan-white emission (leaves obsidian base & orange lava untouched)
-            ipbrEmT = 14u;
+            ipbrEmT = 15u;
         }
         if ((bEm == 9u || bEm == 10u) && frac(worldPos.y) <= 0.47 && emissive <= 0.04) {
             matFlags &= ~MAT_EMISSIVE_TIER_MASK;

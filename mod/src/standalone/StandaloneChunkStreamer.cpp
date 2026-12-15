@@ -967,8 +967,8 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         info.voxelClass = 3u; info.matIdTop = resolveMat64(0); info.matIdSide = resolveMat64(2); info.transTintId = resolveGlassTint();
     } else if (isTorchShadowBlk) {
         DecodedBlockStates tds{}; TryReadBlockStatesSafe(blkPtr, tds);
-        // w76: Non-occluding point emitters (zero base self-shadow cutout square) while preserving emitter offset metadata.
-        info.voxelClass = 0u; info.shapeKind = 8u; info.shapeMeta = tds.torchFacing; info.matIdTop = 3u; info.matIdSide = 3u;
+        // w82: Restore torch stick shadow proxy in BLAS (shapeKind=8 handles wall clearance so walls never self-shadow).
+        info.voxelClass = 4u; info.shapeKind = 8u; info.shapeMeta = tds.torchFacing; info.matIdTop = 3u; info.matIdSide = 3u;
         static std::atomic<uint32_t> sTorchLogs{ 0u };
         if (sTorchLogs.fetch_add(1u, std::memory_order_relaxed) < 4u && g_LogFn != nullptr) {
             char tbuf[192]{};
@@ -977,7 +977,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         }
     } else if (isLanternShadowBlk) {
         DecodedBlockStates lds{}; TryReadBlockStatesSafe(blkPtr, lds);
-        info.voxelClass = 0u; info.shapeKind = 9u; info.shapeMeta = lds.hanging ? 1u : 0u; info.matIdTop = 4u; info.matIdSide = 4u;
+        info.voxelClass = 4u; info.shapeKind = 9u; info.shapeMeta = lds.hanging ? 1u : 0u; info.matIdTop = 4u; info.matIdSide = 4u;
     } else if (isBambooStalk) {
         info.voxelClass = 4u;
         info.shapeKind  = 10u; // Slim 3-texel centered bamboo stalk
@@ -1056,9 +1056,14 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         }
     } else if (isFenceGateBlk) {
         DecodedBlockStates fgds{}; TryReadBlockStatesSafe(blkPtr, fgds);
+        int effDir = fgds.direction & 3;
+        if (!fgds.hasDirection && fgds.hasCardinalDir) {
+            static constexpr int kCardToCw[4] = { 2, 0, 1, 3 };
+            effDir = kCardToCw[fgds.cardinalDir & 3u];
+        }
         info.voxelClass = 4u;
         info.shapeKind  = 13u;
-        info.shapeMeta  = static_cast<uint8_t>((fgds.openBit ? 4u : 0u) | (fgds.direction & 3));
+        info.shapeMeta  = static_cast<uint8_t>((fgds.openBit ? 4u : 0u) | (effDir & 3));
         info.matIdTop   = resolveMat64(0);
         info.matIdSide  = resolveMat64(2);
     } else if (isGrateBlk) {
@@ -1777,19 +1782,30 @@ bool BuildSubchunkMesh(
                     else if (cd == 2u) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.6875f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
                     else               EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.0f, 0.0f, 0.3125f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
                 } else if (c.shapeKind == 13u) {
-                    // w65: Fence gate (closed centered 2/16 panel vs open side posts)
+                    // w65/w82: Fence gate (posts + rails + center stile with twin open window gaps when closed; side posts when open)
                     const bool open = (c.shapeMeta & 4u) != 0u;
                     const bool zAxis = ((c.shapeMeta & 1u) != 0u);
                     if (!open) {
-                        if (zAxis) EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.125f, 0.0f, 0.5625f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
-                        else       EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.125f, 0.4375f, 1.0f, 1.0f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                        if (zAxis) {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.3125f, 0.0f,    0.5625f, 1.0f,    0.125f,  c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.3125f, 0.875f,  0.5625f, 1.0f,    1.0f,    c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.375f,  0.375f,  0.5625f, 0.9375f, 0.625f,  c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.375f,  0.125f,  0.5625f, 0.5625f, 0.875f,  c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.750f,  0.125f,  0.5625f, 0.9375f, 0.875f,  c.matIdTop, c.matIdSide, 0u);
+                        } else {
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f,    0.3125f, 0.4375f, 0.125f,  1.0f,    0.5625f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f,  0.3125f, 0.4375f, 1.0f,    1.0f,    0.5625f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.375f,  0.375f,  0.4375f, 0.625f,  0.9375f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.125f,  0.375f,  0.4375f, 0.875f,  0.5625f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.125f,  0.750f,  0.4375f, 0.875f,  0.9375f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                        }
                     } else {
                         if (zAxis) {
-                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.125f, 0.0f, 0.5625f, 1.0f, 0.125f, c.matIdTop, c.matIdSide, 0u);
-                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.125f, 0.875f, 0.5625f, 1.0f, 1.0f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.3125f, 0.0f,    0.5625f, 1.0f, 0.125f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.3125f, 0.875f,  0.5625f, 1.0f, 1.0f,   c.matIdTop, c.matIdSide, 0u);
                         } else {
-                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f, 0.125f, 0.4375f, 0.125f, 1.0f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
-                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f, 0.125f, 0.4375f, 1.0f, 1.0f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.0f,    0.3125f, 0.4375f, 0.125f,  1.0f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
+                            EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.875f,  0.3125f, 0.4375f, 1.0f,    1.0f, 0.5625f, c.matIdTop, c.matIdSide, 0u);
                         }
                     }
                 } else if (c.shapeKind == 14u) {
