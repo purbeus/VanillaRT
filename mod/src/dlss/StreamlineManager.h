@@ -16,6 +16,7 @@
 #include <sl.h>
 #include <sl_consts.h>
 #include <sl_dlss.h>
+#include <sl_reflex.h>
 #if VANILLART_LEGACY_RR
 #include <sl_dlss_d.h>
 #endif
@@ -93,6 +94,11 @@ public:
     [[nodiscard]] sl::DLSSMode QualityMode() const noexcept { return mMode; }
     void SetDlssRrPreset(int presetIdx) noexcept { mPresetIdx = (presetIdx < 0) ? 0 : ((presetIdx > 3) ? 3 : presetIdx); }
     [[nodiscard]] int DlssRrPreset() const noexcept { return mPresetIdx; }
+    void SetReflexMode(int mode) noexcept;
+    [[nodiscard]] int ReflexMode() const noexcept { return mReflexMode; }
+    void OnReflexFrameBegin(uint32_t frameIndex) noexcept;
+    void MarkPclPresent(bool isStart, uint32_t frameIndex) noexcept;
+    [[nodiscard]] bool IsReflexSupported() const noexcept { return mReflexSupported; }
     [[nodiscard]] const std::wstring& PluginDirectory() const noexcept { return mPluginDirectory; }
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
@@ -115,6 +121,8 @@ private:
     std::wstring mPluginDirectory;
     sl::DLSSMode mMode            = sl::DLSSMode::eUltraPerformance; // Default DLSS_MODE=0 (Ultra Performance)
     int          mPresetIdx       = 2; // 0=PresetD, 1=PresetE, 2=PresetF (default), 3=eDefault
+    int          mReflexMode      = 1;
+    void         (*mLogFn)(const char*) = nullptr;
     const char*  mLastErrorStep   = "none";
     int          mLastSlResult    = 0;
     int          mLastFreeRes1    = 0;
@@ -126,6 +134,8 @@ private:
     bool         mInitialized     = false;
     bool         mDeviceAttached  = false;
     bool         mDlssRrSupported = false;
+    bool         mReflexSupported = false;
+    bool         mPclSupported    = false;
 
 #ifdef VANILLART_HAS_STREAMLINE
     HMODULE mInterposerModule = nullptr;
@@ -146,6 +156,10 @@ private:
     using PFun_slHookAfterPresent = HRESULT(*)(UINT);
     PFun_slHookPresent         mFnHookPresent        = nullptr;
     PFun_slHookAfterPresent    mFnHookAfterPresent   = nullptr;
+    PFun_slReflexSetOptions*   mFnReflexSetOptions   = nullptr;
+    PFun_slReflexSleep*        mFnReflexSleep        = nullptr;
+    PFun_slReflexGetState*     mFnReflexGetState     = nullptr;
+    PFun_slPCLSetMarker*       mFnPCLSetMarker       = nullptr;
 
 #if VANILLART_LEGACY_RR
     PFun_slDLSSDGetOptimalSettings* mFnDLSSDGetOptimalSettings = nullptr;

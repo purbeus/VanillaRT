@@ -127,15 +127,18 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
         }
     }
 
+    static uint32_t sLastCommittedSpliceW = 0u;
+    static uint32_t sLastCommittedSpliceH = 0u;
     if (!mRdOutputLdr || !mRdC6 || !mRdC7 || !mRdOpaqueDepthCopy || !mPreActorDepth || mRdOutputW != outW || mRdOutputH != outH) {
-        if (mRdOutputW != 0u && (mRdOutputW != outW || mRdOutputH != outH)) {
-            // w57/w64/w77: Bedrock resizes its deferred MRT 1-2 frames AFTER ResizeBuffers; flush GPU idle and reset
-            // DLSS-RR + camera queue/history + actor captures + volumetric history while KEEPING world-space SHaRC warm!
+        const bool prevMismatch = (mRdOutputW != 0u && (mRdOutputW != outW || mRdOutputH != outH)) || (sLastCommittedSpliceW != 0u && (sLastCommittedSpliceW != outW || sLastCommittedSpliceH != outH));
+        if (prevMismatch) {
             FlushCommandQueueIdle(mDevice, mCommandQueue);
             dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
             g_FinalPostPass.DeferReleaseSizedResources();
             if (mStateTracker != nullptr) {
                 mStateTracker->DeferReleaseScaledResources();
+                mStateTracker->DeferReleaseResources();
+                for (uint32_t ti = 0u; ti < 4u; ++ti) mStateTracker->TickDeferredReleases();
                 mStateTracker->RequestVolumetricReset();
             }
             if (mStreamline != nullptr) {
@@ -208,8 +211,8 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&mPreActorDepth)))) {
             return false;
         }
-        mRdOutputW = outW;
-        mRdOutputH = outH;
+        mRdOutputW = outW; mRdOutputH = outH;
+        sLastCommittedSpliceW = outW; sLastCommittedSpliceH = outH;
     }
     return true;
 }

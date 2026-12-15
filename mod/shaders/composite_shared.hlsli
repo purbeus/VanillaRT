@@ -29,6 +29,11 @@ float3 TangentJitter(float3 N, inout uint rng, float radius) {
     return T * j.x + B * j.y;
 }
 
+float3 ClampHueSafeGI(float3 c, float maxPeak) {
+    float pk = max(c.r, max(c.g, c.b));
+    return (pk > maxPeak) ? (c * (maxPeak * rcp(pk))) : c;
+}
+
 float3 EstimateColdHitIrradiance(float3 hWorld, float3 hN, float3 blScale, bool hasAtlas) {
     // Pure DXR GI: real direct sun ray + Bucket-0-capped local emitters for unwarmed SHaRC hits
     float3 irr = float3(0.004, 0.004, 0.004);
@@ -62,7 +67,7 @@ float3 EstimateColdHitIrradiance(float3 hWorld, float3 hN, float3 blScale, bool 
                 float r2 = d2 * rcp(max(cl.radius * cl.radius, 0.25)); float win = saturate(1.0 - r2 * r2);
                 localSum += (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
             }
-            irr += min(localSum * 0.55, float3(3.2, 3.2, 3.2));
+            irr += ClampHueSafeGI(localSum * 0.55, 3.2);
         }
     }
     return irr;
@@ -95,7 +100,7 @@ float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, o
         float3 jw = hitWorld + T * kJit[j].x + B * kJit[j].y;
         uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jw, hitNormal, 2u), g_TableMask, 6u);
         if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) >= 2u) {
-            giSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), float3(6.0, 6.0, 6.0));
+            giSum += ClampHueSafeGI(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), 6.0);
             skyAcc += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
             giW += 1.0;
         }
@@ -191,15 +196,17 @@ float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float 
     }
     float outdoor = smoothstep(0.06, 0.32, skyVis);
     float3 viewDir = normalize(worldPos - g_CameraPos.xyz);
-    float3 fogCol = EvaluateSkyNoCloudsEx(normalize(float3(viewDir.x, 0.04, viewDir.z)), 0.0, g_SkyCloudParams.y);
+    float3 skyFogDir = normalize(float3(viewDir.x, clamp(viewDir.y, 0.02, 0.35), viewDir.z));
+    float3 fogCol = EvaluateSkyNoCloudsEx(skyFogDir, 0.0, g_SkyCloudParams.y);
     if (g_SunRadiance.w > -0.05) {
         float cosS = saturate(dot(viewDir, normalize(g_SunDir.xyz)));
         float mie  = pow(cosS, 4.0) * 0.45 + pow(cosS, 18.0) * 0.55;
-        fogCol    += g_SunRadiance.rgb * (mie * 0.16 * smoothstep(-0.05, 0.08, g_SunRadiance.w));
+        fogCol    += g_SunRadiance.rgb * (mie * 0.14 * smoothstep(-0.05, 0.08, g_SunRadiance.w));
     }
-    float fogLuma = dot(fogCol, float3(0.2126, 0.7152, 0.0722));
-    float3 biomeFogTarget = g_BiomeFogParams.rgb * max(fogLuma * 1.05, 0.10);
-    fogCol = lerp(fogCol, biomeFogTarget, 0.88);
+    float dayMidW   = smoothstep(0.06, 0.35, g_SunRadiance.w);
+    float bFogLuma  = max(dot(g_BiomeFogParams.rgb, float3(0.2126, 0.7152, 0.0722)), 0.05);
+    float3 bFogTint = g_BiomeFogParams.rgb * rcp(bFogLuma);
+    fogCol = lerp(fogCol, fogCol * bFogTint, 0.22 * dayMidW);
     float fog = 0.0;
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
         float df = smoothstep(max(g_FogParams.x, 24.0), max(g_FogParams.x, 24.0) + 185.0, distToCam);
@@ -218,7 +225,7 @@ float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float 
         float nm      = saturate(expFog * altW * 0.70) * nightMist;
         fog = max(fog, nm);
         float3 revoxNightMist = float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb;
-        fogCol = lerp(fogCol, revoxNightMist, 0.78 * nightMist);
+        fogCol = lerp(fogCol, revoxNightMist, 0.35 * nightMist);
     }
     return lerp(radiance, fogCol, saturate(fog));
 }

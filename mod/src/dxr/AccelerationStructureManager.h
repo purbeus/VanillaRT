@@ -86,7 +86,9 @@ private:
         uint32_t                               indexCount  = 0u;
         float                                  origin[3]{};
         Microsoft::WRL::ComPtr<ID3D12Resource> blasResource;
-        D3D12_GPU_VIRTUAL_ADDRESS              gpuVa = 0ull;
+        D3D12_GPU_VIRTUAL_ADDRESS              gpuVa             = 0ull;
+        int32_t                                compactedArenaIdx = -1;
+        PoolAllocation                         compactedAlloc{};
     };
 
     struct SubchunkRecord {
@@ -116,6 +118,9 @@ private:
         PoolAllocation                         vertAlloc{};
         PoolAllocation                         idxAlloc{};
         uint64_t                               retireDirectFrame = 0u;
+        int32_t                                compactedArenaIdx = -1;
+        PoolAllocation                         compactedAlloc{};
+        bool                                   recyclableBlas    = false;
     };
 
     void RetireBlasEntry(BlasEntry& entry);
@@ -154,7 +159,15 @@ private:
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
         uint64_t                                             scratchOffset = 0ull;
         ID3D12Resource*                                      blasRes       = nullptr;
+        bool                                                 allowCompact  = false;
+        SubchunkKey                                          subchunkKey{};
+        uint32_t                                             sliceIdx      = 0u;
     };
+    struct PendingBlasCompaction {
+        SubchunkKey key{}; uint32_t sliceIdx = 0u; D3D12_GPU_VIRTUAL_ADDRESS expectedSrcVa = 0ull;
+        uint32_t slot = 0u; uint32_t entryIdx = 0u; uint64_t buildDirectFrame = 0ull;
+    };
+    struct CompactedBlasArena { Microsoft::WRL::ComPtr<ID3D12Resource> buffer; FreeListAllocator allocator; };
 
     struct RankedPending {
         SubchunkKey key;
@@ -178,6 +191,14 @@ private:
     uint64_t                                                                  mBlasFreePoolBytes    = 0ull;
     uint32_t                                                                  mBlasFreePoolMaxCount = 256u;
     uint64_t                                                                  mBlasFreePoolMaxBytes = 48ull * 1024ull * 1024ull;
+    static constexpr uint32_t                                                 kCompactionRingSlots  = 4u;
+    static constexpr uint32_t                                                 kMaxCompactionQueries = 64u;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                                    mCompactionSizeBuffer;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                                    mCompactionReadback;
+    std::deque<PendingBlasCompaction>                                         mPendingCompactions;
+    std::vector<CompactedBlasArena>                                           mCompactedBlasArenas;
+    uint64_t                                                                  mCompactedBlasSavedBytes = 0ull;
+    uint32_t                                                                  mCompactedBlasCount      = 0u;
     D3D12_GPU_VIRTUAL_ADDRESS                                                 mGpuActorBlasVa       = 0ull;
     uint32_t                                                                  mGpuActorTriCount     = 0u;
     mutable std::atomic<bool>                                                 mUrgentEmissiveChange{ false };

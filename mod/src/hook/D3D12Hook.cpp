@@ -1486,12 +1486,23 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
             const DWORD n = GetEnvironmentVariableA("VANILLART_RD_SPLICE", buf, sizeof(buf));
             return (n > 0u && buf[0] == '0');
         }();
+        const bool bypassVv = core::SettingsStore::Instance().Snapshot().bypassToVibrantVisuals;
+        core::g_BypassToVibrantVisuals.store(bypassVv, std::memory_order_relaxed);
+        static bool sWasBypassed = false;
+        if (sWasBypassed && !bypassVv) {
+            std::lock_guard<std::mutex> lock(hook.mMutex);
+            hook.mResetDlssHistory = true; hook.mPendingResizeResetFrames = 4u; SetResizeResetFramesRemaining(4u);
+            g_RdNeedsCamDrain.store(true, std::memory_order_release);
+            if (hook.mStateTracker != nullptr) hook.mStateTracker->RequestVolumetricReset();
+        }
+        sWasBypassed = bypassVv;
+        if (bypassVv && NumCommandLists >= 16u) RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false, false);
         bool camReady = false;
         {
             std::lock_guard<std::mutex> lock(hook.mMutex);
             camReady = hook.mCameraUpdated;
         }
-        if (!sRdSpliceDisabled) {
+        if (!sRdSpliceDisabled && !bypassVv) {
             RenderDragonFrameTargets targets = RenderDragonFrontend::Instance().Targets();
             const bool hasGbuf   = targets.HasOpaqueGBuffer();
             const bool hasPreHud = (targets.preHudLdr != nullptr);
@@ -1891,7 +1902,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawInstanced(
         const bool skip = RenderDragonFrontend::Instance().ShouldSkipDraw(self);
         if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordDraw(self, skip);
         if (skip) return;
-        if (VertexCountPerInstance <= 30000u && InstanceCount > 0u && InstanceCount <= 512u &&
+        if (!core::IsBypassToVibrantVisuals() && VertexCountPerInstance <= 30000u && InstanceCount > 0u && InstanceCount <= 512u &&
             RenderDragonFrontend::Instance().IsCommandListMainOpaqueGbuf(self)) {
             auto& shard = hook.GetCmdListShard(self);
             std::lock_guard<std::mutex> lock(shard.mutex);
@@ -1956,7 +1967,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawIndexedInstanced(
         const bool skip = RenderDragonFrontend::Instance().ShouldSkipDraw(self);
         if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordDraw(self, skip);
         if (skip) return;
-        if (IndexCountPerInstance <= 30000u && InstanceCount > 0u && InstanceCount <= 512u &&
+        if (!core::IsBypassToVibrantVisuals() && IndexCountPerInstance <= 30000u && InstanceCount > 0u && InstanceCount <= 512u &&
             RenderDragonFrontend::Instance().IsCommandListMainOpaqueGbuf(self)) {
             auto& shard = hook.GetCmdListShard(self);
             std::lock_guard<std::mutex> lock(shard.mutex);
@@ -3147,7 +3158,9 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
 
     const bool unlockVsync = core::SettingsStore::Instance().Snapshot().unlockVsync;
     const UINT effSyncInterval = unlockVsync ? 0u : SyncInterval;
+    const uint32_t presentFrameIdx = (curFrameIdx > 0u) ? (curFrameIdx - 1u) : 0u;
     if (hook.mStreamline != nullptr && !IsProcessTerminating()) {
+        hook.mStreamline->MarkPclPresent(true, presentFrameIdx);
         hook.mStreamline->OnBeforePresent(self, effSyncInterval, Flags);
     }
     static bool sPresentPaceLogged = false;
@@ -3166,6 +3179,8 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     QueryPerformanceCounter(&presQpc1);
     if (hook.mStreamline != nullptr && !IsProcessTerminating()) {
         hook.mStreamline->OnAfterPresent(Flags);
+        hook.mStreamline->MarkPclPresent(false, presentFrameIdx);
+        hook.mStreamline->OnReflexFrameBegin(curFrameIdx);
     }
     {
         std::lock_guard<std::mutex> lock(hook.mMutex);
@@ -3274,6 +3289,7 @@ void D3D12ArkeHook::PrepareForSwapChainResize() noexcept {
         if (mStateTracker != nullptr) {
             mStateTracker->DeferReleaseScaledResources();
             mStateTracker->DeferReleaseResources();
+            for (uint32_t ti = 0u; ti < 4u; ++ti) mStateTracker->TickDeferredReleases();
         }
         if (mStreamline != nullptr) {
             mStreamline->FreeViewportResources();
@@ -3299,10 +3315,10 @@ void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT
         mArkeRgba16fTargets.clear();
         g_PendingCamQueue.clear();
         g_RdNeedsCamDrain.store(true, std::memory_order_release);
-        mPendingResizeResetFrames = 6u;
+        mPendingResizeResetFrames = 8u;
         mResizeDiagLogFrames      = 10u;
         mResizeSkipLogFrames      = 30u;
-        SetResizeResetFramesRemaining(6u);
+        SetResizeResetFramesRemaining(8u);
         mRdSplicedThisFrame       = false;
         mFrameRes.colortex0       = nullptr;
         mFrameRes.colortex1       = nullptr;

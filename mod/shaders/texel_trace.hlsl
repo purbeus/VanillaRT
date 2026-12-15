@@ -34,6 +34,11 @@ float3 TraceEmitterVisibilityTexel(EmissiveLight l, float3 originRel, float3 L, 
     return TraceEmitterBlockVis(l, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas, true);
 }
 
+float3 ClampHueSafeT(float3 c, float maxPeak) {
+    float pk = max(c.r, max(c.g, c.b));
+    return (pk > maxPeak) ? (c * (maxPeak * rcp(pk))) : c;
+}
+
 float3 EstimateColdHitIrradianceTexel(float3 hWorld, float3 hN, float3 blScale, bool hasRealAtlas) {
     // Pure DXR GI: real direct sun check + local emitters for unwarmed SHaRC hits (zero fake indoor sky leaks)
     float3 irr = float3(0.004, 0.004, 0.004);
@@ -67,7 +72,7 @@ float3 EstimateColdHitIrradianceTexel(float3 hWorld, float3 hN, float3 blScale, 
                     localSum += (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
                 }
             }
-            irr += min(localSum * 0.55, float3(3.2, 3.2, 3.2));
+            irr += ClampHueSafeT(localSum * 0.55, 3.2);
         }
     }
     return irr;
@@ -222,7 +227,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                 EmissiveLight cl = g_EmissiveLights[tailSlot];
                 float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                 float vis = TraceEmitterBlockOpaqueVis(cl, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
-                irrad += min(tailC * (vis * min(tailWSum * rcp(tailTarget), 8.0)), float3(3.0, 3.0, 3.0));
+                irrad += ClampHueSafeT(tailC * (vis * min(tailWSum * rcp(tailTarget), 8.0)), 3.0);
             }
         }
     }
@@ -263,7 +268,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
             float3 toL = l.position - snappedWorld; float dist = length(toL);
             float vis = TraceEmitterBlockOpaqueVis(l, originRel, bestL, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
             float3 tailIrr = bestContrib * (vis * min((wSum * rcp(float(risCands))) * rcp(max(bestTarget, 1e-6)), 2.5));
-            irrad += min(tailIrr, float3(2.0, 2.0, 2.0));
+            irrad += ClampHueSafeT(tailIrr, 2.0);
         }
     }
 
@@ -283,7 +288,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
             if (hAge >= 6u) {
                 hIrr = UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5);
             } else {
-                float3 coldIrr = min(EstimateColdHitIrradianceTexel(hWorld, hit.worldNormal, blScale, hasRealAtlas), float3(12.0, 12.0, 12.0)); // cold-hit firefly guard ONLY
+                float3 coldIrr = ClampHueSafeT(EstimateColdHitIrradianceTexel(hWorld, hit.worldNormal, blScale, hasRealAtlas), 12.0); // cold-hit firefly guard ONLY
                 hIrr = (hAge > 0u) ? lerp(coldIrr, UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5), float(hAge) * (1.0 / 6.0)) : coldIrr;
             }
             if (IsFoliageMaterial(hit.instanceFlags)) {
@@ -299,8 +304,8 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                          : (hMat == 20u) ? float3(3.2, 0.15, 0.12)
                                          : float3(0.0, 0.0, 0.0);
             float bLuma = dot(hit.albedo, float3(0.2126, 0.7152, 0.0722));
-            float3 bounceAlb = clamp(lerp(bLuma.xxx, hit.albedo, 1.04), 0.02, 0.99);
-            irrad += min((bounceAlb * hIrr + hEmit * 0.30) * clamp(g_MaterialParams.w, 0.0, 2.5), float3(40.0, 40.0, 40.0));
+            float3 bounceAlb = clamp(lerp(bLuma.xxx, hit.albedo, 1.22), 0.02, 0.99);
+            irrad += ClampHueSafeT((bounceAlb * hIrr + hEmit * 0.30) * clamp(g_MaterialParams.w, 0.0, 2.5), 40.0);
         } else {
             skyExposed = true;
             irrad += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(16.0, 16.0, 16.0));
@@ -311,7 +316,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
     }
 
     if (any(isnan(irrad)) || any(isinf(irrad))) irrad = 0.0;
-    irrad = clamp(irrad, 0.0, TEXEL_MAX_SAMPLE_RADIANCE);
+    irrad = ClampHueSafeT(max(irrad, 0.0), TEXEL_MAX_SAMPLE_RADIANCE);
     uint3 q = uint3(round(irrad * TEXEL_ACCUM_FIXED_SCALE));
     g_TexelCache[slot].accumR      = q.r;
     g_TexelCache[slot].accumG      = q.g;

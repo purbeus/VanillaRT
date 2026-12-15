@@ -143,10 +143,13 @@ bool SyncSettingsStoreToStreamline(dlss::StreamlineManager* slMgr) noexcept {
     }
     const bool modeChanged     = (m != slMgr->QualityMode());
     const bool presetChanged   = (s.dlssRrPreset != slMgr->DlssRrPreset());
+    const bool reflexChanged   = (s.reflexMode != slMgr->ReflexMode());
     const bool rrToggleChanged = (s.enableDlssRr != g_PrevEnableDlssRr);
     g_PrevEnableDlssRr         = s.enableDlssRr;
+    core::g_BypassToVibrantVisuals.store(s.bypassToVibrantVisuals, std::memory_order_relaxed);
     if (modeChanged)   slMgr->SetQualityMode(m);
     if (presetChanged) slMgr->SetDlssRrPreset(s.dlssRrPreset);
+    if (reflexChanged) slMgr->SetReflexMode(s.reflexMode);
     return modeChanged || presetChanged || rrToggleChanged;
 }
 

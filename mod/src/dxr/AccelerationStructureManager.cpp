@@ -168,6 +168,7 @@ bool AccelerationStructureManager::Initialize(ID3D12Device* device, const BlasBu
 
     mTlasBufferSize  = 4ull * 1024ull * 1024ull;
     mTlasScratchSize = 4ull * 1024ull * 1024ull;
+    const uint64_t compactQueryBytes = static_cast<uint64_t>(kCompactionRingSlots) * static_cast<uint64_t>(kMaxCompactionQueries) * sizeof(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE_DESC);
 
     const bool ok =
         CreateBuffer(mDevice5.Get(), mBlasScratchSize, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, mBlasScratch) &&
@@ -175,7 +176,9 @@ bool AccelerationStructureManager::Initialize(ID3D12Device* device, const BlasBu
         CreateBuffer(mDevice5.Get(), mTlasScratchSize, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, mTlasScratch) &&
         CreateBuffer(mDevice5.Get(), totalInstDescBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, mInstanceDescUpload) &&
         CreateBuffer(mDevice5.Get(), mMetaSlotBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mInstanceMetadataDefault) &&
-        CreateBuffer(mDevice5.Get(), totalMetaBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, mInstanceMetadataUpload);
+        CreateBuffer(mDevice5.Get(), totalMetaBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, mInstanceMetadataUpload) &&
+        CreateBuffer(mDevice5.Get(), compactQueryBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, mCompactionSizeBuffer) &&
+        CreateBuffer(mDevice5.Get(), compactQueryBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, mCompactionReadback);
 
     if (!ok) {
         Shutdown();
@@ -217,7 +220,8 @@ void AccelerationStructureManager::Shutdown() noexcept {
         mPendingEntities.clear();
         mSharedEntityBlas    = {};
         mHasSharedEntityBlas = false;
-        mRetiredDirect.clear();
+        mRetiredDirect.clear(); mPendingCompactions.clear(); mCompactedBlasArenas.clear();
+        mCompactedBlasSavedBytes = 0ull; mCompactedBlasCount = 0u;
         mRankedPendingScratch.clear();
         mQueuedBuildsScratch.clear();
         mEvictKeysScratch.clear();
@@ -231,6 +235,8 @@ void AccelerationStructureManager::Shutdown() noexcept {
     mInstanceDescUpload.Reset();
     mInstanceMetadataDefault.Reset();
     mInstanceMetadataUpload.Reset();
+    mCompactionSizeBuffer.Reset();
+    mCompactionReadback.Reset();
     mDevice5.Reset();
 
     mBlasScratchSize     = 0u;
@@ -285,6 +291,7 @@ void AccelerationStructureManager::ClearAllWorldGeometry() noexcept {
     std::lock_guard<std::mutex> lock(mDataMutex);
     mPendingSubchunks.clear();
     mPendingEntities.clear();
+    mPendingCompactions.clear();
     mUrgentKeys.clear();
     for (auto& [key, rec] : mSubchunks) {
         (void)key;
@@ -337,15 +344,12 @@ void AccelerationStructureManager::RemoveDynamicEntity(uint64_t entityId) {
 }
 
 void AccelerationStructureManager::RetireBlasEntry(BlasEntry& entry) {
-    if (entry.blasResource || entry.vertAlloc.Valid() || entry.idxAlloc.Valid()) {
-        mRetiredDirect.push_back(RetiredBlasResource{
-            std::move(entry.blasResource),
-            entry.vertAlloc,
-            entry.idxAlloc,
-            mDirectFrameCounter
-        });
-        entry.vertAlloc = {};
-        entry.idxAlloc  = {};
+    if (entry.blasResource || entry.vertAlloc.Valid() || entry.idxAlloc.Valid() || entry.compactedAlloc.Valid()) {
+        Microsoft::WRL::ComPtr<ID3D12Resource> ownedRes = (entry.compactedArenaIdx >= 0) ? nullptr : std::move(entry.blasResource);
+        const bool canRecycle = (ownedRes != nullptr && entry.vertAlloc.Valid());
+        entry.blasResource.Reset();
+        mRetiredDirect.push_back(RetiredBlasResource{ std::move(ownedRes), entry.vertAlloc, entry.idxAlloc, mDirectFrameCounter, entry.compactedArenaIdx, entry.compactedAlloc, canRecycle });
+        entry.vertAlloc = {}; entry.idxAlloc = {}; entry.compactedArenaIdx = -1; entry.compactedAlloc = {}; entry.gpuVa = 0ull;
     }
 }
 
@@ -365,8 +369,11 @@ void AccelerationStructureManager::ReclaimDirectRetired() {
         }
         ++reclaimed;
         mGeometryPool.DeferFree(front.vertAlloc, front.idxAlloc, mDirectFrameCounter);
+        if (front.compactedArenaIdx >= 0 && static_cast<size_t>(front.compactedArenaIdx) < mCompactedBlasArenas.size() && front.compactedAlloc.Valid()) {
+            mCompactedBlasArenas[static_cast<size_t>(front.compactedArenaIdx)].allocator.Free(front.compactedAlloc);
+        }
         if (front.resource) {
-            if (front.vertAlloc.Valid()) {
+            if (front.recyclableBlas) {
                 const uint64_t w = front.resource->GetDesc().Width;
                 auto& bucket = mBlasFreePool[w];
                 if (mBlasFreePoolCount < mBlasFreePoolMaxCount &&
@@ -507,9 +514,10 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             geomDesc.Triangles.IndexFormat                = DXGI_FORMAT_R32_UINT;
             geomDesc.Triangles.IndexCount                 = static_cast<UINT>(slice.indices.size());
 
+            const bool allowCompact = (geomClass != GeometryClass::Entity);
             D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
             inputs.Type           = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-            inputs.Flags          = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+            inputs.Flags          = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE | (allowCompact ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE);
             inputs.NumDescs       = 1;
             inputs.DescsLayout    = D3D12_ELEMENTS_LAYOUT_ARRAY;
             inputs.pGeometryDescs = &geomDesc;
@@ -572,6 +580,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             q.inputs.pGeometryDescs = nullptr;
             q.scratchOffset = scratchAligned;
             q.blasRes       = outEntry.blasResource.Get();
+            q.allowCompact  = allowCompact;
             mQueuedBuildsScratch.push_back(q);
             return true;
         };
@@ -650,6 +659,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                         if (stageSlice(*slices[i], classes[i], pending.mesh.chunkOrigin, newSlices[i])) {
                             newHas[i] = true;
                             ++localBuilds;
+                            if (!mQueuedBuildsScratch.empty()) { mQueuedBuildsScratch.back().subchunkKey = pending.key; mQueuedBuildsScratch.back().sliceIdx = static_cast<uint32_t>(i); }
                         } else {
                             allStaged = false;
                             break;
@@ -783,7 +793,9 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             );
         }
 
-        // Record BLAS builds (non-overlapping scratch slices) followed by global UAV barrier
+        uint32_t compactQueriesWritten = 0u;
+        const uint32_t compactSlot = static_cast<uint32_t>(mDirectFrameCounter % kCompactionRingSlots);
+        const uint64_t slotQueryBaseBytes = static_cast<uint64_t>(compactSlot) * static_cast<uint64_t>(kMaxCompactionQueries) * sizeof(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE_DESC);
         if (!mQueuedBuildsScratch.empty()) {
             for (auto& q : mQueuedBuildsScratch) {
                 q.inputs.pGeometryDescs = &q.geomDesc;
@@ -791,13 +803,69 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                 buildDesc.Inputs                           = q.inputs;
                 buildDesc.DestAccelerationStructureData    = q.blasRes->GetGPUVirtualAddress();
                 buildDesc.ScratchAccelerationStructureData = mBlasScratch->GetGPUVirtualAddress() + q.scratchOffset;
-                cmdList4->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
+                if (q.allowCompact && mCompactionSizeBuffer && compactQueriesWritten < kMaxCompactionQueries) {
+                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC postDesc{};
+                    postDesc.InfoType   = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
+                    postDesc.DestBuffer = mCompactionSizeBuffer->GetGPUVirtualAddress() + slotQueryBaseBytes + static_cast<uint64_t>(compactQueriesWritten) * sizeof(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE_DESC);
+                    cmdList4->BuildRaytracingAccelerationStructure(&buildDesc, 1u, &postDesc);
+                    mPendingCompactions.push_back(PendingBlasCompaction{ q.subchunkKey, q.sliceIdx, buildDesc.DestAccelerationStructureData, compactSlot, compactQueriesWritten, mDirectFrameCounter });
+                    ++compactQueriesWritten;
+                } else { cmdList4->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr); }
             }
-
-            D3D12_RESOURCE_BARRIER blasUav{};
-            blasUav.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            blasUav.UAV.pResource = nullptr;
+            D3D12_RESOURCE_BARRIER blasUav{}; blasUav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; blasUav.UAV.pResource = nullptr;
             cmdList4->ResourceBarrier(1u, &blasUav);
+            if (compactQueriesWritten > 0u && mCompactionSizeBuffer && mCompactionReadback) {
+                const uint64_t copyBytes = static_cast<uint64_t>(compactQueriesWritten) * sizeof(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE_DESC);
+                D3D12_RESOURCE_BARRIER toCopy{}; toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; toCopy.Transition.pResource = mCompactionSizeBuffer.Get();
+                toCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; toCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS; toCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                cmdList4->ResourceBarrier(1u, &toCopy);
+                cmdList4->CopyBufferRegion(mCompactionReadback.Get(), slotQueryBaseBytes, mCompactionSizeBuffer.Get(), slotQueryBaseBytes, copyBytes);
+                std::swap(toCopy.Transition.StateBefore, toCopy.Transition.StateAfter);
+                cmdList4->ResourceBarrier(1u, &toCopy);
+            }
+        }
+        if (!mPendingCompactions.empty() && mCompactionReadback) {
+            uint32_t compactedThisFrame = 0u;
+            const D3D12_RANGE rbAll{ 0u, static_cast<SIZE_T>(kCompactionRingSlots) * static_cast<SIZE_T>(kMaxCompactionQueries) * sizeof(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE_DESC) };
+            const D3D12_RANGE rbEmpty{ 0u, 0u }; uint8_t* mappedRb = nullptr;
+            while (!mPendingCompactions.empty() && compactedThisFrame < kMaxCompactionQueries) {
+                const PendingBlasCompaction pc = mPendingCompactions.front();
+                if (mDirectFrameCounter < pc.buildDirectFrame + 3ull) break;
+                mPendingCompactions.pop_front();
+                auto subIt = mSubchunks.find(pc.key);
+                if (subIt == mSubchunks.end() || pc.sliceIdx >= 3u || !subIt->second.hasSlice[pc.sliceIdx]) continue;
+                auto& slc = subIt->second.slices[pc.sliceIdx];
+                if (slc.compactedArenaIdx >= 0 || !slc.blasResource || slc.gpuVa != pc.expectedSrcVa) continue;
+                if (mappedRb == nullptr && (FAILED(mCompactionReadback->Map(0u, &rbAll, reinterpret_cast<void**>(&mappedRb))) || mappedRb == nullptr)) break;
+                const size_t entryOff = (static_cast<size_t>(pc.slot) * static_cast<size_t>(kMaxCompactionQueries) + static_cast<size_t>(pc.entryIdx)) * sizeof(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE_DESC);
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE_DESC cDesc{}; std::memcpy(&cDesc, mappedRb + entryOff, sizeof(cDesc));
+                const uint64_t origBytes = slc.blasResource->GetDesc().Width;
+                if (cDesc.CompactedSizeInBytes == 0ull || cDesc.CompactedSizeInBytes > (8ull * 1024ull * 1024ull) || cDesc.CompactedSizeInBytes + 8192ull >= origBytes) continue;
+                const uint32_t reqAlloc = static_cast<uint32_t>(AlignUp64(cDesc.CompactedSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT));
+                int32_t chosenArena = -1; PoolAllocation chosenAlloc{};
+                for (size_t ai = 0u; ai < mCompactedBlasArenas.size(); ++ai) { chosenAlloc = mCompactedBlasArenas[ai].allocator.Allocate(reqAlloc, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT); if (chosenAlloc.Valid()) { chosenArena = static_cast<int32_t>(ai); break; } }
+                if (chosenArena < 0 && mCompactedBlasArenas.size() < 16u) {
+                    CompactedBlasArena newArena{}; constexpr uint32_t kArenaBytes = 16u * 1024u * 1024u;
+                    if (CreateBuffer(mDevice5.Get(), kArenaBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, newArena.buffer)) {
+                        newArena.allocator.Reset(kArenaBytes); chosenAlloc = newArena.allocator.Allocate(reqAlloc, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+                        if (chosenAlloc.Valid()) { chosenArena = static_cast<int32_t>(mCompactedBlasArenas.size()); mCompactedBlasArenas.push_back(std::move(newArena)); }
+                    }
+                }
+                if (chosenArena >= 0 && chosenAlloc.Valid()) {
+                    ID3D12Resource* arenaBuf = mCompactedBlasArenas[static_cast<size_t>(chosenArena)].buffer.Get();
+                    const D3D12_GPU_VIRTUAL_ADDRESS dstVa = arenaBuf->GetGPUVirtualAddress() + chosenAlloc.byteOffset;
+                    cmdList4->CopyRaytracingAccelerationStructure(dstVa, pc.expectedSrcVa, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+                    mRetiredDirect.push_back(RetiredBlasResource{ std::move(slc.blasResource), {}, {}, mDirectFrameCounter, -1, {}, true });
+                    slc.blasResource = arenaBuf; slc.gpuVa = dstVa; slc.compactedArenaIdx = chosenArena; slc.compactedAlloc = chosenAlloc;
+                    ++compactedThisFrame; ++mCompactedBlasCount;
+                    if (origBytes > chosenAlloc.byteSize) mCompactedBlasSavedBytes += (origBytes - chosenAlloc.byteSize);
+                }
+            }
+            if (mappedRb != nullptr) mCompactionReadback->Unmap(0u, &rbEmpty);
+            if (compactedThisFrame > 0u) {
+                D3D12_RESOURCE_BARRIER compUav{}; compUav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; compUav.UAV.pResource = nullptr;
+                cmdList4->ResourceBarrier(1u, &compUav); ++mTlasGeometryGen;
+            }
         }
 
         // 3. Stage descriptors in cached system RAM (avoids 3255 COM calls + scattered WC writes)

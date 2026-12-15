@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 
@@ -99,6 +100,7 @@ bool StreamlineManager::Initialize(const std::wstring& pluginDirectory, void (*l
         return true;
     }
     mInitAttempted = true;
+    if (logFn != nullptr) mLogFn = logFn;
 
 #ifdef VANILLART_HAS_STREAMLINE
     // Only load sl.interposer.dll from our own mod directory so we never accidentally
@@ -151,9 +153,9 @@ bool StreamlineManager::Initialize(const std::wstring& pluginDirectory, void (*l
     }
 
 #if VANILLART_LEGACY_RR
-    const sl::Feature features[] = { sl::kFeatureDLSS_RR };
+    const sl::Feature features[] = { sl::kFeatureDLSS_RR, sl::kFeatureReflex, sl::kFeaturePCL };
 #else
-    const sl::Feature features[] = { sl::kFeatureDLSS };
+    const sl::Feature features[] = { sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL };
 #endif
     const wchar_t*    pluginPaths[1]{ pluginDirectory.c_str() };
 
@@ -238,6 +240,23 @@ bool StreamlineManager::AttachD3D12Device(ID3D12Device* device, IDXGIAdapter* ad
 
     mDlssRrSupported = dlssLoaded && mFnDLSSGetOptimalSettings != nullptr && mFnDLSSSetOptions != nullptr;
 #endif
+    if (mFnGetFeatureFunction != nullptr) {
+        if (mFnIsFeatureSupported(sl::kFeatureReflex, adapterInfo) == sl::Result::eOk) {
+            const bool rOk = (mFnGetFeatureFunction(sl::kFeatureReflex, "slReflexSetOptions", reinterpret_cast<void*&>(mFnReflexSetOptions)) == sl::Result::eOk) &&
+                             (mFnGetFeatureFunction(sl::kFeatureReflex, "slReflexSleep", reinterpret_cast<void*&>(mFnReflexSleep)) == sl::Result::eOk);
+            mFnGetFeatureFunction(sl::kFeatureReflex, "slReflexGetState", reinterpret_cast<void*&>(mFnReflexGetState));
+            mReflexSupported = rOk && mFnReflexSetOptions != nullptr && mFnReflexSleep != nullptr;
+        }
+        if (mFnIsFeatureSupported(sl::kFeaturePCL, adapterInfo) == sl::Result::eOk) {
+            mPclSupported = (mFnGetFeatureFunction(sl::kFeaturePCL, "slPCLSetMarker", reinterpret_cast<void*&>(mFnPCLSetMarker)) == sl::Result::eOk) && (mFnPCLSetMarker != nullptr);
+        }
+    }
+    if (mReflexSupported) SetReflexMode(mReflexMode);
+    if (mLogFn != nullptr) {
+        char rbuf[160]{};
+        std::snprintf(rbuf, sizeof(rbuf), "[SL_REFLEX] reflexSupported=%d pclSupported=%d mode=%d", mReflexSupported ? 1 : 0, mPclSupported ? 1 : 0, mReflexMode);
+        mLogFn(rbuf);
+    }
     // Bind sl.common Present/AfterPresent hooks so Streamline's D3D12 garbage collector runs under eUseManualHooking
     void* pPres = nullptr;
     void* pAfter = nullptr;
@@ -597,12 +616,47 @@ void StreamlineManager::FreeViewportResources() {
 #endif
 }
 
+void StreamlineManager::SetReflexMode(int mode) noexcept {
+    mReflexMode = (mode < 0) ? 0 : ((mode > 2) ? 2 : mode);
+#ifdef VANILLART_HAS_STREAMLINE
+    if (mDeviceAttached && mReflexSupported && mFnReflexSetOptions != nullptr) {
+        sl::ReflexOptions opts{};
+        opts.mode = (mReflexMode == 0) ? sl::ReflexMode::eOff : ((mReflexMode == 1) ? sl::ReflexMode::eLowLatency : sl::ReflexMode::eLowLatencyWithBoost);
+        opts.frameLimitUs = 0u; opts.useMarkersToOptimize = false;
+        mFnReflexSetOptions(opts);
+    }
+#endif
+}
+void StreamlineManager::OnReflexFrameBegin(uint32_t frameIndex) noexcept {
+#ifdef VANILLART_HAS_STREAMLINE
+    if (!mDeviceAttached || mFnGetNewFrameToken == nullptr) return;
+    if ((!mReflexSupported || mReflexMode == 0 || mFnReflexSleep == nullptr) && (!mPclSupported || mFnPCLSetMarker == nullptr)) return;
+    sl::FrameToken* tok = nullptr;
+    if (SL_FAILED(res, mFnGetNewFrameToken(tok, &frameIndex)) || tok == nullptr) return;
+    if (mReflexSupported && mReflexMode > 0 && mFnReflexSleep != nullptr) mFnReflexSleep(*tok);
+    if (mPclSupported && mFnPCLSetMarker != nullptr) mFnPCLSetMarker(sl::PCLMarker::eSimulationStart, *tok);
+#else
+    (void)frameIndex;
+#endif
+}
+void StreamlineManager::MarkPclPresent(bool isStart, uint32_t frameIndex) noexcept {
+#ifdef VANILLART_HAS_STREAMLINE
+    if (!mDeviceAttached || !mPclSupported || mFnPCLSetMarker == nullptr || mFnGetNewFrameToken == nullptr) return;
+    sl::FrameToken* tok = nullptr;
+    if (SL_FAILED(res, mFnGetNewFrameToken(tok, &frameIndex)) || tok == nullptr) return;
+    mFnPCLSetMarker(isStart ? sl::PCLMarker::ePresentStart : sl::PCLMarker::ePresentEnd, *tok);
+#else
+    (void)isStart; (void)frameIndex;
+#endif
+}
 void StreamlineManager::Shutdown() {
 #ifdef VANILLART_HAS_STREAMLINE
     // During Bedrock process/mod shutdown the D3D12 device may already be destroyed;
     // avoid FreeViewportResources()/slShutdown() dereferencing stale device state in sl.common.dll.
     mDeviceAttached  = false;
     mDlssRrSupported = false;
+    mReflexSupported = false;
+    mPclSupported    = false;
     mInitialized     = false;
     mInitAttempted   = false;
     mInterposerModule = nullptr;
@@ -619,6 +673,10 @@ void StreamlineManager::Shutdown() {
     mFnFreeResources          = nullptr;
     mFnHookPresent            = nullptr;
     mFnHookAfterPresent       = nullptr;
+    mFnReflexSetOptions       = nullptr;
+    mFnReflexSleep            = nullptr;
+    mFnReflexGetState         = nullptr;
+    mFnPCLSetMarker           = nullptr;
 #if VANILLART_LEGACY_RR
     mFnDLSSDGetOptimalSettings = nullptr;
     mFnDLSSDSetOptions         = nullptr;

@@ -136,7 +136,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
             if (hAge >= 6u) {
                 hIrr = UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5); // converged SHaRC: physical, NEVER clamped here
             } else {
-                float3 coldIrr = min(EstimateColdHitIrradiance(hWorld, giHit.worldNormal, blScale, hasAtlas), float3(12.0, 12.0, 12.0));
+                float3 coldIrr = ClampHueSafeGI(EstimateColdHitIrradiance(hWorld, giHit.worldNormal, blScale, hasAtlas), 12.0);
                 hIrr = (hAge > 0u) ? lerp(coldIrr, UnpackRGB9E5(g_TexelCache[hSlot].historyRGB9E5), float(hAge) * (1.0 / 6.0)) : coldIrr;
                 if (hAge == 0u) coldGi = true;
             }
@@ -145,8 +145,8 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
                 hIrr = max(hIrr, hIrr * 0.65 + backIrr * 0.55);
             }
             float  bLuma     = dot(giHit.albedo, float3(0.2126, 0.7152, 0.0722));
-            float3 bounceAlb = clamp(lerp(bLuma.xxx, giHit.albedo, 1.04), 0.02, 0.99);
-            stochIrr += min((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * (1.25 * clamp(g_MaterialParams.w, 0.0, 2.5)), float3(24.0, 24.0, 24.0)) * (1.0 - farGiW);
+            float3 bounceAlb = clamp(lerp(bLuma.xxx, giHit.albedo, 1.22), 0.02, 0.99);
+            stochIrr += ClampHueSafeGI((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * (1.25 * clamp(g_MaterialParams.w, 0.0, 2.5)), 24.0) * (1.0 - farGiW);
         } else {
             skyExposed = true;
             stochIrr += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0)) * (1.0 - farGiW);
@@ -211,7 +211,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         stochIrr += float3(0.004, 0.005, 0.006) * g_WaterTuningB.w * biomeAmb;
     }
     float maxGiLuma = lerp(24.0, 3.5, smoothstep(24.0, 64.0, distToCam));
-    stochIrr = min(stochIrr, float3(maxGiLuma, maxGiLuma, maxGiLuma));
+    stochIrr = ClampHueSafeGI(stochIrr, maxGiLuma);
 
     float puddleW = 0.0;
     if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed && N.y > 0.4) {

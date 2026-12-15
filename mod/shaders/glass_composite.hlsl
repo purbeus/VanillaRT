@@ -90,8 +90,10 @@ float3 ApplyFogG(float3 col, float3 worldPos, float dist, float skyVis) {
     if (dimId == 1u) { float ds = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25); return lerp(col, g_BiomeFogParams.rgb * 0.19, clamp(1.0 - exp(-max(dist - 9.0, 0.0) * 0.013 * ds), 0.0, 0.86)); }
     if (dimId == 2u) { float ds = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25); return lerp(col, g_BiomeFogParams.rgb * 0.16, clamp(1.0 - exp(-max(dist - 14.0, 0.0) * 0.010 * ds), 0.0, 0.88)); }
     float outdoor = smoothstep(0.06, 0.32, skyVis); float3 viewDir = normalize(worldPos - g_CameraPos.xyz);
-    float3 fogCol = EvaluateSkyNoCloudsEx(normalize(float3(viewDir.x, 0.04, viewDir.z)), 0.0, g_SkyCloudParams.y);
-    fogCol = lerp(fogCol, g_BiomeFogParams.rgb * max(dot(fogCol, float3(0.2126, 0.7152, 0.0722)) * 1.05, 0.10), 0.88);
+    float3 fogCol = EvaluateSkyNoCloudsEx(normalize(float3(viewDir.x, clamp(viewDir.y, 0.02, 0.35), viewDir.z)), 0.0, g_SkyCloudParams.y);
+    float dayMidW = smoothstep(0.06, 0.35, g_SunRadiance.w);
+    float3 bFogTint = g_BiomeFogParams.rgb * rcp(max(dot(g_BiomeFogParams.rgb, float3(0.2126, 0.7152, 0.0722)), 0.05));
+    fogCol = lerp(fogCol, fogCol * bFogTint, 0.22 * dayMidW);
     float fogF = 0.0;
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) { float df = smoothstep(max(g_FogParams.x, 24.0), max(g_FogParams.x, 24.0) + 185.0, dist); fogF = max(fogF, df * df * saturate(g_FogParams.y * g_BiomeFogParams.w) * outdoor); }
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_GROUND_FOG) != 0u) { float hm = 1.0 - smoothstep(56.0, 56.0 + max(g_BiomeMistGradeParams.y * 2.5, 16.0), worldPos.y); float dm = smoothstep(max(g_FogParams.z, 8.0), max(g_FogParams.z, 8.0) + 96.0, dist); fogF = max(fogF, saturate(hm * dm * saturate(g_FogParams.w * max(g_BiomeMistGradeParams.x, 0.0) * 1.45) * outdoor)); }
@@ -100,7 +102,7 @@ float3 ApplyFogG(float3 col, float3 worldPos, float dist, float skyVis) {
         float af = 1.0 - saturate((worldPos.y - 63.0) / 60.0);
         float ef = 1.0 - exp(-max(dist - 24.0, 0.0) * 0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y * g_BiomeFogParams.w)));
         fogF = max(fogF, saturate(ef * (0.24 + 0.76 * af * af) * 0.70) * nm);
-        fogCol = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.78 * nm);
+        fogCol = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.35 * nm);
     }
     return lerp(col, fogCol, saturate(fogF));
 }

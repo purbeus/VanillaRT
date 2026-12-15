@@ -424,6 +424,9 @@ void ImGuiOverlay::DrawSettingsWindow() {
 
                 const char* rrPresets[] = { "Preset D (Fast Transformer)", "Preset E (Balanced Transformer)", "Preset F (HQ Transformer)", "Default (Driver Auto)" };
                 changed |= ImGui::Combo("DLSS-RR Preset", &s.dlssRrPreset, rrPresets, 4);
+                const char* reflexModes[] = { "Off", "On (Low Latency)", "On + Boost" };
+                changed |= ImGui::Combo("NVIDIA Reflex Low Latency", &s.reflexMode, reflexModes, 3);
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Eliminates CPU-to-GPU render queue latency via Streamline Reflex/PCL."); }
 
                 changed |= ImGui::Checkbox("Half-Rate GI (DLSS-RR)", &s.halfRateGi);
                 if (ImGui::IsItemHovered()) {
@@ -464,6 +467,10 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::Checkbox("Unlock VSync (Uncapped FPS)", &s.unlockVsync);
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("Overrides Bedrock's Present(SyncInterval=1) to SyncInterval=0 for uncapped FPS & true frametime benchmarking.");
+                }
+                changed |= ImGui::Checkbox("Bypass to Native Vibrant Visuals (A/B Bench)", &s.bypassToVibrantVisuals);
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Passes Mojang's native Vibrant Visuals through untouched for same-camera 600-frame CSV A/B benchmarks.");
                 }
 
                 ImGui::Spacing();

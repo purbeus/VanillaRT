@@ -18,6 +18,7 @@ struct VanillaRTSettings {
     bool  enableDlssRr        = true;
     int   dlssMode            = 1; // 0=UltraPerf, 1=Perf, 2=Balanced, 3=Quality, 4=DLAA
     int   dlssRrPreset        = 1; // 0=PresetD, 1=PresetE (Balanced), 2=PresetF (Transformer HQ), 3=eDefault
+    int   reflexMode          = 1; // w88: 0=Off, 1=On (Low Latency), 2=On + Boost
     bool  halfRateGi          = false; // w75: Checkerboard 0.5 spp quad-shared 1-bounce GI under DLSS-RR (default off for v1.0.0 fidelity)
     int   directLightSamples  = 1; // 0=Low(2+2), 1=Balanced(4+2), 2=High(8+4)
     int   volumetricQuality   = 1; // 0=Off, 1=Performance, 2=High
@@ -160,7 +161,13 @@ struct VanillaRTSettings {
     int   biomePreviewOverride    = -1; // -1=Auto (World), 0..N-1=Biome Archetype Preview
     int   cloudPreviewOverride    = -1; // -1=Auto (Biome's Cloud Preset), 0..N-1=Force Preview Preset
     bool  triggerEndFlashNow      = false; // WO-021: transient trigger from F8 button
+    bool  bypassToVibrantVisuals  = false; // w88: A/B benchmark passthrough to native Mojang Vibrant Visuals
 };
+
+inline std::atomic<bool> g_BypassToVibrantVisuals{ false };
+[[nodiscard]] inline bool IsBypassToVibrantVisuals() noexcept {
+    return g_BypassToVibrantVisuals.load(std::memory_order_relaxed);
+}
 
 /// Live GPU/CPU frametime & VRAM telemetry snapshot displayed in the F8 overlay.
 struct TelemetrySnapshot {

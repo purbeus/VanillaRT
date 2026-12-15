@@ -135,14 +135,17 @@ float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
     float outdoor = smoothstep(0.06, 0.32, skyVis);
     if (outdoor <= 0.01) return col;
     float3 viewDir = normalize(wPos - g_CameraPos.xyz);
-    float3 fogCol = EvaluateSkyNoCloudsEx(normalize(float3(viewDir.x, 0.04, viewDir.z)), 0.0, g_SkyCloudParams.y);
+    float3 skyFogDir = normalize(float3(viewDir.x, clamp(viewDir.y, 0.02, 0.35), viewDir.z));
+    float3 fogCol = EvaluateSkyNoCloudsEx(skyFogDir, 0.0, g_SkyCloudParams.y);
     if (g_SunRadiance.w > -0.05) {
         float cosS = saturate(dot(viewDir, normalize(g_SunDir.xyz)));
         float mie  = pow(cosS, 4.0) * 0.45 + pow(cosS, 18.0) * 0.55;
-        fogCol    += g_SunRadiance.rgb * (mie * 0.16 * smoothstep(-0.05, 0.08, g_SunRadiance.w));
+        fogCol    += g_SunRadiance.rgb * (mie * 0.14 * smoothstep(-0.05, 0.08, g_SunRadiance.w));
     }
-    float fogLuma = dot(fogCol, float3(0.2126, 0.7152, 0.0722));
-    fogCol = lerp(fogCol, g_BiomeFogParams.rgb * max(fogLuma * 1.05, 0.10), 0.88);
+    float dayMidW   = smoothstep(0.06, 0.35, g_SunRadiance.w);
+    float bFogLuma  = max(dot(g_BiomeFogParams.rgb, float3(0.2126, 0.7152, 0.0722)), 0.05);
+    float3 bFogTint = g_BiomeFogParams.rgb * rcp(bFogLuma);
+    fogCol = lerp(fogCol, fogCol * bFogTint, 0.22 * dayMidW);
     float fogF = 0.0;
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
         float df = smoothstep(max(g_FogParams.x, 24.0), max(g_FogParams.x, 24.0) + 185.0, dist);
@@ -159,7 +162,7 @@ float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
         float altW    = 0.24 + 0.76 * (altFrac * altFrac);
         float expFog  = 1.0 - exp(-max(dist - 24.0, 0.0) * 0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y * g_BiomeFogParams.w)));
         fogF = max(fogF, saturate(expFog * altW * 0.70) * nightMist);
-        fogCol = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.78 * nightMist);
+        fogCol = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.35 * nightMist);
     }
     return lerp(col, fogCol, saturate(fogF));
 }

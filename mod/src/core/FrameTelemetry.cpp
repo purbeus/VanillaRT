@@ -283,6 +283,14 @@ void FrameTelemetry::OnPresent(
 
     // Readback oldest completed timestamp slot (mWriteCursor points to oldest slot)
     const uint32_t readSlot = mWriteCursor % kTimestampRingSlots;
+    if (IsBypassToVibrantVisuals() && !mSlotExecuted[readSlot]) {
+        snap.unpackMs = 0.0; snap.actorSkinMs = 0.0; snap.tlasMs = 0.0; snap.transUnpackMs = 0.0;
+        snap.b0Ms = 0.0; snap.b1VisMs = 0.0; snap.b2TraceMs = 0.0; snap.b3ResMs = 0.0; snap.b1B3Ms = 0.0;
+        snap.b4vMs = 0.0; snap.b4aMs = 0.0; snap.b4bMs = 0.0; snap.b4CompMs = 0.0; snap.rayqueryMs = 0.0;
+        snap.dlssMs = 0.0; snap.c2TransMs = 0.0; snap.hdrBlitMs = 0.0; snap.glassMs = 0.0;
+        snap.postMs = 0.0; snap.prehudMs = 0.0; snap.finalMs = 0.0; snap.mojangPreMs = 0.0;
+        snap.mojangFwdMs = 0.0; snap.totalVptGpuMs = 0.0; snap.presentWaitMs = presentMs;
+    }
     if (mTimestampReadback && mGpuTimestampFreq > 0ull && mSlotExecuted[readSlot]) {
         const double invFreqMs = 1000.0 / static_cast<double>(mGpuTimestampFreq);
         D3D12_RANGE readRange{

@@ -13,6 +13,7 @@ inline VanillaRTSettings MakeDefaultVanillaRTSettings() {
     s.enableDlssRr = true;
     s.dlssMode = 1;
     s.dlssRrPreset = 1;
+    s.reflexMode = 1;
     s.directLightSamples = 1;
     s.volumetricQuality = 1;
     s.reflectionQuality = 1;

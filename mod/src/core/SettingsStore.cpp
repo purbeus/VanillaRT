@@ -24,6 +24,7 @@ std::string TrimStr(const std::string& s) {
 void ClampSettings(VanillaRTSettings& s) noexcept {
     s.dlssMode             = std::clamp(s.dlssMode, 0, 4);
     s.dlssRrPreset         = std::clamp(s.dlssRrPreset, 0, 3);
+    s.reflexMode           = std::clamp(s.reflexMode, 0, 2);
     s.directLightSamples   = std::clamp(s.directLightSamples, 0, 2);
     s.volumetricQuality    = std::clamp(s.volumetricQuality, 0, 2);
     s.reflectionQuality    = std::clamp(s.reflectionQuality, 0, 2);
@@ -292,6 +293,7 @@ bool SettingsStore::Save() const {
     out << "  \"enableDlssRr\": " << bStr(s.enableDlssRr) << ",\n";
     out << "  \"dlssMode\": " << s.dlssMode << ",\n";
     out << "  \"dlssRrPreset\": " << s.dlssRrPreset << ",\n";
+    out << "  \"reflexMode\": " << s.reflexMode << ",\n";
     out << "  \"halfRateGi\": " << bStr(s.halfRateGi) << ",\n";
     out << "  \"directLightSamples\": " << s.directLightSamples << ",\n";
     out << "  \"volumetricQuality\": " << s.volumetricQuality << ",\n";
@@ -474,6 +476,7 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getBool("enableDlssRr", out.enableDlssRr);
     getInt("dlssMode", out.dlssMode);
     getInt("dlssRrPreset", out.dlssRrPreset);
+    getInt("reflexMode", out.reflexMode);
     getBool("halfRateGi", out.halfRateGi);
     getInt("directLightSamples", out.directLightSamples);
     getInt("volumetricQuality", out.volumetricQuality);
@@ -615,6 +618,7 @@ bool SettingsStore::ImportLegacyShaderpackTxt(const std::filesystem::path& path,
         if (k == "DLSS_MODE")                  out.dlssMode = v;
         else if (k == "ENABLE_DLSS_RR")        out.enableDlssRr = (v != 0);
         else if (k == "DLSS_RR_PRESET")        out.dlssRrPreset = v;
+        else if (k == "REFLEX_MODE")           out.reflexMode = v;
         else if (k == "HALF_RATE_GI")          out.halfRateGi = (v != 0);
         else if (k == "UNLOCK_VSYNC")          out.unlockVsync = (v != 0);
         else if (k == "DIRECT_LIGHT_SAMPLES")  out.directLightSamples = v;
