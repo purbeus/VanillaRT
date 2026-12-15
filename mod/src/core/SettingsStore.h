@@ -200,7 +200,9 @@ struct TelemetrySnapshot {
     double   prehudMs      = 0.0;
     double   finalMs       = 0.0;
     double   mojangPreMs   = 0.0;
+    double   mojangMidMs   = 0.0;
     double   mojangFwdMs   = 0.0;
+    double   mojangPostMs  = 0.0;
     double   presentWaitMs = 0.0;
     double   cpuPreDxrMs   = 0.0;
     double   cpuDxrMs      = 0.0;

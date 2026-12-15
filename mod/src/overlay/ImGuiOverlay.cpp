@@ -499,7 +499,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
                             { "DLSS-RR",            t.dlssMs,                                        IM_COL32(90, 195, 95, 255) },
                             { "Water+Glass+Post",   t.c2TransMs + t.hdrBlitMs + t.glassMs + t.postMs + t.prehudMs, IM_COL32(80, 165, 235, 255) },
                             { "TLAS+Unpack+Skin",   t.unpackMs + t.actorSkinMs + t.tlasMs + t.transUnpackMs,       IM_COL32(225, 190, 65, 255) },
-                            { "Mojang Pre/Fwd",     t.mojangPreMs + t.mojangFwdMs,                   IM_COL32(180, 110, 220, 255) },
+                            { "Mojang Pre/Mid/Fwd/Post", t.mojangPreMs + t.mojangMidMs + t.mojangFwdMs + t.mojangPostMs, IM_COL32(180, 110, 220, 255) },
                             { "Present Wait",       t.presentWaitMs,                                 IM_COL32(110, 115, 125, 255) },
                         };
                         const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -539,7 +539,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
                     ImGui::Text("HDR Blit:       %.2f ms", t.hdrBlitMs);
                     ImGui::Text("Glass / Post:   %.2f / %.2f ms", t.glassMs, t.postMs);
                     ImGui::Text("PreHUD Copy:    %.2f ms", t.prehudMs);
-                    ImGui::Text("Mojang Pre/Fwd: %.2f / %.2f ms", t.mojangPreMs, t.mojangFwdMs);
+                    ImGui::Text("Mojang Pre/Mid/Fwd/Post: %.2f / %.2f / %.2f / %.2f ms", t.mojangPreMs, t.mojangMidMs, t.mojangFwdMs, t.mojangPostMs);
                     ImGui::Text("CPU Streamer:   %.2f ms", t.streamerMs);
                     ImGui::Columns(1);
 

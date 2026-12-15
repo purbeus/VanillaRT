@@ -502,7 +502,8 @@ void FinalPostPass::Dispatch(
     float                               biomeGradeSat,
     ID3D12Resource*                     specAlbedoRes,
     ID3D12Resource*                     externalHdrInput,
-    ID3D12Resource*                     handDepthInput
+    ID3D12Resource*                     handDepthInput,
+    const camera::JitterSample&         gbufJitter
 ) {
     if (!mInitialized || cmdList == nullptr || !nativeRes.IsComplete()) {
         return;
@@ -583,7 +584,9 @@ void FinalPostPass::Dispatch(
         (settings.showVersionBadge       ? (1u << 4) : 0u) |
         ((!smoothPt && settings.bayerCrush)             ? (1u << 5) : 0u) |
         (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kFinalPostFlagD3D12YDown : 0u) |
-        (bindPreFwdHdr ? (1u << 7) : 0u) | ((handDepthInput != nullptr) ? (1u << 8) : 0u);
+        (bindPreFwdHdr ? (1u << 7) : 0u) | ((handDepthInput != nullptr) ? (1u << 8) : 0u) |
+        ((static_cast<uint32_t>(std::clamp(settings.postAaMode, 0, 2)) & 3u) << 9u) |
+        ((static_cast<uint32_t>(std::clamp(settings.selectionOutlineMode, 0, 3)) & 3u) << 11u);
     cb.bloomQuality       = static_cast<uint32_t>(std::clamp(settings.bloomQuality, 0, 2));
     cb.debugView          = static_cast<uint32_t>(std::clamp(settings.debugView, 0, 7));
     cb.eyeMedium          = static_cast<uint32_t>(std::clamp(eyeMedium, 0, 2));
@@ -600,8 +603,8 @@ void FinalPostPass::Dispatch(
     cb.bloomEighthSize[1]  = mBloomEighthH;
     cb.biomeGradeParams[0] = biomeGradeTemp;
     cb.biomeGradeParams[1] = biomeGradeSat;
-    cb.biomeGradeParams[2] = static_cast<float>(std::clamp(settings.postAaMode, 0, 2));
-    cb.biomeGradeParams[3] = static_cast<float>(std::clamp(settings.selectionOutlineMode, 0, 3));
+    cb.biomeGradeParams[2] = gbufJitter.xPx;
+    cb.biomeGradeParams[3] = gbufJitter.yPx;
     cb.postGradeA[0] = settings.contrastPct;
     cb.postGradeA[1] = settings.agxPunch;
     cb.postGradeA[2] = settings.bloomThreshold;

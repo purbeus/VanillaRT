@@ -66,7 +66,7 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
     }
 
     float4 cM = g_SrcLdr.Load(int3(px, 0));
-    uint aaMode = uint(round(g_BiomeGradeParams.z));
+    uint aaMode = (g_Flags >> 9u) & 3u;
     if (aaMode == 0u || g_DebugView != 0u) {
         g_OutLdr[px] = cM;
         return;
@@ -81,12 +81,13 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
     float2 invOut = rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
     float2 uv     = (float2(px) + 0.5) * invOut;
 
-    int2 maxPx = int2(g_OutSize) - 1;
-    int2 ipx   = int2(px);
-    float3 rgbN = g_SrcLdr.Load(int3(clamp(ipx + int2( 0, -1), int2(0, 0), maxPx), 0)).rgb;
-    float3 rgbS = g_SrcLdr.Load(int3(clamp(ipx + int2( 0,  1), int2(0, 0), maxPx), 0)).rgb;
-    float3 rgbW = g_SrcLdr.Load(int3(clamp(ipx + int2(-1,  0), int2(0, 0), maxPx), 0)).rgb;
-    float3 rgbE = g_SrcLdr.Load(int3(clamp(ipx + int2( 1,  0), int2(0, 0), maxPx), 0)).rgb;
+    float scaleF   = clamp(float(g_OutSize.x) / max(float(g_GbufSize.x), 1.0), 1.0, 3.0);
+    float tapMul   = (aaMode == 2u) ? lerp(1.0, 1.75, saturate((scaleF - 1.0) * 0.5)) : lerp(1.0, 1.45, saturate((scaleF - 1.0) * 0.5));
+    float2 tapStep = invOut * tapMul;
+    float3 rgbN = g_SrcLdr.SampleLevel(g_LinearClamp, clamp(uv + float2(0.0, -tapStep.y), 0.0, 1.0), 0).rgb;
+    float3 rgbS = g_SrcLdr.SampleLevel(g_LinearClamp, clamp(uv + float2(0.0,  tapStep.y), 0.0, 1.0), 0).rgb;
+    float3 rgbW = g_SrcLdr.SampleLevel(g_LinearClamp, clamp(uv + float2(-tapStep.x, 0.0), 0.0, 1.0), 0).rgb;
+    float3 rgbE = g_SrcLdr.SampleLevel(g_LinearClamp, clamp(uv + float2( tapStep.x, 0.0), 0.0, 1.0), 0).rgb;
 
     float lM = FxaaLuma(cM.rgb);
     float lN = FxaaLuma(rgbN);
@@ -98,8 +99,8 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
     float lMax  = max(lM, max(max(lN, lS), max(lW, lE)));
     float range = lMax - lMin;
 
-    float edgeThresh    = (aaMode == 1u) ? 0.140 : 0.0833;
-    float edgeThreshMin = (aaMode == 1u) ? 0.055 : 0.0312;
+    float edgeThresh    = (aaMode == 1u) ? 0.0625 : 0.0450;
+    float edgeThreshMin = (aaMode == 1u) ? 0.0220 : 0.0156;
     if (range < max(edgeThreshMin, lMax * edgeThresh)) {
         g_OutLdr[px] = cM;
         return;
@@ -110,14 +111,14 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
     float aaStrength = 1.0;
     if (aaMode == 1u && g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
         int2 gMax = int2(g_GbufSize) - 1;
-        int2 gPx  = clamp(int2(floor(uv * float2(g_GbufSize))), int2(0, 0), gMax);
+        int2 gPx  = clamp(int2(floor(uv * float2(g_GbufSize) + g_BiomeGradeParams.zw)), int2(0, 0), gMax);
         float dM  = LinearizeDepthAA(g_Depth0.Load(int3(gPx, 0)));
         float dN  = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2( 0, -1), int2(0, 0), gMax), 0)));
         float dS  = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2( 0,  1), int2(0, 0), gMax), 0)));
         float dW  = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2(-1,  0), int2(0, 0), gMax), 0)));
         float dE  = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2( 1,  0), int2(0, 0), gMax), 0)));
         float dDiff = max(max(abs(dM - dN), abs(dM - dS)), max(abs(dM - dW), abs(dM - dE)));
-        float depthSil = smoothstep(max(dM * 0.035, 0.08), max(dM * 0.09, 0.22), dDiff);
+        float depthSil = smoothstep(max(dM * 0.025, 0.05), max(dM * 0.07, 0.16), dDiff);
 
         float3 nM = g_Color3.Load(int3(gPx, 0)).rgb;
         float3 nN = g_Color3.Load(int3(clamp(gPx + int2( 0, -1), int2(0, 0), gMax), 0)).rgb;
@@ -125,9 +126,9 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
         float3 nW = g_Color3.Load(int3(clamp(gPx + int2(-1,  0), int2(0, 0), gMax), 0)).rgb;
         float3 nE = g_Color3.Load(int3(clamp(gPx + int2( 1,  0), int2(0, 0), gMax), 0)).rgb;
         float minDot = min(min(dot(nM, nN), dot(nM, nS)), min(dot(nM, nW), dot(nM, nE)));
-        float normSil = smoothstep(0.92, 0.72, minDot);
+        float normSil = smoothstep(0.95, 0.78, minDot);
 
-        float hiContrastSil = smoothstep(0.26, 0.48, range);
+        float hiContrastSil = smoothstep(0.18, 0.36, range);
         aaStrength = saturate(max(max(depthSil, normSil), hiContrastSil));
         if (aaStrength < 0.02) {
             g_OutLdr[px] = cM;
@@ -135,10 +136,10 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    float lNW = FxaaLuma(g_SrcLdr.Load(int3(clamp(ipx + int2(-1, -1), int2(0, 0), maxPx), 0)).rgb);
-    float lNE = FxaaLuma(g_SrcLdr.Load(int3(clamp(ipx + int2( 1, -1), int2(0, 0), maxPx), 0)).rgb);
-    float lSW = FxaaLuma(g_SrcLdr.Load(int3(clamp(ipx + int2(-1,  1), int2(0, 0), maxPx), 0)).rgb);
-    float lSE = FxaaLuma(g_SrcLdr.Load(int3(clamp(ipx + int2( 1,  1), int2(0, 0), maxPx), 0)).rgb);
+    float lNW = FxaaLuma(g_SrcLdr.SampleLevel(g_LinearClamp, clamp(uv + float2(-tapStep.x, -tapStep.y), 0.0, 1.0), 0).rgb);
+    float lNE = FxaaLuma(g_SrcLdr.SampleLevel(g_LinearClamp, clamp(uv + float2( tapStep.x, -tapStep.y), 0.0, 1.0), 0).rgb);
+    float lSW = FxaaLuma(g_SrcLdr.SampleLevel(g_LinearClamp, clamp(uv + float2(-tapStep.x,  tapStep.y), 0.0, 1.0), 0).rgb);
+    float lSE = FxaaLuma(g_SrcLdr.SampleLevel(g_LinearClamp, clamp(uv + float2( tapStep.x,  tapStep.y), 0.0, 1.0), 0).rgb);
 
     float lNS = lN + lS;
     float lWE = lW + lE;
@@ -158,7 +159,7 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
     bool  is1Steepest = (grad1 >= grad2);
     float gradScaled  = 0.25 * max(grad1, grad2);
 
-    float stepLen = isHorz ? invOut.y : invOut.x;
+    float stepLen = isHorz ? tapStep.y : tapStep.x;
     float lLocalAvg;
     if (is1Steepest) {
         stepLen   = -stepLen;
@@ -171,7 +172,7 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
     if (isHorz) curUv.y += stepLen * 0.5;
     else        curUv.x += stepLen * 0.5;
 
-    float2 stepOff = isHorz ? float2(invOut.x, 0.0) : float2(0.0, invOut.y);
+    float2 stepOff = isHorz ? float2(tapStep.x, 0.0) : float2(0.0, tapStep.y);
     float2 uv1 = curUv - stepOff;
     float2 uv2 = curUv + stepOff;
 
@@ -212,7 +213,7 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
     float lAvg = (1.0 / 12.0) * (2.0 * (lNS + lWE) + lNWSW + lNESE);
     float subPx1 = saturate(abs(lAvg - lM) / max(range, 1e-4));
     float subPx2 = (-2.0 * subPx1 + 3.0) * subPx1 * subPx1;
-    float subPxCap = (aaMode == 1u) ? 0.35 : 0.75;
+    float subPxCap = (aaMode == 1u) ? 0.50 : 0.85;
     float subPxOff = subPx2 * subPx2 * subPxCap;
     finalOff = max(finalOff, subPxOff) * aaStrength;
 

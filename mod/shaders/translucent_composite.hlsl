@@ -320,33 +320,39 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
     // Preserves DLSS-RR's 1px anti-aliased silhouettes on trees, mountains & buildings while eliminating DLSS-RR sky marbling!
     float3 nativeSkyBehind = float3(0.0, 0.0, 0.0);
     bool   hasNativeSky    = false;
+    bool   interiorSky     = false;
     if (inBounds && opqIsSky && c7.a < 0.05) {
-        int2 outMax      = int2(g_OutputSize) - 1;
-        bool interiorSky = true;
+        int2 outMax = int2(g_OutputSize) - 1; interiorSky = true;
         [unroll] for (int dy = -1; dy <= 1; ++dy) {
             [unroll] for (int dx = -1; dx <= 1; ++dx) {
-                float nd    = g_Colortex3.Load(int3(clamp(int2(px) + int2(dx, dy), int2(0, 0), outMax), 0)).r;
-                bool  ndSky = (g_DepthInverted != 0u) ? (nd <= 1e-6) : (nd >= 1.0 - 1e-6);
-                if (!ndSky) { interiorSky = false; }
+                float nd = g_Colortex3.Load(int3(clamp(int2(px) + int2(dx, dy), int2(0, 0), outMax), 0)).r;
+                if (!((g_DepthInverted != 0u) ? (nd <= 1e-6) : (nd >= 1.0 - 1e-6))) interiorSky = false;
             }
         }
-        if (interiorSky) {
-            float  farZ    = (g_DepthInverted != 0u) ? 0.001 : 0.999;
-            float2 outUv   = (float2(px) + 0.5) / float2(g_OutputSize);
-            float2 ndc     = ScreenUvToNdc(outUv);
-            float4 relH    = mul(float4(ndc, farZ, 1.0), g_InvViewProj);
-            float3 skyDir  = normalize(relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0));
-            float3 skyCol  = EvaluateSkyEx(skyDir, true, skySteps, sunsetW, cloudSss);
-            float3 volSky  = SampleVolumetricBilateralUv(outUv, 128.0);
-            float  volL    = dot(volSky, float3(0.2126, 0.7152, 0.0722));
-            skyCol         = skyCol * rcp(1.0 + volL * 0.40) + volSky;
-            nativeSkyBehind = (any(isnan(skyCol)) || any(isinf(skyCol))) ? float3(0.0, 0.0, 0.0) : clamp(skyCol, 0.0, 64.0);
-            hasNativeSky    = true;
-            if (!isRainOnly) {
-                g_OutColor0[px] = float4(nativeSkyBehind, 1.0);
-                return;
+    }
+    uint intSkyBit = interiorSky ? 1u : 0u;
+    bool quadAllIntSky = ((QuadReadLaneAt(intSkyBit, 0u) & QuadReadLaneAt(intSkyBit, 1u) & QuadReadLaneAt(intSkyBit, 2u) & QuadReadLaneAt(intSkyBit, 3u)) != 0u);
+    if (quadAllIntSky || interiorSky) {
+        float  farZ   = (g_DepthInverted != 0u) ? 0.001 : 0.999;
+        float2 outUv  = (float2(px) + 0.5) / float2(g_OutputSize);
+        float4 relH   = mul(float4(ScreenUvToNdc(outUv), farZ, 1.0), g_InvViewProj);
+        float3 skyDir = normalize(relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0));
+        float3 skyCol;
+        if (quadAllIntSky) {
+            skyCol = EvaluateSkyBaseOnlyEx(skyDir, true, skySteps, sunsetW);
+            float ca = 0.0; float3 cc = float3(0.0, 0.0, 0.0);
+            if (g_BiomeSkyHorizonTint.w <= 0.5 && (WaveGetLaneIndex() & 3u) == 0u) {
+                cc = EvaluateBlockyCloudsEx(skyDir, normalize(g_SunDir.xyz), g_SkyZenith.w, cloudSss, ResolveSkyCrushLevels(skySteps), ca);
             }
+            skyCol = lerp(skyCol, QuadReadLaneAt(cc, 0u), QuadReadLaneAt(ca, 0u));
+        } else {
+            skyCol = EvaluateSkyEx(skyDir, true, skySteps, sunsetW, cloudSss);
         }
+        float3 volSky = SampleVolumetricBilateralUv(outUv, 128.0);
+        skyCol = skyCol * rcp(1.0 + dot(volSky, float3(0.2126, 0.7152, 0.0722)) * 0.40) + volSky;
+        nativeSkyBehind = (any(isnan(skyCol)) || any(isinf(skyCol))) ? float3(0.0, 0.0, 0.0) : clamp(skyCol, 0.0, 64.0);
+        hasNativeSky = true;
+        if (!isRainOnly) { g_OutColor0[px] = float4(nativeSkyBehind, 1.0); return; }
     }
 
     bool   isTrueWater = inBounds && !isRainOnly && (c7.a >= 0.05 && c7.a <= 0.37);

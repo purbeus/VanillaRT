@@ -227,6 +227,10 @@ bool IsSelectionOutlineShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADE
         "BC05F730FD5EF0C90D1974E9BD429CC6",
         "72EAA9C8E6AEA26216710E12FA746FBE",
         "F437942F51FE28405ED14E3B1DE59303",
+        "08FEB0D27746ED92E633314D60FF5591",
+        "361314966D720FCD8ABACDBAE80472B2",
+        "3809CF344F02D7C270E27CAC56E4D8D3",
+        "496C3DE6FEE40E4B59C440001A78E4F5",
     };
     if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && kSelDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
     if (ps.pShaderBytecode && ps.BytecodeLength >= 32u && kSelDigests.count(ExtractDxbcHex16(ps.pShaderBytecode, ps.BytecodeLength))) return true;
@@ -398,6 +402,13 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
     }
 
     Microsoft::WRL::ComPtr<ID3D12PipelineState> selCompPso;
+    if (cls == PsoClass::SelectionOutline && device != nullptr) {
+        static std::atomic<uint32_t> sSelSeenCnt{ 0u };
+        if (sSelSeenCnt.fetch_add(1u, std::memory_order_relaxed) < 8u) {
+            char sb[224]{}; std::snprintf(sb, sizeof(sb), "[RD_SEL_SEEN] via=%s orig=%p nRT=%u rtv0=%u dsv=%u", (streamDesc != nullptr) ? "stream" : "gfxDesc", static_cast<void*>(pso), static_cast<unsigned>(desc->NumRenderTargets), (desc->NumRenderTargets > 0u) ? static_cast<unsigned>(desc->RTVFormats[0]) : 0u, static_cast<unsigned>(desc->DSVFormat));
+            D3D12ArkeHook::LogInfoLine(sb); D3D12ArkeHook::LogCalibrationLine(sb);
+        }
+    }
     if (cls == PsoClass::SelectionOutline && device != nullptr && desc->NumRenderTargets >= 1u &&
         (desc->RTVFormats[0] == DXGI_FORMAT_R11G11B10_FLOAT || desc->RTVFormats[0] == DXGI_FORMAT_R16G16B16A16_FLOAT)) {
         const D3D12_SHADER_BYTECODE newPs{ kRdSelectionOutlinePsDXIL, sizeof(kRdSelectionOutlinePsDXIL) };

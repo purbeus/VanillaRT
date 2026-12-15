@@ -742,7 +742,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     if (!hasForwardSplice && finalPostReady) {
         g_FinalPostPass.Dispatch(
             mainList, postRes, execRes.colortex0, true, camSnap, postSettings, eyeMedium, frameTimeSec,
-            ba[26], ba[27], mStateTracker->SpecAlbedoResource()
+            ba[26], ba[27], mStateTracker->SpecAlbedoResource(), nullptr, nullptr, jitter
         );
     }
 
@@ -830,7 +830,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         if (finalPostReady) {
             g_FinalPostPass.Dispatch(
                 listC, postRes, execRes.colortex0, true, camSnap, postSettings, eyeMedium, frameTimeSec,
-                ba[26], ba[27], mStateTracker->SpecAlbedoResource(), targets.deferredHdr, handDepthRes
+                ba[26], ba[27], mStateTracker->SpecAlbedoResource(), targets.deferredHdr, handDepthRes, jitter
             );
         }
 

@@ -393,7 +393,7 @@ bool StreamlineManager::Evaluate(
     consts.clipToCameraView       = ToSlFloat4x4(cam.InvProj());
     consts.clipToPrevClip         = ToSlFloat4x4(cam.ClipToPrevClip());
     consts.prevClipToClip         = ToSlFloat4x4(cam.PrevClipToClip());
-    consts.jitterOffset           = sl::float2(jitter.xPx, jitter.yPx);
+    consts.jitterOffset           = sl::float2(-jitter.xPx, -jitter.yPx);
     consts.mvecScale              = sl::float2(1.0f, 1.0f);
     consts.cameraPos              = sl::float3(cam.CameraPos()[0], cam.CameraPos()[1], cam.CameraPos()[2]);
     consts.cameraUp               = sl::float3(cam.CameraUp()[0], cam.CameraUp()[1], cam.CameraUp()[2]);

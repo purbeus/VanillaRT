@@ -102,7 +102,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
     }
 
     int2   gSize  = int2(g_GbufSize);
-    int2   herePx = clamp(int2(floor(uv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+    int2   herePx = clamp(int2(floor(uv * float2(g_GbufSize) + g_BiomeGradeParams.zw)), int2(0, 0), gSize - 1);
     float4 col1   = g_Color1.Load(int3(herePx, 0));
     float4 col2   = g_Color2.Load(int3(herePx, 0));
     float4 col3   = g_Color3.Load(int3(herePx, 0));
@@ -143,7 +143,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
     }
 
     // w81: 4K ray-plane feetPos reconstruction eliminates 1080p->4K depth staircase error & close-up planeErr rejections.
-    float2 hereGbufUv  = (float2(herePx) + 0.5) / float2(g_GbufSize);
+    float2 hereGbufUv  = (float2(herePx) + 0.5 - g_BiomeGradeParams.zw) / float2(g_GbufSize);
     float3 feetPosGbuf = ReconstructRelPos(hereGbufUv, depth);
     float3 rayDir4k    = normalize(ReconstructRelPos(uv, depth));
     float  rayDenom    = dot(rayDir4k, geoN);
@@ -184,7 +184,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     ((g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u) ? (0.5 - snapNdc.y * 0.5) : (snapNdc.y * 0.5 + 0.5)
                 );
                 if (all(snapUv > 0.001) && all(snapUv < 0.999)) {
-                    int2   snapGbufPx = clamp(int2(floor(snapUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+                    int2   snapGbufPx = clamp(int2(floor(snapUv * float2(g_GbufSize) + g_BiomeGradeParams.zw)), int2(0, 0), gSize - 1);
                     float4 col1Snap   = g_Color1.Load(int3(snapGbufPx, 0));
                     float4 col3Snap   = g_Color3.Load(int3(snapGbufPx, 0));
                     float  depthSnap  = g_Depth0.Load(int3(snapGbufPx, 0));
@@ -201,7 +201,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                         float  sIsZ     = 1.0 - sIsX - sIsY;
                         float3 geoNSnap = float3(sIsX * sign(NSnap.x), sIsY * sign(NSnap.y), sIsZ * sign(NSnap.z));
                         if (max(absNSnap.x, max(absNSnap.y, absNSnap.z)) > 0.78 && dot(geoNSnap, geoN) >= 0.98) {
-                            float2 snapGbufUv     = (float2(snapGbufPx) + 0.5) / float2(g_GbufSize);
+                            float2 snapGbufUv     = (float2(snapGbufPx) + 0.5 - g_BiomeGradeParams.zw) / float2(g_GbufSize);
                             float3 feetSnapGbuf   = ReconstructRelPos(snapGbufUv, depthSnap);
                             float3 rayDirSnap     = normalize(ReconstructRelPos(snapUv, depthSnap));
                             float  snapDenom      = dot(rayDirSnap, geoNSnap);
@@ -224,7 +224,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                                 [unroll]
                                 for (uint i = 0u; i < 4u; ++i) {
                                     float2 suv = clamp(snapUv + kDiag[i] * outTexel, 0.001, 0.999);
-                                    int2   gp  = clamp(int2(floor(suv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+                                    int2   gp  = clamp(int2(floor(suv * float2(g_GbufSize) + g_BiomeGradeParams.zw)), int2(0, 0), gSize - 1);
                                     float  tapLinD = LinearizeDist(g_Depth0.Load(int3(gp, 0)));
                                     if (abs(tapLinD - snapLinD) <= max(snapLinD * 0.015, 0.02)) {
                                         float3 nt      = g_Color3.Load(int3(gp, 0)).rgb;
@@ -407,7 +407,7 @@ static const float kBayer4x4D[16] = {
 float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     if (g_GbufSize.x <= 1u || g_GbufSize.y <= 1u) return hdrHere;
     int2   gSize  = int2(g_GbufSize);
-    int2   herePx = clamp(int2(floor(uv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+    int2   herePx = clamp(int2(floor(uv * float2(g_GbufSize) + g_BiomeGradeParams.zw)), int2(0, 0), gSize - 1);
     float4 col1   = g_Color1.Load(int3(herePx, 0));
     float4 col3   = g_Color3.Load(int3(herePx, 0));
     float  depth  = g_Depth0.Load(int3(herePx, 0));
@@ -429,7 +429,7 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
                                                          : ((N.z >= 0.0) ? 4u : 5u);
     float3 fN   = (face == 0u) ? float3(1, 0, 0) : (face == 1u) ? float3(-1, 0, 0) : (face == 2u) ? float3(0, 1, 0)
                 : (face == 3u) ? float3(0, -1, 0) : (face == 4u) ? float3(0, 0, 1) : float3(0, 0, -1);
-    float2 hereGbufUv  = (float2(herePx) + 0.5) / float2(g_GbufSize);
+    float2 hereGbufUv  = (float2(herePx) + 0.5 - g_BiomeGradeParams.zw) / float2(g_GbufSize);
     float3 feetPosGbuf = ReconstructRelPos(hereGbufUv, depth);
     float3 rayDir4k    = normalize(ReconstructRelPos(uv, depth));
     float  rayDenom    = dot(rayDir4k, fN);
@@ -1145,7 +1145,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     float3 finalCol = saturate(srgb + dither);
 
     if (isSelOutlinePx && g_DebugView == 0u) {
-        uint selMode = uint(round(g_BiomeGradeParams.w));
+        uint selMode = (g_Flags >> 11u) & 3u;
         if (selMode == 0u) {
             float  bgL     = Luminance(finalCol);
             float3 lineCol = (bgL > 0.42) ? float3(0.03, 0.03, 0.04) : float3(0.98, 0.99, 1.00);

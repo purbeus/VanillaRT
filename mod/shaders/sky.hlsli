@@ -732,6 +732,24 @@ float3 EvaluateSkyEx(float3 rayDir, bool includeSunDisk, float skySteps, float s
     return lerp(skyCol, cc, ca);
 }
 
+float3 EvaluateSkyBaseOnlyEx(float3 rayDir, bool includeSunDisk, float skySteps, float sunsetWarmth) {
+    float3 d = normalize(rayDir), sunDir = normalize(g_SunDir.xyz);
+    float3 skyCol = EvaluateSkyNoCloudsEx(d, skySteps, sunsetWarmth);
+#ifdef VANILLART_TEXEL_KEY_HLSLI
+    if (g_BiomeSkyHorizonTint.w > 0.5) return skyCol;
+    uint moonPhase = uint(round(g_SkyTuningA.w * 8.0)) & 7u;
+    float nightAur = saturate((-g_SunRadiance.w - 0.02) / 0.14) * (1.0 - 0.75 * saturate(g_SkyZenith.w));
+    float3 owAur = float3(0.0, 0.0, 0.0);
+    if (moonPhase == 0u && nightAur > 0.02 && g_CloudShapeMotion.w > 0.01) {
+        owAur = EvaluateBlockyVerticalAurora(d, float(g_FrameIndex & 0xFFFFu) * 0.016667, 0u, g_CloudShapeMotion.w, 0.0, nightAur);
+    }
+    if (includeSunDisk) skyCol += EvaluateCelestialAndStars(d, sunDir, g_SunRadiance.w, saturate(g_SkyZenith.w), dot(owAur, float3(0.2126, 0.7152, 0.0722)));
+    skyCol += owAur;
+#else
+    if (includeSunDisk) skyCol += EvaluateCelestialAndStars(d, sunDir, g_SunRadiance.w, saturate(g_SkyZenith.w), 0.0);
+#endif
+    return skyCol;
+}
 float3 EvaluateSky(float3 rayDir, bool includeSunDisk) { return EvaluateSkyEx(rayDir, includeSunDisk, 0.0, 1.60, 1.0); }
 
 float3 EvaluateSkyWithVanillaCelestialEx(float3 rayDir, float3 vanillaCel, float skySteps, float sunsetWarmth, float cloudSss) {

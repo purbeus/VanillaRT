@@ -48,7 +48,8 @@ public:
         float                               biomeGradeSat    = 1.0f,
         ID3D12Resource*                     specAlbedoRes    = nullptr,
         ID3D12Resource*                     externalHdrInput = nullptr,
-        ID3D12Resource*                     handDepthInput   = nullptr
+        ID3D12Resource*                     handDepthInput   = nullptr,
+        const camera::JitterSample&         gbufJitter       = camera::JitterSample{}
     );
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
