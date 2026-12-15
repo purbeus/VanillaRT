@@ -134,8 +134,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
     float3 geoN = float3(isX * sign(N.x), isY * sign(N.y), isZ * sign(N.z));
 
     if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
-        int2   outPx   = clamp(int2(floor(uv * float2(g_OutSize))), int2(0, 0), int2(g_OutSize) - 1);
-        float3 preFwd  = max(g_Color0.Load(int3(outPx, 0)).rgb, 0.0);
+        float3 preFwd  = max(g_Color0.SampleLevel(g_LinearClamp, uv, 0).rgb, 0.0);
         float3 fwdDiff = abs(hdrHere - preFwd);
         float  relDiff = (fwdDiff.r + fwdDiff.g + fwdDiff.b) / max(preFwd.r + preFwd.g + preFwd.b + 0.05, 0.05);
         if (relDiff > 0.08) {
@@ -160,7 +159,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
     float3 baseHdr = hdrHere;
     if ((g_Flags & POST_FLAG_TEXEL_SNAP) != 0u && (((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) || viewDist >= 0.85)) {
         float distFade   = 1.0 - smoothstep(48.0, 80.0, viewDist);
-        float grazeFade  = smoothstep(0.05, 0.14, abs(dot(geoN, V)));
+        float grazeFade  = smoothstep(0.03, 0.10, abs(dot(geoN, V)));
         float snapWeight = distFade * grazeFade;
         if (snapWeight > 0.01 && max(absN.x, max(absN.y, absN.z)) > 0.78) {
             float3 camFrac     = frac(g_CamPos.xyz);
@@ -203,22 +202,25 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                         float3 geoNSnap = float3(sIsX * sign(NSnap.x), sIsY * sign(NSnap.y), sIsZ * sign(NSnap.z));
                         if (max(absNSnap.x, max(absNSnap.y, absNSnap.z)) > 0.78 && dot(geoNSnap, geoN) >= 0.98) {
                             float2 snapGbufUv     = (float2(snapGbufPx) + 0.5) / float2(g_GbufSize);
-                            float3 feetSnapActual = ReconstructRelPos(snapGbufUv, depthSnap);
+                            float3 feetSnapGbuf   = ReconstructRelPos(snapGbufUv, depthSnap);
+                            float3 rayDirSnap     = normalize(ReconstructRelPos(snapUv, depthSnap));
+                            float  snapDenom      = dot(rayDirSnap, geoNSnap);
+                            float3 feetSnapActual = (abs(snapDenom) > 0.05) ? (rayDirSnap * (dot(feetSnapGbuf, geoNSnap) / snapDenom)) : feetSnapGbuf;
                             float  planeErr       = abs(dot(feetSnapActual - feetPos, geoN));
                             float  centerErr      = length(feetSnapActual - snappedFeet);
-                            if (planeErr <= 0.055 && centerErr <= 0.12) {
+                            if (planeErr <= 0.065 && centerErr <= 0.12) {
                                 float  f0Max      = max(col2.r, max(col2.g, col2.b));
                                 float  glossyMask = max(1.0 - smoothstep(0.24, 0.44, col2.a), smoothstep(0.14, 0.30, f0Max));
-                                float3 albedoHere = clamp(col1.rgb, 0.02, 0.99);
+                                float3 albedoHere = clamp(col1.rgb, 0.03, 0.99);
                                 float3 c5Center   = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, snapUv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, snapUv, 0).rgb), 0.0);
-                                float3 irrSum     = (c5Center / clamp(g_Color1.SampleLevel(g_LinearClamp, snapUv, 0).rgb, 0.04, 0.99)) * 2.0;
+                                float3 albCenter  = max(col1Snap.rgb, 0.03);
+                                float3 matteSum   = (c5Center * clamp(albedoHere / albCenter, 0.25, 4.0)) * 2.0;
                                 float3 radSum     = c5Center * 2.0;
                                 float  wSum       = 2.0;
                                 static const float2 kDiag[4] = {
                                     float2(-0.85, -0.85), float2(0.85, -0.85), float2(-0.85, 0.85), float2(0.85, 0.85)
                                 };
                                 float snapLinD = LinearizeDist(depthSnap);
-                                float2 mvPx    = g_Color4.Load(int3(herePx, 0)) * float2(g_GbufSize);
                                 [unroll]
                                 for (uint i = 0u; i < 4u; ++i) {
                                     float2 suv = clamp(snapUv + kDiag[i] * outTexel, 0.001, 0.999);
@@ -228,19 +230,19 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                                         float3 nt      = g_Color3.Load(int3(gp, 0)).rgb;
                                         float  ntLenSq = dot(nt, nt);
                                         if (ntLenSq > 1e-5 && dot(nt * rsqrt(ntLenSq), geoN) > 0.78) {
-                                            float3 c5Tap = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb), 0.0);
-                                            irrSum += c5Tap / clamp(g_Color1.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.04, 0.99);
-                                            radSum += c5Tap;
-                                            wSum   += 1.0;
+                                            float3 c5Tap  = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb), 0.0);
+                                            float3 albTap = max(g_Color1.Load(int3(gp, 0)).rgb, 0.03);
+                                            matteSum += c5Tap * clamp(albedoHere / albTap, 0.25, 4.0);
+                                            radSum   += c5Tap;
+                                            wSum     += 1.0;
                                         }
                                     }
                                 }
-                                float3 snappedMatte  = (irrSum / wSum) * albedoHere;
-                                float3 snappedGlossy = (radSum / wSum);
+                                float3 snappedMatte  = matteSum / wSum;
+                                float3 snappedGlossy = radSum / wSum;
                                 float3 snappedHdr    = lerp(snappedMatte, snappedGlossy, glossyMask);
 
-                                float  motionFade = 1.0 - 0.15 * smoothstep(12.0, 36.0, length(mvPx));
-                                baseHdr           = lerp(hdrHere, snappedHdr, snapWeight * motionFade);
+                                baseHdr = lerp(hdrHere, snappedHdr, snapWeight);
                             }
                         }
                     }
@@ -287,9 +289,10 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     float2 nNdc = nClip.xy * rcp(nClip.w);
                     float2 nUv  = float2(nNdc.x * 0.5 + 0.5, yDownG ? (0.5 - nNdc.y * 0.5) : (nNdc.y * 0.5 + 0.5));
                     if (!all(nUv > 0.001) || !all(nUv < 0.999)) continue;
-                    int2   nGp  = clamp(int2(floor(nUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
-                    float  nD   = g_Depth0.Load(int3(nGp, 0));
-                    float3 nFeet = ReconstructRelPos(nUv, nD);
+                    int2   nGp     = clamp(int2(floor(nUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+                    float  nD      = g_Depth0.Load(int3(nGp, 0));
+                    float2 nGbufUv = (float2(nGp) + 0.5) / float2(g_GbufSize);
+                    float3 nFeet   = ReconstructRelPos(nGbufUv, nD);
                     if (abs(dot(nFeet - feetPos, geoN)) > 0.035) continue;
                     float  hN   = sqrt(max(Luminance(g_Color1.Load(int3(nGp, 0)).rgb), 0.0));
                     float  dh   = hC - hN;
@@ -343,7 +346,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                 uint   pfT = uint(round(c1T.a * 255.0));
                 if ((pfT & kSkipFlags) != 0u) continue;
 
-                float3 irrT = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0) / clamp(c1T.rgb, 0.04, 0.99);
+                float3 irrT = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb), 0.0) / clamp(c1T.rgb, 0.04, 0.99);
                 float  lIrr = Luminance(irrT);
                 float  dLum = (lIrr - lumHere) / max(lumHere + lIrr * 0.35 + 0.04, 0.04);
                 lightTan   += kWorldDir[i] * dLum;
@@ -446,7 +449,7 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float  bScreen  = kBayer4x4D[(biScreen.y << 2u) | biScreen.x];
     float  bVal     = lerp(bWorld, bScreen, smoothstep(12.0, 24.0, viewDist));
 
-    float3 alb    = clamp(col1.rgb, 0.04, 0.99);
+    float3 alb    = clamp(col1.rgb, 0.03, 0.99);
     float3 irr    = max(hdrHere, 0.0) / alb;
     float  luma   = Luminance(irr);
     if (luma <= 1e-5) return hdrHere;
@@ -866,7 +869,9 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     isRailRelit = true;
                 } else if (!isRailU) {
                     float3 fwdSigned = hdr - preF;
-                    float  fwdMag    = abs(fwdSigned.r) + abs(fwdSigned.g) + abs(fwdSigned.b);
+                    float3 qEps      = max(preF, 0.0) * float3(0.012, 0.012, 0.024) + 0.003;
+                    float3 fwdExcess = max(abs(fwdSigned) - qEps, 0.0);
+                    float  excessMag = fwdExcess.r + fwdExcess.g + fwdExcess.b;
                     float3 fwdAdd    = max(fwdSigned, 0.0);
                     float  fLum      = Luminance(fwdAdd);
                     if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) == 0u && sampleUv.y > 0.32 && (diffSum * rcp(preF.r + preF.g + preF.b + 0.04)) > 0.28) {
@@ -874,7 +879,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         bool isPortalSkip = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35);
                         if (!isPortalSkip && sampleUv.x > 0.45 && fLum > 0.08) { isFwdOverlayHand = true; }
                     }
-                    if (!isFwdOverlayHand && fwdMag > 0.001) {
+                    if (!isFwdOverlayHand && excessMag > 0.002) {
                         bool  isPortalFwd = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.005);
                         bool  isActorFwd  = (c3Mask.a > 0.60 && c3Mask.a < 0.88);
                         float preLum      = Luminance(preF);
@@ -968,7 +973,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 doDetailPost = !IsFarSkyDepth(dChk) && ((pfChk & kSkipD) == 0u) && (c3Chk.a <= 0.5) &&
                                (g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a <= 0.1);
             }
-            if (!WaveActiveAllTrue(!doDetailPost) && doDetailPost) {
+            if (doDetailPost) {
                 hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
                 // WO-020: Stage D Bayer lighting crush (exempt first-person held item & relit forward rails)
                 if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {

@@ -64,12 +64,10 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         rayOrigin         = relPos + geoN * bias + camPull;
         directWorld       = worldPos + geoN * 0.014;
         directOrigin      = rayOrigin;
-        // w81: In DitherTracer mode (TEXEL_CACHE_FLAG_SMOOTH_PT == 0), snap static axis-aligned blocks
-        // to the same corner-safe 16x16 world texel center for BOTH 1-bounce GI and glossy reflections
-        // (eliminates dual snapped-direct + smooth-indirect/reflection bleed). Pure VibrantPT stays smooth per-pixel.
+        // w82: Pre-DLSS texel snapping is strictly opt-in via TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP (OFF by default)
+        // so DLSS-RR receives smooth, unsnapped per-pixel 1-bounce GI and glossy reflection origins/directions.
         bool isStaticBlock = !isFoliage && (c3.a <= 0.5) && (max(absN.x, max(absN.y, absN.z)) > 0.78);
-        bool useTexelSnap  = ((g_CacheFlags & TEXEL_CACHE_FLAG_SMOOTH_PT) == 0u) ||
-                             ((g_CacheFlags & TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP) != 0u);
+        bool useTexelSnap  = ((g_CacheFlags & TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP) != 0u);
         if (useTexelSnap && isStaticBlock && distToCam <= 72.0) {
             float3 snapW     = SnapToTexelCenter(worldPos, DominantFaceIndex(geoN), 0u);
             float3 snapDelta = snapW - worldPos;
@@ -249,7 +247,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float  sunsetW      = g_SkyCloudParams.y;
     float  cloudSss     = g_SkyCloudParams.w;
     float3 snapRel      = directWorld - g_CameraPos.xyz;
-    float3 V_spec       = (dot(snapRel, snapRel) > 1e-6) ? normalize(-snapRel) : V;
+    float3 V_spec       = ((g_CacheFlags & TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP) != 0u && dot(snapRel, snapRel) > 1e-6) ? normalize(-snapRel) : V;
     uint   reflQ        = GetReflectionQuality();
     float  reflMaxDist  = (reflQ >= 2u) ? 72.0 : ((reflQ == 1u) ? 40.0 : 0.0);
     float  reflRoughMax = (reflQ >= 2u) ? 0.44 : 0.36;
