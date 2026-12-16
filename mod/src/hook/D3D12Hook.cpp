@@ -1069,6 +1069,21 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChain(
     return hr;
 }
 
+namespace {
+std::atomic<bool> g_SwapChainAllowTearingApplied{ false };
+bool QueryFactoryAllowTearing(IDXGIFactory2* fac2) noexcept {
+    if (fac2 == nullptr) return false;
+    Microsoft::WRL::ComPtr<IDXGIFactory5> fac5;
+    BOOL sup = FALSE;
+    if (SUCCEEDED(fac2->QueryInterface(IID_PPV_ARGS(&fac5))) && fac5) {
+        if (SUCCEEDED(fac5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &sup, sizeof(sup)))) {
+            return sup != FALSE;
+        }
+    }
+    return false;
+}
+} // namespace
+
 HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChainForHwnd(
     IDXGIFactory2*                         self,
     IUnknown*                              pDevice,
@@ -1090,9 +1105,28 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChainForHwnd(
             hook.LazyHookCommandQueue(cq.Get());
         }
     }
-    const HRESULT hr = hook.mOrigCreateSwapChainForHwnd(
-        self, pDevice, hWnd, pDesc, pFullscreenDesc, pRestrictToOutput, ppSwapChain
-    );
+    const bool tearSup = (g_InternalCallDepth == 0) ? QueryFactoryAllowTearing(self) : false;
+    const bool isFlip  = (pDesc != nullptr) && (pDesc->SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD || pDesc->SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL);
+    const bool wantTear = tearSup && isFlip && (pFullscreenDesc == nullptr || pFullscreenDesc->Windowed != FALSE);
+    DXGI_SWAP_CHAIN_DESC1 modDesc{};
+    HRESULT hr = E_FAIL;
+    bool appliedTear = false;
+    if (wantTear) {
+        modDesc = *pDesc;
+        modDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+        hr = hook.mOrigCreateSwapChainForHwnd(self, pDevice, hWnd, &modDesc, pFullscreenDesc, pRestrictToOutput, ppSwapChain);
+        appliedTear = SUCCEEDED(hr);
+    }
+    if (!appliedTear) {
+        hr = hook.mOrigCreateSwapChainForHwnd(self, pDevice, hWnd, pDesc, pFullscreenDesc, pRestrictToOutput, ppSwapChain);
+    }
+    if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr) {
+        g_SwapChainAllowTearingApplied.store(appliedTear || ((pDesc->Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u), std::memory_order_release);
+        char sbuf[192]{};
+        std::snprintf(sbuf, sizeof(sbuf), "[SWAPCHAIN_DESC] kind=Hwnd buf=%u fmt=%u effect=%u origFlags=0x%X tearingSup=%d tearingApplied=%d",
+            pDesc->BufferCount, static_cast<unsigned>(pDesc->Format), static_cast<unsigned>(pDesc->SwapEffect), pDesc->Flags, tearSup ? 1 : 0, appliedTear ? 1 : 0);
+        D3D12ArkeHook::LogInfoLine(sbuf);
+    }
     if (SUCCEEDED(hr) && ppSwapChain != nullptr && *ppSwapChain != nullptr && g_InternalCallDepth == 0) {
         hook.LazyHookSwapChain(*ppSwapChain);
     }
@@ -1119,9 +1153,28 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookCreateSwapChainForCoreWindow(
             hook.LazyHookCommandQueue(cq.Get());
         }
     }
-    const HRESULT hr = hook.mOrigCreateSwapChainForCoreWnd(
-        self, pDevice, pWindow, pDesc, pRestrictToOutput, ppSwapChain
-    );
+    const bool tearSup = (g_InternalCallDepth == 0) ? QueryFactoryAllowTearing(self) : false;
+    const bool isFlip  = (pDesc != nullptr) && (pDesc->SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD || pDesc->SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL);
+    const bool wantTear = tearSup && isFlip;
+    DXGI_SWAP_CHAIN_DESC1 modDesc{};
+    HRESULT hr = E_FAIL;
+    bool appliedTear = false;
+    if (wantTear) {
+        modDesc = *pDesc;
+        modDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+        hr = hook.mOrigCreateSwapChainForCoreWnd(self, pDevice, pWindow, &modDesc, pRestrictToOutput, ppSwapChain);
+        appliedTear = SUCCEEDED(hr);
+    }
+    if (!appliedTear) {
+        hr = hook.mOrigCreateSwapChainForCoreWnd(self, pDevice, pWindow, pDesc, pRestrictToOutput, ppSwapChain);
+    }
+    if (SUCCEEDED(hr) && g_InternalCallDepth == 0 && pDesc != nullptr) {
+        g_SwapChainAllowTearingApplied.store(appliedTear || ((pDesc->Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u), std::memory_order_release);
+        char sbuf[192]{};
+        std::snprintf(sbuf, sizeof(sbuf), "[SWAPCHAIN_DESC] kind=CoreWnd buf=%u fmt=%u effect=%u origFlags=0x%X tearingSup=%d tearingApplied=%d",
+            pDesc->BufferCount, static_cast<unsigned>(pDesc->Format), static_cast<unsigned>(pDesc->SwapEffect), pDesc->Flags, tearSup ? 1 : 0, appliedTear ? 1 : 0);
+        D3D12ArkeHook::LogInfoLine(sbuf);
+    }
     if (SUCCEEDED(hr) && ppSwapChain != nullptr && *ppSwapChain != nullptr && g_InternalCallDepth == 0) {
         hook.LazyHookSwapChain(*ppSwapChain);
     }
@@ -1454,6 +1507,9 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetPipelineState(
     ID3D12GraphicsCommandList* self,
     ID3D12PipelineState*       pPipelineState
 ) {
+    const bool profHook = (g_InternalCallDepth == 0) && core::FrameTelemetry::Instance().IsBenchCapturing();
+    LARGE_INTEGER hp0{}, hp1{};
+    if (profHook) QueryPerformanceCounter(&hp0);
     if (g_InternalCallDepth == 0) { RenderDragonFrontend::Instance().OnSetPipelineState(self, pPipelineState); }
     auto& hook = Instance();
     if (g_InternalCallDepth == 0) {
@@ -1469,6 +1525,10 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetPipelineState(
         if (ID3D12PipelineState* compPso = RenderDragonFrontend::Instance().ResolveSelectionOutlinePso(pPipelineState)) {
             effectivePso = compPso;
         }
+    }
+    if (profHook) {
+        QueryPerformanceCounter(&hp1);
+        core::FrameTelemetry::Instance().AddCpuHookQpcTicks(hp1.QuadPart - hp0.QuadPart);
     }
     hook.mOrigSetPipelineState(self, effectivePso);
 }
@@ -1969,10 +2029,16 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawIndexedInstanced(
     UINT                       StartInstanceLocation
 ) {
     auto& hook = Instance();
+    const bool profDraw = (g_InternalCallDepth == 0) && core::FrameTelemetry::Instance().IsBenchCapturing();
+    LARGE_INTEGER hd0{}, hd1{};
+    if (profDraw) QueryPerformanceCounter(&hd0);
     if (g_InternalCallDepth == 0) {
         const bool skip = RenderDragonFrontend::Instance().ShouldSkipDraw(self);
         if (RenderDragonDumper::Instance().IsRecording()) RenderDragonDumper::Instance().RecordDraw(self, skip);
-        if (skip) return;
+        if (skip) {
+            if (profDraw) { QueryPerformanceCounter(&hd1); core::FrameTelemetry::Instance().AddCpuHookQpcTicks(hd1.QuadPart - hd0.QuadPart); }
+            return;
+        }
         if (!core::IsBypassToVibrantVisuals() && IndexCountPerInstance <= 30000u && InstanceCount > 0u && InstanceCount <= 512u &&
             RenderDragonFrontend::Instance().IsCommandListMainOpaqueGbuf(self)) {
             auto& shard = hook.GetCmdListShard(self);
@@ -2026,6 +2092,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawIndexedInstanced(
             }
         }
     }
+    if (profDraw) { QueryPerformanceCounter(&hd1); core::FrameTelemetry::Instance().AddCpuHookQpcTicks(hd1.QuadPart - hd0.QuadPart); }
     hook.mOrigDrawIndexedInstanced(self, IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation);
 }
 
@@ -2152,6 +2219,9 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
         return;
     }
 
+    const bool profOm = core::FrameTelemetry::Instance().IsBenchCapturing();
+    LARGE_INTEGER ho0{}, ho1{};
+    if (profOm) QueryPerformanceCounter(&ho0);
     if (RenderDragonDumper::Instance().IsRecording()) {
         UINT rtvInc = hook.mRtvDescriptorSize;
         if (rtvInc == 0u && hook.mDevice != nullptr) {
@@ -2193,6 +2263,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
             self, nRtvs, rts, dsvRes, swapW, swapH, firstIsBackbuf
         );
     }
+    if (profOm) { QueryPerformanceCounter(&ho1); core::FrameTelemetry::Instance().AddCpuHookQpcTicks(ho1.QuadPart - ho0.QuadPart); }
     if (RenderDragonDumper::Instance().IsArkeBypassed()) {
         hook.mOrigOMSetRenderTargets(
             self, NumRenderTargetDescriptors, pRenderTargetDescriptors,
@@ -2860,6 +2931,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
             camUpd = hook.mCameraUpdated;
         }
         const auto curSettings = core::SettingsStore::Instance().Snapshot();
+        core::FrameTelemetry::Instance().RecordCpuReflexMs(hook.mStreamline ? hook.mStreamline->LastReflexSleepMs() : 0.0);
         core::FrameTelemetry::Instance().RecordSceneCounts(tlasC, emitC);
         core::FrameTelemetry::Instance().OnPresent(
             devSnap, curFrameIdx, rw, rh, ow, oh,
@@ -2993,7 +3065,7 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         const double gpuTotalMs = tlasMs + dsMs + rayqueryMs + dlssRrMs + c2TransMs + postMs + finalMs;
         const char* culprit = "HOST_SYNC/DWM";
         if (presentMs > 25.0 && (gpuTotalMs + cDxr + cStream) < presentMs * 0.55) {
-            culprit = "HOST_BEDROCK/ARKE";
+            culprit = "HOST_GAMELOGIC";
         } else {
             double maxStage = 6.0;
             if (rayqueryMs > maxStage) { maxStage = rayqueryMs; culprit = "GPU_RAYQUERY"; }
@@ -3423,7 +3495,11 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers(
         return hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
     }
     hook.PrepareForSwapChainResize();
-    const HRESULT hr = hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
+    const UINT effFlags = g_SwapChainAllowTearingApplied.load(std::memory_order_acquire) ? (SwapChainFlags | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) : SwapChainFlags;
+    HRESULT hr = hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, effFlags);
+    if (FAILED(hr) && effFlags != SwapChainFlags) {
+        hr = hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
+    }
     if (SUCCEEDED(hr)) {
         hook.FinishSwapChainResize(self, Width, Height);
     }
@@ -3445,7 +3521,11 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookResizeBuffers1(
         return hook.mOrigResizeBuffers1(self, BufferCount, Width, Height, Format, SwapChainFlags, pCreationNodeMask, ppPresentQueue);
     }
     hook.PrepareForSwapChainResize();
-    const HRESULT hr = hook.mOrigResizeBuffers1(self, BufferCount, Width, Height, Format, SwapChainFlags, pCreationNodeMask, ppPresentQueue);
+    const UINT effFlags = g_SwapChainAllowTearingApplied.load(std::memory_order_acquire) ? (SwapChainFlags | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) : SwapChainFlags;
+    HRESULT hr = hook.mOrigResizeBuffers1(self, BufferCount, Width, Height, Format, effFlags, pCreationNodeMask, ppPresentQueue);
+    if (FAILED(hr) && effFlags != SwapChainFlags) {
+        hr = hook.mOrigResizeBuffers1(self, BufferCount, Width, Height, Format, SwapChainFlags, pCreationNodeMask, ppPresentQueue);
+    }
     if (SUCCEEDED(hr)) {
         hook.FinishSwapChainResize(self, Width, Height);
     }

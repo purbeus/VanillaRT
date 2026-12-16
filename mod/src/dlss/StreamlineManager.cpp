@@ -628,12 +628,22 @@ void StreamlineManager::SetReflexMode(int mode) noexcept {
 #endif
 }
 void StreamlineManager::OnReflexFrameBegin(uint32_t frameIndex) noexcept {
+    mLastReflexSleepMs = 0.0;
 #ifdef VANILLART_HAS_STREAMLINE
     if (!mDeviceAttached || mFnGetNewFrameToken == nullptr) return;
     if ((!mReflexSupported || mReflexMode == 0 || mFnReflexSleep == nullptr) && (!mPclSupported || mFnPCLSetMarker == nullptr)) return;
     sl::FrameToken* tok = nullptr;
     if (SL_FAILED(res, mFnGetNewFrameToken(tok, &frameIndex)) || tok == nullptr) return;
-    if (mReflexSupported && mReflexMode > 0 && mFnReflexSleep != nullptr) mFnReflexSleep(*tok);
+    if (mReflexSupported && mReflexMode > 0 && mFnReflexSleep != nullptr) {
+        LARGE_INTEGER rq0{}, rq1{}, rqFreq{};
+        QueryPerformanceFrequency(&rqFreq);
+        QueryPerformanceCounter(&rq0);
+        mFnReflexSleep(*tok);
+        QueryPerformanceCounter(&rq1);
+        if (rqFreq.QuadPart > 0) {
+            mLastReflexSleepMs = static_cast<double>(rq1.QuadPart - rq0.QuadPart) * 1000.0 / static_cast<double>(rqFreq.QuadPart);
+        }
+    }
     if (mPclSupported && mFnPCLSetMarker != nullptr) mFnPCLSetMarker(sl::PCLMarker::eSimulationStart, *tok);
 #else
     (void)frameIndex;

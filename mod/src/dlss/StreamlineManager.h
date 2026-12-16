@@ -99,6 +99,7 @@ public:
     void OnReflexFrameBegin(uint32_t frameIndex) noexcept;
     void MarkPclPresent(bool isStart, uint32_t frameIndex) noexcept;
     [[nodiscard]] bool IsReflexSupported() const noexcept { return mReflexSupported; }
+    [[nodiscard]] double LastReflexSleepMs() const noexcept { return mLastReflexSleepMs; }
     [[nodiscard]] const std::wstring& PluginDirectory() const noexcept { return mPluginDirectory; }
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
@@ -122,6 +123,7 @@ private:
     sl::DLSSMode mMode            = sl::DLSSMode::eUltraPerformance; // Default DLSS_MODE=0 (Ultra Performance)
     int          mPresetIdx       = 2; // 0=PresetD, 1=PresetE, 2=PresetF (default), 3=eDefault
     int          mReflexMode      = 1;
+    double       mLastReflexSleepMs = 0.0;
     void         (*mLogFn)(const char*) = nullptr;
     const char*  mLastErrorStep   = "none";
     int          mLastSlResult    = 0;

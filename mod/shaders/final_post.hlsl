@@ -96,13 +96,20 @@ float LinearizeDist(float depth) {
     return clamp((n * f) / max(f - depth * (f - n), 1e-4), 0.0, 240.0);
 }
 
+int2 UvToGbufPx(float2 uvIn) {
+    return clamp(int2(floor(uvIn * float2(g_GbufSize) + g_BiomeGradeParams.zw)), int2(0, 0), int2(g_GbufSize) - 1);
+}
+float2 GbufPxToUv(int2 gpIn) {
+    return (float2(gpIn) + 0.5 - g_BiomeGradeParams.zw) / float2(g_GbufSize);
+}
+
 float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
     if (g_GbufSize.x <= 1u || g_GbufSize.y <= 1u) {
         return hdrHere;
     }
 
     int2   gSize  = int2(g_GbufSize);
-    int2   herePx = clamp(int2(floor(uv * float2(g_GbufSize) + g_BiomeGradeParams.zw)), int2(0, 0), gSize - 1);
+    int2   herePx = UvToGbufPx(uv);
     float4 col1   = g_Color1.Load(int3(herePx, 0));
     float4 col2   = g_Color2.Load(int3(herePx, 0));
     float4 col3   = g_Color3.Load(int3(herePx, 0));
@@ -289,9 +296,9 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     float2 nNdc = nClip.xy * rcp(nClip.w);
                     float2 nUv  = float2(nNdc.x * 0.5 + 0.5, yDownG ? (0.5 - nNdc.y * 0.5) : (nNdc.y * 0.5 + 0.5));
                     if (!all(nUv > 0.001) || !all(nUv < 0.999)) continue;
-                    int2   nGp     = clamp(int2(floor(nUv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+                    int2   nGp     = UvToGbufPx(nUv);
                     float  nD      = g_Depth0.Load(int3(nGp, 0));
-                    float2 nGbufUv = (float2(nGp) + 0.5) / float2(g_GbufSize);
+                    float2 nGbufUv = GbufPxToUv(nGp);
                     float3 nFeet   = ReconstructRelPos(nGbufUv, nD);
                     if (abs(dot(nFeet - feetPos, geoN)) > 0.035) continue;
                     float  hN   = sqrt(max(Luminance(g_Color1.Load(int3(nGp, 0)).rgb), 0.0));
@@ -334,7 +341,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             [unroll]
             for (uint i = 0u; i < 4u; ++i) {
                 float2 suv = clamp(uv + kDirs[i] * outTexel, 0.002, 0.998);
-                int2   gp  = clamp(int2(floor(suv * float2(g_GbufSize))), int2(0, 0), gSize - 1);
+                int2   gp  = UvToGbufPx(suv);
                 float  dT  = g_Depth0.Load(int3(gp, 0));
                 if (abs(dT - depth) > 0.008) continue;
                 float4 c3T = g_Color3.Load(int3(gp, 0));
@@ -818,15 +825,26 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         if (!isSelOutlinePx && !isHandPx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && max(hdr.r, max(hdr.g, hdr.b)) > 120.0) {
             hdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
         }
+        bool isFwdBannerOverWater = false;
         if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && !isHandPx) {
             float c7a = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
             if (c7a > 0.10 && c7a < 0.85) {
                 float3 vrtHdr = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
                 if (c7a < 0.37) {
-                    // w50: Compress VV-lux rain streaks IN FRONT of DXR water (soft translucent, never glowing white)
-                    float3 rainAdd = max(hdr - vrtHdr, 0.0);
-                    float  rLum    = Luminance(rainAdd);
-                    hdr = vrtHdr + rainAdd * ((rLum > 0.01) ? (0.24 * rcp(1.0 + rLum * 1.45)) : 0.0);
+                    // w89d: Preserve opaque forward banners/entities in front of DXR water while compressing additive rain streaks
+                    float3 wDiff    = hdr - vrtHdr;
+                    float  wMinDrop = min(wDiff.r, min(wDiff.g, wDiff.b));
+                    float  wAbsDiff = abs(wDiff.r) + abs(wDiff.g) + abs(wDiff.b);
+                    float  hChr     = max(hdr.r, max(hdr.g, hdr.b)) - min(hdr.r, min(hdr.g, hdr.b));
+                    float  c3Wa     = (g_GbufSize.x > 1u && g_GbufSize.y > 1u) ? g_Color3.Load(int3(UvToGbufPx(sampleUv), 0)).a : 0.0;
+                    bool   wActor   = (c3Wa > 0.60 && c3Wa < 0.88);
+                    if (wActor || wMinDrop < -0.012 || (wAbsDiff > 0.035 && hChr > 0.045)) {
+                        isFwdBannerOverWater = true;
+                    } else {
+                        float3 rainAdd = max(wDiff, 0.0);
+                        float  rLum    = Luminance(rainAdd);
+                        hdr = vrtHdr + rainAdd * ((rLum > 0.01) ? (0.24 * rcp(1.0 + rLum * 1.45)) : 0.0);
+                    }
                 } else {
                     hdr = vrtHdr;
                 }
@@ -840,12 +858,13 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         float beaconW         = 0.0;
         if (!isFwdOverlayHand && !isSelOutlinePx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             float c7Chk = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
-            if (c7Chk <= 0.10) {
+            if (c7Chk <= 0.10 || isFwdBannerOverWater) {
                 float3 preF    = max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
                 float3 fwdDiff = abs(hdr - preF);
                 float  diffSum = fwdDiff.r + fwdDiff.g + fwdDiff.b;
-                float4 c3Mask  = g_Color3.SampleLevel(g_PointClamp, sampleUv, 0);
-                uint   pfMask  = uint(round(g_Color1.SampleLevel(g_PointClamp, sampleUv, 0).a * 255.0));
+                int2   fwdGp   = (g_GbufSize.x > 1u && g_GbufSize.y > 1u) ? UvToGbufPx(sampleUv) : int2(0, 0);
+                float4 c3Mask  = g_Color3.Load(int3(fwdGp, 0));
+                uint   pfMask  = uint(round(g_Color1.Load(int3(fwdGp, 0)).a * 255.0));
                 bool   isRailU = ((pfMask & MAT_FLAG_WATER_TRANSMISSIVE) == 0u) && (c3Mask.a > 0.15 && c3Mask.a < 0.40);
                 if (isRailU && diffSum > 0.008) {
                     // w57/w80: Unified day/night/indoor/outdoor forward rail relighting scaled for 0.20x pre-exposure
@@ -897,7 +916,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     float3 fwdAdd    = max(fwdSigned, 0.0);
                     float  fLum      = Luminance(fwdAdd);
                     bool   isSkyDepth = (g_GbufSize.x > 1u && g_GbufSize.y > 1u)
-                        ? IsFarSkyDepth(g_Depth0.Load(int3(clamp(int2(floor(sampleUv * float2(g_GbufSize))), int2(0, 0), int2(g_GbufSize) - 1), 0)))
+                        ? IsFarSkyDepth(g_Depth0.Load(int3(fwdGp, 0)))
                         : false;
                     if ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) == 0u && sampleUv.y > 0.32 && (diffSum * rcp(preF.r + preF.g + preF.b + 0.04)) > 0.28) {
                         // Note: Only fallback-classify bottom-right hand if handDepth unavailable AND not F1 soft particle
@@ -910,7 +929,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     }
                     if (!isFwdOverlayHand && excessMag > 0.002) {
                         bool  isPortalFwd = (fwdAdd.r > fwdAdd.g * 1.35 && fwdAdd.b > fwdAdd.g * 1.35 && fLum > 0.005);
-                        bool  isActorFwd  = (c3Mask.a > 0.60 && c3Mask.a < 0.88);
+                        bool  isActorFwd  = (c3Mask.a > 0.60 && c3Mask.a < 0.88) || isFwdBannerOverWater;
                         float preLum      = Luminance(preF);
                         float hdrLum      = Luminance(hdr);
                         float prePeak     = max(preF.r, max(preF.g, preF.b));
@@ -923,7 +942,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                             : 0.0;
                         if (isPortalFwd) {
                             // w89: Multi-layer parallax dimensional Nether portal vortex (16x16 quantized in DitherTracer, smooth in VibrantPT)
-                            float  pDep   = (g_GbufSize.x > 1u && g_GbufSize.y > 1u) ? g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0) : 0.5;
+                            float  pDep   = (g_GbufSize.x > 1u && g_GbufSize.y > 1u) ? g_Depth0.Load(int3(fwdGp, 0)) : 0.5;
                             float3 pRel   = ReconstructRelPos(sampleUv, pDep);
                             float3 pDir   = (dot(pRel, pRel) > 1e-6) ? normalize(pRel) : float3(0.0, 0.0, 1.0);
                             float3 pW     = g_CamPos.xyz + pRel;
@@ -953,10 +972,13 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                             float darkOverlayW = smoothstep(0.0005, 0.004, preLum - hdrLum);
                             float dropW        = smoothstep(0.0005, 0.004, -minChanDrop);
                             float chromaW      = smoothstep(0.006, 0.022, hdrChroma);
-                            float opaqueDarkW  = (preLum < 0.18)
+                            float opaqueDarkW   = (preLum < 0.18)
                                 ? smoothstep(preLum * 1.15 + 0.004, preLum * 1.35 + 0.016, hdrLum)
                                 : 0.0;
-                            float opaqueFwdW   = isActorFwd ? 1.0 : saturate(max(max(darkOverlayW, dropW), max(chromaW, opaqueDarkW)));
+                            float opaqueBrightW = (!isSkyDepth)
+                                ? smoothstep(0.045, 0.11, hdrLum - preLum)
+                                : 0.0;
+                            float opaqueFwdW    = isActorFwd ? 1.0 : saturate(max(max(darkOverlayW, dropW), max(chromaW, max(opaqueDarkW, opaqueBrightW))));
 
                             float  fwdDayCal = lerp(1.55, 0.80, dayFwdW);
                             float  roomCeil  = isSkyDepth

@@ -198,7 +198,7 @@ void FrameTelemetry::FlushBenchmarkCsv() noexcept {
     csv += "frame,present_ms,total_vpt_gpu_ms,unpack_ms,actor_skin_ms,tlas_ms,trans_unpack_ms,"
            "b0_ms,b1_b3_ms,b4v_ms,b4a_ms,b4b_ms,rayquery_ms,dlss_rr_ms,c2_trans_ms,"
            "hdr_blit_ms,glass_ms,post_ms,prehud_ms,mojang_pre_ms,mojang_mid_ms,mojang_fwd_ms,mojang_post_ms,present_wait_ms,"
-           "cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms,cpu_streamer_ms,"
+           "cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms,cpu_streamer_ms,cpu_reflex_ms,cpu_hooks_ms,cpu_gamelogic_ms,"
            "tlas_instances,active_emitters,actor_draws,actor_tris,"
            "vram_used_mb,vram_budget_mb,render_w,render_h,out_w,out_h,render_type\n";
     char line[512]{};
@@ -207,11 +207,11 @@ void FrameTelemetry::FlushBenchmarkCsv() noexcept {
             line, sizeof(line),
             "%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
             "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
-            "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d\n",
+            "%.3f,%.3f,%.3f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%d\n",
             r.frame, r.presentMs, r.totalVptGpuMs, r.unpackMs, r.actorSkinMs, r.tlasMs, r.transUnpackMs,
             r.b0Ms, r.b1B3Ms, r.b4vMs, r.b4aMs, r.b4bMs, r.rayqueryMs, r.dlssRrMs, r.c2TransMs,
             r.hdrBlitMs, r.glassMs, r.postMs, r.prehudMs, r.mojangPreMs, r.mojangMidMs, r.mojangFwdMs, r.mojangPostMs, r.presentWaitMs,
-            r.cpuPreDxrMs, r.cpuDxrMs, r.cpuPresentMs, r.cpuStreamerMs,
+            r.cpuPreDxrMs, r.cpuDxrMs, r.cpuPresentMs, r.cpuStreamerMs, r.cpuReflexMs, r.cpuHooksMs, r.cpuGameLogicMs,
             r.tlasInstances, r.activeEmitters, r.actorDraws, r.actorTris,
             r.vramUsedMb, r.vramBudgetMb, r.renderW, r.renderH, r.outW, r.outH, r.renderType
         );
@@ -258,10 +258,14 @@ void FrameTelemetry::OnPresent(
     TelemetrySnapshot snap = SettingsStore::Instance().Telemetry();
     snap.presentMs     = presentMs;
     snap.fps           = (presentMs > 0.05) ? (1000.0 / presentMs) : 0.0;
-    snap.cpuPreDxrMs   = mLastCpuPreDxrMs;
-    snap.cpuDxrMs      = mLastCpuDxrMs;
-    snap.cpuPresentMs  = mLastCpuPresentMs;
-    snap.streamerMs    = mLastStreamerMs.load(std::memory_order_relaxed);
+    snap.cpuPreDxrMs    = mLastCpuPreDxrMs;
+    snap.cpuDxrMs       = mLastCpuDxrMs;
+    snap.cpuPresentMs   = mLastCpuPresentMs;
+    snap.streamerMs     = mLastStreamerMs.load(std::memory_order_relaxed);
+    snap.cpuReflexMs    = mLastCpuReflexMs;
+    const int64_t hTicks = mCpuHookQpcTicks.exchange(0, std::memory_order_relaxed);
+    snap.cpuHooksMs     = (mQpcFreq.QuadPart > 0 && hTicks > 0) ? (static_cast<double>(hTicks) * 1000.0 / static_cast<double>(mQpcFreq.QuadPart)) : 0.0;
+    snap.cpuGameLogicMs = std::max(0.0, presentMs - snap.cpuPresentMs - snap.cpuReflexMs - snap.cpuPreDxrMs - snap.cpuDxrMs - snap.streamerMs - snap.cpuHooksMs);
     snap.activeTlas    = mTlasInstances.load(std::memory_order_relaxed);
     snap.activeEmit    = mActiveEmitters.load(std::memory_order_relaxed);
     snap.actorDraws    = mActorDraws.load(std::memory_order_relaxed);
@@ -424,6 +428,9 @@ void FrameTelemetry::OnPresent(
         row.cpuDxrMs       = snap.cpuDxrMs;
         row.cpuPresentMs   = snap.cpuPresentMs;
         row.cpuStreamerMs  = snap.streamerMs;
+        row.cpuReflexMs    = snap.cpuReflexMs;
+        row.cpuHooksMs     = snap.cpuHooksMs;
+        row.cpuGameLogicMs = snap.cpuGameLogicMs;
         row.tlasInstances  = snap.activeTlas;
         row.activeEmitters = snap.activeEmit;
         row.actorDraws     = snap.actorDraws;
