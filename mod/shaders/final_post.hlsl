@@ -452,7 +452,7 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     int2   cell    = clamp(int2(floor(faceUv * 16.0)), int2(0, 0), int2(15, 15));
     int2   bt      = (face <= 1u) ? int2(bp.z, bp.y) : ((face <= 3u) ? int2(bp.x, bp.z) : int2(bp.x, bp.y));
     uint2  biWorld  = uint2(bt * 16 + cell) & 3u;
-    uint2  biScreen = uint2(herePx) & 3u;
+    uint2  biScreen = uint2(floor(uv * float2(g_GbufSize))) & 3u;
     float  bWorld   = kBayer4x4D[(biWorld.y << 2u) | biWorld.x];
     float  bScreen  = kBayer4x4D[(biScreen.y << 2u) | biScreen.x];
     float  bVal     = lerp(bWorld, bScreen, smoothstep(12.0, 24.0, viewDist));
@@ -1057,18 +1057,9 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             }
             if (doDetailPost) {
                 hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
-                // WO-020: Stage D Bayer lighting crush + 1.2 optional warm-highlight / cool-shadow hue shift
+                // WO-020: Stage D Bayer lighting crush
                 if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
                     hdr = ApplyStageDBayerCrush(sampleUv, hdr);
-                    if ((g_Flags & POST_FLAG_HUE_SHIFT) != 0u) {
-                        float  hL   = Luminance(hdr);
-                        float  shW  = (1.0 - smoothstep(0.015, 0.22, hL)) * smoothstep(0.001, 0.015, hL);
-                        float  hiW  = smoothstep(0.28, 1.15, hL);
-                        float3 tint = lerp(float3(1.0, 1.0, 1.0), float3(0.86, 0.94, 1.18), shW * 0.52);
-                        tint        = lerp(tint, float3(1.10, 1.03, 0.88), hiW * 0.36 * saturate(dayFwdW + 0.15));
-                        float3 shC  = hdr * tint;
-                        hdr         = shC * (hL * rcp(max(Luminance(shC), 1e-5)));
-                    }
                 }
             }
         }
@@ -1167,6 +1158,23 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     }
     float  satTaper = (g_Saturation > 1.0) ? (1.0 + (g_Saturation - 1.0) * hiTaper) : g_Saturation;
     srgb            = saturate(lerp(Luminance(srgb).xxx, srgb, satTaper));
+    // 1.2 Pixel-Art Hue Shifting (post-tonemap sRGB: cool indigo-blue shadows + warm golden highlights, exempt sky/emissives)
+    if (g_DebugView == 0u && (g_Flags & POST_FLAG_HUE_SHIFT) != 0u && g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
+        int2   hsGp  = UvToGbufPx(sampleUv);
+        float  hsD   = g_Depth0.Load(int3(hsGp, 0));
+        uint   hsPf  = uint(round(g_Color1.Load(int3(hsGp, 0)).a * 255.0));
+        bool   hsOk  = !IsFarSkyDepth(hsD) && ((hsPf & (MAT_EMISSIVE_TIER_MASK | MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND)) == 0u);
+        if (hsOk) {
+            float  sL    = Luminance(srgb);
+            float  shW   = (1.0 - smoothstep(0.08, 0.44, sL)) * smoothstep(0.015, 0.08, sL);
+            float  hiW   = smoothstep(0.42, 0.85, sL) * saturate(smoothstep(-0.08, 0.25, g_PostGradeD.w) + 0.20);
+            float3 shMul = lerp(float3(1.0, 1.0, 1.0), float3(0.76, 0.89, 1.28), shW * 0.72);
+            float3 hiMul = lerp(float3(1.0, 1.0, 1.0), float3(1.14, 1.04, 0.78), hiW * 0.58);
+            float3 shifted = saturate(srgb * shMul * hiMul);
+            float  newL  = max(Luminance(shifted), 1e-4);
+            srgb = saturate(shifted * lerp(1.0, sL * rcp(newL), 0.55));
+        }
+    }
     float  vig     = 1.0 - smoothstep(0.48, 1.18, length(uv - 0.5)) * saturate(0.08 + g_PostGradeA.w);
     srgb          *= vig;
 
@@ -1175,14 +1183,31 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
 
     if (isSelOutlinePx && g_DebugView == 0u) {
         uint selMode = (g_Flags >> 11u) & 3u;
-        if (selMode == 0u) {
-            float  bgL     = Luminance(finalCol);
-            float3 lineCol = (bgL > 0.42) ? float3(0.03, 0.03, 0.04) : float3(0.98, 0.99, 1.00);
-            finalCol       = lerp(finalCol, lineCol, (bgL > 0.42) ? 0.90 : 0.92);
-        } else if (selMode == 1u) {
-            finalCol = lerp(finalCol, float3(1.0, 1.0, 1.0), 0.92);
-        } else if (selMode == 2u) {
-            finalCol = lerp(finalCol, float3(0.0, 0.0, 0.0), 0.85);
+        if (selMode != 3u) {
+            int2 maxPx = int2(g_OutSize) - 1;
+            int2 pI    = int2(px);
+            float3 nL = g_SrcColor5.Load(int3(clamp(pI + int2(-2,  0), 0, maxPx), 0)).rgb;
+            float3 nR = g_SrcColor5.Load(int3(clamp(pI + int2( 2,  0), 0, maxPx), 0)).rgb;
+            float3 nU = g_SrcColor5.Load(int3(clamp(pI + int2( 0, -2), 0, maxPx), 0)).rgb;
+            float3 nD = g_SrcColor5.Load(int3(clamp(pI + int2( 0,  2), 0, maxPx), 0)).rgb;
+            bool allIn = (nL.r > 120.0 && nL.g > 120.0 && nL.b > 120.0) &&
+                         (nR.r > 120.0 && nR.g > 120.0 && nR.b > 120.0) &&
+                         (nU.r > 120.0 && nU.g > 120.0 && nU.b > 120.0) &&
+                         (nD.r > 120.0 && nD.g > 120.0 && nD.b > 120.0);
+            if (!allIn) {
+                if (selMode == 0u) {
+                    float  bgL     = Luminance(finalCol);
+                    float3 lineCol = (bgL > 0.42) ? float3(0.03, 0.03, 0.04) : float3(0.98, 0.99, 1.00);
+                    finalCol       = lerp(finalCol, lineCol, (bgL > 0.42) ? 0.90 : 0.92);
+                } else if (selMode == 1u) {
+                    finalCol = lerp(finalCol, float3(1.0, 1.0, 1.0), 0.92);
+                } else if (selMode == 2u) {
+                    finalCol = lerp(finalCol, float3(0.0, 0.0, 0.0), 0.85);
+                }
+            } else {
+                float  bgL = Luminance(finalCol);
+                finalCol   = lerp(finalCol, (bgL > 0.55) ? float3(0.08, 0.08, 0.10) : float3(0.95, 0.97, 1.00), 0.07);
+            }
         }
     }
     if ((g_Flags & POST_FLAG_VERSION_BADGE) != 0u) {

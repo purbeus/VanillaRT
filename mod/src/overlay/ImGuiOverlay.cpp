@@ -536,8 +536,8 @@ void ImGuiOverlay::DrawSettingsWindow() {
                     ImGui::Text("Glass / Post:   %.2f / %.2f ms", t.glassMs, t.postMs);
                     ImGui::Text("PreHUD Copy:    %.2f ms", t.prehudMs);
                     ImGui::Text("Mojang Pre/Mid/Fwd/Post: %.2f / %.2f / %.2f / %.2f ms", t.mojangPreMs, t.mojangMidMs, t.mojangFwdMs, t.mojangPostMs);
-                    ImGui::Text("CPU Streamer:   %.2f ms", t.streamerMs);
-                    ImGui::Text("CPU Reflex/Hooks/Game: %.2f / %.2f / %.2f ms", t.cpuReflexMs, t.cpuHooksMs, t.cpuGameLogicMs);
+                    ImGui::Text("CPU Hooks/Strm: %.2f / %.2f ms", t.cpuHooksMs, t.streamerMs);
+                    ImGui::Text("CPU Game/Reflx: %.2f / %.2f ms", t.cpuGameLogicMs, t.cpuReflexMs);
                     ImGui::Columns(1);
 
                     // 4. 240-Frame Rolling Sparklines

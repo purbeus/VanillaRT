@@ -20,7 +20,7 @@ struct VanillaRTSettings {
     int   dlssRrPreset        = 1; // 0=PresetD, 1=PresetE (Balanced), 2=PresetF (Transformer HQ), 3=eDefault
     int   reflexMode          = 1; // w88: 0=Off, 1=On (Low Latency), 2=On + Boost
     int   postAaMode          = 1; // w89: 0=Off, 1=Silhouette (DitherTracer), 2=Full FXAA
-    bool  subpixelUnpackJitter = true; // w89: Exact 2x2/3x3 native-4K sub-pixel unpack jitter for DLSS-RR AA
+    bool  subpixelUnpackJitter = false; // w89f: Opt-in experimental 2x2/3x3 unpack jitter (default OFF for rock-steady 4K final)
     int   selectionOutlineMode = 0; // w89: 0=Dynamic Contrast, 1=White, 2=Classic Black, 3=Off
     int   skyDitherMode        = 0; // 1.2: 0=Subtle Screen-Space, 1=Crisp Pixel-Art, 2=Off
     int   moonPhaseOverride    = -1;// 1.2: -1=Auto (World), 0..7=Full..Waxing Gibbous

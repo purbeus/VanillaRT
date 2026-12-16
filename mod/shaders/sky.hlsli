@@ -489,6 +489,16 @@ float3 EvaluateBlockyVerticalAurora(
 
     float elevMask = smoothstep(0.05, 0.22, dir.y) * (1.0 - smoothstep(0.78, 0.96, dir.y));
     float intensity = ribbon * rayShim * elevMask;
+    if (sDmA != 2u) {
+        int2  aurPx  = SkyScreenBayerCoords(dir, sDmA);
+        float bThr   = SkyBayerValue(uint2(aurPx));
+        float steps  = (sDmA == 1u) ? 7.0 : 12.0;
+        intensity    = floor(saturate(intensity) * steps + bThr) * rcp(steps);
+        float qH     = floor(saturate(rayH) * 5.0 + bThr) * 0.20;
+        aurCol       = lerp(colPink, colGreen, smoothstep(0.10, 0.38, qH));
+        aurCol       = lerp(aurCol, colCyan, smoothstep(0.50, 0.78, qH));
+        aurCol       = lerp(aurCol, colViolet, smoothstep(0.76, 0.98, qH) * 0.72);
+    }
     return aurCol * (intensity * 0.28 * effNight * auroraStrength);
 }
 

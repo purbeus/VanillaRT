@@ -1507,7 +1507,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetPipelineState(
     ID3D12GraphicsCommandList* self,
     ID3D12PipelineState*       pPipelineState
 ) {
-    const bool profHook = (g_InternalCallDepth == 0) && core::FrameTelemetry::Instance().IsBenchCapturing();
+    const bool profHook = (g_InternalCallDepth == 0) && (core::FrameTelemetry::Instance().IsBenchCapturing() || overlay::ImGuiOverlay::Instance().IsVisible());
     LARGE_INTEGER hp0{}, hp1{};
     if (profHook) QueryPerformanceCounter(&hp0);
     if (g_InternalCallDepth == 0) { RenderDragonFrontend::Instance().OnSetPipelineState(self, pPipelineState); }
@@ -2029,7 +2029,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookDrawIndexedInstanced(
     UINT                       StartInstanceLocation
 ) {
     auto& hook = Instance();
-    const bool profDraw = (g_InternalCallDepth == 0) && core::FrameTelemetry::Instance().IsBenchCapturing();
+    const bool profDraw = (g_InternalCallDepth == 0) && (core::FrameTelemetry::Instance().IsBenchCapturing() || overlay::ImGuiOverlay::Instance().IsVisible());
     LARGE_INTEGER hd0{}, hd1{};
     if (profDraw) QueryPerformanceCounter(&hd0);
     if (g_InternalCallDepth == 0) {
@@ -2219,7 +2219,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookOMSetRenderTargets(
         return;
     }
 
-    const bool profOm = core::FrameTelemetry::Instance().IsBenchCapturing();
+    const bool profOm = core::FrameTelemetry::Instance().IsBenchCapturing() || overlay::ImGuiOverlay::Instance().IsVisible();
     LARGE_INTEGER ho0{}, ho1{};
     if (profOm) QueryPerformanceCounter(&ho0);
     if (RenderDragonDumper::Instance().IsRecording()) {

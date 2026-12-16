@@ -140,7 +140,8 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         const bool isUiKeep  = (kUiKeepSet.find(fn) != kUiKeepSet.end());
         const bool isActor   = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
         const bool isWater   = (fn == "WaterPrepass.material.bin");
-        const bool isSelMat  = (fn == "BlockSelectionOutline.material.bin" || fn == "BlockOutlineSelection.material.bin");
+        const bool isSelMat  = (fn == "BlockSelectionOutline.material.bin" || fn == "BlockOutlineSelection.material.bin" ||
+                                fn == "BlockSelectionOverlay.material.bin" || fn == "BlockSelectionOverlayBlockEntity.material.bin");
         std::ifstream mf(ent.path(), std::ios::binary); if (!mf.is_open()) continue;
         std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
         for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
@@ -184,9 +185,9 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
     for (const auto& d : csNeutExpCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_NeutralExposureDigests.insert(d); }
     char mdbuf[224]{};
     std::snprintf(mdbuf, sizeof(mdbuf),
-        "[RD_PSO_DIGESTS] matDir=\"%s\" actor=%zu vol=%zu exp=%zu",
+        "[RD_PSO_DIGESTS] matDir=\"%s\" actor=%zu sel=%zu vol=%zu exp=%zu",
         matDir.string().c_str(),
-        g_ActorPrepassDigests.size(), g_NeutralVolumeDigests.size(), g_NeutralExposureDigests.size());
+        g_ActorPrepassDigests.size(), g_SelOutlineDigests.size(), g_NeutralVolumeDigests.size(), g_NeutralExposureDigests.size());
     D3D12ArkeHook::LogInfoLine(mdbuf);
 }
 bool IsUiKeepShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
