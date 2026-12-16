@@ -463,22 +463,28 @@ float3 EvaluateBlockyVerticalAurora(
         return col * (curtain * 0.32 * auroraStrength * flashBoost);
     }
 
-    // Overworld: Curved overhead sky-spanning auroral bands (d.y 0.06..0.88) in crisp vertical pixel rays
+    // Overworld: Slowly shifting & rippling overhead auroral ribbons (d.y 0.06..0.88) in crisp vertical pixel rays
     if (dir.y < 0.04) return float3(0.0, 0.0, 0.0);
+    float  tFlow   = timeSec * 0.14;
+    float  tShim   = timeSec * 0.55;
     float2 skyProj = dir.xz * rcp(max(dir.y + 0.22, 0.22));
     float  rayIdx  = floor(azNorm * 144.0);
     float  rayAng  = (rayIdx + 0.5) * (6.2831853 / 144.0);
-    float  rayShim = 0.68 + 0.32 * sin(rayAng * 19.0 + tSlow * 3.4 + sin(rayAng * 7.0 - tSlow * 1.9));
+    float  rayShim = 0.62 + 0.38 * sin(rayAng * 17.0 + tShim * 1.15 + 1.35 * sin(rayAng * 5.0 - tFlow * 1.3));
 
-    // Two sweeping arcs curving across the upper hemisphere
-    float arc1Coord = skyProj.y * 0.95 + 0.36 * sin(skyProj.x * 1.35 + tSlow * 0.95) + 0.16 * cos(skyProj.x * 2.7 - tSlow * 0.70) - 0.32;
-    float arc2Coord = skyProj.y * 0.85 - 0.32 * sin(skyProj.x * 1.10 - tSlow * 0.80 + 1.2) + 0.14 * sin(skyProj.x * 3.1 + tSlow * 0.60) + 0.28;
+    // Two sweeping arcs slowly drifting & swaying across the upper hemisphere
+    float driftX1   = skyProj.x + tFlow * 0.22;
+    float driftX2   = skyProj.x - tFlow * 0.18;
+    float sway1     = 0.09 * sin(tFlow * 0.65);
+    float sway2     = 0.08 * cos(tFlow * 0.52 + 1.4);
+    float arc1Coord = skyProj.y * 0.95 + 0.36 * sin(driftX1 * 1.35 + tFlow * 0.55) + 0.16 * cos(driftX1 * 2.5 - tFlow * 0.42) - 0.32 + sway1;
+    float arc2Coord = skyProj.y * 0.85 - 0.32 * sin(driftX2 * 1.10 - tFlow * 0.48 + 1.2) + 0.14 * sin(driftX2 * 2.9 + tFlow * 0.36) + 0.28 + sway2;
     float band1 = exp(-pow(arc1Coord * 3.6, 2.0));
     float band2 = exp(-pow(arc2Coord * 3.2, 2.0)) * 0.78;
     float ribbon = saturate(max(band1, band2) * 1.25);
 
-    // Altitude-true Earth auroral emission colors along each vertical ray
-    float rayH = saturate(ribbon * (0.75 + 0.45 * rayShim));
+    // Altitude-true Earth auroral emission colors with gentle breathing along each vertical ray
+    float rayH = saturate(ribbon * (0.72 + 0.42 * rayShim + 0.08 * sin(tShim * 0.7 + rayAng * 3.0)));
     float3 colPink   = float3(0.96, 0.24, 0.54); // lower nitrogen fringe
     float3 colGreen  = float3(0.14, 0.96, 0.56); // 557.7nm oxygen emerald core
     float3 colCyan   = float3(0.16, 0.86, 0.92); // upper-mid cyan transition

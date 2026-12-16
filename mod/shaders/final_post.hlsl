@@ -1165,13 +1165,14 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         uint   hsPf  = uint(round(g_Color1.Load(int3(hsGp, 0)).a * 255.0));
         bool   hsOk  = !IsFarSkyDepth(hsD) && ((hsPf & (MAT_EMISSIVE_TIER_MASK | MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND)) == 0u);
         if (hsOk) {
-            float  sL    = Luminance(srgb);
-            float  shW   = (1.0 - smoothstep(0.08, 0.44, sL)) * smoothstep(0.015, 0.08, sL);
-            float  hiW   = smoothstep(0.42, 0.85, sL) * saturate(smoothstep(-0.08, 0.25, g_PostGradeD.w) + 0.20);
-            float3 shMul = lerp(float3(1.0, 1.0, 1.0), float3(0.76, 0.89, 1.28), shW * 0.72);
-            float3 hiMul = lerp(float3(1.0, 1.0, 1.0), float3(1.14, 1.04, 0.78), hiW * 0.58);
+            float  hsGain = float((g_Flags >> 14u) & 0xFFu) * (2.0 / 255.0);
+            float  sL     = Luminance(srgb);
+            float  shW    = (1.0 - smoothstep(0.08, 0.44, sL)) * smoothstep(0.015, 0.08, sL);
+            float  hiW    = smoothstep(0.42, 0.85, sL) * saturate(smoothstep(-0.08, 0.25, g_PostGradeD.w) + 0.20);
+            float3 shMul  = lerp(float3(1.0, 1.0, 1.0), float3(0.76, 0.89, 1.28), saturate(shW * 0.72 * hsGain));
+            float3 hiMul  = lerp(float3(1.0, 1.0, 1.0), float3(1.14, 1.04, 0.78), saturate(hiW * 0.58 * hsGain));
             float3 shifted = saturate(srgb * shMul * hiMul);
-            float  newL  = max(Luminance(shifted), 1e-4);
+            float  newL   = max(Luminance(shifted), 1e-4);
             srgb = saturate(shifted * lerp(1.0, sL * rcp(newL), 0.55));
         }
     }

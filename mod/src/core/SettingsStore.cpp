@@ -30,6 +30,7 @@ void ClampSettings(VanillaRTSettings& s) noexcept {
     s.skyDitherMode        = std::clamp(s.skyDitherMode, 0, 2);
     s.moonPhaseOverride    = std::clamp(s.moonPhaseOverride, -1, 7);
     s.auroraMode           = std::clamp(s.auroraMode, 0, 2);
+    s.hueShiftStrength     = std::clamp(s.hueShiftStrength, 0.0f, 2.0f);
     s.directLightSamples   = std::clamp(s.directLightSamples, 0, 2);
     s.volumetricQuality    = std::clamp(s.volumetricQuality, 0, 2);
     s.reflectionQuality    = std::clamp(s.reflectionQuality, 0, 2);
@@ -306,6 +307,7 @@ bool SettingsStore::Save() const {
     out << "  \"moonPhaseOverride\": " << s.moonPhaseOverride << ",\n";
     out << "  \"auroraMode\": " << s.auroraMode << ",\n";
     out << "  \"enableHueShift\": " << bStr(s.enableHueShift) << ",\n";
+    out << "  \"hueShiftStrength\": " << s.hueShiftStrength << ",\n";
     out << "  \"halfRateGi\": " << bStr(s.halfRateGi) << ",\n";
     out << "  \"directLightSamples\": " << s.directLightSamples << ",\n";
     out << "  \"volumetricQuality\": " << s.volumetricQuality << ",\n";
@@ -496,6 +498,7 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getInt("moonPhaseOverride", out.moonPhaseOverride);
     getInt("auroraMode", out.auroraMode);
     getBool("enableHueShift", out.enableHueShift);
+    getFloat("hueShiftStrength", out.hueShiftStrength);
     getBool("halfRateGi", out.halfRateGi);
     getInt("directLightSamples", out.directLightSamples);
     getInt("volumetricQuality", out.volumetricQuality);

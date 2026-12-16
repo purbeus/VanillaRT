@@ -15,7 +15,7 @@ inline VanillaRTSettings MakeDefaultVanillaRTSettings() {
     s.dlssRrPreset = 1;
     s.reflexMode = 1;
     s.postAaMode = 1;
-    s.subpixelUnpackJitter = true;
+    s.subpixelUnpackJitter = false;
     s.selectionOutlineMode = 0;
     s.directLightSamples = 1;
     s.volumetricQuality = 1;

@@ -141,7 +141,8 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         const bool isActor   = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
         const bool isWater   = (fn == "WaterPrepass.material.bin");
         const bool isSelMat  = (fn == "BlockSelectionOutline.material.bin" || fn == "BlockOutlineSelection.material.bin" ||
-                                fn == "BlockSelectionOverlay.material.bin" || fn == "BlockSelectionOverlayBlockEntity.material.bin");
+                                fn == "BlockSelectionOverlay.material.bin" || fn == "BlockSelectionOverlayBlockEntity.material.bin" ||
+                                fn == "CameraAimAssistHighlight.material.bin");
         std::ifstream mf(ent.path(), std::ios::binary); if (!mf.is_open()) continue;
         std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
         for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
@@ -367,9 +368,25 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
     if (tl_CreatingSelPso || !mEnabled || desc == nullptr || pso == nullptr) return;
     EnsureSkipMaterialDigestsLoaded();
     PsoClass cls = PsoClass::Unknown;
+    if (desc->PrimitiveTopologyType == D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE && device != nullptr) {
+        static std::atomic<uint32_t> sLinePsoLog{ 0u };
+        if (sLinePsoLog.fetch_add(1u, std::memory_order_relaxed) < 12u) {
+            const std::string vh = (desc->VS.pShaderBytecode && desc->VS.BytecodeLength >= 32u) ? ExtractDxbcHex16(desc->VS.pShaderBytecode, desc->VS.BytecodeLength) : std::string("none");
+            const std::string ph = (desc->PS.pShaderBytecode && desc->PS.BytecodeLength >= 32u) ? ExtractDxbcHex16(desc->PS.pShaderBytecode, desc->PS.BytecodeLength) : std::string("none");
+            char lbuf[256]{};
+            std::snprintf(lbuf, sizeof(lbuf), "[RD_LINE_PSO] via=%s nRT=%u rtv0=%u dsv=%u vs=%.12s ps=%.12s",
+                (streamDesc != nullptr) ? "stream" : "gfxDesc", static_cast<unsigned>(desc->NumRenderTargets),
+                (desc->NumRenderTargets > 0u) ? static_cast<unsigned>(desc->RTVFormats[0]) : 0u,
+                static_cast<unsigned>(desc->DSVFormat), vh.c_str(), ph.c_str());
+            D3D12ArkeHook::LogInfoLine(lbuf);
+        }
+    }
+    const bool isLineWorldPso = (desc->PrimitiveTopologyType == D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE &&
+                                 desc->DSVFormat != DXGI_FORMAT_UNKNOWN && desc->NumRenderTargets == 1u &&
+                                 (desc->RTVFormats[0] == DXGI_FORMAT_R11G11B10_FLOAT || desc->RTVFormats[0] == DXGI_FORMAT_R16G16B16A16_FLOAT));
     if (IsUiKeepShader(desc->VS, desc->PS)) {
         cls = PsoClass::UiKeep;
-    } else if (IsSelectionOutlineShader(desc->VS, desc->PS)) {
+    } else if (IsSelectionOutlineShader(desc->VS, desc->PS) || isLineWorldPso) {
         cls = PsoClass::SelectionOutline;
     } else if (IsExactSkipShader(desc->VS, desc->PS)) {
         cls = PsoClass::ExactSkip;

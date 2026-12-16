@@ -602,6 +602,9 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 const char* aurModes[] = { "Auto (Cold Biomes / Full Moon)", "Always (Every Night)", "Off" };
                 changed |= ImGui::Combo("Overworld Auroras", &s.auroraMode, aurModes, 3);
                 changed |= ImGui::Checkbox("Pixel-Art Hue Shifting (Warm Hi / Cool Shadow)", &s.enableHueShift);
+                if (s.enableHueShift) {
+                    changed |= ImGui::SliderFloat("Hue Shift Intensity", &s.hueShiftStrength, 0.00f, 2.00f, "%.2fx");
+                }
                 ImGui::SeparatorText("Texel-Locked Stylization & Surface Bevels");
                 changed |= ImGui::Checkbox("Post-DLSS 16x16 Texel Snap", &s.enablePostDlssSnap);
                 changed |= ImGui::Checkbox("Native 1/8-Texel Normal Relief", &s.enableGeneratedNormals);

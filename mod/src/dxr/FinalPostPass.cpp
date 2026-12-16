@@ -587,7 +587,8 @@ void FinalPostPass::Dispatch(
         (bindPreFwdHdr ? (1u << 7) : 0u) | ((handDepthInput != nullptr) ? (1u << 8) : 0u) |
         ((static_cast<uint32_t>(std::clamp(settings.postAaMode, 0, 2)) & 3u) << 9u) |
         ((static_cast<uint32_t>(std::clamp(settings.selectionOutlineMode, 0, 3)) & 3u) << 11u) |
-        ((!smoothPt && settings.enableHueShift) ? (1u << 13) : 0u);
+        ((!smoothPt && settings.enableHueShift && settings.hueShiftStrength > 0.005f) ? (1u << 13) : 0u) |
+        ((static_cast<uint32_t>(std::clamp(settings.hueShiftStrength * 127.5f + 0.5f, 0.0f, 255.0f)) & 0xFFu) << 14u);
     cb.bloomQuality       = static_cast<uint32_t>(std::clamp(settings.bloomQuality, 0, 2));
     cb.debugView          = static_cast<uint32_t>(std::clamp(settings.debugView, 0, 7));
     cb.eyeMedium          = static_cast<uint32_t>(std::clamp(eyeMedium, 0, 2));

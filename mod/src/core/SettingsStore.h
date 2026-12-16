@@ -26,6 +26,7 @@ struct VanillaRTSettings {
     int   moonPhaseOverride    = -1;// 1.2: -1=Auto (World), 0..7=Full..Waxing Gibbous
     int   auroraMode           = 0; // 1.2: 0=Auto (Cold/Full Moon), 1=Always, 2=Off
     bool  enableHueShift       = true; // 1.2: Stage-D pixel-art warm-highlight/cool-shadow hue shift
+    float hueShiftStrength     = 1.00f;// 1.2: Hue shift intensity [0.0..2.0]
     bool  halfRateGi          = false; // w75: Checkerboard 0.5 spp quad-shared 1-bounce GI under DLSS-RR (default off for v1.0.0 fidelity)
     int   directLightSamples  = 1; // 0=Low(2+2), 1=Balanced(4+2), 2=High(8+4)
     int   volumetricQuality   = 1; // 0=Off, 1=Performance, 2=High
