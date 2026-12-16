@@ -53,6 +53,7 @@ std::unordered_set<std::string>         g_SkipComputeDigests;
 std::unordered_set<std::string>         g_NeutralVolumeDigests;
 std::unordered_set<std::string>         g_NeutralExposureDigests;
 std::unordered_set<std::string>         g_KeepUiDigests;
+std::unordered_set<std::string>         g_SelOutlineDigests;
 std::atomic<bool>                       g_SkipDigestsLoaded{ false };
 bool IsComputeDxbc(const uint8_t* b, size_t len) noexcept {
     if (b == nullptr || len < 36u) return false;
@@ -126,7 +127,7 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "ActorPatternGlintPrepass.material.bin", "ActorPatternPrepass.material.bin",
         "ActorTintPrepass.material.bin"
     };
-    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed, waterCand, nonWaterUsed;
+    std::unordered_set<std::string> skipCand, keepUsed, actorCand, nonActorUsed, waterCand, nonWaterUsed, selCand, nonSelUsed;
     std::unordered_set<std::string> csSkipCand, csNeutVolCand, csNeutExpCand, csKeepUsed;
     for (const auto& ent : std::filesystem::directory_iterator(matDir, ec)) {
         if (!ent.is_regular_file()) continue;
@@ -139,6 +140,7 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         const bool isUiKeep  = (kUiKeepSet.find(fn) != kUiKeepSet.end());
         const bool isActor   = (kActorPrepassSet.find(fn) != kActorPrepassSet.end());
         const bool isWater   = (fn == "WaterPrepass.material.bin");
+        const bool isSelMat  = (fn == "BlockSelectionOutline.material.bin" || fn == "BlockOutlineSelection.material.bin");
         std::ifstream mf(ent.path(), std::ios::binary); if (!mf.is_open()) continue;
         std::vector<uint8_t> buf((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
         for (size_t o = 0u; o + 32u <= buf.size(); ++o) {
@@ -165,6 +167,7 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
                         if (isUiKeep) g_KeepUiDigests.insert(d);
                         if (isSkip) skipCand.insert(d); else keepUsed.insert(d);
                         if (isWater) waterCand.insert(d); else nonWaterUsed.insert(d);
+                        if (isSelMat) selCand.insert(d); else nonSelUsed.insert(d);
                         if (isActor) actorCand.insert(std::move(d)); else nonActorUsed.insert(std::move(d));
                     }
                     o += sz - 1u;
@@ -175,6 +178,7 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
     for (const auto& d : skipCand)      { if (keepUsed.find(d) == keepUsed.end()) g_SkipMatDigests.insert(d); }
     for (const auto& d : actorCand)     { if (nonActorUsed.find(d) == nonActorUsed.end()) g_ActorPrepassDigests.insert(d); }
     for (const auto& d : waterCand)     { if (nonWaterUsed.find(d) == nonWaterUsed.end()) g_WaterPrepassDigests.insert(d); }
+    for (const auto& d : selCand)       { if (nonSelUsed.find(d) == nonSelUsed.end()) g_SelOutlineDigests.insert(d); }
     for (const auto& d : csSkipCand)    { if (csKeepUsed.find(d) == csKeepUsed.end()) g_SkipComputeDigests.insert(d); }
     for (const auto& d : csNeutVolCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_NeutralVolumeDigests.insert(d); }
     for (const auto& d : csNeutExpCand) { if (csKeepUsed.find(d) == csKeepUsed.end()) g_NeutralExposureDigests.insert(d); }
@@ -232,8 +236,8 @@ bool IsSelectionOutlineShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADE
         "3809CF344F02D7C270E27CAC56E4D8D3",
         "496C3DE6FEE40E4B59C440001A78E4F5",
     };
-    if (vs.pShaderBytecode && vs.BytecodeLength >= 32u && kSelDigests.count(ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength))) return true;
-    if (ps.pShaderBytecode && ps.BytecodeLength >= 32u && kSelDigests.count(ExtractDxbcHex16(ps.pShaderBytecode, ps.BytecodeLength))) return true;
+    if (vs.pShaderBytecode && vs.BytecodeLength >= 32u) { const auto h = ExtractDxbcHex16(vs.pShaderBytecode, vs.BytecodeLength); if (kSelDigests.count(h) || g_SelOutlineDigests.count(h)) return true; }
+    if (ps.pShaderBytecode && ps.BytecodeLength >= 32u) { const auto h = ExtractDxbcHex16(ps.pShaderBytecode, ps.BytecodeLength); if (kSelDigests.count(h) || g_SelOutlineDigests.count(h)) return true; }
     return false;
 }
 struct FeSubobjLayout {

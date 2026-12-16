@@ -17,6 +17,7 @@ static const uint FINAL_POST_FLAG_BAYER_CRUSH = 1u << 5;
 static const uint POST_FLAG_D3D12_Y_DOWN        = 1u << 6;
 static const uint POST_FLAG_HAS_FORWARD_HDR     = 1u << 7;
 static const uint POST_FLAG_HAS_HAND_DEPTH      = 1u << 8;
+static const uint POST_FLAG_HUE_SHIFT           = 1u << 13;
 
 cbuffer FinalPostCB : register(b0) {
     row_major float4x4 g_ViewProj;
@@ -855,6 +856,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         float dayFwdW = smoothstep(-0.08, 0.25, sunEl);
         bool isFwdOverlayHand = isHandPx;
         bool isRailRelit      = false;
+        bool isOpaqueFwdDrawn = false;
         float beaconW         = 0.0;
         if (!isFwdOverlayHand && !isSelOutlinePx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             float c7Chk = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
@@ -963,12 +965,11 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                             }
                             float3 basePortal = fwdAdd * (2.60 * rcp(1.0 + fLum * 0.85));
                             hdr = preF * 0.32 + basePortal + vortex * saturate(0.45 + fLum * 1.8);
-                        } else if (!isSkyDepth && beaconW <= 0.001 && ((!isActorFwd && max(preLum, prePeak * 0.72) > 2.0 && hdrLum < preLum) || (prePeak > 2.8 && hdrPeak < prePeak * 0.88))) {
-                            // w83/w86: Preserve glowing VanillaRT cores & full-height HDR beacon beams (white & saturated stained-glass hues) if forward 0.20x overlay darkened hdr < preF
+                        } else if (!isSkyDepth && !isActorFwd && beaconW <= 0.001 && hdrLum > preLum * 0.45 && ((max(preLum, prePeak * 0.72) > 2.0 && hdrLum < preLum) || (prePeak > 2.8 && hdrPeak < prePeak * 0.88))) {
+                            // w89e: Preserve glowing VanillaRT cores under faint 0.20x veils without letting lanterns punch through solid opaque banners
                             hdr = preF;
                         } else {
-                            // w80: Calibrated for 0.90 neutral adaptation (0.20x pre-exposure) + deterministic sun-elevation scaling
-                            // and indoor room-anchored ceiling so unshadowed Mojang sun never makes indoor banners/cauldrons/smoke glow.
+                            // w89e: Solid opaque forward cloth/entities (banners, signs) use scene-uniform ceiling (zero per-pixel preLum watermark bleed!)
                             float darkOverlayW = smoothstep(0.0005, 0.004, preLum - hdrLum);
                             float dropW        = smoothstep(0.0005, 0.004, -minChanDrop);
                             float chromaW      = smoothstep(0.006, 0.022, hdrChroma);
@@ -976,23 +977,20 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                                 ? smoothstep(preLum * 1.15 + 0.004, preLum * 1.35 + 0.016, hdrLum)
                                 : 0.0;
                             float opaqueBrightW = (!isSkyDepth)
-                                ? smoothstep(0.045, 0.11, hdrLum - preLum)
+                                ? smoothstep(0.035, 0.095, hdrLum - preLum)
                                 : 0.0;
                             float opaqueFwdW    = isActorFwd ? 1.0 : saturate(max(max(darkOverlayW, dropW), max(chromaW, max(opaqueDarkW, opaqueBrightW))));
+                            if (opaqueFwdW > 0.50) { isOpaqueFwdDrawn = true; }
 
-                            float  fwdDayCal = lerp(1.55, 0.80, dayFwdW);
-                            float  roomCeil  = isSkyDepth
+                            float  fwdDayCal  = lerp(1.55, 0.80, dayFwdW);
+                            float  roomCeil   = isSkyDepth
                                 ? 4.00
                                 : lerp(max(preLum * 2.6 + 0.16, 0.30), 2.50, smoothstep(0.35, 0.95, preLum));
-                            float3 opaqueCol = hdr * fwdDayCal;
-                            float  fOutLum   = Luminance(opaqueCol);
-                            if (fOutLum > roomCeil) {
-                                opaqueCol *= (roomCeil + (fOutLum - roomCeil) * 0.20) * rcp(max(fOutLum, 1e-4));
-                                fOutLum    = Luminance(opaqueCol);
-                            }
-                            float minFloor = clamp(preLum * 0.14, 0.015, 0.18);
-                            if (fOutLum < minFloor && fOutLum > 1e-4) {
-                                opaqueCol *= (minFloor * rcp(fOutLum));
+                            float  opaqueCeil = isSkyDepth ? 4.00 : lerp(0.95, 2.20, dayFwdW);
+                            float3 opaqueCol  = hdr * fwdDayCal;
+                            float  fOutLum    = Luminance(opaqueCol);
+                            if (fOutLum > opaqueCeil) {
+                                opaqueCol *= (opaqueCeil + (fOutLum - opaqueCeil) * 0.20) * rcp(max(fOutLum, 1e-4));
                             }
 
                             float3 smokeCol = opaqueCol;
@@ -1044,10 +1042,10 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 float roll = (1.20 + (hLum - 1.20) * 0.25) * rcp(hLum);
                 hdr *= roll;
             }
-        } else if (!isRailRelit && (beaconW <= 0.25) && g_DebugView != 2u) {
+        } else if (!isRailRelit && !isOpaqueFwdDrawn && (beaconW <= 0.25) && g_DebugView != 2u) {
             bool doDetailPost = true;
             if (g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
-                int2   gpChk = clamp(int2(floor(sampleUv * float2(g_GbufSize))), int2(0, 0), int2(g_GbufSize) - 1);
+                int2   gpChk = UvToGbufPx(sampleUv);
                 float  dChk  = g_Depth0.Load(int3(gpChk, 0));
                 float4 c1Chk = g_Color1.Load(int3(gpChk, 0));
                 float4 c3Chk = g_Color3.Load(int3(gpChk, 0));
@@ -1059,9 +1057,18 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             }
             if (doDetailPost) {
                 hdr = ApplyTexelSnapAndNormalRelief(sampleUv, hdr);
-                // WO-020: Stage D Bayer lighting crush (exempt first-person held item & relit forward rails)
+                // WO-020: Stage D Bayer lighting crush + 1.2 optional warm-highlight / cool-shadow hue shift
                 if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
                     hdr = ApplyStageDBayerCrush(sampleUv, hdr);
+                    if ((g_Flags & POST_FLAG_HUE_SHIFT) != 0u) {
+                        float  hL   = Luminance(hdr);
+                        float  shW  = (1.0 - smoothstep(0.015, 0.22, hL)) * smoothstep(0.001, 0.015, hL);
+                        float  hiW  = smoothstep(0.28, 1.15, hL);
+                        float3 tint = lerp(float3(1.0, 1.0, 1.0), float3(0.86, 0.94, 1.18), shW * 0.52);
+                        tint        = lerp(tint, float3(1.10, 1.03, 0.88), hiW * 0.36 * saturate(dayFwdW + 0.15));
+                        float3 shC  = hdr * tint;
+                        hdr         = shC * (hL * rcp(max(Luminance(shC), 1e-5)));
+                    }
                 }
             }
         }

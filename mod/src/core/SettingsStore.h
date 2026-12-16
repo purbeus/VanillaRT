@@ -22,6 +22,10 @@ struct VanillaRTSettings {
     int   postAaMode          = 1; // w89: 0=Off, 1=Silhouette (DitherTracer), 2=Full FXAA
     bool  subpixelUnpackJitter = true; // w89: Exact 2x2/3x3 native-4K sub-pixel unpack jitter for DLSS-RR AA
     int   selectionOutlineMode = 0; // w89: 0=Dynamic Contrast, 1=White, 2=Classic Black, 3=Off
+    int   skyDitherMode        = 0; // 1.2: 0=Subtle Screen-Space, 1=Crisp Pixel-Art, 2=Off
+    int   moonPhaseOverride    = -1;// 1.2: -1=Auto (World), 0..7=Full..Waxing Gibbous
+    int   auroraMode           = 0; // 1.2: 0=Auto (Cold/Full Moon), 1=Always, 2=Off
+    bool  enableHueShift       = true; // 1.2: Stage-D pixel-art warm-highlight/cool-shadow hue shift
     bool  halfRateGi          = false; // w75: Checkerboard 0.5 spp quad-shared 1-bounce GI under DLSS-RR (default off for v1.0.0 fidelity)
     int   directLightSamples  = 1; // 0=Low(2+2), 1=Balanced(4+2), 2=High(8+4)
     int   volumetricQuality   = 1; // 0=Off, 1=Performance, 2=High

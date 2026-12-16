@@ -776,7 +776,12 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
         sunDir[0] = -sx;
         sunDir[1] = -sy;
         sunDir[2] = -sz;
-        const float moonFade = smoothstepf(-0.06f, -0.20f, sy);
+        const auto mSnap = core::SettingsStore::Instance().Snapshot();
+        const uint32_t mPh = (mSnap.moonPhaseOverride >= 0)
+            ? static_cast<uint32_t>(mSnap.moonPhaseOverride & 7)
+            : (static_cast<uint32_t>(std::lround(std::clamp(moonPhaseNorm, 0.0f, 1.0f) * 8.0f)) & 7u);
+        static constexpr float kPhaseBright[8] = { 1.00f, 0.88f, 0.72f, 0.58f, 0.48f, 0.58f, 0.72f, 0.88f };
+        const float moonFade = smoothstepf(-0.06f, -0.20f, sy) * kPhaseBright[mPh];
         sunRad[0] = 0.09f * moonFade;
         sunRad[1] = 0.11f * moonFade;
         sunRad[2] = 0.18f * moonFade;
@@ -806,12 +811,26 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
 
     constexpr float kSunAngularRadiusRad = 0.00465f;
     g_Bridge->SetEnvironment(sunDir, kSunAngularRadiusRad, sunRad, envSunEl, skyZen, rain, skyHor, timeOfDay);
-    g_Bridge->SetMoonPhaseNorm(moonPhaseNorm);
 
     // Push BiomeAtmosphereStore + CloudShapeStore + todKeyframes + End Light Flash
     auto& biomeStore = core::BiomeArchetypeStore::Instance();
     auto& cloudStore = core::CloudShapeStore::Instance();
     const core::VanillaRTSettings snapSettings = core::SettingsStore::Instance().Snapshot();
+    const uint32_t effMoonPh = (snapSettings.moonPhaseOverride >= 0)
+        ? static_cast<uint32_t>(snapSettings.moonPhaseOverride & 7)
+        : (static_cast<uint32_t>(std::lround(std::clamp(moonPhaseNorm, 0.0f, 1.0f) * 8.0f)) & 7u);
+    auto isColdStr = [](std::string_view bn) noexcept -> bool {
+        return bn.find("snow") != std::string_view::npos || bn.find("ice") != std::string_view::npos ||
+               bn.find("frozen") != std::string_view::npos || bn.find("taiga") != std::string_view::npos ||
+               bn.find("grove") != std::string_view::npos || bn.find("peaks") != std::string_view::npos ||
+               bn.find("tundra") != std::string_view::npos || bn.find("cold") != std::string_view::npos;
+    };
+    const uint32_t skySubCode =
+        (static_cast<uint32_t>(std::clamp(snapSettings.skyDitherMode, 0, 2)) & 3u) |
+        ((static_cast<uint32_t>(std::clamp(snapSettings.auroraMode, 0, 2)) & 3u) << 2u) |
+        ((isColdStr(biomeName) ? 1u : 0u) << 4u);
+    const float packedSkyMeta = (static_cast<float>(effMoonPh) / 8.0f) + (static_cast<float>(skySubCode) / 1024.0f);
+    g_Bridge->SetMoonPhaseNorm(packedSkyMeta);
     const int previewIdx      = snapSettings.biomePreviewOverride;
     const int cloudPreviewIdx = snapSettings.cloudPreviewOverride;
     const int profileCount    = biomeStore.Count();

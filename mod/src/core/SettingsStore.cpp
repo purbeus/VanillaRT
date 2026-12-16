@@ -27,6 +27,9 @@ void ClampSettings(VanillaRTSettings& s) noexcept {
     s.reflexMode           = std::clamp(s.reflexMode, 0, 2);
     s.postAaMode           = std::clamp(s.postAaMode, 0, 2);
     s.selectionOutlineMode = std::clamp(s.selectionOutlineMode, 0, 3);
+    s.skyDitherMode        = std::clamp(s.skyDitherMode, 0, 2);
+    s.moonPhaseOverride    = std::clamp(s.moonPhaseOverride, -1, 7);
+    s.auroraMode           = std::clamp(s.auroraMode, 0, 2);
     s.directLightSamples   = std::clamp(s.directLightSamples, 0, 2);
     s.volumetricQuality    = std::clamp(s.volumetricQuality, 0, 2);
     s.reflectionQuality    = std::clamp(s.reflectionQuality, 0, 2);
@@ -299,6 +302,10 @@ bool SettingsStore::Save() const {
     out << "  \"postAaMode\": " << s.postAaMode << ",\n";
     out << "  \"subpixelUnpackJitter\": " << bStr(s.subpixelUnpackJitter) << ",\n";
     out << "  \"selectionOutlineMode\": " << s.selectionOutlineMode << ",\n";
+    out << "  \"skyDitherMode\": " << s.skyDitherMode << ",\n";
+    out << "  \"moonPhaseOverride\": " << s.moonPhaseOverride << ",\n";
+    out << "  \"auroraMode\": " << s.auroraMode << ",\n";
+    out << "  \"enableHueShift\": " << bStr(s.enableHueShift) << ",\n";
     out << "  \"halfRateGi\": " << bStr(s.halfRateGi) << ",\n";
     out << "  \"directLightSamples\": " << s.directLightSamples << ",\n";
     out << "  \"volumetricQuality\": " << s.volumetricQuality << ",\n";
@@ -485,6 +492,10 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getInt("postAaMode", out.postAaMode);
     getBool("subpixelUnpackJitter", out.subpixelUnpackJitter);
     getInt("selectionOutlineMode", out.selectionOutlineMode);
+    getInt("skyDitherMode", out.skyDitherMode);
+    getInt("moonPhaseOverride", out.moonPhaseOverride);
+    getInt("auroraMode", out.auroraMode);
+    getBool("enableHueShift", out.enableHueShift);
     getBool("halfRateGi", out.halfRateGi);
     getInt("directLightSamples", out.directLightSamples);
     getInt("volumetricQuality", out.volumetricQuality);

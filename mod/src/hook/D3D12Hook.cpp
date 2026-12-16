@@ -3236,16 +3236,24 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
 
     const bool unlockVsync = core::SettingsStore::Instance().Snapshot().unlockVsync;
     const UINT effSyncInterval = unlockVsync ? 0u : SyncInterval;
+    UINT effFlags = Flags;
+    if (unlockVsync && effSyncInterval == 0u && (Flags & DXGI_PRESENT_TEST) == 0u &&
+        g_SwapChainAllowTearingApplied.load(std::memory_order_acquire)) {
+        BOOL isExclFs = FALSE;
+        if (self != nullptr && SUCCEEDED(self->GetFullscreenState(&isExclFs, nullptr)) && isExclFs == FALSE) {
+            effFlags |= DXGI_PRESENT_ALLOW_TEARING;
+        }
+    }
     const uint32_t presentFrameIdx = (curFrameIdx > 0u) ? (curFrameIdx - 1u) : 0u;
     if (hook.mStreamline != nullptr && !IsProcessTerminating()) {
         hook.mStreamline->MarkPclPresent(true, presentFrameIdx);
-        hook.mStreamline->OnBeforePresent(self, effSyncInterval, Flags);
+        hook.mStreamline->OnBeforePresent(self, effSyncInterval, effFlags);
     }
     static bool sPresentPaceLogged = false;
     if (!sPresentPaceLogged && RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
         sPresentPaceLogged = true;
-        char pbuf[128]{};
-        std::snprintf(pbuf, sizeof(pbuf), "[PRESENT_PACE] SyncInterval=%u eff=%u Flags=0x%X", SyncInterval, effSyncInterval, Flags);
+        char pbuf[160]{};
+        std::snprintf(pbuf, sizeof(pbuf), "[PRESENT_PACE] SyncInterval=%u eff=%u Flags=0x%X effFlags=0x%X", SyncInterval, effSyncInterval, Flags, effFlags);
         WriteCalibrationLine(pbuf);
         if (hook.mServices.logInfo != nullptr) {
             hook.mServices.logInfo(pbuf);
@@ -3253,7 +3261,10 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
     }
     LARGE_INTEGER presQpc0{}, presQpc1{};
     QueryPerformanceCounter(&presQpc0);
-    const HRESULT hr = hook.mOrigPresent(self, effSyncInterval, Flags);
+    HRESULT hr = hook.mOrigPresent(self, effSyncInterval, effFlags);
+    if (FAILED(hr) && effFlags != Flags) {
+        hr = hook.mOrigPresent(self, effSyncInterval, Flags);
+    }
     QueryPerformanceCounter(&presQpc1);
     if (hook.mStreamline != nullptr && !IsProcessTerminating()) {
         hook.mStreamline->OnAfterPresent(Flags);
