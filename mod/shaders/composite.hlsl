@@ -439,11 +439,34 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     if (!isDynEntity && !isFoliage && geoN.y > 0.5 && ndotl > 0.14 && distToCam < 12.0 && max(vis.r, max(vis.g, vis.b)) > 0.05) {
                         vis *= TraceSunContactShadow(relPos, sunDir, distToCam, rng);
                     }
+                    // 1.2 Dithered Shadow Penumbras (16x16 world-texel-locked 4x4 Bayer in soft penumbra band)
+                    float sunVisL = dot(vis, float3(0.2126, 0.7152, 0.0722));
+                    if (!isEndFlash && !isDynEntity && !isFoliage && g_ArtColorA.w > 0.005 && distToCam <= 64.0 && sunVisL > 0.03 && sunVisL < 0.97) {
+                        uint   pFace = DominantFaceIndex(geoN);
+                        float3 pW    = directWorld - geoN * 1e-3;
+                        int2   pTex  = (pFace <= 1u) ? int2(floor(pW.zy * 16.0))
+                                     : ((pFace <= 3u) ? int2(floor(pW.xz * 16.0)) : int2(floor(pW.xy * 16.0)));
+                        float  bPen  = SkyBayerValue(uint2(pTex));
+                        float  qVis  = lerp(sunVisL, step(bPen, sunVisL), saturate(g_ArtColorA.w) * 0.55 * (1.0 - smoothstep(32.0, 64.0, distToCam)));
+                        vis         *= (qVis * rcp(max(sunVisL, 1e-4)));
+                        sunVisL      = qVis;
+                    }
                     sunVis = vis;
                     float sunVisMax = max(vis.r, max(vis.g, vis.b));
                     if (sunVisMax > 0.05) skyExposed = true;
                     if (ndotl > 0.001) {
                         float3 sunContrib = dirRad * vis * (ndotl * cScale);
+                        // 1.2 Saturated Shadow Terminators (warm-chroma surge along 0.15..0.75 shadow & grazing terminator)
+                        if (!isEndFlash && g_ArtColorA.z > 0.005 && g_SunRadiance.w > -0.02) {
+                            float penTerm = smoothstep(0.04, 0.36, sunVisL) * (1.0 - smoothstep(0.44, 0.90, sunVisL));
+                            float ndlTerm = smoothstep(0.01, 0.24, ndotl) * (1.0 - smoothstep(0.30, 0.68, ndotl)) * saturate(sunVisL * 1.4);
+                            float termW   = saturate(max(penTerm, ndlTerm * 0.72)) * saturate(g_ArtColorA.z * 0.50);
+                            if (termW > 0.005) {
+                                float  scL    = dot(sunContrib, float3(0.2126, 0.7152, 0.0722));
+                                float3 scSat  = max(lerp(scL.xxx, sunContrib * float3(1.18, 1.00, 0.80), 1.0 + termW * 0.85), 0.0);
+                                sunContrib    = lerp(sunContrib, scSat * (scL * rcp(max(dot(scSat, float3(0.2126, 0.7152, 0.0722)), 1e-5))), termW);
+                            }
+                        }
                         if (!isEndFlash && (g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) != 0u && g_SunRadiance.w > 0.02 && sunVisMax > 0.05) {
                             float  approxDepth = max(g_CameraPos.y - directWorld.y + 1.5, 0.4);
                             float3 caustRGB    = EvalVibrantCaustic16RGB(directWorld - g_CameraPos.xyz, sunDir, approxDepth, float(g_FrameIndex & 0xFFFFu) * 0.025);
@@ -516,6 +539,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     }
                 }
             }
+            float3 sunIrradSnap = irrad;
             float3 blScale      = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
             uint   dlQual       = GetDirectLightQuality(); // 0=Fast(2+1), 1=Bal(2+2), 2=Ultra(4+2)
             uint   kTopCount    = (dlQual >= 2u) ? 4u : 2u;
@@ -1027,7 +1051,21 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     float roughFade = 1.0 - smoothstep(0.66, 0.82, roughness);
                     float matteGain = isMatte ? (0.32 * smoothstep(0.05, 0.32, albL) * roughFade) : 0.32;
                     float cScale = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
-                    specRad += min(F * (D * matteGain * ndlS), float3(2.6, 2.6, 2.6)) * g_SunRadiance.rgb * cScale;
+                    float3 specTint = (g_ArtColorB.y > 0.005)
+                        ? lerp(float3(1.0, 1.0, 1.0), float3(1.16, 1.04, 0.82), saturate(g_ArtColorB.y * 0.55) * saturate(g_SunRadiance.w * 3.0 + 0.25))
+                        : float3(1.0, 1.0, 1.0);
+                    specRad += min(F * (D * matteGain * ndlS), float3(2.6, 2.6, 2.6)) * g_SunRadiance.rgb * specTint * cScale;
+                }
+            }
+            // 1.2 Pixel-Quantized Grazing Rim Highlights (cool sky-tinted 16x16 world-locked rim on sky-exposed edges)
+            if (g_ArtColorB.z > 0.005 && skyExposed && !isFoliage && distToCam < 48.0) {
+                float  ndvRim = saturate(dot(N, V));
+                float  fres   = Pow4(1.0 - ndvRim);
+                if (fres > 0.16) {
+                    float  rimStep = floor(saturate((fres - 0.16) * 1.45) * 4.0) * 0.25;
+                    float  rimFade = (1.0 - smoothstep(26.0, 48.0, distToCam)) * (1.0 - roughness * 0.55) * saturate(g_ArtColorB.z);
+                    float3 rimSky  = max(lerp(g_SkyHorizon.rgb, float3(0.52, 0.80, 1.18), 0.45), float3(0.05, 0.08, 0.14));
+                    specRad       += rimSky * (rimStep * rimFade * 0.26 * (0.35 + 0.65 * max(F0.r, max(F0.g, F0.b)) * 3.0));
                 }
             }
             // Sunlit 16x16 Snow & Sand Crystal Micro-Sparkle (0 extra rays)
@@ -1053,7 +1091,25 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     }
                 }
             }
-            // WO-020: pre-DLSS Bayer crush REMOVED (never stipple in front of DLSS-RR); runs post-DLSS in Stage D.
+            // 1.2 Anti-Muddy Warm-vs-Cool Light Separation (keeps torch amber & cool moonlight/sky distinct instead of graying out)
+            if (g_ArtColorB.x > 0.005) {
+                float3 blIrrad = max(irrad - sunIrradSnap, 0.0);
+                float  blL     = dot(blIrrad, float3(0.2126, 0.7152, 0.0722));
+                float  suL     = dot(sunIrradSnap, float3(0.2126, 0.7152, 0.0722));
+                if (blL > 0.015 && suL > 0.008) {
+                    float  totL    = blL + suL;
+                    float  blShare = blL * rcp(totL);
+                    float  mixZone = 4.0 * blShare * (1.0 - blShare); // peaks at 1.0 when warm & cool compete 50/50
+                    float  sepAmt  = saturate(g_ArtColorB.x * 0.55) * mixZone;
+                    float  blWarm  = blIrrad.r - blIrrad.b;
+                    float  suCool  = sunIrradSnap.b - sunIrradSnap.r;
+                    if (blWarm * suCool > 0.0005 || g_SunRadiance.w < 0.05) {
+                        float  domW    = smoothstep(0.32, 0.68, blShare);
+                        float3 domCol  = lerp(sunIrradSnap * (totL * rcp(suL)), blIrrad * (totL * rcp(blL)), domW);
+                        irrad          = lerp(irrad, domCol, sepAmt * 0.52);
+                    }
+                }
+            }
         }
         radiance = albedo * irrad + specRad + emissive;
         g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), skyExposed ? 1.0 : 0.0);

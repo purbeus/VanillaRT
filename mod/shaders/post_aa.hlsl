@@ -33,6 +33,8 @@ cbuffer FinalPostCB : register(b0) {
     float4             g_PostOpticsB;
     float4             g_PostGradeC;
     float4             g_PostGradeD;
+    float4             g_PostArtA;
+    float4             g_PostArtB;
 };
 
 Texture2D<float4> g_SrcLdr    : register(t0);

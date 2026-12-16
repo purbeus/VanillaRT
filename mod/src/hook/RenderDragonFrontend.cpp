@@ -1163,16 +1163,31 @@ ID3D12PipelineState* RenderDragonFrontend::ResolveSelectionOutlinePso(ID3D12Pipe
     if (!mEnabled || origPso == nullptr || !mLastFrameSpliced.load(std::memory_order_relaxed)) {
         return nullptr;
     }
-    std::shared_lock<std::shared_mutex> lk(mPsoMutex);
-    auto it = mSelectionPsoMap.find(origPso);
-    if (it == mSelectionPsoMap.end()) {
-        return nullptr;
+    ID3D12PipelineState* comp = nullptr;
+    {
+        std::shared_lock<std::shared_mutex> lk(mPsoMutex);
+        auto it = mSelectionPsoMap.find(origPso);
+        if (it == mSelectionPsoMap.end()) {
+            return nullptr;
+        }
+        comp = it->second.Get();
     }
-    static std::atomic<bool> sLoggedSelBind{ false };
-    if (!sLoggedSelBind.exchange(true, std::memory_order_acq_rel)) {
-        D3D12ArkeHook::LogInfoLine("[RD_SEL_OUTLINE] Active companion HDR sentinel PSO bound on spliced frame");
+    static std::atomic<uint32_t> sSelBindCnt{ 0u };
+    if (sSelBindCnt.fetch_add(1u, std::memory_order_relaxed) < 6u) {
+        RenderDragonFrameTargets tSnap{};
+        {
+            std::lock_guard<std::mutex> mLk(mMutex);
+            tSnap = mTargets;
+        }
+        char sdb[256]{};
+        std::snprintf(sdb, sizeof(sdb), "[RD_SEL_BIND] cmd=%p omSkip=%u psoSkip=%u fwdAct=%d fwdBeg=%p fwdEnd=%p preHud=%p",
+            static_cast<void*>(tl_LastCmd), static_cast<unsigned>(tl_OmSkip), static_cast<unsigned>(tl_PsoSkip),
+            mForwardSpliceActive.load(std::memory_order_relaxed) ? 1 : 0,
+            static_cast<void*>(tSnap.forwardBeginCmdList), static_cast<void*>(tSnap.forwardEndCmdList),
+            static_cast<void*>(tSnap.preHudDoneCmdList));
+        D3D12ArkeHook::LogInfoLine(sdb);
     }
-    return it->second.Get();
+    return comp;
 }
 
 bool RenderDragonFrontend::IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {

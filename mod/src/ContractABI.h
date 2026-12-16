@@ -204,8 +204,13 @@ struct alignas(16) TexelCacheParams {
     float    weatherOpticsA[4]         { 0.55f, 1.00f, 1.00f, 1.00f };// x=rainPuddleCov, y=rainRippleStr, z=rainRippleSpd, w=snowSandSparkleStr
     float    waterOpticsA[4]           { 1.00f, 0.30f, 1.00f, 0.65f };// x=shoreFoamStr, y=shoreFoamWidth, z=waterDispStr, w=iridescenceStr
     float    pbrOpticsA[4]             { 0.00f, 1.00f, 1.00f, 1.00f };// x=packPbrBlend, y=metalReflBoost, z=dielecGlossBoost, w=sparkleDensity
+    // --- 1.2 Art Pass Color Bending & Stylization (+64 B => 1088 B, <= 1280 B ring slot) ---
+    float    artColorA[4]              { 1.35f, 0.65f, 0.75f, 0.70f };// x=giBounceChroma, y=compShadowTintStr, z=shadowTermChroma, w=ditherPenumbraStr
+    float    artColorB[4]              { 0.70f, 0.65f, 0.55f, 0.55f };// x=warmCoolSepStr, y=dualToneSpecStr, z=grazingRimStr, w=aerialColorPerspStr
+    float    artStyleC[4]              { 0.00f, 0.00f, 0.00f, 0.00f };// Wave 3: dioramaFog, mistStrata, backlitFoliage, pointHalos
+    float    artStyleD[4]              { 0.00f, 0.00f, 0.00f, 0.00f };// Wave 3: matBevel, rainDrip, flipbookRipple, causticLattice
 };
-static_assert(sizeof(TexelCacheParams) == 1024u, "TexelCacheParams ABI mismatch with CONTRACT.md");
+static_assert(sizeof(TexelCacheParams) == 1088u, "TexelCacheParams ABI mismatch with CONTRACT.md");
 
 struct EmitterSortKey {
     uint32_t mortonKey   = 0xFFFFFFFFu;

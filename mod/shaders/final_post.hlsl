@@ -48,6 +48,8 @@ cbuffer FinalPostCB : register(b0) {
     float4             g_PostOpticsB;      // x=heatShimmerStr, y=heatShimmerSpd, z=starGlareStr, w=starGlareThresh
     float4             g_PostGradeC;       // x=vibrance, y=lowerCurve, z=upperCurve, w=colorTint
     float4             g_PostGradeD;       // x=colorTemp, y=highlightDesat, z=toneMapMode, w=sunEl
+    float4             g_PostArtA;         // x=hueShiftStr, y=biomeSplitToneStr, z=shadowHueRampStr, w=biomeTempSign
+    float4             g_PostArtB;         // xyz=biomeShadowTint, w=reserved
 };
 
 Texture2D<float4> g_SrcColor5      : register(t0);
@@ -817,8 +819,16 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         float handD   = ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) ? g_HandDepth.Load(int3(px, 0)) : 1.0;
         bool isHandPx = ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) && (handD > 1e-5 && handD < (1.0 - 1e-5));
         if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && !isHandPx) {
-            float3 exactFwd = max(g_SrcColor5.Load(int3(px, 0)).rgb, 0.0);
-            isSelOutlinePx  = (exactFwd.r > 120.0 && exactFwd.g > 120.0 && exactFwd.b > 120.0);
+            int2   selMax   = int2(g_OutSize) - 1;
+            int2   selI     = int2(px);
+            float3 exactFwd = max(g_SrcColor5.Load(int3(selI, 0)).rgb, 0.0);
+            bool   selC     = (exactFwd.r > 120.0 && exactFwd.g > 120.0 && exactFwd.b > 120.0);
+            if (!selC) {
+                float3 sR = g_SrcColor5.Load(int3(clamp(selI + int2(1, 0), 0, selMax), 0)).rgb;
+                float3 sD = g_SrcColor5.Load(int3(clamp(selI + int2(0, 1), 0, selMax), 0)).rgb;
+                selC = (sR.r > 120.0 && sR.g > 120.0 && sR.b > 120.0) || (sD.r > 120.0 && sD.g > 120.0 && sD.b > 120.0);
+            }
+            isSelOutlinePx = selC;
         }
         hdr = isSelOutlinePx
             ? max(g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0)
@@ -1158,22 +1168,54 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     }
     float  satTaper = (g_Saturation > 1.0) ? (1.0 + (g_Saturation - 1.0) * hiTaper) : g_Saturation;
     srgb            = saturate(lerp(Luminance(srgb).xxx, srgb, satTaper));
-    // 1.2 Pixel-Art Hue Shifting (post-tonemap sRGB: cool indigo-blue shadows + warm golden highlights, exempt sky/emissives)
-    if (g_DebugView == 0u && (g_Flags & POST_FLAG_HUE_SHIFT) != 0u && g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
+    // 1.2 Wave 2 Post-Tonemap Art Pass: Pixel-Art Hue Shift + Biome Split-Toning + Curated Shadow-Hue Ramp (exempt sky/emissives/hand)
+    if (g_DebugView == 0u && (g_PostArtA.x > 0.005 || g_PostArtA.y > 0.005 || g_PostArtA.z > 0.005) && g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
         int2   hsGp  = UvToGbufPx(sampleUv);
         float  hsD   = g_Depth0.Load(int3(hsGp, 0));
         uint   hsPf  = uint(round(g_Color1.Load(int3(hsGp, 0)).a * 255.0));
         bool   hsOk  = !IsFarSkyDepth(hsD) && ((hsPf & (MAT_EMISSIVE_TIER_MASK | MAT_FLAG_SKY_UNLIT | MAT_FLAG_FIRST_PERSON_HAND)) == 0u);
         if (hsOk) {
-            float  hsGain = float((g_Flags >> 14u) & 0xFFu) * (2.0 / 255.0);
             float  sL     = Luminance(srgb);
+            float  dayS   = saturate(smoothstep(-0.08, 0.25, g_PostGradeD.w) + 0.20);
             float  shW    = (1.0 - smoothstep(0.08, 0.44, sL)) * smoothstep(0.015, 0.08, sL);
-            float  hiW    = smoothstep(0.42, 0.85, sL) * saturate(smoothstep(-0.08, 0.25, g_PostGradeD.w) + 0.20);
-            float3 shMul  = lerp(float3(1.0, 1.0, 1.0), float3(0.76, 0.89, 1.28), saturate(shW * 0.72 * hsGain));
-            float3 hiMul  = lerp(float3(1.0, 1.0, 1.0), float3(1.14, 1.04, 0.78), saturate(hiW * 0.58 * hsGain));
-            float3 shifted = saturate(srgb * shMul * hiMul);
-            float  newL   = max(Luminance(shifted), 1e-4);
-            srgb = saturate(shifted * lerp(1.0, sL * rcp(newL), 0.55));
+            float  hiW    = smoothstep(0.42, 0.85, sL) * dayS;
+            // A. Pixel-Art Hue Shift
+            if (g_PostArtA.x > 0.005) {
+                float3 shMul   = lerp(float3(1.0, 1.0, 1.0), float3(0.76, 0.89, 1.28), saturate(shW * 0.72 * g_PostArtA.x));
+                float3 hiMul   = lerp(float3(1.0, 1.0, 1.0), float3(1.14, 1.04, 0.78), saturate(hiW * 0.58 * g_PostArtA.x));
+                float3 shifted = saturate(srgb * shMul * hiMul);
+                float  newL    = max(Luminance(shifted), 1e-4);
+                srgb           = saturate(shifted * lerp(1.0, sL * rcp(newL), 0.55));
+            }
+            // B. Biome-Coordinated Illustrative Split-Toning
+            if (g_PostArtA.y > 0.005) {
+                float3 bioSh   = max(g_PostArtB.rgb, float3(0.5, 0.5, 0.5));
+                float3 bioHi   = lerp(float3(1.08, 1.03, 0.90), float3(0.96, 1.04, 1.10), saturate(0.5 - 0.5 * g_PostArtA.w));
+                float  stShW   = saturate(shW * 0.55 * g_PostArtA.y);
+                float  stHiW   = saturate(hiW * 0.35 * g_PostArtA.y);
+                float3 stCol   = saturate(srgb * lerp(float3(1.0, 1.0, 1.0), bioSh, stShW) * lerp(float3(1.0, 1.0, 1.0), bioHi, stHiW));
+                float  stL     = max(Luminance(stCol), 1e-4);
+                srgb           = saturate(stCol * lerp(1.0, Luminance(srgb) * rcp(stL), 0.65));
+            }
+            // C. Curated Harmonic Shadow-Hue Quantization (steers muddy darks cleanly into 4 crisp harmonic shadow anchors)
+            if (g_PostArtA.z > 0.005 && sL > 0.015 && sL < 0.36) {
+                float  qW      = (1.0 - smoothstep(0.14, 0.36, sL)) * smoothstep(0.015, 0.06, sL) * saturate(g_PostArtA.z * 0.42);
+                float3 nC      = srgb * rcp(max(length(srgb), 1e-4));
+                static const float3 kAnchors[4] = {
+                    float3(0.32, 0.64, 0.70), // deep pine-teal
+                    float3(0.38, 0.48, 0.79), // slate-indigo
+                    float3(0.72, 0.54, 0.44), // warm umber
+                    float3(0.58, 0.42, 0.70)  // plum-violet
+                };
+                float3 bestA = kAnchors[1];
+                float  bestD = -1.0;
+                [unroll] for (uint ai = 0u; ai < 4u; ++ai) {
+                    float dA = dot(nC, kAnchors[ai]);
+                    if (dA > bestD) { bestD = dA; bestA = kAnchors[ai]; }
+                }
+                float3 qCol    = bestA * (Luminance(srgb) * rcp(max(Luminance(bestA), 1e-4)));
+                srgb           = saturate(lerp(srgb, qCol, qW));
+            }
         }
     }
     float  vig     = 1.0 - smoothstep(0.48, 1.18, length(uv - 0.5)) * saturate(0.08 + g_PostGradeA.w);

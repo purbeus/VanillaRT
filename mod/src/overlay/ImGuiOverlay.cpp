@@ -605,6 +605,32 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 if (s.enableHueShift) {
                     changed |= ImGui::SliderFloat("Hue Shift Intensity", &s.hueShiftStrength, 0.00f, 2.00f, "%.2fx");
                 }
+                if (ImGui::CollapsingHeader("1.2 Path-Traced Color Bending", ImGuiTreeNodeFlags_DefaultOpen)) {
+                    changed |= ImGui::Checkbox("Hyper-Chromatic GI Bounce", &s.enableHyperChromaGi);
+                    if (s.enableHyperChromaGi) changed |= ImGui::SliderFloat("GI Bounce Chroma", &s.giBounceChroma, 1.00f, 2.20f, "%.2fx");
+                    changed |= ImGui::Checkbox("Complementary Shadow Tinting", &s.enableCompShadowTint);
+                    if (s.enableCompShadowTint) changed |= ImGui::SliderFloat("Shadow Tint Strength", &s.compShadowTintStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Saturated Shadow Terminators", &s.enableShadowTerm);
+                    if (s.enableShadowTerm) changed |= ImGui::SliderFloat("Terminator Chroma", &s.shadowTermChroma, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("16x16 Bayer Shadow Penumbras", &s.enableDitherPenumbra);
+                    if (s.enableDitherPenumbra) changed |= ImGui::SliderFloat("Penumbra Dither Strength", &s.ditherPenumbraStr, 0.00f, 1.00f, "%.2f");
+                    changed |= ImGui::Checkbox("Anti-Muddy Warm/Cool Light Separation", &s.enableWarmCoolSep);
+                    if (s.enableWarmCoolSep) changed |= ImGui::SliderFloat("Light Separation Strength", &s.warmCoolSepStr, 0.00f, 1.50f, "%.2fx");
+                }
+                if (ImGui::CollapsingHeader("1.2 Stylized Highlights, Palette & Atmosphere")) {
+                    changed |= ImGui::Checkbox("Dual-Tone Stylized Specular", &s.enableDualToneSpec);
+                    if (s.enableDualToneSpec) changed |= ImGui::SliderFloat("Specular Sheen Strength", &s.dualToneSpecStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Pixel-Quantized Grazing Rim", &s.enableGrazingRim);
+                    if (s.enableGrazingRim) changed |= ImGui::SliderFloat("Grazing Rim Strength", &s.grazingRimStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Biome-Adaptive 5-Act ToD Script", &s.enableTodColorScript);
+                    if (s.enableTodColorScript) changed |= ImGui::SliderFloat("ToD Script Strength", &s.todColorScriptStr, 0.00f, 1.50f, "%.2fx");
+                    changed |= ImGui::Checkbox("Biome-Coordinated Split-Toning", &s.enableBiomeSplitTone);
+                    if (s.enableBiomeSplitTone) changed |= ImGui::SliderFloat("Split-Tone Strength", &s.biomeSplitToneStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Curated Shadow-Hue Quantization", &s.enableShadowHueRamp);
+                    if (s.enableShadowHueRamp) changed |= ImGui::SliderFloat("Shadow-Hue Ramp Strength", &s.shadowHueRampStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Painterly Aerial Color Perspective", &s.enableAerialPersp);
+                    if (s.enableAerialPersp) changed |= ImGui::SliderFloat("Aerial Perspective Strength", &s.aerialColorPerspStr, 0.00f, 2.00f, "%.2fx");
+                }
                 ImGui::SeparatorText("Texel-Locked Stylization & Surface Bevels");
                 changed |= ImGui::Checkbox("Post-DLSS 16x16 Texel Snap", &s.enablePostDlssSnap);
                 changed |= ImGui::Checkbox("Native 1/8-Texel Normal Relief", &s.enableGeneratedNormals);

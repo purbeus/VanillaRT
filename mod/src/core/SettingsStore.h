@@ -27,6 +27,28 @@ struct VanillaRTSettings {
     int   auroraMode           = 0; // 1.2: 0=Auto (Cold/Full Moon), 1=Always, 2=Off
     bool  enableHueShift       = true; // 1.2: Stage-D pixel-art warm-highlight/cool-shadow hue shift
     float hueShiftStrength     = 1.00f;// 1.2: Hue shift intensity [0.0..2.0]
+    bool  enableHyperChromaGi  = true; // 1.2: Painterly hyper-chromatic GI bounce
+    float giBounceChroma       = 1.35f;// [1.0..2.2]
+    bool  enableCompShadowTint = true; // 1.2: Complementary shadow tinting vs sun color
+    float compShadowTintStr    = 0.65f;// [0.0..2.0]
+    bool  enableShadowTerm     = true; // 1.2: Saturated shadow terminators
+    float shadowTermChroma     = 0.75f;// [0.0..2.0]
+    bool  enableDitherPenumbra = true; // 1.2: 16x16 Bayer dithered shadow penumbras
+    float ditherPenumbraStr    = 0.70f;// [0.0..1.0]
+    bool  enableWarmCoolSep    = true; // 1.2: Anti-muddy torch vs moonlight separation
+    float warmCoolSepStr       = 0.70f;// [0.0..1.5]
+    bool  enableDualToneSpec   = true; // 1.2: Warm direct + cool grazing specular sheen
+    float dualToneSpecStr      = 0.65f;// [0.0..2.0]
+    bool  enableGrazingRim     = true; // 1.2: Pixel-quantized grazing rim highlights
+    float grazingRimStr        = 0.55f;// [0.0..2.0]
+    bool  enableTodColorScript = true; // 1.2: Biome-adaptive 5-act ToD color script
+    float todColorScriptStr    = 0.65f;// [0.0..1.5]
+    bool  enableBiomeSplitTone = true; // 1.2: Biome-coordinated illustrative split-toning
+    float biomeSplitToneStr    = 0.75f;// [0.0..2.0]
+    bool  enableShadowHueRamp  = true; // 1.2: Curated harmonic shadow-hue quantization
+    float shadowHueRampStr     = 0.55f;// [0.0..2.0]
+    bool  enableAerialPersp    = true; // 1.2: Painterly aerial color perspective
+    float aerialColorPerspStr  = 0.55f;// [0.0..2.0]
     bool  halfRateGi          = false; // w75: Checkerboard 0.5 spp quad-shared 1-bounce GI under DLSS-RR (default off for v1.0.0 fidelity)
     int   directLightSamples  = 1; // 0=Low(2+2), 1=Balanced(4+2), 2=High(8+4)
     int   volumetricQuality   = 1; // 0=Off, 1=Performance, 2=High

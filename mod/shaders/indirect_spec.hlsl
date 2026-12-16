@@ -145,8 +145,14 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
                 hIrr = max(hIrr, hIrr * 0.65 + backIrr * 0.55);
             }
             float  bLuma     = dot(giHit.albedo, float3(0.2126, 0.7152, 0.0722));
-            float3 bounceAlb = clamp(lerp(bLuma.xxx, giHit.albedo, 1.22), 0.02, 0.99);
-            stochIrr += ClampHueSafeGI((bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * (1.25 * clamp(g_MaterialParams.w, 0.0, 2.5)), 24.0) * (1.0 - farGiW);
+            float  giChroma  = clamp(g_ArtColorA.x, 1.0, 2.2);
+            float3 bounceAlb = clamp(lerp(bLuma.xxx, giHit.albedo, giChroma), 0.02, 0.99);
+            float3 rawBounce = (bounceAlb * hIrr + DecodeHitEmissive(giHit.instanceFlags) * 0.12) * (1.25 * clamp(g_MaterialParams.w, 0.0, 2.5));
+            if (giChroma > 1.05) {
+                float rbL = dot(rawBounce, float3(0.2126, 0.7152, 0.0722));
+                rawBounce = max(lerp(rbL.xxx, rawBounce, 1.0 + (giChroma - 1.0) * 0.45), 0.0);
+            }
+            stochIrr += ClampHueSafeGI(rawBounce, 24.0) * (1.0 - farGiW);
         } else {
             skyExposed = true;
             stochIrr += min(EvaluateSkyNoCloudsEx(bDir, 0.0, g_SkyCloudParams.y), float3(8.0, 8.0, 8.0)) * (1.0 - farGiW);
@@ -209,6 +215,22 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     } else {
         // Subtle per-biome cave/overhang ambient floor modulation (1.0 = neutral)
         stochIrr += float3(0.004, 0.005, 0.006) * g_WaterTuningB.w * biomeAmb;
+    }
+    // 1.2 Complementary Shadow Tinting (indirect ambient steers toward complement of live sun chroma)
+    if (dimId == 0u && g_ArtColorA.y > 0.005 && skyVis > 0.04) {
+        float  sPeak   = max(g_SunRadiance.r, max(g_SunRadiance.g, g_SunRadiance.b));
+        float3 sNorm   = (sPeak > 1e-4) ? (g_SunRadiance.rgb * rcp(sPeak)) : float3(1.0, 0.95, 0.85);
+        float3 compT   = clamp(float3(1.22, 1.16, 1.26) - sNorm * float3(0.46, 0.24, 0.16), 0.68, 1.32);
+        float  dayMask = smoothstep(-0.08, 0.25, g_SunRadiance.w);
+        compT          = lerp(float3(0.84, 0.92, 1.18), compT, dayMask);
+        float  dirL    = dot(directCol, float3(0.2126, 0.7152, 0.0722));
+        float  giL     = dot(stochIrr,  float3(0.2126, 0.7152, 0.0722));
+        float  shOnly  = saturate(1.0 - smoothstep(giL * 0.6 + 0.05, giL * 2.2 + 0.35, dirL));
+        float  ctW     = saturate(g_ArtColorA.y * 0.55) * saturate(skyVis) * shOnly;
+        if (ctW > 0.005 && giL > 1e-5) {
+            float3 ctIrr = stochIrr * lerp(float3(1.0, 1.0, 1.0), compT, ctW);
+            stochIrr     = ctIrr * (giL * rcp(max(dot(ctIrr, float3(0.2126, 0.7152, 0.0722)), 1e-5)));
+        }
     }
     float maxGiLuma = lerp(24.0, 3.5, smoothstep(24.0, 64.0, distToCam));
     stochIrr = ClampHueSafeGI(stochIrr, maxGiLuma);
@@ -293,6 +315,17 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
                          metalW);
 
     float3 radiance = directCol + albedo * (stochIrr * kD) + specReflRad;
+    // 1.2 Painterly Aerial Color Perspective (chromatic cool-shadow depth separation on distant terrain)
+    if (dimId == 0u && g_ArtColorB.w > 0.005 && distToCam > 18.0 && skyVis > 0.05) {
+        float  apDist = smoothstep(18.0, 110.0, distToCam) * saturate(skyVis);
+        float  rL     = dot(radiance, float3(0.2126, 0.7152, 0.0722));
+        float  shBand = 1.0 - smoothstep(0.18, 1.10, rL);
+        float  apW    = apDist * shBand * saturate(g_ArtColorB.w * 0.36);
+        float3 skyAtm = max(lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.35), float3(0.03, 0.06, 0.14));
+        float  saL    = max(dot(skyAtm, float3(0.2126, 0.7152, 0.0722)), 1e-4);
+        float3 atmHue = skyAtm * (rL * rcp(saL));
+        radiance      = lerp(radiance, atmHue * float3(0.86, 0.95, 1.16), apW);
+    }
     radiance = ApplyOutdoorFog(radiance, worldPos, distToCam, skyVis);
     float3 volCol = SampleVolumetricBilateral(px, distToCam);
     float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));

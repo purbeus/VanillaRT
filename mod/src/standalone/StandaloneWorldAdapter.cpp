@@ -915,6 +915,33 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
         }
         effFogDens = std::clamp(effFogDens * fogDM, 0.1f, 3.5f);
     }
+    // 1.2 Biome-Adaptive 5-Act Time-of-Day Color Script (purely multiplicative over each biome's user-tweakable palette)
+    if (dimId == 0 && snapSettings.renderType == 0 && snapSettings.enableTodColorScript && snapSettings.todColorScriptStr > 0.005f) {
+        const float csW   = std::clamp(snapSettings.todColorScriptStr, 0.0f, 1.5f) * (1.0f - 0.55f * rain);
+        const float riseW = smoothstepf(-0.15f, 0.15f, -sx);
+        const float wDawn = smoothstepf(-0.12f, 0.04f, sy) * (1.0f - smoothstepf(0.08f, 0.28f, sy)) * riseW;
+        const float wNoon = smoothstepf(0.22f, 0.58f, sy);
+        const float wGold = smoothstepf(-0.02f, 0.12f, sy) * (1.0f - smoothstepf(0.14f, 0.34f, sy)) * (1.0f - riseW);
+        const float wBlue = smoothstepf(-0.20f, -0.06f, sy) * (1.0f - smoothstepf(-0.04f, 0.08f, sy)) * (1.0f - riseW);
+        const float wNite = smoothstepf(-0.14f, -0.34f, sy);
+        const float wSum  = std::max(wDawn + wNoon + wGold + wBlue + wNite, 1e-4f);
+        static constexpr float kActZen[5][3] = {
+            { 0.88f, 1.06f, 1.12f }, { 0.98f, 1.02f, 1.04f }, { 1.16f, 0.94f, 0.84f },
+            { 0.92f, 0.82f, 1.26f }, { 0.82f, 0.98f, 1.14f }
+        };
+        static constexpr float kActHor[5][3] = {
+            { 1.08f, 1.06f, 0.96f }, { 1.00f, 1.02f, 1.00f }, { 1.24f, 0.96f, 0.78f },
+            { 1.12f, 0.84f, 1.20f }, { 0.84f, 1.04f, 1.12f }
+        };
+        const float aw[5] = { wDawn / wSum, wNoon / wSum, wGold / wSum, wBlue / wSum, wNite / wSum };
+        for (int i = 0; i < 3; ++i) {
+            float zM = 0.0f, hM = 0.0f;
+            for (int a = 0; a < 5; ++a) { zM += kActZen[a][i] * aw[a]; hM += kActHor[a][i] * aw[a]; }
+            effZenithTint[i]  *= lerpf(1.0f, zM, std::min(csW, 1.0f));
+            effHorizonTint[i] *= lerpf(1.0f, hM, std::min(csW, 1.0f));
+            effFogColor[i]    *= lerpf(1.0f, 0.5f * (zM + hM), std::min(csW * 0.75f, 1.0f));
+        }
+    }
 
     const float packed28[28] = {
         effZenithTint[0], effZenithTint[1], effZenithTint[2], rain,
