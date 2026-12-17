@@ -1173,18 +1173,17 @@ ID3D12PipelineState* RenderDragonFrontend::ResolveSelectionOutlinePso(ID3D12Pipe
         comp = it->second.Get();
     }
     static std::atomic<uint32_t> sSelBindCnt{ 0u };
-    if (sSelBindCnt.fetch_add(1u, std::memory_order_relaxed) < 6u) {
+    if (mForwardSpliceActive.load(std::memory_order_relaxed) && sSelBindCnt.fetch_add(1u, std::memory_order_relaxed) < 6u) {
         RenderDragonFrameTargets tSnap{};
         {
             std::lock_guard<std::mutex> mLk(mMutex);
             tSnap = mTargets;
         }
         char sdb[256]{};
-        std::snprintf(sdb, sizeof(sdb), "[RD_SEL_BIND] cmd=%p omSkip=%u psoSkip=%u fwdAct=%d fwdBeg=%p fwdEnd=%p preHud=%p",
+        std::snprintf(sdb, sizeof(sdb), "[RD_SEL_BIND_LIVE] cmd=%p omSkip=%u psoSkip=%u fwdBeg=%p fwdEnd=%p preHud=%p hand=%p",
             static_cast<void*>(tl_LastCmd), static_cast<unsigned>(tl_OmSkip), static_cast<unsigned>(tl_PsoSkip),
-            mForwardSpliceActive.load(std::memory_order_relaxed) ? 1 : 0,
             static_cast<void*>(tSnap.forwardBeginCmdList), static_cast<void*>(tSnap.forwardEndCmdList),
-            static_cast<void*>(tSnap.preHudDoneCmdList));
+            static_cast<void*>(tSnap.preHudDoneCmdList), static_cast<void*>(g_HandForwardCmdList));
         D3D12ArkeHook::LogInfoLine(sdb);
     }
     return comp;

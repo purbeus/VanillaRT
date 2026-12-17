@@ -643,7 +643,7 @@ void FinalPostPass::Dispatch(
     cb.postArtB[0] = lerpF(lerpF(0.76f, 0.82f, 0.5f + 0.5f * bWarm), 0.88f, bDesat * 0.55f);
     cb.postArtB[1] = lerpF(lerpF(0.88f, 0.96f, 0.5f + 0.5f * bWarm), 0.84f, bDesat * 0.55f);
     cb.postArtB[2] = lerpF(lerpF(1.22f, 1.10f, 0.5f + 0.5f * bWarm), 1.14f, bDesat * 0.55f);
-    cb.postArtB[3] = 0.0f;
+    cb.postArtB[3] = (!smoothPt && settings.enableDitherPenumbra) ? settings.ditherPenumbraStr : 0.0f;
 
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kCbSlotBytes;
     std::memcpy(mMappedCb + cbOffset, &cb, sizeof(cb));

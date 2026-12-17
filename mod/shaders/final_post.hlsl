@@ -463,7 +463,43 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float3 irr    = max(hdrHere, 0.0) / alb;
     float  luma   = Luminance(irr);
     if (luma <= 1e-5) return hdrHere;
-    float  r  = luma * rcp(1.0 + luma);
+    // 1.2 Wave 2b: Post-DLSS 16x16 World-Locked Bayer Shadow Penumbras (detects denoised soft shadow gradients)
+    float  penStr = saturate(g_PostArtB.w);
+    float  effLuma = luma;
+    if (penStr > 0.01 && viewDist < 48.0) {
+        float irrMin = luma;
+        float irrMax = luma;
+        static const int2 kPenOff[4] = { int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2) };
+        [unroll] for (uint pi = 0u; pi < 4u; ++pi) {
+            int2   np  = clamp(herePx + kPenOff[pi], int2(0, 0), gSize - 1);
+            float4 nc3 = g_Color3.Load(int3(np, 0));
+            float  nL2 = dot(nc3.rgb, nc3.rgb);
+            if (nc3.a <= 0.5 && nL2 > 1e-5 && dot(nc3.rgb * rsqrt(nL2), fN) > 0.85) {
+                float  nd  = g_Depth0.Load(int3(np, 0));
+                if (!IsFarSkyDepth(nd)) {
+                    float2 nuv  = GbufPxToUv(np);
+                    float3 nalb = clamp(g_Color1.Load(int3(np, 0)).rgb, 0.03, 0.99);
+                    float3 nhdr = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, nuv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, nuv, 0).rgb), 0.0);
+                    float  nl   = Luminance(nhdr / nalb);
+                    irrMin = min(irrMin, nl);
+                    irrMax = max(irrMax, nl);
+                }
+            }
+        }
+        float span  = irrMax - irrMin;
+        float ratio = irrMax * rcp(max(irrMin, 0.025));
+        if (span > 0.08 && ratio > 1.75) {
+            float tPen   = saturate((luma - irrMin) * rcp(span));
+            float edgeW  = 4.0 * tPen * (1.0 - tPen);
+            float distW  = 1.0 - smoothstep(28.0, 48.0, viewDist);
+            float ratW   = smoothstep(1.75, 3.20, ratio);
+            float bPen   = step(bWorld, tPen);
+            float qPen   = lerp(floor(tPen * 3.0 + bWorld) * (1.0 / 3.0), bPen, smoothstep(0.35, 0.85, penStr));
+            float dLuma  = lerp(irrMin, irrMax, qPen);
+            effLuma      = lerp(luma, dLuma, saturate(edgeW * ratW * distW * penStr * 1.15));
+        }
+    }
+    float  r  = effLuma * rcp(1.0 + effLuma);
     float  lv = max(g_PostGradeB.w, 3.0);
     float  p  = pow(r, 0.45);
     float  d  = (bVal - 0.5) * rcp(lv);

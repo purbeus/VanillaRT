@@ -439,18 +439,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     if (!isDynEntity && !isFoliage && geoN.y > 0.5 && ndotl > 0.14 && distToCam < 12.0 && max(vis.r, max(vis.g, vis.b)) > 0.05) {
                         vis *= TraceSunContactShadow(relPos, sunDir, distToCam, rng);
                     }
-                    // 1.2 Dithered Shadow Penumbras (16x16 world-texel-locked 4x4 Bayer in soft penumbra band)
                     float sunVisL = dot(vis, float3(0.2126, 0.7152, 0.0722));
-                    if (!isEndFlash && !isDynEntity && !isFoliage && g_ArtColorA.w > 0.005 && distToCam <= 64.0 && sunVisL > 0.03 && sunVisL < 0.97) {
-                        uint   pFace = DominantFaceIndex(geoN);
-                        float3 pW    = directWorld - geoN * 1e-3;
-                        int2   pTex  = (pFace <= 1u) ? int2(floor(pW.zy * 16.0))
-                                     : ((pFace <= 3u) ? int2(floor(pW.xz * 16.0)) : int2(floor(pW.xy * 16.0)));
-                        float  bPen  = SkyBayerValue(uint2(pTex));
-                        float  qVis  = lerp(sunVisL, step(bPen, sunVisL), saturate(g_ArtColorA.w) * 0.55 * (1.0 - smoothstep(32.0, 64.0, distToCam)));
-                        vis         *= (qVis * rcp(max(sunVisL, 1e-4)));
-                        sunVisL      = qVis;
-                    }
                     sunVis = vis;
                     float sunVisMax = max(vis.r, max(vis.g, vis.b));
                     if (sunVisMax > 0.05) skyExposed = true;
@@ -1057,15 +1046,18 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     specRad += min(F * (D * matteGain * ndlS), float3(2.6, 2.6, 2.6)) * g_SunRadiance.rgb * specTint * cScale;
                 }
             }
-            // 1.2 Pixel-Quantized Grazing Rim Highlights (cool sky-tinted 16x16 world-locked rim on sky-exposed edges)
-            if (g_ArtColorB.z > 0.005 && skyExposed && !isFoliage && distToCam < 48.0) {
-                float  ndvRim = saturate(dot(N, V));
-                float  fres   = Pow4(1.0 - ndvRim);
-                if (fres > 0.16) {
-                    float  rimStep = floor(saturate((fres - 0.16) * 1.45) * 4.0) * 0.25;
-                    float  rimFade = (1.0 - smoothstep(26.0, 48.0, distToCam)) * (1.0 - roughness * 0.55) * saturate(g_ArtColorB.z);
-                    float3 rimSky  = max(lerp(g_SkyHorizon.rgb, float3(0.52, 0.80, 1.18), 0.45), float3(0.05, 0.08, 0.14));
-                    specRad       += rimSky * (rimStep * rimFade * 0.26 * (0.35 + 0.65 * max(F0.r, max(F0.g, F0.b)) * 3.0));
+            // 1.2 Wave 2b: World-Locked 16x16 Pixel-Quantized Grazing Rim Highlights (cool sky-cyan sheen at 42..88 deg)
+            if (g_ArtColorB.z > 0.005 && skyExposed && !isFoliage && distToCam < 64.0) {
+                float3 qRimRel = (floor(directWorld * 16.0) + 0.5) * (1.0 / 16.0) - g_CameraPos.xyz;
+                float3 vRim    = (dot(qRimRel, qRimRel) > 1e-5) ? normalize(-qRimRel) : V;
+                float  ndvRim  = saturate(dot(N, vRim));
+                float  fres    = pow(1.0 - ndvRim, 2.2);
+                if (fres > 0.12) {
+                    float  rimStep = floor(saturate((fres - 0.12) * 1.45) * 4.0 + 0.5) * 0.25;
+                    float  rimFade = (1.0 - smoothstep(32.0, 64.0, distToCam)) * (1.0 - roughness * 0.40) * g_ArtColorB.z;
+                    float3 skyRef  = max(g_SkyHorizon.rgb * 0.55 + g_SkyZenith.rgb * 0.45, float3(0.06, 0.10, 0.18));
+                    float3 rimCol  = lerp(skyRef, float3(0.42, 0.78, 1.25) * max(dot(skyRef, float3(0.2126, 0.7152, 0.0722)) * 1.4, 0.14), 0.55);
+                    specRad       += rimCol * (rimStep * rimFade * (0.55 + 0.55 * max(F0.r, max(F0.g, F0.b))));
                 }
             }
             // Sunlit 16x16 Snow & Sand Crystal Micro-Sparkle (0 extra rays)
@@ -1091,25 +1083,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     }
                 }
             }
-            // 1.2 Anti-Muddy Warm-vs-Cool Light Separation (keeps torch amber & cool moonlight/sky distinct instead of graying out)
-            if (g_ArtColorB.x > 0.005) {
-                float3 blIrrad = max(irrad - sunIrradSnap, 0.0);
-                float  blL     = dot(blIrrad, float3(0.2126, 0.7152, 0.0722));
-                float  suL     = dot(sunIrradSnap, float3(0.2126, 0.7152, 0.0722));
-                if (blL > 0.015 && suL > 0.008) {
-                    float  totL    = blL + suL;
-                    float  blShare = blL * rcp(totL);
-                    float  mixZone = 4.0 * blShare * (1.0 - blShare); // peaks at 1.0 when warm & cool compete 50/50
-                    float  sepAmt  = saturate(g_ArtColorB.x * 0.55) * mixZone;
-                    float  blWarm  = blIrrad.r - blIrrad.b;
-                    float  suCool  = sunIrradSnap.b - sunIrradSnap.r;
-                    if (blWarm * suCool > 0.0005 || g_SunRadiance.w < 0.05) {
-                        float  domW    = smoothstep(0.32, 0.68, blShare);
-                        float3 domCol  = lerp(sunIrradSnap * (totL * rcp(suL)), blIrrad * (totL * rcp(blL)), domW);
-                        irrad          = lerp(irrad, domCol, sepAmt * 0.52);
-                    }
-                }
-            }
+            // (1.2 Wave 2b: Anti-Muddy Warm/Cool Light Separation moved to indirect_spec.hlsl where torchlight meets sky/moon GI)
         }
         radiance = albedo * irrad + specRad + emissive;
         g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), skyExposed ? 1.0 : 0.0);

@@ -314,7 +314,32 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
                          lerp(float3(1.0, 1.0, 1.0), float3(0.26, 0.26, 0.26), reflActive),
                          metalW);
 
-    float3 radiance = directCol + albedo * (stochIrr * kD) + specReflRad;
+    float3 giSurfCol = albedo * (stochIrr * kD);
+    // 1.2 Wave 2b: Anti-Muddy Warm-vs-Cool Light Separation (demodulated torch/lantern direct vs cool night/sky GI)
+    if (g_ArtColorB.x > 0.005) {
+        float3 dirIrr = max(directCol / max(albedo, float3(0.03, 0.03, 0.03)), 0.0);
+        float3 giIrr  = max(stochIrr * kD, 0.0);
+        float  dL     = dot(dirIrr, float3(0.2126, 0.7152, 0.0722));
+        float  gL     = dot(giIrr,  float3(0.2126, 0.7152, 0.0722));
+        if (dL > 0.015 && gL > 0.002) {
+            float  dWarm = (dirIrr.r - dirIrr.b) * rcp(max(dL, 1e-4));
+            float  gCool = (giIrr.b  - giIrr.r)  * rcp(max(gL, 1e-4));
+            if (dWarm > 0.10 && (gCool > 0.04 || g_SunRadiance.w < 0.05)) {
+                float  totL    = dL + gL;
+                float  wShare  = dL * rcp(totL);
+                float  mixZone = 4.0 * wShare * (1.0 - wShare);
+                float  domW    = smoothstep(0.22, 0.78, wShare);
+                float3 warmPure = dirIrr * float3(1.12, 1.00, 0.76);
+                float3 coolPure = giIrr  * float3(0.72, 0.88, 1.38);
+                float3 warmNorm = warmPure * (totL * rcp(max(dot(warmPure, float3(0.2126, 0.7152, 0.0722)), 1e-5)));
+                float3 coolNorm = coolPure * (totL * rcp(max(dot(coolPure, float3(0.2126, 0.7152, 0.0722)), 1e-5)));
+                float3 sepIrr   = lerp(dirIrr + giIrr, lerp(coolNorm, warmNorm, domW), saturate(g_ArtColorB.x * 0.75) * mixZone);
+                directCol       = albedo * sepIrr;
+                giSurfCol       = float3(0.0, 0.0, 0.0);
+            }
+        }
+    }
+    float3 radiance = directCol + giSurfCol + specReflRad;
     // 1.2 Painterly Aerial Color Perspective (chromatic cool-shadow depth separation on distant terrain)
     if (dimId == 0u && g_ArtColorB.w > 0.005 && distToCam > 18.0 && skyVis > 0.05) {
         float  apDist = smoothstep(18.0, 110.0, distToCam) * saturate(skyVis);
