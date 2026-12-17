@@ -45,16 +45,8 @@ struct VanillaRTSettings {
     float shadowHueRampStr     = 0.55f;// [0.0..2.0]
     bool  enableAerialPersp    = true; // 1.2: Painterly aerial color perspective
     float aerialColorPerspStr  = 0.55f;// [0.0..2.0]
-    // --- 1.2 Wave 3: Atmospheric Fog/Mist, Foliage, Water/Rain & 1.0 Surface Refinements ---
-    bool  enableDioramaFog      = true; // 1.2 W3: Layered diorama distance fog bands
-    float dioramaFogStr         = 0.70f;// [0.0..2.0]
-    bool  enableMistStrata      = true; // 1.2 W3: Stacked 16x16 creeping ground mist strata
-    float mistStrataStr         = 0.75f;// [0.0..2.0]
-    bool  enableBacklitFoliage  = true; // 1.2 W3: Pixel-stepped backlit foliage glow
-    float backlitFoliageStr     = 0.75f;// [0.0..2.0]
-    bool  enablePointLightHalos = true; // 1.2 W3: Stepped Bayer-dithered point-light air halos
-    float pointLightHaloStr     = 0.75f;// [0.0..2.0]
-    bool  enableRainDripSheen   = true; // 1.2 W3: Rainy overhang drip edge & pixel rain-sheen
+    // --- 1.2 Wave 3: Rain, Water, Crystals & 1.0 Surface Refinements ---
+    bool  enableRainDripSheen   = true; // 1.2 W3: Rainy bottom-overhang drip edge glint
     float rainDripSheenStr      = 0.75f;// [0.0..2.0]
     bool  enableFlipbookRipples = true; // 1.2 W3: Flipbook rain-puddle ripples + dark damp border
     float flipbookRippleStr     = 0.85f;// [0.0..2.0]

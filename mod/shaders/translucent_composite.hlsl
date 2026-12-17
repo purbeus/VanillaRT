@@ -657,14 +657,39 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
                     float fN2   = CloudValueNoise(float2(fTex) * 0.58 - float2(tFoam * 0.70, tFoam * 0.50) + float2(13.7, -9.2));
                     float cellN = fN1 * 0.60 + fN2 * 0.40;
                     float shoreTexels   = floor(min(waterThick, vertDepth * 1.15) * 16.0);
-                    float lapSurge      = (g_ArtStyleD.z > 0.005) ? ((0.5 + 0.5 * sin(tFoam * 1.55 + float(fTex.x) * 0.09 + float(fTex.y) * 0.07)) * saturate(g_ArtStyleD.z)) : 0.0;
-                    float maxFoamTexels = clamp(floor(1.0 + saturate(wave * 0.55 + cellN * 0.55) * 2.95 + lapSurge * 1.65), 1.0, 4.0);
+                    // 1.2 W3b: View-angle-invariant world-XZ bank proximity probe (keeps shoreline ripples constant even when looking straight down at vertical banks)
+                    if (distToCam < 44.0) {
+                        float bankTex = 8.0;
+                        static const float2 kBankDir[4] = { float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0) };
+                        static const float  kBankRad[3] = { 0.085, 0.175, 0.265 };
+                        int2 bMaxPx = int2(g_OutputSize) - 1;
+                        [unroll] for (uint ri = 0u; ri < 3u; ++ri) {
+                            if (bankTex <= float(ri)) break;
+                            [unroll] for (uint di = 0u; di < 4u; ++di) {
+                                float4 bClip = mul(float4(snapRelPos + float3(kBankDir[di].x * kBankRad[ri], 0.0, kBankDir[di].y * kBankRad[ri]), 1.0), g_ViewProj);
+                                if (bClip.w <= 1e-4) continue;
+                                float2 bUv = NdcToScreenUv(bClip.xy * rcp(bClip.w));
+                                if (!all(bUv > 0.002) || !all(bUv < 0.998)) continue;
+                                uint2  bPx = uint2(clamp(int2(floor(bUv * float2(g_OutputSize))), int2(0, 0), bMaxPx));
+                                float  bD  = g_Colortex3.Load(int3(bPx, 0)).r;
+                                if ((g_DepthInverted != 0u) ? (bD <= 1e-6) : (bD >= 1.0 - 1e-6)) continue;
+                                float3 bRel = ReconstructOutRelPos(bPx, bD);
+                                float  bYd  = (g_CameraPos.y + bRel.y) - worldPos.y;
+                                if (bYd >= -0.14 && bYd <= 1.35 && length(bRel) >= distToCam - 0.45) {
+                                    bankTex = min(bankTex, float(ri));
+                                }
+                            }
+                        }
+                        shoreTexels = min(shoreTexels, bankTex);
+                    }
+                    float lapSurge      = (g_ArtStyleD.z > 0.005) ? ((0.5 + 0.5 * sin(tFoam * 1.45 + float(fTex.x) * 0.09 + float(fTex.y) * 0.07)) * saturate(g_ArtStyleD.z)) : 0.0;
+                    float maxFoamTexels = clamp(floor(2.0 + saturate(wave * 0.55 + cellN * 0.45) * 1.95 + lapSurge * 1.25), 2.0, 4.0);
                     if (shoreTexels < maxFoamTexels) {
                         float crestW   = step(shoreTexels, 0.5);
-                        float midW     = step(0.5, shoreTexels) * step(shoreTexels, 1.5) * step(0.40, cellN + wave * 0.25);
-                        float tipW     = step(1.5, shoreTexels) * step(shoreTexels, 2.5) * step(0.56, cellN + wave * 0.15);
-                        float lapLace  = step(2.5, shoreTexels) * step(0.46, cellN + lapSurge * 0.30) * saturate(g_ArtStyleD.z);
-                        float foamAmt  = saturate((crestW * 0.88 + midW * 0.62 + tipW * 0.40 + lapLace * 0.52) * min(g_WaterOpticsA.x, 2.0) * 0.80);
+                        float midW     = step(0.5, shoreTexels) * step(shoreTexels, 1.5) * (0.65 + 0.35 * step(0.32, cellN + wave * 0.30));
+                        float tipW     = step(1.5, shoreTexels) * step(shoreTexels, 2.5) * step(0.46, cellN + wave * 0.25 + lapSurge * 0.25);
+                        float lapLace  = step(2.5, shoreTexels) * step(0.48, cellN + lapSurge * 0.32) * saturate(g_ArtStyleD.z);
+                        float foamAmt  = saturate((crestW * 0.88 + midW * 0.58 + tipW * 0.38 + lapLace * 0.46) * min(g_WaterOpticsA.x, 2.0) * 0.80);
                         float3 foamCol = max(bodyLight * 1.05, float3(0.05, 0.07, 0.09)) * float3(0.92, 0.97, 1.00);
                         waterOut       = lerp(waterOut, foamCol, foamAmt);
                     }

@@ -239,16 +239,17 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed && N.y > 0.4) {
         float  rainWet     = saturate(g_BiomeSkyZenithTint.w * g_WaterTuningB.z);
         float2 pwSnap      = floor(worldPos.xz * 16.0) * (1.0 / 16.0);
-        float  pNoise      = CloudValueNoise(pwSnap * 0.24) * 0.65 + CloudValueNoise(pwSnap * 0.62 + float2(11.3, -7.1)) * 0.35;
+        float2 pGrid       = (g_ArtStyleD.y > 0.005) ? (floor(worldPos.xz * 4.0) * 0.25) : pwSnap;
+        float  pNoise      = CloudValueNoise(pGrid * 0.24) * 0.65 + CloudValueNoise(pGrid * 0.62 + float2(11.3, -7.1)) * 0.35;
         float  pCov        = saturate(g_WeatherOpticsA.x);
         float  pThr        = 1.0 - pCov * 0.82;
         float  upMask      = step(0.55, N.y);
         float  inPuddleGeo = step(pThr, pNoise);
         float  softP       = smoothstep(pThr - 0.08, pThr + 0.08, pNoise) * rainWet * upMask;
         float  hardP       = inPuddleGeo * rainWet * upMask;
-        puddleW            = (g_ArtStyleD.y > 0.005) ? lerp(softP, hardP, saturate(g_ArtStyleD.y * 0.85)) : softP;
+        puddleW            = (g_ArtStyleD.y > 0.005) ? lerp(softP, hardP, saturate(g_ArtStyleD.y)) : softP;
         float  dampRing    = (g_ArtStyleD.y > 0.005)
-            ? (smoothstep(pThr - 0.14, pThr - 0.015, pNoise) * (1.0 - inPuddleGeo) * rainWet * upMask * saturate(g_ArtStyleD.y))
+            ? (step(pThr - 0.11, pNoise) * (1.0 - inPuddleGeo) * rainWet * upMask * saturate(g_ArtStyleD.y))
             : 0.0;
         roughness          = lerp(roughness, min(roughness, 0.22), rainWet * 0.65);
         roughness          = lerp(roughness, 0.03, puddleW);
@@ -338,36 +339,6 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         float  saL    = max(dot(skyAtm, float3(0.2126, 0.7152, 0.0722)), 1e-4);
         float3 atmHue = skyAtm * (rL * rcp(saL));
         radiance      = lerp(radiance, atmHue * float3(0.86, 0.95, 1.16), apW);
-    }
-    // 1.2 W3: DLSS-RR-Safe Layered Diorama Distance Fog + Stacked Creeping Ground Mist Strata (smooth-terraced plateaus, zero pre-DLSS Bayer stipple)
-    if (dimId == 0u && skyVis > 0.05 && (g_ArtStyleC.x > 0.005 || g_ArtStyleC.y > 0.005)) {
-        float3 fogSky   = EvaluateSkyNoCloudsEx(normalize(float3(-V.x, max(-V.y, 0.04), -V.z)), 0.0, g_SkyCloudParams.y);
-        float  fogSkyL  = max(dot(fogSky, float3(0.2126, 0.7152, 0.0722)), 0.015);
-        float3 mistTint = max(fogSky * 0.68 + g_BiomeFogParams.rgb * (fogSkyL * 0.52), float3(0.006, 0.010, 0.016));
-        float  skyGate  = saturate(skyVis);
-        float  diorW    = 0.0;
-        if (g_ArtStyleC.x > 0.005 && distToCam > 24.0) {
-            float dSc   = saturate((distToCam - 24.0) * (1.0 / 128.0)) * 4.0;
-            float dBand = (floor(dSc) + smoothstep(0.38, 0.62, frac(dSc))) * 0.25;
-            diorW       = saturate(dBand * 0.36 * g_ArtStyleC.x * skyGate);
-        }
-        float  mistW    = 0.0;
-        if (g_ArtStyleC.y > 0.005 && distToCam > 8.0 && worldPos.y < 78.0) {
-            float  mTime = float(g_FrameIndex & 0xFFFFu) * 0.012;
-            float  ySc   = (worldPos.y - 60.0) * 0.5;
-            float  yQ    = 60.0 + (floor(ySc) + smoothstep(0.35, 0.65, frac(ySc))) * 2.0;
-            float  hBand = 1.0 - smoothstep(61.5, 74.5, yQ);
-            float2 mPos  = floor(worldPos.xz * 2.0) * 0.5;
-            float  mWisp = CloudValueNoise(mPos * 0.085 + float2(mTime, -mTime * 0.42));
-            float  mSc   = saturate(hBand * mWisp * 1.45) * 3.0;
-            float  mStep = (floor(mSc) + smoothstep(0.35, 0.65, frac(mSc))) * (1.0 / 3.0);
-            float  mDist = smoothstep(8.0, 28.0, distToCam) * (1.0 - smoothstep(88.0, 140.0, distToCam));
-            float  todW  = 0.45 + 0.55 * saturate(-g_SunRadiance.w * 3.0 + 0.45);
-            mistW        = saturate(mStep * mDist * 0.38 * g_ArtStyleC.y * skyGate * todW);
-        }
-        float  combW    = min(max(diorW, mistW) + min(diorW, mistW) * 0.35, 0.48);
-        float3 combCol  = lerp(mistTint, mistTint * float3(0.92, 0.98, 1.08), saturate(mistW * rcp(max(diorW + mistW, 1e-4))));
-        radiance        = lerp(radiance, combCol, combW);
     }
     radiance = ApplyOutdoorFog(radiance, worldPos, distToCam, skyVis);
     float3 volCol = SampleVolumetricBilateral(px, distToCam);

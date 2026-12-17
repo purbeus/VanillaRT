@@ -277,18 +277,18 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             float  sharp       = saturate(g_PostOpticsA.x);
             float  crevice     = saturate(g_PostOpticsA.y);
             float  matSlopeMul = 1.0;
-            // 1.2 W3: Material-Aware Extruded Bevels (crisp metallic/stone chamfers vs plush matte organic blocks)
+            // 1.2 W3b: Calibrated Material-Aware Extruded Bevels (safe bounds, zero black rim cracks around torches)
             if (g_PostArtC.x > 0.005) {
                 float mRough = clamp(col2.a, 0.04, 1.0);
                 float mF0    = max(col2.r, max(col2.g, col2.b));
-                float hardW  = saturate(smoothstep(0.14, 0.34, mF0) + (1.0 - smoothstep(0.30, 0.58, mRough)) * 0.78);
+                float hardW  = saturate(smoothstep(0.16, 0.36, mF0) + (1.0 - smoothstep(0.28, 0.56, mRough)) * 0.70);
                 float softW  = smoothstep(0.68, 0.90, mRough) * (1.0 - smoothstep(0.08, 0.20, mF0));
-                float maAmt  = saturate(g_PostArtC.x * 0.85);
-                sharp        = saturate(sharp   + (hardW * 0.24 - softW * 0.34) * maAmt);
-                crevice      = saturate(crevice + (hardW * 0.22 - softW * 0.32) * maAmt);
-                matSlopeMul  = 1.0 + (hardW * 0.28 - softW * 0.36) * maAmt;
+                float maAmt  = saturate(g_PostArtC.x * 0.75);
+                sharp        = clamp(sharp   + (hardW * 0.12 - softW * 0.22) * maAmt, 0.15, 0.88);
+                crevice      = clamp(crevice + (hardW * 0.10 - softW * 0.22) * maAmt, 0.05, 0.65);
+                matSlopeMul  = clamp(1.0 + (hardW * 0.14 - softW * 0.26) * maAmt, 0.72, 1.16);
             }
-            float  edgeW    = lerp(0.46, 0.16, sharp);
+            float  edgeW    = lerp(0.46, 0.20, sharp);
             float  rimPU    = smoothstep(1.0 - edgeW, 1.0 - edgeW * 0.15, subT.x);
             float  rimNU    = smoothstep(edgeW, edgeW * 0.15, subT.x);
             float  rimPV    = smoothstep(1.0 - edgeW, 1.0 - edgeW * 0.15, subT.y);
@@ -327,7 +327,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     }
                 }
                 effN = normalize(N + procTan);
-                creviceMul = 1.0 - saturate(crevAcc) * saturate(crevice * 0.52 * min(multScale0, 2.2) * gnFade);
+                creviceMul = max(1.0 - saturate(crevAcc) * saturate(crevice * 0.44 * min(multScale0, 1.8) * gnFade), 0.62);
             }
         }
         float3 dN       = effN - geoN * dot(effN, geoN);
@@ -371,7 +371,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
 
                 float3 irrT = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb), 0.0) / clamp(c1T.rgb, 0.04, 0.99);
                 float  lIrr = Luminance(irrT);
-                float  dLum = (lIrr - lumHere) / max(lumHere + lIrr * 0.35 + 0.04, 0.04);
+                float  dLum = (lIrr - lumHere) / max(lumHere + lIrr * 0.35 + 0.10, 0.10);
                 lightTan   += kWorldDir[i] * dLum;
                 if (lIrr > peakLum) {
                     peakLum = lIrr;
@@ -394,8 +394,8 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             float  baseNdl    = max(dot(geoN, L_eff), 0.26);
             float  bevelNdl   = max(dot(effN, L_eff), 0.02);
             float  rawRatio   = bevelNdl * rcp(baseNdl);
-            float  boostRatio = 1.0 + (rawRatio - 1.0) * (0.72 + 0.52 * multScale);
-            float  lambertMod = clamp(boostRatio, 0.24, 2.05);
+            float  boostRatio = 1.0 + (rawRatio - 1.0) * (0.64 + 0.40 * multScale);
+            float  lambertMod = clamp(boostRatio, 0.54, 1.58);
 
             float  strength   = saturate(0.78 * min(multScale, 1.8)) * gnFade;
             float  bevelMask  = smoothstep(0.008, 0.075, bevelMag);
@@ -476,8 +476,8 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float3 irr    = max(hdrHere, 0.0) / alb;
     float  luma   = Luminance(irr);
     if (luma <= 1e-5) return hdrHere;
-    // 1.2 Wave 2c: World-Space +-6-Texel Projected 16x16 Bayer Shadow Penumbras (distance-invariant across soft shadow edges)
-    float  penStr = saturate(g_PostArtB.w);
+    // 1.2 Wave 3b: World-Space +-6-Texel Projected 16x16 Bayer Shadow Penumbras (daylight sunlight ONLY; never chequers indoor/night torches!)
+    float  penStr = saturate(g_PostArtB.w) * smoothstep(0.02, 0.14, g_PostGradeD.w);
     float  effLuma = luma;
     if (penStr > 0.01 && viewDist < 52.0) {
         bool   yDownP = (g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u;

@@ -466,22 +466,15 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         irrad += sunContrib;
                     }
                     if (isFoliage && !isEndFlash && g_SunRadiance.w > 0.01) {
-                        // Wide cloud-style forward-scatter phase toward the sun + 1.2 W3 pixel-stepped backlit glow
+                        // Wide cloud-style forward-scatter phase toward the sun
                         float cosSun   = saturate(dot(-V, sunDir));
                         float hgPhase  = pow(cosSun, 6.0) * 1.15 + pow(cosSun, 2.0) * 0.40 + 0.08;
                         float backMask = 0.25 + 0.75 * (1.0 - saturate(dot(N, sunDir)));
                         float sunLeak  = max(sunVis.r, max(sunVis.g, sunVis.b));
                         float edgeMask = saturate(max(smoothstep(0.02, 0.55, sunLeak) * 1.15, smoothstep(0.12, 0.70, skyVis) * 0.65));
-                        float sssRaw   = hgPhase * backMask * edgeMask * 0.68;
+                        float rimBoost = 0.68;
                         float3 sssTint = pow(max(albedo, float3(0.02, 0.02, 0.02)), 0.70);
-                        if (g_ArtStyleC.z > 0.005) {
-                            int3  lTex  = int3(floor(directWorld * 16.0));
-                            float lBay  = SkyBayerValue(uint2(lTex.x ^ lTex.z, lTex.y));
-                            float qSss  = floor(saturate(sssRaw * 1.15) * 4.0 + lBay * 0.65) * 0.25;
-                            sssRaw      = lerp(sssRaw, qSss * 1.25, saturate(g_ArtStyleC.z * 0.78));
-                            sssTint    *= lerp(float3(1.0, 1.0, 1.0), float3(1.18, 1.12, 0.74), saturate(g_ArtStyleC.z * 0.55) * saturate(cosSun * 1.4));
-                        }
-                        irrad += dirRad * sssTint * (sssRaw * 0.95 * g_LightingTuningA.x);
+                        irrad += dirRad * sssTint * (hgPhase * backMask * edgeMask * rimBoost * 0.95 * g_LightingTuningA.x);
                     }
                 }
                 // WO-021 Task 5A: Expanded MERS-style SSS (0 extra rays: entities, snow/ice, wax/honey/coral)
@@ -1001,17 +994,18 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed) {
                 float rainWet = saturate(g_BiomeSkyZenithTint.w * g_WaterTuningB.z);
                 if (N.y > 0.4) {
-                    float2 pwSnap = floor(directWorld.xz * 16.0) * (1.0 / 16.0);
-                    float  pNoise = CloudValueNoise(pwSnap * 0.24) * 0.65 + CloudValueNoise(pwSnap * 0.62 + float2(11.3, -7.1)) * 0.35;
-                    float  pCov   = saturate(g_WeatherOpticsA.x);
+                    float2 pwSnap      = floor(directWorld.xz * 16.0) * (1.0 / 16.0);
+                    float2 pGrid       = (g_ArtStyleD.y > 0.005) ? (floor(directWorld.xz * 4.0) * 0.25) : pwSnap;
+                    float  pNoise      = CloudValueNoise(pGrid * 0.24) * 0.65 + CloudValueNoise(pGrid * 0.62 + float2(11.3, -7.1)) * 0.35;
+                    float  pCov        = saturate(g_WeatherOpticsA.x);
                     float  pThr        = 1.0 - pCov * 0.82;
                     float  upMask      = step(0.55, N.y);
                     float  inPuddleGeo = step(pThr, pNoise);
                     float  softP       = smoothstep(pThr - 0.08, pThr + 0.08, pNoise) * rainWet * upMask;
                     float  hardP       = inPuddleGeo * rainWet * upMask;
-                    puddleW            = (g_ArtStyleD.y > 0.005) ? lerp(softP, hardP, saturate(g_ArtStyleD.y * 0.85)) : softP;
+                    puddleW            = (g_ArtStyleD.y > 0.005) ? lerp(softP, hardP, saturate(g_ArtStyleD.y)) : softP;
                     float  dampRing    = (g_ArtStyleD.y > 0.005)
-                        ? (smoothstep(pThr - 0.14, pThr - 0.015, pNoise) * (1.0 - inPuddleGeo) * rainWet * upMask * saturate(g_ArtStyleD.y))
+                        ? (step(pThr - 0.11, pNoise) * (1.0 - inPuddleGeo) * rainWet * upMask * saturate(g_ArtStyleD.y))
                         : 0.0;
                     roughness     = lerp(roughness, min(roughness, 0.22), rainWet * 0.65);
                     roughness     = lerp(roughness, 0.03, puddleW);
@@ -1032,20 +1026,20 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         float2 rDir  = (rd > 1e-4) ? (dp * rcp(rd)) : float2(0.0, 0.0);
                         N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.20));
                     }
-                } else if (abs(geoN.y) < 0.45 && g_ArtStyleD.x > 0.005 && distToCam < 36.0) {
-                    // 1.2 W3: Rainy overhang drip edge & animated 16x16 vertical pixel rain-sheen streaks
-                    float  wCoord = (abs(geoN.x) > 0.5) ? directWorld.z : directWorld.x;
-                    int    colT   = int(floor(wCoord * 16.0));
-                    float  cHash  = CloudHash2(float2(float(colT), floor(directWorld.y * 0.5)));
-                    float  tRun   = float(g_FrameIndex & 0xFFFFu) * 0.085 * (0.7 + 0.6 * cHash);
-                    float  yCell  = floor(directWorld.y * 16.0 + tRun);
-                    float  streak = step(0.66, CloudHash2(float2(float(colT), floor(yCell * 0.25)))) * step(0.45, cHash);
-                    float  dripEdge = step(frac(directWorld.y), 0.09) * step(0.50, sin(tRun * 0.8 + cHash * 6.2831853));
-                    float  sheenW = saturate((streak * 0.65 + dripEdge * 1.15) * rainWet * g_ArtStyleD.x);
-                    roughness     = lerp(roughness, min(roughness, 0.14), sheenW * 0.78);
-                    outRough      = roughness;
-                    albedo       *= (1.0 - 0.14 * sheenW);
-                    specRad      += max(g_SkyHorizon.rgb, float3(0.04, 0.06, 0.10)) * (dripEdge * rainWet * g_ArtStyleD.x * 0.28);
+                } else if (abs(geoN.y) < 0.45 && g_ArtStyleD.x > 0.005 && distToCam < 36.0 && frac(directWorld.y) < 0.11) {
+                    // 1.2 W3b: Rainy drip glint STRICTLY on true bottom overhang edges (air directly below wall block)
+                    float belowOpen = TraceOpaqueShadowVisibility(directOrigin - geoN * 0.18 + float3(0.0, -0.02, 0.0), float3(0.0, -1.0, 0.0), 0.01, 0.22, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
+                    if (belowOpen > 0.5) {
+                        float  wCoord   = (abs(geoN.x) > 0.5) ? directWorld.z : directWorld.x;
+                        int    colT     = int(floor(wCoord * 16.0));
+                        float  cHash    = CloudHash2(float2(float(colT), floor(directWorld.y)));
+                        float  tRun     = float(g_FrameIndex & 0xFFFFu) * 0.085 * (0.7 + 0.6 * cHash);
+                        float  dripEdge = step(0.45, sin(tRun * 0.85 + cHash * 6.2831853)) * step(0.35, cHash);
+                        float  sheenW   = saturate(dripEdge * rainWet * g_ArtStyleD.x);
+                        roughness       = lerp(roughness, min(roughness, 0.12), sheenW * 0.80);
+                        outRough        = roughness;
+                        specRad        += max(g_SkyHorizon.rgb, float3(0.04, 0.06, 0.10)) * (sheenW * 0.30);
+                    }
                 }
             }
             if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4 && skyExposed && roughness < 0.62) {

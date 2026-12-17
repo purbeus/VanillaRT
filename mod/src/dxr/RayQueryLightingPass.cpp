@@ -627,10 +627,10 @@ void RayQueryLightingPass::Dispatch(
             tcParams.artColorB[1]       = (artOn && vs.enableDualToneSpec)   ? vs.dualToneSpecStr     : 0.00f;
             tcParams.artColorB[2]       = 0.00f;
             tcParams.artColorB[3]       = (artOn && vs.enableAerialPersp)    ? vs.aerialColorPerspStr : 0.00f;
-            tcParams.artStyleC[0]       = (artOn && vs.enableDioramaFog)     ? vs.dioramaFogStr       : 0.00f;
-            tcParams.artStyleC[1]       = (artOn && vs.enableMistStrata)     ? vs.mistStrataStr       : 0.00f;
-            tcParams.artStyleC[2]       = (artOn && vs.enableBacklitFoliage) ? vs.backlitFoliageStr   : 0.00f;
-            tcParams.artStyleC[3]       = (artOn && vs.enablePointLightHalos)? vs.pointLightHaloStr   : 0.00f;
+            tcParams.artStyleC[0]       = 0.00f;
+            tcParams.artStyleC[1]       = 0.00f;
+            tcParams.artStyleC[2]       = 0.00f;
+            tcParams.artStyleC[3]       = 0.00f;
             tcParams.artStyleD[0]       = (artOn && vs.enableRainDripSheen)  ? vs.rainDripSheenStr    : 0.00f;
             tcParams.artStyleD[1]       = (artOn && vs.enableFlipbookRipples)? vs.flipbookRippleStr   : 0.00f;
             tcParams.artStyleD[2]       = (artOn && vs.enableCausticLattice) ? vs.causticLatticeStr   : 0.00f;

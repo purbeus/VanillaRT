@@ -627,16 +627,8 @@ void ImGuiOverlay::DrawSettingsWindow() {
                     changed |= ImGui::Checkbox("Painterly Aerial Color Perspective", &s.enableAerialPersp);
                     if (s.enableAerialPersp) changed |= ImGui::SliderFloat("Aerial Perspective Strength", &s.aerialColorPerspStr, 0.00f, 2.00f, "%.2fx");
                 }
-                if (ImGui::CollapsingHeader("1.2 Fog, Mist, Foliage & Water/Rain")) {
-                    changed |= ImGui::Checkbox("Layered Diorama Distance Fog", &s.enableDioramaFog);
-                    if (s.enableDioramaFog) changed |= ImGui::SliderFloat("Diorama Fog Strength", &s.dioramaFogStr, 0.00f, 2.00f, "%.2fx");
-                    changed |= ImGui::Checkbox("Stacked Creeping Ground Mist Strata", &s.enableMistStrata);
-                    if (s.enableMistStrata) changed |= ImGui::SliderFloat("Mist Strata Strength", &s.mistStrataStr, 0.00f, 2.00f, "%.2fx");
-                    changed |= ImGui::Checkbox("Pixel-Stepped Backlit Foliage Glow", &s.enableBacklitFoliage);
-                    if (s.enableBacklitFoliage) changed |= ImGui::SliderFloat("Backlit Foliage Strength", &s.backlitFoliageStr, 0.00f, 2.00f, "%.2fx");
-                    changed |= ImGui::Checkbox("Stepped Point-Light Air Halos", &s.enablePointLightHalos);
-                    if (s.enablePointLightHalos) changed |= ImGui::SliderFloat("Point-Light Halo Strength", &s.pointLightHaloStr, 0.00f, 2.00f, "%.2fx");
-                    changed |= ImGui::Checkbox("Rainy Overhang Drip & Pixel Sheen", &s.enableRainDripSheen);
+                if (ImGui::CollapsingHeader("1.2 Water, Rain & Puddles")) {
+                    changed |= ImGui::Checkbox("Rainy Bottom-Overhang Drip Edge", &s.enableRainDripSheen);
                     if (s.enableRainDripSheen) changed |= ImGui::SliderFloat("Rain Drip/Sheen Strength", &s.rainDripSheenStr, 0.00f, 2.00f, "%.2fx");
                     changed |= ImGui::Checkbox("Flipbook Puddle Ripples & Damp Border", &s.enableFlipbookRipples);
                     if (s.enableFlipbookRipples) changed |= ImGui::SliderFloat("Puddle Flipbook Strength", &s.flipbookRippleStr, 0.00f, 2.00f, "%.2fx");
