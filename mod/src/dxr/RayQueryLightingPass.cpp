@@ -622,7 +622,7 @@ void RayQueryLightingPass::Dispatch(
             tcParams.artColorA[0]       = (artOn && vs.enableHyperChromaGi)  ? vs.giBounceChroma      : 1.00f;
             tcParams.artColorA[1]       = (artOn && vs.enableCompShadowTint) ? vs.compShadowTintStr   : 0.00f;
             tcParams.artColorA[2]       = (artOn && vs.enableShadowTerm)     ? vs.shadowTermChroma    : 0.00f;
-            tcParams.artColorA[3]       = (artOn && vs.enableDitherPenumbra) ? vs.ditherPenumbraStr   : 0.00f;
+            tcParams.artColorA[3]       = 0.00f;
             tcParams.artColorB[0]       = 0.00f;
             tcParams.artColorB[1]       = (artOn && vs.enableDualToneSpec)   ? vs.dualToneSpecStr     : 0.00f;
             tcParams.artColorB[2]       = 0.00f;

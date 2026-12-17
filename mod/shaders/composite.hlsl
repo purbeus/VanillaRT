@@ -1026,19 +1026,22 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         float2 rDir  = (rd > 1e-4) ? (dp * rcp(rd)) : float2(0.0, 0.0);
                         N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.20));
                     }
-                } else if (abs(geoN.y) < 0.45 && g_ArtStyleD.x > 0.005 && distToCam < 36.0 && frac(directWorld.y) < 0.11) {
-                    // 1.2 W3b: Rainy drip glint STRICTLY on true bottom overhang edges (air directly below wall block)
-                    float belowOpen = TraceOpaqueShadowVisibility(directOrigin - geoN * 0.18 + float3(0.0, -0.02, 0.0), float3(0.0, -1.0, 0.0), 0.01, 0.22, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
-                    if (belowOpen > 0.5) {
-                        float  wCoord   = (abs(geoN.x) > 0.5) ? directWorld.z : directWorld.x;
-                        int    colT     = int(floor(wCoord * 16.0));
-                        float  cHash    = CloudHash2(float2(float(colT), floor(directWorld.y)));
-                        float  tRun     = float(g_FrameIndex & 0xFFFFu) * 0.085 * (0.7 + 0.6 * cHash);
-                        float  dripEdge = step(0.45, sin(tRun * 0.85 + cHash * 6.2831853)) * step(0.35, cHash);
-                        float  sheenW   = saturate(dripEdge * rainWet * g_ArtStyleD.x);
-                        roughness       = lerp(roughness, min(roughness, 0.12), sheenW * 0.80);
-                        outRough        = roughness;
-                        specRad        += max(g_SkyHorizon.rgb, float3(0.04, 0.06, 0.10)) * (sheenW * 0.30);
+                } else if (abs(geoN.y) < 0.45 && g_ArtStyleD.x > 0.005 && distToCam < 36.0 && frac(directWorld.y) < 0.08) {
+                    // 1.2 W3c: True exterior overhang test (no floor in front + no front-facing wall block directly underneath) + subtle wet-lip glint
+                    float airInFront = TraceOpaqueShadowVisibility(directOrigin, float3(0.0, -1.0, 0.0), 0.01, 0.24, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
+                    if (airInFront > 0.5) {
+                        float airUnderWall = TraceOpaqueShadowVisibility(directOrigin + float3(0.0, -0.20, 0.0), -geoN, 0.01, 0.28, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
+                        if (airUnderWall > 0.5) {
+                            float  wCoord   = (abs(geoN.x) > 0.5) ? directWorld.z : directWorld.x;
+                            int    colT     = int(floor(wCoord * 16.0));
+                            float  cHash    = CloudHash2(float2(float(colT), floor(directWorld.y)));
+                            float  tRun     = float(g_FrameIndex & 0xFFFFu) * 0.075 * (0.7 + 0.5 * cHash);
+                            float  dripEdge = smoothstep(0.35, 0.85, sin(tRun * 0.85 + cHash * 6.2831853)) * step(0.42, cHash);
+                            float  sheenW   = saturate(dripEdge * rainWet * g_ArtStyleD.x);
+                            roughness       = lerp(roughness, min(roughness, 0.20), sheenW * 0.55);
+                            outRough        = roughness;
+                            specRad        += max(g_SkyHorizon.rgb, float3(0.03, 0.04, 0.06)) * (sheenW * 0.11);
+                        }
                     }
                 }
             }

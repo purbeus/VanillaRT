@@ -34,7 +34,6 @@ void ClampSettings(VanillaRTSettings& s) noexcept {
     s.giBounceChroma       = std::clamp(s.giBounceChroma, 1.0f, 2.2f);
     s.compShadowTintStr    = std::clamp(s.compShadowTintStr, 0.0f, 2.0f);
     s.shadowTermChroma     = std::clamp(s.shadowTermChroma, 0.0f, 2.0f);
-    s.ditherPenumbraStr    = std::clamp(s.ditherPenumbraStr, 0.0f, 1.0f);
     s.dualToneSpecStr      = std::clamp(s.dualToneSpecStr, 0.0f, 2.0f);
     s.todColorScriptStr    = std::clamp(s.todColorScriptStr, 0.0f, 1.5f);
     s.biomeSplitToneStr    = std::clamp(s.biomeSplitToneStr, 0.0f, 2.0f);
@@ -330,8 +329,6 @@ bool SettingsStore::Save() const {
     out << "  \"compShadowTintStr\": " << s.compShadowTintStr << ",\n";
     out << "  \"enableShadowTerm\": " << bStr(s.enableShadowTerm) << ",\n";
     out << "  \"shadowTermChroma\": " << s.shadowTermChroma << ",\n";
-    out << "  \"enableDitherPenumbra\": " << bStr(s.enableDitherPenumbra) << ",\n";
-    out << "  \"ditherPenumbraStr\": " << s.ditherPenumbraStr << ",\n";
     out << "  \"enableDualToneSpec\": " << bStr(s.enableDualToneSpec) << ",\n";
     out << "  \"dualToneSpecStr\": " << s.dualToneSpecStr << ",\n";
     out << "  \"enableTodColorScript\": " << bStr(s.enableTodColorScript) << ",\n";
@@ -550,7 +547,6 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getBool("enableHyperChromaGi", out.enableHyperChromaGi); getFloat("giBounceChroma", out.giBounceChroma);
     getBool("enableCompShadowTint", out.enableCompShadowTint); getFloat("compShadowTintStr", out.compShadowTintStr);
     getBool("enableShadowTerm", out.enableShadowTerm); getFloat("shadowTermChroma", out.shadowTermChroma);
-    getBool("enableDitherPenumbra", out.enableDitherPenumbra); getFloat("ditherPenumbraStr", out.ditherPenumbraStr);
     getBool("enableDualToneSpec", out.enableDualToneSpec); getFloat("dualToneSpecStr", out.dualToneSpecStr);
     getBool("enableTodColorScript", out.enableTodColorScript); getFloat("todColorScriptStr", out.todColorScriptStr);
     getBool("enableBiomeSplitTone", out.enableBiomeSplitTone); getFloat("biomeSplitToneStr", out.biomeSplitToneStr);

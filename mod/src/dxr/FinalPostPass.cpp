@@ -644,7 +644,7 @@ void FinalPostPass::Dispatch(
     cb.postArtB[0] = lerpF(lerpF(0.76f, 0.82f, 0.5f + 0.5f * bWarm), 0.88f, bDesat * 0.55f);
     cb.postArtB[1] = lerpF(lerpF(0.88f, 0.96f, 0.5f + 0.5f * bWarm), 0.84f, bDesat * 0.55f);
     cb.postArtB[2] = lerpF(lerpF(1.22f, 1.10f, 0.5f + 0.5f * bWarm), 1.14f, bDesat * 0.55f);
-    cb.postArtB[3] = (!smoothPt && settings.enableDitherPenumbra) ? settings.ditherPenumbraStr : 0.0f;
+    cb.postArtB[3] = 0.0f;
     cb.postArtC[0] = (!smoothPt && settings.enableMatAwareBevels)   ? settings.matAwareBevelStr    : 0.0f;
     cb.postArtC[1] = (!smoothPt && settings.enablePixelHeatShimmer) ? settings.pixelHeatShimmerStr : 0.0f;
     cb.postArtC[2] = (!smoothPt && settings.enableHybridBloom)      ? settings.hybridBloomCoreStr  : 0.0f;

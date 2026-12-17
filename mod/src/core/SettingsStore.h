@@ -33,8 +33,6 @@ struct VanillaRTSettings {
     float compShadowTintStr    = 0.65f;// [0.0..2.0]
     bool  enableShadowTerm     = true; // 1.2: Saturated shadow terminators
     float shadowTermChroma     = 0.75f;// [0.0..2.0]
-    bool  enableDitherPenumbra = true; // 1.2: 16x16 Bayer dithered shadow penumbras
-    float ditherPenumbraStr    = 0.70f;// [0.0..1.0]
     bool  enableDualToneSpec   = true; // 1.2: Warm stylized direct specular sheen
     float dualToneSpecStr      = 0.65f;// [0.0..2.0]
     bool  enableTodColorScript = true; // 1.2: Biome-adaptive 5-act ToD color script

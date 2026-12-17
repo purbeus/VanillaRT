@@ -612,8 +612,6 @@ void ImGuiOverlay::DrawSettingsWindow() {
                     if (s.enableCompShadowTint) changed |= ImGui::SliderFloat("Shadow Tint Strength", &s.compShadowTintStr, 0.00f, 2.00f, "%.2fx");
                     changed |= ImGui::Checkbox("Saturated Shadow Terminators", &s.enableShadowTerm);
                     if (s.enableShadowTerm) changed |= ImGui::SliderFloat("Terminator Chroma", &s.shadowTermChroma, 0.00f, 2.00f, "%.2fx");
-                    changed |= ImGui::Checkbox("16x16 Bayer Shadow Penumbras", &s.enableDitherPenumbra);
-                    if (s.enableDitherPenumbra) changed |= ImGui::SliderFloat("Penumbra Dither Strength", &s.ditherPenumbraStr, 0.00f, 1.00f, "%.2f");
                 }
                 if (ImGui::CollapsingHeader("1.2 Stylized Highlights, Palette & Atmosphere")) {
                     changed |= ImGui::Checkbox("Dual-Tone Stylized Specular", &s.enableDualToneSpec);
