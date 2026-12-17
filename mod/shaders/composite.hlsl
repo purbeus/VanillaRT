@@ -528,7 +528,6 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     }
                 }
             }
-            float3 sunIrradSnap = irrad;
             float3 blScale      = max(g_BlocklightTint.rgb, float3(0.0, 0.0, 0.0)) * max(g_BlocklightTint.w, 0.0);
             uint   dlQual       = GetDirectLightQuality(); // 0=Fast(2+1), 1=Bal(2+2), 2=Ultra(4+2)
             uint   kTopCount    = (dlQual >= 2u) ? 4u : 2u;
@@ -1046,20 +1045,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     specRad += min(F * (D * matteGain * ndlS), float3(2.6, 2.6, 2.6)) * g_SunRadiance.rgb * specTint * cScale;
                 }
             }
-            // 1.2 Wave 2b: World-Locked 16x16 Pixel-Quantized Grazing Rim Highlights (cool sky-cyan sheen at 42..88 deg)
-            if (g_ArtColorB.z > 0.005 && skyExposed && !isFoliage && distToCam < 64.0) {
-                float3 qRimRel = (floor(directWorld * 16.0) + 0.5) * (1.0 / 16.0) - g_CameraPos.xyz;
-                float3 vRim    = (dot(qRimRel, qRimRel) > 1e-5) ? normalize(-qRimRel) : V;
-                float  ndvRim  = saturate(dot(N, vRim));
-                float  fres    = pow(1.0 - ndvRim, 2.2);
-                if (fres > 0.12) {
-                    float  rimStep = floor(saturate((fres - 0.12) * 1.45) * 4.0 + 0.5) * 0.25;
-                    float  rimFade = (1.0 - smoothstep(32.0, 64.0, distToCam)) * (1.0 - roughness * 0.40) * g_ArtColorB.z;
-                    float3 skyRef  = max(g_SkyHorizon.rgb * 0.55 + g_SkyZenith.rgb * 0.45, float3(0.06, 0.10, 0.18));
-                    float3 rimCol  = lerp(skyRef, float3(0.42, 0.78, 1.25) * max(dot(skyRef, float3(0.2126, 0.7152, 0.0722)) * 1.4, 0.14), 0.55);
-                    specRad       += rimCol * (rimStep * rimFade * (0.55 + 0.55 * max(F0.r, max(F0.g, F0.b))));
-                }
-            }
+            // (1.2 Wave 2c: Grazing Rim Highlights removed)
             // Sunlit 16x16 Snow & Sand Crystal Micro-Sparkle (0 extra rays)
             if (g_WeatherOpticsA.w > 0.01 && skyExposed && !isFoliage && !isDynEntity && roughness > 0.45 && distToCam < 28.0 && g_SunRadiance.w > 0.04) {
                 float aLumSp = dot(albedo, float3(0.2126, 0.7152, 0.0722));
@@ -1083,7 +1069,6 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     }
                 }
             }
-            // (1.2 Wave 2b: Anti-Muddy Warm/Cool Light Separation moved to indirect_spec.hlsl where torchlight meets sky/moon GI)
         }
         radiance = albedo * irrad + specRad + emissive;
         g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), skyExposed ? 1.0 : 0.0);

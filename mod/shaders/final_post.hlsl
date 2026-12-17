@@ -463,40 +463,50 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float3 irr    = max(hdrHere, 0.0) / alb;
     float  luma   = Luminance(irr);
     if (luma <= 1e-5) return hdrHere;
-    // 1.2 Wave 2b: Post-DLSS 16x16 World-Locked Bayer Shadow Penumbras (detects denoised soft shadow gradients)
+    // 1.2 Wave 2c: World-Space +-6-Texel Projected 16x16 Bayer Shadow Penumbras (distance-invariant across soft shadow edges)
     float  penStr = saturate(g_PostArtB.w);
     float  effLuma = luma;
-    if (penStr > 0.01 && viewDist < 48.0) {
-        float irrMin = luma;
-        float irrMax = luma;
-        static const int2 kPenOff[4] = { int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2) };
+    if (penStr > 0.01 && viewDist < 52.0) {
+        bool   yDownP = (g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u;
+        float3 pU = (face <= 1u) ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+        float3 pV = (face <= 1u) ? float3(0.0, 1.0, 0.0) : ((face <= 3u) ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0));
+        float3 pOff[4] = { (pU + pV) * 0.28, (pU - pV) * 0.28, (-pU + pV) * 0.28, (-pU - pV) * 0.28 };
+        float  irrMin = luma;
+        float  irrMax = luma;
         [unroll] for (uint pi = 0u; pi < 4u; ++pi) {
-            int2   np  = clamp(herePx + kPenOff[pi], int2(0, 0), gSize - 1);
+            float4 nClip = mul(float4(feetPos + pOff[pi], 1.0), g_ViewProj);
+            if (nClip.w <= 1e-4) continue;
+            float2 nNdc = nClip.xy * rcp(nClip.w);
+            float2 nuv  = float2(nNdc.x * 0.5 + 0.5, yDownP ? (0.5 - nNdc.y * 0.5) : (nNdc.y * 0.5 + 0.5));
+            if (!all(nuv > 0.002) || !all(nuv < 0.998)) continue;
+            int2   np  = UvToGbufPx(nuv);
             float4 nc3 = g_Color3.Load(int3(np, 0));
             float  nL2 = dot(nc3.rgb, nc3.rgb);
             if (nc3.a <= 0.5 && nL2 > 1e-5 && dot(nc3.rgb * rsqrt(nL2), fN) > 0.85) {
-                float  nd  = g_Depth0.Load(int3(np, 0));
+                float nd = g_Depth0.Load(int3(np, 0));
                 if (!IsFarSkyDepth(nd)) {
-                    float2 nuv  = GbufPxToUv(np);
-                    float3 nalb = clamp(g_Color1.Load(int3(np, 0)).rgb, 0.03, 0.99);
-                    float3 nhdr = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, nuv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, nuv, 0).rgb), 0.0);
-                    float  nl   = Luminance(nhdr / nalb);
-                    irrMin = min(irrMin, nl);
-                    irrMax = max(irrMax, nl);
+                    float3 nFeet = ReconstructRelPos(GbufPxToUv(np), nd);
+                    if (abs(dot(nFeet - feetPos, fN)) < 0.09) {
+                        float3 nalb = clamp(g_Color1.Load(int3(np, 0)).rgb, 0.03, 0.99);
+                        float3 nhdr = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, nuv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, nuv, 0).rgb), 0.0);
+                        float  nl   = Luminance(nhdr / nalb);
+                        irrMin = min(irrMin, nl);
+                        irrMax = max(irrMax, nl);
+                    }
                 }
             }
         }
         float span  = irrMax - irrMin;
-        float ratio = irrMax * rcp(max(irrMin, 0.025));
-        if (span > 0.08 && ratio > 1.75) {
+        float ratio = irrMax * rcp(max(irrMin, 0.02));
+        if (span > 0.04 && ratio > 1.35) {
             float tPen   = saturate((luma - irrMin) * rcp(span));
             float edgeW  = 4.0 * tPen * (1.0 - tPen);
-            float distW  = 1.0 - smoothstep(28.0, 48.0, viewDist);
-            float ratW   = smoothstep(1.75, 3.20, ratio);
+            float distW  = 1.0 - smoothstep(28.0, 52.0, viewDist);
+            float ratW   = smoothstep(1.35, 2.35, ratio);
             float bPen   = step(bWorld, tPen);
-            float qPen   = lerp(floor(tPen * 3.0 + bWorld) * (1.0 / 3.0), bPen, smoothstep(0.35, 0.85, penStr));
+            float qPen   = lerp(floor(tPen * 3.0 + bWorld) * (1.0 / 3.0), bPen, smoothstep(0.25, 0.75, penStr));
             float dLuma  = lerp(irrMin, irrMax, qPen);
-            effLuma      = lerp(luma, dLuma, saturate(edgeW * ratW * distW * penStr * 1.15));
+            effLuma      = lerp(luma, dLuma, saturate(edgeW * ratW * distW * penStr * 1.45));
         }
     }
     float  r  = effLuma * rcp(1.0 + effLuma);

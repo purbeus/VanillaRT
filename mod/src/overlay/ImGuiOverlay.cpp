@@ -614,14 +614,10 @@ void ImGuiOverlay::DrawSettingsWindow() {
                     if (s.enableShadowTerm) changed |= ImGui::SliderFloat("Terminator Chroma", &s.shadowTermChroma, 0.00f, 2.00f, "%.2fx");
                     changed |= ImGui::Checkbox("16x16 Bayer Shadow Penumbras", &s.enableDitherPenumbra);
                     if (s.enableDitherPenumbra) changed |= ImGui::SliderFloat("Penumbra Dither Strength", &s.ditherPenumbraStr, 0.00f, 1.00f, "%.2f");
-                    changed |= ImGui::Checkbox("Anti-Muddy Warm/Cool Light Separation", &s.enableWarmCoolSep);
-                    if (s.enableWarmCoolSep) changed |= ImGui::SliderFloat("Light Separation Strength", &s.warmCoolSepStr, 0.00f, 1.50f, "%.2fx");
                 }
                 if (ImGui::CollapsingHeader("1.2 Stylized Highlights, Palette & Atmosphere")) {
                     changed |= ImGui::Checkbox("Dual-Tone Stylized Specular", &s.enableDualToneSpec);
                     if (s.enableDualToneSpec) changed |= ImGui::SliderFloat("Specular Sheen Strength", &s.dualToneSpecStr, 0.00f, 2.00f, "%.2fx");
-                    changed |= ImGui::Checkbox("Pixel-Quantized Grazing Rim", &s.enableGrazingRim);
-                    if (s.enableGrazingRim) changed |= ImGui::SliderFloat("Grazing Rim Strength", &s.grazingRimStr, 0.00f, 2.00f, "%.2fx");
                     changed |= ImGui::Checkbox("Biome-Adaptive 5-Act ToD Script", &s.enableTodColorScript);
                     if (s.enableTodColorScript) changed |= ImGui::SliderFloat("ToD Script Strength", &s.todColorScriptStr, 0.00f, 1.50f, "%.2fx");
                     changed |= ImGui::Checkbox("Biome-Coordinated Split-Toning", &s.enableBiomeSplitTone);

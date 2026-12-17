@@ -35,12 +35,8 @@ struct VanillaRTSettings {
     float shadowTermChroma     = 0.75f;// [0.0..2.0]
     bool  enableDitherPenumbra = true; // 1.2: 16x16 Bayer dithered shadow penumbras
     float ditherPenumbraStr    = 0.70f;// [0.0..1.0]
-    bool  enableWarmCoolSep    = true; // 1.2: Anti-muddy torch vs moonlight separation
-    float warmCoolSepStr       = 0.70f;// [0.0..1.5]
-    bool  enableDualToneSpec   = true; // 1.2: Warm direct + cool grazing specular sheen
+    bool  enableDualToneSpec   = true; // 1.2: Warm stylized direct specular sheen
     float dualToneSpecStr      = 0.65f;// [0.0..2.0]
-    bool  enableGrazingRim     = true; // 1.2: Pixel-quantized grazing rim highlights
-    float grazingRimStr        = 0.55f;// [0.0..2.0]
     bool  enableTodColorScript = true; // 1.2: Biome-adaptive 5-act ToD color script
     float todColorScriptStr    = 0.65f;// [0.0..1.5]
     bool  enableBiomeSplitTone = true; // 1.2: Biome-coordinated illustrative split-toning

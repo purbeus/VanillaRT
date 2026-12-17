@@ -35,9 +35,7 @@ void ClampSettings(VanillaRTSettings& s) noexcept {
     s.compShadowTintStr    = std::clamp(s.compShadowTintStr, 0.0f, 2.0f);
     s.shadowTermChroma     = std::clamp(s.shadowTermChroma, 0.0f, 2.0f);
     s.ditherPenumbraStr    = std::clamp(s.ditherPenumbraStr, 0.0f, 1.0f);
-    s.warmCoolSepStr       = std::clamp(s.warmCoolSepStr, 0.0f, 1.5f);
     s.dualToneSpecStr      = std::clamp(s.dualToneSpecStr, 0.0f, 2.0f);
-    s.grazingRimStr        = std::clamp(s.grazingRimStr, 0.0f, 2.0f);
     s.todColorScriptStr    = std::clamp(s.todColorScriptStr, 0.0f, 1.5f);
     s.biomeSplitToneStr    = std::clamp(s.biomeSplitToneStr, 0.0f, 2.0f);
     s.shadowHueRampStr     = std::clamp(s.shadowHueRampStr, 0.0f, 2.0f);
@@ -327,12 +325,8 @@ bool SettingsStore::Save() const {
     out << "  \"shadowTermChroma\": " << s.shadowTermChroma << ",\n";
     out << "  \"enableDitherPenumbra\": " << bStr(s.enableDitherPenumbra) << ",\n";
     out << "  \"ditherPenumbraStr\": " << s.ditherPenumbraStr << ",\n";
-    out << "  \"enableWarmCoolSep\": " << bStr(s.enableWarmCoolSep) << ",\n";
-    out << "  \"warmCoolSepStr\": " << s.warmCoolSepStr << ",\n";
     out << "  \"enableDualToneSpec\": " << bStr(s.enableDualToneSpec) << ",\n";
     out << "  \"dualToneSpecStr\": " << s.dualToneSpecStr << ",\n";
-    out << "  \"enableGrazingRim\": " << bStr(s.enableGrazingRim) << ",\n";
-    out << "  \"grazingRimStr\": " << s.grazingRimStr << ",\n";
     out << "  \"enableTodColorScript\": " << bStr(s.enableTodColorScript) << ",\n";
     out << "  \"todColorScriptStr\": " << s.todColorScriptStr << ",\n";
     out << "  \"enableBiomeSplitTone\": " << bStr(s.enableBiomeSplitTone) << ",\n";
@@ -536,9 +530,7 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getBool("enableCompShadowTint", out.enableCompShadowTint); getFloat("compShadowTintStr", out.compShadowTintStr);
     getBool("enableShadowTerm", out.enableShadowTerm); getFloat("shadowTermChroma", out.shadowTermChroma);
     getBool("enableDitherPenumbra", out.enableDitherPenumbra); getFloat("ditherPenumbraStr", out.ditherPenumbraStr);
-    getBool("enableWarmCoolSep", out.enableWarmCoolSep); getFloat("warmCoolSepStr", out.warmCoolSepStr);
     getBool("enableDualToneSpec", out.enableDualToneSpec); getFloat("dualToneSpecStr", out.dualToneSpecStr);
-    getBool("enableGrazingRim", out.enableGrazingRim); getFloat("grazingRimStr", out.grazingRimStr);
     getBool("enableTodColorScript", out.enableTodColorScript); getFloat("todColorScriptStr", out.todColorScriptStr);
     getBool("enableBiomeSplitTone", out.enableBiomeSplitTone); getFloat("biomeSplitToneStr", out.biomeSplitToneStr);
     getBool("enableShadowHueRamp", out.enableShadowHueRamp); getFloat("shadowHueRampStr", out.shadowHueRampStr);
