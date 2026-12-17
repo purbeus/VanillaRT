@@ -45,9 +45,10 @@ struct alignas(16) FinalPostCBData {
     float    postGradeC[4]{ 0.20f, 0.98f, 1.00f, 0.00f };  // x=vibrance, y=lowerCurve, z=upperCurve, w=colorTint
     float    postGradeD[4]{ 0.00f, 0.26f, 1.00f, 0.00f };  // x=colorTemp, y=highlightDesat, z=toneMapMode, w=sunEl
     float    postArtA[4]{ 1.00f, 0.75f, 0.55f, 0.00f };    // x=hueShiftStr, y=biomeSplitToneStr, z=shadowHueRampStr, w=biomeTempSign
-    float    postArtB[4]{ 0.80f, 0.90f, 1.18f, 0.00f };    // xyz=biomeShadowTint, w=reserved
+    float    postArtB[4]{ 0.80f, 0.90f, 1.18f, 0.00f };    // xyz=biomeShadowTint, w=ditherPenumbraStr
+    float    postArtC[4]{ 0.80f, 0.85f, 0.75f, 0.00f };    // x=matAwareBevelStr, y=pixelHeatShimmerStr, z=hybridBloomCoreStr, w=reserved
 };
-static_assert(sizeof(FinalPostCBData) == 400u, "FinalPostCBData ABI mismatch");
+static_assert(sizeof(FinalPostCBData) == 416u, "FinalPostCBData ABI mismatch");
 static_assert(sizeof(FinalPostCBData) <= 512u, "FinalPostCBData must fit within 512-byte CB slice");
 static_assert(sizeof(FinalPostCBData) % 16u == 0u, "FinalPostCBData must be 16-byte aligned");
 
@@ -644,6 +645,10 @@ void FinalPostPass::Dispatch(
     cb.postArtB[1] = lerpF(lerpF(0.88f, 0.96f, 0.5f + 0.5f * bWarm), 0.84f, bDesat * 0.55f);
     cb.postArtB[2] = lerpF(lerpF(1.22f, 1.10f, 0.5f + 0.5f * bWarm), 1.14f, bDesat * 0.55f);
     cb.postArtB[3] = (!smoothPt && settings.enableDitherPenumbra) ? settings.ditherPenumbraStr : 0.0f;
+    cb.postArtC[0] = (!smoothPt && settings.enableMatAwareBevels)   ? settings.matAwareBevelStr    : 0.0f;
+    cb.postArtC[1] = (!smoothPt && settings.enablePixelHeatShimmer) ? settings.pixelHeatShimmerStr : 0.0f;
+    cb.postArtC[2] = (!smoothPt && settings.enableHybridBloom)      ? settings.hybridBloomCoreStr  : 0.0f;
+    cb.postArtC[3] = 0.0f;
 
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kCbSlotBytes;
     std::memcpy(mMappedCb + cbOffset, &cb, sizeof(cb));

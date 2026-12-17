@@ -49,7 +49,8 @@ cbuffer FinalPostCB : register(b0) {
     float4             g_PostGradeC;       // x=vibrance, y=lowerCurve, z=upperCurve, w=colorTint
     float4             g_PostGradeD;       // x=colorTemp, y=highlightDesat, z=toneMapMode, w=sunEl
     float4             g_PostArtA;         // x=hueShiftStr, y=biomeSplitToneStr, z=shadowHueRampStr, w=biomeTempSign
-    float4             g_PostArtB;         // xyz=biomeShadowTint, w=reserved
+    float4             g_PostArtB;         // xyz=biomeShadowTint, w=ditherPenumbraStr
+    float4             g_PostArtC;         // x=matAwareBevelStr, y=pixelHeatShimmerStr, z=hybridBloomCoreStr, w=reserved
 };
 
 Texture2D<float4> g_SrcColor5      : register(t0);
@@ -273,8 +274,20 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             float3 faceU    = (isY > 0.5) ? float3(1.0, 0.0, 0.0) : ((isX > 0.5) ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0));
             float3 faceV    = (isY > 0.5) ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
             float2 subT     = frac(float2(dot(pFracN, faceU), dot(pFracN, faceV)) * 16.0);
-            float  sharp    = saturate(g_PostOpticsA.x);
-            float  crevice  = saturate(g_PostOpticsA.y);
+            float  sharp       = saturate(g_PostOpticsA.x);
+            float  crevice     = saturate(g_PostOpticsA.y);
+            float  matSlopeMul = 1.0;
+            // 1.2 W3: Material-Aware Extruded Bevels (crisp metallic/stone chamfers vs plush matte organic blocks)
+            if (g_PostArtC.x > 0.005) {
+                float mRough = clamp(col2.a, 0.04, 1.0);
+                float mF0    = max(col2.r, max(col2.g, col2.b));
+                float hardW  = saturate(smoothstep(0.14, 0.34, mF0) + (1.0 - smoothstep(0.30, 0.58, mRough)) * 0.78);
+                float softW  = smoothstep(0.68, 0.90, mRough) * (1.0 - smoothstep(0.08, 0.20, mF0));
+                float maAmt  = saturate(g_PostArtC.x * 0.85);
+                sharp        = saturate(sharp   + (hardW * 0.24 - softW * 0.34) * maAmt);
+                crevice      = saturate(crevice + (hardW * 0.22 - softW * 0.32) * maAmt);
+                matSlopeMul  = 1.0 + (hardW * 0.28 - softW * 0.36) * maAmt;
+            }
             float  edgeW    = lerp(0.46, 0.16, sharp);
             float  rimPU    = smoothstep(1.0 - edgeW, 1.0 - edgeW * 0.15, subT.x);
             float  rimNU    = smoothstep(edgeW, edgeW * 0.15, subT.x);
@@ -290,7 +303,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                 float  nbRims[4] = { rimPU,  rimNU, rimPV,  rimNV };
                 float3 procTan   = float3(0.0, 0.0, 0.0);
                 float  crevAcc   = 0.0;
-                float  slopeGain = lerp(0.85, 2.20, sharp) * (0.65 + 0.45 * multScale0);
+                float  slopeGain = lerp(0.85, 2.20, sharp) * (0.65 + 0.45 * multScale0) * matSlopeMul;
                 [unroll]
                 for (uint ni = 0u; ni < 4u; ++ni) {
                     if (nbRims[ni] <= 0.005) continue;
@@ -845,15 +858,36 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         sampleUv.y   += cos(uv.x * 15.0 - g_CamUp.w * 2.0) * distAmt;
         sampleUv      = clamp(sampleUv, 0.002, 0.998);
     } else if (g_PostOpticsB.x > 0.01 && g_DebugView == 0u && (g_Flags & POST_FLAG_BLOOM) != 0u && g_BloomQuality > 0u) {
-        // Subtle rising heat shimmer above hot orange/lava bloom sources (0 extra rays)
-        float3 hotB = max(g_BloomTex.SampleLevel(g_LinearClamp, uv, 0).rgb, 0.0);
-        float  heatW = smoothstep(0.35, 1.80, hotB.r - hotB.b * 0.85) * g_PostOpticsB.x;
+        // Rising heat shimmer above hot orange/lava bloom & emissive sources (1.2 W3: quantized pixel-column shimmer in DitherTracer)
+        float3 hotB   = max(g_BloomTex.SampleLevel(g_LinearClamp, uv, 0).rgb, 0.0);
+        float  heatW  = smoothstep(0.35, 1.80, hotB.r - hotB.b * 0.85) * g_PostOpticsB.x;
+        if (g_PostArtC.y > 0.005 && g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
+            bool  yDownH = (g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u;
+            float dirDn  = yDownH ? 1.0 : -1.0;
+            float lavaW  = 0.0;
+            [unroll] for (uint hi = 1u; hi <= 2u; ++hi) {
+                float2 pUv = clamp(uv + float2(0.0, dirDn * float(hi) * 0.022), 0.002, 0.998);
+                float4 pc1 = g_Color1.Load(int3(UvToGbufPx(pUv), 0));
+                uint   pem = uint(round(pc1.a * 255.0)) & MAT_EMISSIVE_TIER_MASK;
+                if (pem >= 10u && pc1.r > pc1.b * 1.75 && pc1.r > 0.36) {
+                    lavaW = max(lavaW, 1.10 - float(hi) * 0.32);
+                }
+            }
+            heatW = max(heatW, lavaW * g_PostOpticsB.x * saturate(g_PostArtC.y));
+        }
         if (heatW > 0.01) {
-            float tH = g_CamUp.w * (3.6 * max(g_PostOpticsB.y, 0.1));
-            float hAmt = heatW * 0.00045;
-            sampleUv.x += sin(uv.y * 42.0 - tH) * hAmt;
-            sampleUv.y += cos(uv.x * 34.0 - tH * 0.8) * (hAmt * 0.5);
-            sampleUv = clamp(sampleUv, 0.002, 0.998);
+            float  tH    = g_CamUp.w * (3.6 * max(g_PostOpticsB.y, 0.1));
+            float  hAmt  = heatW * 0.00045;
+            float2 smOff = float2(sin(uv.y * 42.0 - tH) * hAmt, cos(uv.x * 34.0 - tH * 0.8) * (hAmt * 0.5));
+            if (g_PostArtC.y > 0.005) {
+                float  colId = floor(uv.x * 480.0);
+                float  rowId = floor(uv.y * 180.0);
+                float  tStep = floor(tH * 2.2);
+                float  qWave = floor(sin(colId * 1.65 + rowId * 0.45 - tStep * 1.15) * 1.5 + 0.5);
+                float2 pxOff = float2(qWave * texel.x * (2.2 * heatW * g_PostArtC.y), 0.0);
+                smOff        = lerp(smOff, pxOff, saturate(g_PostArtC.y));
+            }
+            sampleUv = clamp(sampleUv + smOff, 0.002, 0.998);
         }
     }
 
@@ -1138,7 +1172,28 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
     }
 
     if (g_DebugView != 1u && (g_Flags & POST_FLAG_BLOOM) != 0u && g_BloomQuality > 0u) {
-        hdr += max(g_BloomTex.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0) * (0.28 * g_BloomStrength);
+        float3 smoothBloom = max(g_BloomTex.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+        if (g_PostArtC.z > 0.005 && g_DebugView == 0u) {
+            // 1.2 W3: Hybrid Crisp-Core / Smooth-Glow Bloom (tight sharpened Bayer-stepped bright core + silky smooth outer veil)
+            float2 bTexQ   = rcp(max(float2(g_BloomQtrSize), float2(1.0, 1.0)));
+            float3 bAvg    = (max(g_BloomTex.SampleLevel(g_LinearClamp, clamp(sampleUv + float2( bTexQ.x, 0.0), 0.002, 0.998), 0).rgb, 0.0)
+                            + max(g_BloomTex.SampleLevel(g_LinearClamp, clamp(sampleUv - float2( bTexQ.x, 0.0), 0.002, 0.998), 0).rgb, 0.0)
+                            + max(g_BloomTex.SampleLevel(g_LinearClamp, clamp(sampleUv + float2(0.0,  bTexQ.y), 0.002, 0.998), 0).rgb, 0.0)
+                            + max(g_BloomTex.SampleLevel(g_LinearClamp, clamp(sampleUv - float2(0.0,  bTexQ.y), 0.002, 0.998), 0).rgb, 0.0)) * 0.25;
+            float3 hotCore = max(smoothBloom + (smoothBloom - bAvg) * 1.45, 0.0);
+            float  coreL   = Luminance(hotCore);
+            if (coreL > 0.14) {
+                float  coreW = smoothstep(0.14, 0.72, coreL) * saturate(g_PostArtC.z * 0.65);
+                uint   bIdx  = ((px.y >> 1u) & 3u) * 4u + ((px.x >> 1u) & 3u);
+                float  bValC = kBayer4x4D[bIdx];
+                float  cNorm = coreL * rcp(1.0 + coreL);
+                float  cQ    = min(floor(cNorm * 8.0 + bValC) * (1.0 / 8.0), 0.96);
+                float  qLum  = cQ * rcp(max(1.0 - cQ, 0.04));
+                float3 qCore = hotCore * (qLum * rcp(max(coreL, 1e-4)));
+                smoothBloom  = lerp(smoothBloom, max(smoothBloom * 0.82, qCore * 1.12), coreW);
+            }
+        }
+        hdr += smoothBloom * (0.28 * g_BloomStrength);
         if (g_PostOpticsB.z > 0.01 && g_DebugView == 0u) {
             // Retro 4-axis cross-star highlight glare on ultra-bright beacons/glints/lanterns
             float2 bTex = rcp(max(float2(g_BloomQtrSize), float2(1.0, 1.0)));

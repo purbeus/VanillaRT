@@ -173,7 +173,17 @@ float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, boo
     }
     float volL = dot(volRaw, float3(0.2126, 0.7152, 0.0722));
     if (volL <= 1e-5) return float3(0.0, 0.0, 0.0);
-    return min(volRaw * rcp(1.0 + volL * 1.45), float3(0.26, 0.26, 0.26));
+    float3 volOut = min(volRaw * rcp(1.0 + volL * 1.45), float3(0.26, 0.26, 0.26));
+    // 1.2 W3: Stepped Bayer-Dithered Point-Light Air Halos (crisp pixel-art lantern/torch aura rings)
+    if (g_ArtStyleC.w > 0.005) {
+        int2  hPx   = SkyScreenBayerCoords(viewDir, 1u);
+        float hBay  = SkyBayerValue(uint2(hPx));
+        float oL    = max(dot(volOut, float3(0.2126, 0.7152, 0.0722)), 1e-5);
+        float normL = saturate(oL * (1.0 / 0.22));
+        float qL    = floor(normL * 6.0 + hBay * 0.85) * (0.22 / 6.0);
+        volOut      = lerp(volOut, volOut * (qL * rcp(oL)) * (1.0 + 0.18 * saturate(g_ArtStyleC.w)), saturate(g_ArtStyleC.w * 0.82));
+    }
+    return volOut;
 }
 
 [numthreads(8, 8, 1)]

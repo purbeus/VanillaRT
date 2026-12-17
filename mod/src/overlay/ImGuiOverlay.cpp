@@ -627,6 +627,32 @@ void ImGuiOverlay::DrawSettingsWindow() {
                     changed |= ImGui::Checkbox("Painterly Aerial Color Perspective", &s.enableAerialPersp);
                     if (s.enableAerialPersp) changed |= ImGui::SliderFloat("Aerial Perspective Strength", &s.aerialColorPerspStr, 0.00f, 2.00f, "%.2fx");
                 }
+                if (ImGui::CollapsingHeader("1.2 Fog, Mist, Foliage & Water/Rain")) {
+                    changed |= ImGui::Checkbox("Layered Diorama Distance Fog", &s.enableDioramaFog);
+                    if (s.enableDioramaFog) changed |= ImGui::SliderFloat("Diorama Fog Strength", &s.dioramaFogStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Stacked Creeping Ground Mist Strata", &s.enableMistStrata);
+                    if (s.enableMistStrata) changed |= ImGui::SliderFloat("Mist Strata Strength", &s.mistStrataStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Pixel-Stepped Backlit Foliage Glow", &s.enableBacklitFoliage);
+                    if (s.enableBacklitFoliage) changed |= ImGui::SliderFloat("Backlit Foliage Strength", &s.backlitFoliageStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Stepped Point-Light Air Halos", &s.enablePointLightHalos);
+                    if (s.enablePointLightHalos) changed |= ImGui::SliderFloat("Point-Light Halo Strength", &s.pointLightHaloStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Rainy Overhang Drip & Pixel Sheen", &s.enableRainDripSheen);
+                    if (s.enableRainDripSheen) changed |= ImGui::SliderFloat("Rain Drip/Sheen Strength", &s.rainDripSheenStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Flipbook Puddle Ripples & Damp Border", &s.enableFlipbookRipples);
+                    if (s.enableFlipbookRipples) changed |= ImGui::SliderFloat("Puddle Flipbook Strength", &s.flipbookRippleStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("16x16 Caustic Lattice & Wave-Lap Foam", &s.enableCausticLattice);
+                    if (s.enableCausticLattice) changed |= ImGui::SliderFloat("Caustic/Foam Art Strength", &s.causticLatticeStr, 0.00f, 2.00f, "%.2fx");
+                }
+                if (ImGui::CollapsingHeader("1.2 Surface, Shimmer, Crystals & Bloom")) {
+                    changed |= ImGui::Checkbox("Moonlit Twinkle & Pastel Iridescence", &s.enableCrystalArtStyle);
+                    if (s.enableCrystalArtStyle) changed |= ImGui::SliderFloat("Crystal Art Strength", &s.crystalArtStyleStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Material-Aware Extruded Bevels", &s.enableMatAwareBevels);
+                    if (s.enableMatAwareBevels) changed |= ImGui::SliderFloat("Material Bevel Strength", &s.matAwareBevelStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Pixel-Column Lava Heat Shimmer", &s.enablePixelHeatShimmer);
+                    if (s.enablePixelHeatShimmer) changed |= ImGui::SliderFloat("Pixel Shimmer Strength", &s.pixelHeatShimmerStr, 0.00f, 2.00f, "%.2fx");
+                    changed |= ImGui::Checkbox("Hybrid Crisp-Core / Smooth-Glow Bloom", &s.enableHybridBloom);
+                    if (s.enableHybridBloom) changed |= ImGui::SliderFloat("Hybrid Bloom Core Strength", &s.hybridBloomCoreStr, 0.00f, 2.00f, "%.2fx");
+                }
                 ImGui::SeparatorText("Texel-Locked Stylization & Surface Bevels");
                 changed |= ImGui::Checkbox("Post-DLSS 16x16 Texel Snap", &s.enablePostDlssSnap);
                 changed |= ImGui::Checkbox("Native 1/8-Texel Normal Relief", &s.enableGeneratedNormals);

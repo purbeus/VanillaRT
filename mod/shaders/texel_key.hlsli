@@ -164,6 +164,16 @@ float3 EvalVibrantCaustic16RGB(float3 relPos, float3 sunDir, float waterDepth, f
     float  wt        = timeSec * 0.55 * max(g_WaterTuningA.y, 0.01);
 
     float  cWeb      = EvalCausticWebScalar16(pSnap, wt);
+    // 1.2 W3: Crisp 16x16 world-texel-locked underwater caustic lattice (crossed wave-grid intersections)
+    if (g_ArtStyleD.z > 0.005) {
+        float2 p16 = floor((camFrac + relPos.xz + sunDir.xz * (effDepth * rcp(max(sunDir.y, 0.32)) * 0.38)) * 16.0) * (1.0 / 16.0);
+        float2 w16 = p16 - floor(p16 * (1.0 / 32.0)) * 32.0;
+        float  a1  = abs(sin((w16.x * 3.1 + w16.y * 2.4) + wt * 1.15) * cos((w16.x * 2.3 - w16.y * 3.2) - wt * 0.92));
+        float  a2  = abs(sin((w16.x * 4.2 - w16.y * 1.9) - wt * 0.85) + cos((w16.x * 1.7 + w16.y * 4.4) + wt * 1.05)) * 0.5;
+        float  lat = saturate(1.0 - min(a1 * 2.6, a2 * 2.2));
+        float  qLat = (lat >= 0.72) ? 1.00 : ((lat >= 0.44) ? 0.42 : 0.00);
+        cWeb = lerp(cWeb, max(cWeb * 0.45, qLat), saturate(g_ArtStyleD.z * 0.85));
+    }
     // Calm shoreline fade-in (no bleached chalk-white ankle-deep beaches) + gentle depth decay
     float  depthFade = smoothstep(0.22, 1.05, effDepth) * exp(-max(effDepth - 1.2, 0.0) * 0.13);
     // Subtle sunlit warm-aqua tint (natural sunlight, never neon mint)

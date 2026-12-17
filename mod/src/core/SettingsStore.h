@@ -45,6 +45,29 @@ struct VanillaRTSettings {
     float shadowHueRampStr     = 0.55f;// [0.0..2.0]
     bool  enableAerialPersp    = true; // 1.2: Painterly aerial color perspective
     float aerialColorPerspStr  = 0.55f;// [0.0..2.0]
+    // --- 1.2 Wave 3: Atmospheric Fog/Mist, Foliage, Water/Rain & 1.0 Surface Refinements ---
+    bool  enableDioramaFog      = true; // 1.2 W3: Layered diorama distance fog bands
+    float dioramaFogStr         = 0.70f;// [0.0..2.0]
+    bool  enableMistStrata      = true; // 1.2 W3: Stacked 16x16 creeping ground mist strata
+    float mistStrataStr         = 0.75f;// [0.0..2.0]
+    bool  enableBacklitFoliage  = true; // 1.2 W3: Pixel-stepped backlit foliage glow
+    float backlitFoliageStr     = 0.75f;// [0.0..2.0]
+    bool  enablePointLightHalos = true; // 1.2 W3: Stepped Bayer-dithered point-light air halos
+    float pointLightHaloStr     = 0.75f;// [0.0..2.0]
+    bool  enableRainDripSheen   = true; // 1.2 W3: Rainy overhang drip edge & pixel rain-sheen
+    float rainDripSheenStr      = 0.75f;// [0.0..2.0]
+    bool  enableFlipbookRipples = true; // 1.2 W3: Flipbook rain-puddle ripples + dark damp border
+    float flipbookRippleStr     = 0.85f;// [0.0..2.0]
+    bool  enableCausticLattice  = true; // 1.2 W3: 16x16 underwater caustic lattice + wave-lap foam
+    float causticLatticeStr     = 0.80f;// [0.0..2.0]
+    bool  enableCrystalArtStyle = true; // 1.2 W3: Moonlit snow/sand twinkle + pastel-stepped iridescence
+    float crystalArtStyleStr    = 0.85f;// [0.0..2.0]
+    bool  enableMatAwareBevels  = true; // 1.2 W3: Material-aware extruded bevel normals
+    float matAwareBevelStr      = 0.80f;// [0.0..2.0]
+    bool  enablePixelHeatShimmer = true;// 1.2 W3: Quantized pixel-column lava heat shimmer
+    float pixelHeatShimmerStr   = 0.85f;// [0.0..2.0]
+    bool  enableHybridBloom     = true; // 1.2 W3: Hybrid crisp-core / smooth-glow bloom
+    float hybridBloomCoreStr    = 0.75f;// [0.0..2.0]
     bool  halfRateGi          = false; // w75: Checkerboard 0.5 spp quad-shared 1-bounce GI under DLSS-RR (default off for v1.0.0 fidelity)
     int   directLightSamples  = 1; // 0=Low(2+2), 1=Balanced(4+2), 2=High(8+4)
     int   volumetricQuality   = 1; // 0=Off, 1=Performance, 2=High

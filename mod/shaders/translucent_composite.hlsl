@@ -404,7 +404,9 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         ComputeGlassReflFrameDT(worldPos, relPos, gN, V, 0.03, reflOriginRel, R, ndotv);
         float3 glassF0 = float3(0.055, 0.055, 0.055);
         if (g_WaterOpticsA.w > 0.01) {
-            float3 iridG = 0.5 + 0.5 * cos(6.2831853 * (ndotv * 2.1 + float3(0.0, 0.33, 0.67)));
+            float  qNdvG = (g_ArtStyleD.w > 0.005) ? lerp(ndotv, floor(ndotv * 5.0) * 0.20, saturate(g_ArtStyleD.w)) : ndotv;
+            float3 iridG = 0.5 + 0.5 * cos(6.2831853 * (qNdvG * 2.1 + float3(0.0, 0.33, 0.67)));
+            if (g_ArtStyleD.w > 0.005) iridG = lerp(iridG, iridG * 0.62 + float3(0.38, 0.38, 0.38), saturate(g_ArtStyleD.w * 0.65));
             glassF0 = lerp(glassF0, iridG * 0.20 + 0.04, saturate(g_WaterOpticsA.w * 0.45));
         }
         float3 F = F_SchlickT(ndotv, glassF0);
@@ -655,12 +657,14 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
                     float fN2   = CloudValueNoise(float2(fTex) * 0.58 - float2(tFoam * 0.70, tFoam * 0.50) + float2(13.7, -9.2));
                     float cellN = fN1 * 0.60 + fN2 * 0.40;
                     float shoreTexels   = floor(min(waterThick, vertDepth * 1.15) * 16.0);
-                    float maxFoamTexels = clamp(floor(1.0 + saturate(wave * 0.55 + cellN * 0.55) * 2.95), 1.0, 3.0);
+                    float lapSurge      = (g_ArtStyleD.z > 0.005) ? ((0.5 + 0.5 * sin(tFoam * 1.55 + float(fTex.x) * 0.09 + float(fTex.y) * 0.07)) * saturate(g_ArtStyleD.z)) : 0.0;
+                    float maxFoamTexels = clamp(floor(1.0 + saturate(wave * 0.55 + cellN * 0.55) * 2.95 + lapSurge * 1.65), 1.0, 4.0);
                     if (shoreTexels < maxFoamTexels) {
                         float crestW   = step(shoreTexels, 0.5);
                         float midW     = step(0.5, shoreTexels) * step(shoreTexels, 1.5) * step(0.40, cellN + wave * 0.25);
-                        float tipW     = step(1.5, shoreTexels) * step(0.58, cellN + wave * 0.15);
-                        float foamAmt  = saturate((crestW * 0.86 + midW * 0.62 + tipW * 0.38) * min(g_WaterOpticsA.x, 2.0) * 0.78);
+                        float tipW     = step(1.5, shoreTexels) * step(shoreTexels, 2.5) * step(0.56, cellN + wave * 0.15);
+                        float lapLace  = step(2.5, shoreTexels) * step(0.46, cellN + lapSurge * 0.30) * saturate(g_ArtStyleD.z);
+                        float foamAmt  = saturate((crestW * 0.88 + midW * 0.62 + tipW * 0.40 + lapLace * 0.52) * min(g_WaterOpticsA.x, 2.0) * 0.80);
                         float3 foamCol = max(bodyLight * 1.05, float3(0.05, 0.07, 0.09)) * float3(0.92, 0.97, 1.00);
                         waterOut       = lerp(waterOut, foamCol, foamAmt);
                     }
