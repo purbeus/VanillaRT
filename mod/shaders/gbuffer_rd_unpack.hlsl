@@ -356,6 +356,13 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         float  mR    = clamp(lerp(0.26, linearRoughness, 0.55) * rcp(max(metalReflBoost, 0.5)), 0.14, 0.48);
         ipbrF0 = lerp(mF0, float3(0.045, 0.045, 0.045), patina);
         ipbrR  = lerp(mR, clamp(0.64 - albLum * 0.08, 0.52, 0.72), patina);
+    } else if ((blkClass == 25u && s.r > s.b + 0.14 && s.r > 0.24) ||
+               (blkClass == 0u && maxRelAxis >= 116.0 && origWorldN.y > 0.70 && s.r > 0.62 && s.r > s.b * 3.0 && s.g > 0.18 && s.g < s.r * 0.88)) {
+        // 1.2 W3d: Molten lava self-emission independent of LightGrid cell overflow (restores glowing Nether lava seas + pixel heat shimmer)
+        float heatFrac = saturate((s.r * 0.65 + s.g * 0.35 - 0.24) * 1.45);
+        ipbrF0  = float3(0.04, 0.04, 0.04);
+        ipbrR   = lerp(0.56, 0.24, heatFrac);
+        ipbrEmT = uint(clamp(round(lerp(10.0, 15.0, heatFrac)), 10.0, 15.0));
     } else if (blkClass >= 31u && blkClass <= 36u) {
         // 5. Polished Stone, Gems, Amethyst: clean satin dielectric
         float f0S = clamp(lerp(0.06, 0.13, smoothstep(0.04, 0.55, albLum)) * dielecGlossBoost, 0.04, 0.16);

@@ -1016,18 +1016,23 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         float2 rc    = floor(pwSnap * 0.5);
                         float  rh    = CloudHash2(rc);
                         float  phRaw = frac(rt + rh);
-                        float  ph    = (g_ArtStyleD.y > 0.005) ? lerp(phRaw, floor(phRaw * 6.0) * (1.0 / 6.0), saturate(g_ArtStyleD.y)) : phRaw;
+                        float  ph    = (g_ArtStyleD.y > 0.005) ? lerp(phRaw, floor(phRaw * 5.0) * 0.20, saturate(g_ArtStyleD.y)) : phRaw;
                         float2 dp    = (pwSnap * 0.5 - (rc + float2(0.25 + 0.5 * rh, 0.25 + 0.5 * frac(rh * 7.3))));
-                        float  rd    = length(dp);
+                        float  rdEuc = length(dp);
+                        float  rdOct = max(max(abs(dp.x), abs(dp.y)), (abs(dp.x) + abs(dp.y)) * 0.72);
+                        float  rd    = (g_ArtStyleD.y > 0.005) ? lerp(rdEuc, rdOct, saturate(g_ArtStyleD.y)) : rdEuc;
                         float  rDiff = (rd - ph * 0.48) * 26.0;
                         float  ringS = exp(-(rDiff * rDiff));
-                        float  ringQ = smoothstep(0.085, 0.032, abs(rd - ph * 0.44));
-                        float  ring  = lerp(ringS, ringQ, saturate(g_ArtStyleD.y * 0.85)) * (1.0 - ph) * g_WeatherOpticsA.y * puddleW;
-                        float2 rDir  = (rd > 1e-4) ? (dp * rcp(rd)) : float2(0.0, 0.0);
-                        N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.20));
+                        float  ringQ = step(abs(rd - (0.06 + ph * 0.40)), 0.046);
+                        float  ring  = lerp(ringS, ringQ, saturate(g_ArtStyleD.y)) * (1.0 - ph * 0.82) * g_WeatherOpticsA.y * puddleW;
+                        float2 rDir  = (rdEuc > 1e-4) ? (dp * rcp(rdEuc)) : float2(0.0, 0.0);
+                        N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.34));
+                        if (g_ArtStyleD.y > 0.005) {
+                            specRad += max(g_SkyHorizon.rgb, float3(0.05, 0.07, 0.10)) * (ring * 0.14 * saturate(g_ArtStyleD.y));
+                        }
                     }
-                } else if (abs(geoN.y) < 0.45 && g_ArtStyleD.x > 0.005 && distToCam < 36.0 && frac(directWorld.y) < 0.08) {
-                    // 1.2 W3c: True exterior overhang test (no floor in front + no front-facing wall block directly underneath) + subtle wet-lip glint
+                } else if (abs(geoN.y) < 0.45 && g_ArtStyleD.x > 0.005 && distToCam < 36.0 && frac(directWorld.y) < 0.095) {
+                    // 1.2 W3d: True exterior overhang test + balanced middle-ground wet-lip drip sheen
                     float airInFront = TraceOpaqueShadowVisibility(directOrigin, float3(0.0, -1.0, 0.0), 0.01, 0.24, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
                     if (airInFront > 0.5) {
                         float airUnderWall = TraceOpaqueShadowVisibility(directOrigin + float3(0.0, -0.20, 0.0), -geoN, 0.01, 0.28, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
@@ -1035,12 +1040,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             float  wCoord   = (abs(geoN.x) > 0.5) ? directWorld.z : directWorld.x;
                             int    colT     = int(floor(wCoord * 16.0));
                             float  cHash    = CloudHash2(float2(float(colT), floor(directWorld.y)));
-                            float  tRun     = float(g_FrameIndex & 0xFFFFu) * 0.075 * (0.7 + 0.5 * cHash);
-                            float  dripEdge = smoothstep(0.35, 0.85, sin(tRun * 0.85 + cHash * 6.2831853)) * step(0.42, cHash);
+                            float  tRun     = float(g_FrameIndex & 0xFFFFu) * 0.080 * (0.7 + 0.5 * cHash);
+                            float  dripEdge = smoothstep(0.18, 0.72, sin(tRun * 0.90 + cHash * 6.2831853)) * step(0.32, cHash);
                             float  sheenW   = saturate(dripEdge * rainWet * g_ArtStyleD.x);
-                            roughness       = lerp(roughness, min(roughness, 0.20), sheenW * 0.55);
+                            roughness       = lerp(roughness, min(roughness, 0.14), sheenW * 0.70);
                             outRough        = roughness;
-                            specRad        += max(g_SkyHorizon.rgb, float3(0.03, 0.04, 0.06)) * (sheenW * 0.11);
+                            albedo         *= (1.0 - 0.10 * sheenW);
+                            specRad        += max(g_SkyHorizon.rgb, float3(0.06, 0.08, 0.12)) * (sheenW * 0.24);
                         }
                     }
                 }

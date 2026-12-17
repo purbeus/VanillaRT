@@ -259,15 +259,17 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
             float2 rc    = floor(pwSnap * 0.5);
             float  rh    = CloudHash2(rc);
             float  phRaw = frac(rt + rh);
-            float  ph    = (g_ArtStyleD.y > 0.005) ? lerp(phRaw, floor(phRaw * 6.0) * (1.0 / 6.0), saturate(g_ArtStyleD.y)) : phRaw;
+            float  ph    = (g_ArtStyleD.y > 0.005) ? lerp(phRaw, floor(phRaw * 5.0) * 0.20, saturate(g_ArtStyleD.y)) : phRaw;
             float2 dp    = (pwSnap * 0.5 - (rc + float2(0.25 + 0.5 * rh, 0.25 + 0.5 * frac(rh * 7.3))));
-            float  rd    = length(dp);
+            float  rdEuc = length(dp);
+            float  rdOct = max(max(abs(dp.x), abs(dp.y)), (abs(dp.x) + abs(dp.y)) * 0.72);
+            float  rd    = (g_ArtStyleD.y > 0.005) ? lerp(rdEuc, rdOct, saturate(g_ArtStyleD.y)) : rdEuc;
             float  rDiff = (rd - ph * 0.48) * 26.0;
             float  ringS = exp(-(rDiff * rDiff));
-            float  ringQ = smoothstep(0.085, 0.032, abs(rd - ph * 0.44));
-            float  ring  = lerp(ringS, ringQ, saturate(g_ArtStyleD.y * 0.85)) * (1.0 - ph) * g_WeatherOpticsA.y * puddleW;
-            float2 rDir  = (rd > 1e-4) ? (dp * rcp(rd)) : float2(0.0, 0.0);
-            N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.18));
+            float  ringQ = step(abs(rd - (0.06 + ph * 0.40)), 0.046);
+            float  ring  = lerp(ringS, ringQ, saturate(g_ArtStyleD.y)) * (1.0 - ph * 0.82) * g_WeatherOpticsA.y * puddleW;
+            float2 rDir  = (rdEuc > 1e-4) ? (dp * rcp(rdEuc)) : float2(0.0, 0.0);
+            N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.30));
         }
     }
     if (g_WaterOpticsA.w > 0.01 && (roughness < 0.38 || puddleW > 0.1)) {
