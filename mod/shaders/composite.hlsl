@@ -762,10 +762,13 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         }
                     }
 
-                    // 3. Direct Bucket 1 (Subtle/Redstone, distToCam <= 18m, never triggers cellOverflow)
+                    // 3. Direct Top-2 Bucket 1 (Redstone/Subtle, distToCam <= 18m): direct DXR shadow evaluation ranked by peak channel so vivid redstone never loses to 0.2126 Rec.709 red luma
                     if (distToCam <= 18.0) {
                         uint rawCell1 = g_LightGridIndices[cBase + 192u];
                         uint nCell1 = min(rawCell1, 63u);
+                        uint   b1Id[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };
+                        float  b1Sc[2] = { 0.0, 0.0 };
+                        float3 b1C[2]  = { float3(0, 0, 0), float3(0, 0, 0) };
                         [loop] for (uint k3 = 0u; k3 < nCell1; ++k3) {
                             uint lSlot = g_LightGridIndices[cBase + 193u + k3];
                             if (lSlot >= g_EmissiveLightCount) continue;
@@ -774,14 +777,45 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             float3 toL1 = cl1.position - directWorld;
                             if (dot(toL1, toL1) >= cl1.radius * cl1.radius || dot(N, toL1) <= 0.0) continue;
                             float3 contrib = EvalLocalEmitterContrib(cl1, directWorld, N, blScale);
-                            float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
-                            if (sc > 1e-6) {
-                                risWSum += sc;
-                                if (NextFloat(rng) * risWSum < sc) { risSlot = lSlot; risTarget = sc; }
+                            float  sc      = dot(contrib, float3(0.2126, 0.7152, 0.0722));
+                            float  rank1   = max(sc, max(contrib.r, max(contrib.g, contrib.b)) * 0.55);
+                            if (rank1 <= 1e-6) continue;
+                            uint   evSlot = lSlot;
+                            float  evSc   = rank1;
+                            uint   minB1  = (b1Sc[1] < b1Sc[0]) ? 1u : 0u;
+                            if (rank1 > b1Sc[minB1]) {
+                                evSlot      = b1Id[minB1];
+                                evSc        = b1Sc[minB1];
+                                b1Id[minB1] = lSlot;
+                                b1Sc[minB1] = rank1;
+                                b1C[minB1]  = contrib;
+                            }
+                            if (evSlot != 0xFFFFFFFFu && evSc > 1e-6) {
+                                risWSum += evSc;
+                                if (NextFloat(rng) * risWSum < evSc) { risSlot = evSlot; risTarget = evSc; }
                                 if (dlQual >= 1u) {
-                                    risWSumB += sc;
-                                    if (NextFloat(rng) * risWSumB < sc) { risSlotB = lSlot; risTargetB = sc; }
+                                    risWSumB += evSc;
+                                    if (NextFloat(rng) * risWSumB < evSc) { risSlotB = evSlot; risTargetB = evSc; }
                                 }
+                            }
+                        }
+                        [unroll] for (uint bi = 0u; bi < 2u; ++bi) {
+                            if (b1Id[bi] == 0xFFFFFFFFu) continue;
+                            EmissiveLight clB = g_EmissiveLights[b1Id[bi]];
+                            float3 toB  = clB.position - directWorld;
+                            float  dB   = length(toB);
+                            float3 LB   = toB * rcp(max(dB, 1e-5));
+                            float3 visB = TraceEmitterVisPT(clB, directOrigin, LB, dB, hasAtlas, false, entMask);
+                            irrad      += b1C[bi] * visB;
+                            if (roughness < 0.72) {
+                                float3 HB   = normalize(LB + V);
+                                float  ndhB = saturate(dot(N, HB));
+                                float  aB   = max(roughness * roughness, 0.025);
+                                float  a2B  = aB * aB;
+                                float  dnB  = ndhB * ndhB * (a2B - 1.0) + 1.0;
+                                float  DB   = a2B * rcp(3.14159265 * dnB * dnB + 1e-5);
+                                float3 FB   = F_Schlick(saturate(dot(V, HB)), F0);
+                                specRad    += min(FB * (DB * 0.30), float3(2.2, 2.2, 2.2)) * b1C[bi] * visB;
                             }
                         }
                     }

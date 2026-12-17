@@ -37,11 +37,11 @@ inline RevoxEmitterSpec LookupRevoxEmitter(
 
     // Redstone BEFORE generic lamp/torch
     if (has("redstone_lamp"))  return { { 1.00f, 0.70f, 0.40f }, 22.0f, false };
-    if (has("redstone_torch")) return { { 1.00f, 0.05f, 0.05f }, 16.0f, true  };
+    if (has("redstone_torch")) return { { 1.00f, 0.05f, 0.05f }, 18.0f, true  };
     if (has("redstone_block")) return { { 1.00f, 0.05f, 0.05f }, 20.0f, false };
     if (has("redstone_ore"))   return { { 1.00f, 0.05f, 0.05f }, 16.0f, false };
     if (has("redstone_wire") || has("repeater") || has("comparator")) {
-        return { { 1.00f, 0.05f, 0.05f }, 5.0f, true };
+        return { { 1.00f, 0.05f, 0.05f }, 13.0f, true };
     }
 
     // Lantern / Torch / Fire / Campfire / Jack o'Lantern

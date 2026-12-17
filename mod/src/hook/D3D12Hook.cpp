@@ -1454,6 +1454,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookResourceBarrier(
                 }
             }
         }
+        if (!RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
         std::lock_guard<std::mutex> lock(hook.mMutex);
         for (UINT i = 0; i < NumBarriers; ++i) {
             if (pBarriers[i].Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
@@ -1492,6 +1493,7 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookResourceBarrier(
                     WriteCalibrationLine(buf);
                 }
             }
+        }
         }
     }
     if (hook.mOrigResourceBarrier != nullptr) {

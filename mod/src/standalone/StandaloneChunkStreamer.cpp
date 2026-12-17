@@ -842,14 +842,32 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     };
     auto resolveMat64 = [has, resolveDyeMat](int faceDir) noexcept -> uint8_t {
         if (has("sea_lantern") || has("end_rod") || has("beacon")) return 15u;
+        if (has("soul_sand") || has("soul_soil")) return 4u;
         if (has("soul_")) return 18u;
         if (has("lava") || has("magma") || has("brewing") || has("shroomlight")) return 17u;
+        if (has("end_portal_frame")) return 12u;
         if (has("portal") || has("crying_obsidian") || has("respawn_anchor")) return 19u;
-        if (has("redstone_block") || has("redstone_torch") || has("lit_redstone_lamp")) return 20u;
-        if (has("glowstone") || has("lantern") || has("lamp") || has("froglight") || has("copper_bulb") || has("lit_pumpkin")) return 16u;
+        if (has("unlit_redstone_torch")) return 10u;
+        if (has("lit_redstone_lamp")) return 16u;
+        if (has("redstone_lamp")) return 10u;
+        if (has("redstone_block") || has("redstone_torch")) return 20u;
+        if (has("verdant_froglight")) return 34u;
+        if (has("pearlescent_froglight")) return 41u;
+        if (has("glowstone") || has("lantern") || has("froglight") || has("lit_pumpkin") || has("jack_o_lantern")) return 16u;
+        if (has("pale_moss")) return 27u;
         if (has("moss_carpet") || has("moss_block")) return 3u;
         if (has("grass_block")) return (faceDir == 0) ? 3u : 4u;
-        if (has("leaves") || has("azalea") || has("vine") || has("bamboo")) {
+        if (has("weeping_vines")) return 51u;
+        if (has("twisting_vines")) return 52u;
+        if (has("bamboo")) {
+            const bool isBambooWood = has("planks") || has("mosaic") || has("slab") || has("stairs") ||
+                                      has("fence") || has("door") || has("trapdoor") || has("shelf") ||
+                                      has("sign") || has("button") || has("pressure_plate") || has("stripped");
+            if (isBambooWood) return 60u;
+            if (has("bamboo_block")) return (faceDir <= 1) ? 60u : 1u;
+            return 1u;
+        }
+        if (has("leaves") || has("azalea") || has("vine")) {
             if (has("cherry")) return 44u;
             if (has("pale_oak")) return 45u;
             if (has("mangrove")) return 46u;
@@ -863,28 +881,42 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             if (has("terracotta")) return 13u;
             if (has("wool") || has("carpet")) return 26u;
         }
-        if (has("oxidized_copper") || has("oxidized_cut_copper") || has("oxidized_chiseled_copper") || has("oxidized_grate")) return 55u;
-        if (has("weathered_copper") || has("weathered_cut_copper") || has("weathered_chiseled_copper") || has("weathered_grate")) return 21u;
-        if (has("exposed_copper") || has("exposed_cut_copper") || has("exposed_chiseled_copper") || has("exposed_grate")) return 54u;
+        if (has("_ore")) {
+            if (has("deepslate")) return 6u;
+            if (has("nether")) return 59u;
+            return 8u;
+        }
+        if (has("oxidized_")) return 55u;
+        if (has("weathered_")) return 21u;
+        if (has("exposed_")) return 54u;
         if (has("copper") || has("lightning_rod")) return 11u;
+        if (has("dark_prismarine") || has("sculk")) return 63u;
         if (has("gold") || has("honey")) return 24u;
         if (has("diamond") || has("prismarine")) return 56u;
         if (has("emerald") || has("slime")) return 57u;
         if (has("lapis")) return 23u;
-        if (has("grate")) return 28u;         if (has("iron_block") || has("iron_door") || has("iron_bars") || has("iron_trapdoor")) return 25u;
+        if (has("grate")) return 28u;
+        if (has("iron_block") || has("iron_door") || has("iron_bars") || has("iron_trapdoor")) return 25u;
         if (has("quartz") || has("calcite") || has("snow") || has("diorite") || has("ice")) return 5u;
         if (has("red_sand")) return 58u;
         if (has("sand") || has("end_stone")) return 12u;
         if (has("netherrack") || has("nether_brick") || has("red_nether")) return 59u;
         if (has("purpur") || has("amethyst")) return 14u;
         if (has("deepslate") || has("blackstone") || has("obsidian") || has("basalt")) return 6u;
+        if (has("resin") || has("pumpkin")) return 32u;
+        if (has("melon")) return 34u;
+        if (has("cactus")) return 35u;
+        if (has("hay_block") || has("sponge")) return 60u;
+        if (has("packed_mud") || has("mud_brick")) return 62u;
         if (has("mossy_")) return has("brick") ? 7u : 8u;
         if (has("moss")) return 3u;
         if (has("dirt") || has("mud") || has("podzol") || has("mycelium") || has("farmland")) return 4u;
         if (has("stone_brick") || has("tuff_brick")) return 7u;
         if (has("granite") || has("brick")) return 13u;
-        if (has("planks") || has("chest") || has("barrel") || has("bookshelf") || has("log") || has("wood") || has("stem") || has("hyphae") || has("stairs") || has("slab") || has("fence") || has("door") || has("trapdoor")) {
+        if (has("stone") || has("cobble") || has("andesite") || has("tuff") || has("gravel") || has("clay") || has("bedrock")) return 8u;
+        if (has("planks") || has("chest") || has("barrel") || has("bookshelf") || has("log") || has("wood") || has("stem") || has("hyphae") || has("stairs") || has("slab") || has("fence") || has("door") || has("trapdoor") || has("shelf") || has("mosaic")) {
             if (has("pale_oak")) return 53u;
+            if (has("birch")) return 61u;
             if (has("spruce") || has("dark_oak")) return 47u;
             if (has("jungle") || has("acacia")) return 48u;
             if (has("mangrove")) return 49u;
@@ -1263,7 +1295,9 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
         has("brewing_stand") || has("ender_chest") || has("enchanting_table") || has("amethyst_cluster") || has("end_portal_frame") || has("with_berries") ||
         has("respawn_anchor") || has("sea_pickle") || has("glow_lichen") ||
         has("with_berries") || has("glow_berries") || has("lit_furnace") || has("lit_smoker") ||
-        has("lit_blast_furnace") || has("creaking_heart") || has("eyeblossom") || has("firefly_bush") || isLitCopperBulb;
+        has("lit_blast_furnace") || has("creaking_heart") || has("eyeblossom") || has("firefly_bush") || isLitCopperBulb ||
+        has("powered_repeater") || has("powered_comparator") || has("redstone_block") ||
+        has("lit_redstone_ore") || has("lit_deepslate_redstone_ore");
 
     if (isKnownEmitter) {
         static std::atomic<uint32_t> s_EmitLogCount{ 0u };
@@ -1294,7 +1328,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             group = 2u;
         } else if (has("lava") || has("magma")) {
             group = 3u;
-        } else if (has("redstone") && !has("redstone_lamp")) {
+        } else if ((has("redstone") && !has("redstone_lamp")) || has("powered_repeater") || has("powered_comparator")) {
             group = 4u;
         } else if (has("sea_lantern") || has("froglight") || has("beacon") || has("conduit") || has("end_rod") || has("sea_pickle")) {
             group = 1u;

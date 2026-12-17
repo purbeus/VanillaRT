@@ -1160,7 +1160,8 @@ ID3D12PipelineState* RenderDragonFrontend::ResolveNeutralPsoForDispatch(ID3D12Gr
 }
 
 ID3D12PipelineState* RenderDragonFrontend::ResolveSelectionOutlinePso(ID3D12PipelineState* origPso) const noexcept {
-    if (!mEnabled || origPso == nullptr || !mLastFrameSpliced.load(std::memory_order_relaxed)) {
+    if (tl_PsoSkip != static_cast<uint8_t>(PsoClass::SelectionOutline) ||
+        !mEnabled || origPso == nullptr || !mLastFrameSpliced.load(std::memory_order_relaxed)) {
         return nullptr;
     }
     ID3D12PipelineState* comp = nullptr;

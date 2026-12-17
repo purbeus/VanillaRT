@@ -22,7 +22,7 @@ static const float3 kMatFallbackAlbedo[64] = {
     float3(0.09, 0.09, 0.11), // 6: Deepslate / blackstone / obsidian / basalt
     float3(0.30, 0.30, 0.29), // 7: Stone bricks
     float3(0.26, 0.26, 0.26), // 8: Stone / cobble / andesite / tuff
-    float3(0.36, 0.22, 0.10), // 9: Oak / birch / bamboo planks / chests
+    float3(0.36, 0.22, 0.10), // 9: Oak planks / chests / barrels
     float3(0.20, 0.13, 0.07), // 10: Logs / bark
     float3(0.68, 0.22, 0.10), // 11: Raw / fresh copper
     float3(0.66, 0.58, 0.34), // 12: Sand / sandstone / end_stone
@@ -78,11 +78,11 @@ static const float3 kMatFallbackAlbedo[64] = {
     // 58..59: Nether / red sand
     float3(0.58, 0.20, 0.07), // 58: Red sand / red sandstone
     float3(0.26, 0.07, 0.07), // 59: Netherrack / nether bricks
-    // 60..63: Reserved
-    float3(0.32, 0.30, 0.28),
-    float3(0.32, 0.30, 0.28),
-    float3(0.32, 0.30, 0.28),
-    float3(0.32, 0.30, 0.28)
+    // 60..63: Bamboo wood, Birch wood, Mud bricks/packed mud, Dark prismarine/sculk
+    float3(0.66, 0.56, 0.16), // 60: Bamboo wood (planks, mosaic, stripped bamboo, hay)
+    float3(0.60, 0.52, 0.32), // 61: Birch wood (pale tan planks/stairs/slabs)
+    float3(0.46, 0.34, 0.24), // 62: Packed mud / mud bricks
+    float3(0.10, 0.28, 0.28)  // 63: Dark prismarine / sculk
 };
 
 float3 GetMaterialFallbackAlbedo(uint matId, uint instFlags) {

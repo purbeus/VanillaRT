@@ -11,7 +11,7 @@ namespace vanillart::core {
 inline VanillaRTSettings MakeDefaultVanillaRTSettings() {
     VanillaRTSettings s{};
     s.enableDlssRr = true;
-    s.dlssMode = 1;
+    s.dlssMode = 0;
     s.dlssRrPreset = 1;
     s.directLightSamples = 1;
     s.volumetricQuality = 1;
@@ -55,7 +55,7 @@ inline VanillaRTSettings MakeDefaultVanillaRTSettings() {
     s.underwaterDistortion = 0.5000f;
     s.enablePostDlssSnap = true;
     s.enableGeneratedNormals = true;
-    s.generatedNormalMult = 0.9000f;
+    s.generatedNormalMult = 1.0000f;
     s.enableBloom = true;
     s.bloomStrength = 1.2500f;
     s.exposurePct = 1.0500f;
@@ -95,8 +95,8 @@ inline VanillaRTSettings MakeDefaultVanillaRTSettings() {
     s.packPbrBlend = 0.0000f;
     s.metalReflectivityBoost = 1.0000f;
     s.dielectricGlossBoost = 1.0000f;
-    s.generatedNormalSharpness = 0.9000f;
-    s.generatedNormalCrevice = 0.4000f;
+    s.generatedNormalSharpness = 0.8500f;
+    s.generatedNormalCrevice = 0.3500f;
     s.rainbowStrength = 1.0000f;
     s.beltOfVenusStrength = 1.0000f;
     s.iceHaloStrength = 1.0000f;
