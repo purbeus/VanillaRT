@@ -310,6 +310,12 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float3 ipbrF0 = float3(0.032, 0.032, 0.032);
     float  ipbrR  = clamp(0.86 - (albLum - 0.24) * 0.12, 0.78, 0.94);
     uint   ipbrEmT = 0u;
+    if (hasVoxelClass && blkClass != 57u && blkClass != 58u && blkClass != 25u) {
+        if ((s.r > 0.52 && s.g > 0.14 && s.r > s.b * 1.65) || (s.b > 0.42 && s.g > 0.38 && s.b > s.r * 1.40)) {
+            uint fCls = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos + origWorldN * 0.06))) & 255u), 0));
+            if (fCls == 57u || fCls == 58u) blkClass = fCls;
+        }
+    }
 
     // 1. Brewing stand checked BEFORE subsurface so 100% of the yellow-green/gold/orange blaze rod glows (stone/arms stay neutral-gray matte)
     if (blkClass == 26u) {
@@ -363,6 +369,10 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         ipbrF0  = float3(0.04, 0.04, 0.04);
         ipbrR   = lerp(0.56, 0.24, heatFrac);
         ipbrEmT = uint(clamp(round(lerp(10.0, 15.0, heatFrac)), 10.0, 15.0));
+    } else if (blkClass == 57u || blkClass == 58u) {
+        float flameHeat = saturate((max(s.r, max(s.g, s.b)) - 0.10) * 1.35);
+        ipbrF0 = float3(0.032, 0.032, 0.032); ipbrR = 0.94;
+        ipbrEmT = uint(clamp(round(lerp(12.0, 15.0, flameHeat)), 12.0, 15.0));
     } else if (blkClass >= 31u && blkClass <= 36u) {
         // 5. Polished Stone, Gems, Amethyst: clean satin dielectric
         float f0S = clamp(lerp(0.06, 0.13, smoothstep(0.04, 0.55, albLum)) * dielecGlossBoost, 0.04, 0.16);

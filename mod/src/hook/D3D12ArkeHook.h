@@ -531,6 +531,10 @@ private:
     IASetIndexBufferFn     mOrigIASetIndexBuffer     = nullptr;
     IASetVertexBuffersFn   mOrigIASetVertexBuffers   = nullptr;
     UINT                   mCbvDescriptorSize        = 0u;
+    using SetMaxFrameLatencyFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain2*, UINT);
+    SetMaxFrameLatencyFn mOrigSetMaxFrameLatency = nullptr;
+    static HRESULT STDMETHODCALLTYPE HookSetMaximumFrameLatency(IDXGISwapChain2* self, UINT MaxLatency);
+    void ApplySwapChainMaxFrameLatency(IDXGISwapChain* sc, uint32_t targetLat) noexcept;
     static void STDMETHODCALLTYPE HookDrawInstanced(ID3D12GraphicsCommandList* self, UINT VertexCountPerInstance, UINT InstanceCount, UINT StartVertexLocation, UINT StartInstanceLocation);
     static void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D12GraphicsCommandList* self, UINT IndexCountPerInstance, UINT InstanceCount, UINT StartIndexLocation, INT BaseVertexLocation, UINT StartInstanceLocation);
     static HRESULT STDMETHODCALLTYPE HookCmdListReset(ID3D12GraphicsCommandList* self, ID3D12CommandAllocator* pAllocator, ID3D12PipelineState* pInitialState);

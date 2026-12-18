@@ -573,6 +573,7 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     getBool("stripVanillaVertexAO", out.stripVanillaVertexAO);
     getBool("skipNativeShadows", out.skipNativeShadows);
     getBool("unlockVsync", out.unlockVsync);
+    getInt("maxFrameLatency", out.maxFrameLatency); out.maxFrameLatency = std::clamp(out.maxFrameLatency, 1, 3);
     getFloat("sunBrightness", out.sunBrightness);
     getFloat("moonBrightness", out.moonBrightness);
     getFloat("giBounceStrength", out.giBounceStrength);

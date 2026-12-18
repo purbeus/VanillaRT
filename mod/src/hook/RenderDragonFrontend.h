@@ -31,9 +31,11 @@ struct RenderDragonFrameTargets {
     ID3D12GraphicsCommandList* forwardBeginCmdList        = nullptr;
     ID3D12GraphicsCommandList* forwardEndCmdList          = nullptr;
     ID3D12GraphicsCommandList* ssrCompositeCmdList        = nullptr;
+    ID3D12GraphicsCommandList* selectionOutlineCmdList    = nullptr;
     ID3D12Resource*            handDepth                  = nullptr;
     uint32_t                   forwardBeginBeforeState    = 0u;
     uint32_t                   forwardEndAfterState       = 0u;
+    uint32_t                   selectionOutlineEndAfterState = 0u;
     uint32_t        width              = 0u;
     uint32_t        height             = 0u;
     uint32_t        opaquePrepassDraws = 0u;
@@ -97,6 +99,8 @@ public:
     [[nodiscard]] bool CurrentFrameHasForwardSplice() const noexcept { return mCurrentFrameHasForwardSplice.load(std::memory_order_relaxed); }
     [[nodiscard]] bool ShouldSkipDraw(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool IsCommandListMainOpaqueGbuf(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] bool IsCommandListActorPrepassOnOpaque(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] bool IsCommandListSelectionOutline(ID3D12GraphicsCommandList* cmdList) const noexcept;
     [[nodiscard]] bool ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept;
     [[nodiscard]] ID3D12PipelineState* ResolveNeutralPsoForDispatch(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState** outOrigPso = nullptr) noexcept;
     [[nodiscard]] ID3D12PipelineState* ResolveSelectionOutlinePso(ID3D12PipelineState* origPso) const noexcept;
@@ -146,6 +150,7 @@ private:
         std::atomic<uint8_t>   omSkip{ 0u };      // 0=none, 1=shadow, 2=deadVv
         std::atomic<uint8_t>   psoSkip{ 0u };     // 0=unknown, 1=shadow, 2=deadVv, 3=forceAllow, 4=vvCompute, 9/10=neutral
         std::atomic<uint8_t>   isOpaqueMrt{ 0u }; // 1=main 3-MRT G-buffer + opaqueDepth bound on this cmdList
+        std::atomic<uint8_t>   hasBarrierOrDispatch{ 0u };
     };
 
     [[nodiscard]] CmdSkipEntry* FindOrInsertCmdEntry(ID3D12GraphicsCommandList* cmdList) noexcept;
@@ -153,6 +158,8 @@ private:
     void ClearCmdSkipTable() noexcept;
 
     std::atomic<bool>       mInitialized{ false };
+    std::atomic<void*>      mAtomOpaqueDepth{ nullptr }, mAtomTranslucentDepth{ nullptr }, mAtomGbuf0{ nullptr }, mAtomPreHudLdr{ nullptr }, mAtomDeferredHdr{ nullptr };
+    std::atomic<bool>       mAtomDepthRolesLocked{ false };
     bool                    mEnabled     = false;
     bool                    mPrimaryMode = false;
     bool                    mLocked      = false;

@@ -602,7 +602,7 @@ void RenderDragonFrontend::OnCommandListReset(ID3D12GraphicsCommandList* cmdList
     if (auto* e = FindOrInsertCmdEntry(cmdList)) {
         e->omSkip.store(0u, std::memory_order_relaxed);
         e->psoSkip.store(0u, std::memory_order_relaxed);
-        e->isOpaqueMrt.store(0u, std::memory_order_relaxed);
+        e->isOpaqueMrt.store(0u, std::memory_order_relaxed); e->hasBarrierOrDispatch.store(0u, std::memory_order_relaxed);
         e->origPso.store(0u, std::memory_order_relaxed);
     }
 }
@@ -634,6 +634,9 @@ void RenderDragonFrontend::OnSetPipelineState(ID3D12GraphicsCommandList* cmdList
         if (mTargets.firstActorPrepassCmdList == nullptr) {
             mTargets.firstActorPrepassCmdList = cmdList;
         }
+    } else if (pSkip == static_cast<uint8_t>(PsoClass::SelectionOutline) && mLocked) {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mTargets.selectionOutlineCmdList = cmdList;
     }
 }
 
@@ -772,7 +775,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
 
     if (cmdList != nullptr) {
         if (auto* e = FindOrInsertCmdEntry(cmdList)) {
-            e->isOpaqueMrt.store(0u, std::memory_order_relaxed);
+            e->isOpaqueMrt.store(0u, std::memory_order_relaxed); e->hasBarrierOrDispatch.store(0u, std::memory_order_relaxed);
             if (tl_LastCmd == cmdList) tl_IsOpaqueMrt = 0u;
         }
     }
@@ -799,7 +802,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 mTargets                   = {};
                 g_HandForwardCmdList       = nullptr;
                 mOpaqueDsvLockedThisFrame  = false;
-                mDepthRolesLockedByBarrier = false;
+                mDepthRolesLockedByBarrier = false; mAtomDepthRolesLocked.store(false, std::memory_order_relaxed); mAtomOpaqueDepth.store(nullptr, std::memory_order_relaxed); mAtomTranslucentDepth.store(nullptr, std::memory_order_relaxed); mAtomGbuf0.store(nullptr, std::memory_order_relaxed); mAtomPreHudLdr.store(nullptr, std::memory_order_relaxed); mAtomDeferredHdr.store(nullptr, std::memory_order_relaxed);
                 mGbufDoneCmdLists.clear();
                 mShadowCandidateCmdLists.clear();
                 mDisqualifiedShadowCmdLists.clear();
@@ -820,6 +823,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             mTargets.gbuf0Uint16 = rtvs[0];
             mTargets.gbuf1Unorm8 = rtvs[1];
             mTargets.gbuf2Fp16   = rtvs[2];
+            mAtomGbuf0.store(rtvs[0], std::memory_order_relaxed);
             mTargets.width       = gW;
             mTargets.height      = gH;
             const D3D12_RESOURCE_DESC dsvDesc = dsv->GetDesc();
@@ -827,12 +831,13 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             if (!mDepthRolesLockedByBarrier && dsvMatchesGbuf) {
                 if (!mOpaqueDsvLockedThisFrame) {
                     mTargets.opaqueDepth      = dsv;
+                    mAtomOpaqueDepth.store(dsv, std::memory_order_relaxed);
                     mOpaqueDsvLockedThisFrame = true;
                 } else if (dsv != mTargets.opaqueDepth) {
-                    mTargets.translucentDepth = dsv;
+                    mTargets.translucentDepth = dsv; mAtomTranslucentDepth.store(dsv, std::memory_order_relaxed);
                 }
             } else if (mTargets.translucentDepth == nullptr && dsvMatchesGbuf && dsv != mTargets.opaqueDepth) {
-                mTargets.translucentDepth = dsv;
+                mTargets.translucentDepth = dsv; mAtomTranslucentDepth.store(dsv, std::memory_order_relaxed);
             }
             if (mTargets.HasOpaqueGBuffer()) {
                 mLocked = true;
@@ -863,9 +868,11 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 mTargets.linearDepthR32 = rtvs[0];
             } else if (d0.Format == DXGI_FORMAT_R11G11B10_FLOAT && dsv != nullptr && (dsv == mTargets.opaqueDepth || dsv == mTargets.translucentDepth)) {
                 mTargets.deferredHdr = rtvs[0];
+                mAtomDeferredHdr.store(rtvs[0], std::memory_order_relaxed);
             } else if (d0.Format == DXGI_FORMAT_R8G8B8A8_UNORM && dsv == nullptr && !firstRtvIsBackbuffer) {
                 mTargets.preHudLdr = rtvs[0];
-            } else if (mLocked && rtvs[0] == mTargets.deferredHdr && dsv == nullptr && cmdList != nullptr) {
+                mAtomPreHudLdr.store(rtvs[0], std::memory_order_relaxed);
+            } else if (mLocked && rtvs[0] == mTargets.deferredHdr && dsv == nullptr && cmdList != nullptr && mTargets.selectionOutlineCmdList == nullptr && g_HandForwardCmdList == nullptr) {
                 mTargets.ssrCompositeCmdList = cmdList;
             }
         }
@@ -913,11 +920,11 @@ void RenderDragonFrontend::OnResourceBarrier(
     if (!mEnabled || cmdList == nullptr || res == nullptr) {
         return;
     }
+    if (auto* e = FindOrInsertCmdEntry(cmdList)) e->hasBarrierOrDispatch.store(1u, std::memory_order_relaxed);
+    const bool isWatched = (res == mAtomGbuf0.load(std::memory_order_relaxed)) || (res == mAtomPreHudLdr.load(std::memory_order_relaxed)) || (res == mAtomDeferredHdr.load(std::memory_order_relaxed)) || (res == mAtomOpaqueDepth.load(std::memory_order_relaxed)) || (res == mAtomTranslucentDepth.load(std::memory_order_relaxed));
+    const bool mayLockD = !mAtomDepthRolesLocked.load(std::memory_order_relaxed) && ((((beforeState & D3D12_RESOURCE_STATE_DEPTH_WRITE) != 0) && ((afterState & D3D12_RESOURCE_STATE_COPY_SOURCE) != 0)) || ((afterState & D3D12_RESOURCE_STATE_COPY_DEST) != 0));
+    if (!isWatched && !mayLockD) return;
     std::lock_guard<std::mutex> lock(mMutex);
-    mDisqualifiedShadowCmdLists.insert(cmdList);
-    mShadowCandidateCmdLists.erase(cmdList);
-    mDisqualifiedDeadVvCmdLists.insert(cmdList);
-    mDeadVvCandidateCmdLists.erase(cmdList);
 
     if (mTargets.width > 0u && mTargets.height > 0u) {
         const bool isCopySrc = ((beforeState & D3D12_RESOURCE_STATE_DEPTH_WRITE) != 0) &&
@@ -930,11 +937,11 @@ void RenderDragonFrontend::OnResourceBarrier(
                 (rd.Format == DXGI_FORMAT_R24G8_TYPELESS || rd.Format == DXGI_FORMAT_D24_UNORM_S8_UINT || rd.Format == DXGI_FORMAT_R32_TYPELESS)) {
                 if (isCopySrc) {
                     mTargets.opaqueDepth       = res;
-                    mDepthRolesLockedByBarrier = true;
+                    mDepthRolesLockedByBarrier = true; mAtomDepthRolesLocked.store(true, std::memory_order_relaxed); mAtomOpaqueDepth.store(mTargets.opaqueDepth, std::memory_order_relaxed); mAtomTranslucentDepth.store(mTargets.translucentDepth, std::memory_order_relaxed);
                     if (mTargets.translucentDepth == res) mTargets.translucentDepth = nullptr;
                 } else if (isCopyDst && res != mTargets.opaqueDepth) {
                     mTargets.translucentDepth  = res;
-                    mDepthRolesLockedByBarrier = true;
+                    mDepthRolesLockedByBarrier = true; mAtomDepthRolesLocked.store(true, std::memory_order_relaxed); mAtomOpaqueDepth.store(mTargets.opaqueDepth, std::memory_order_relaxed); mAtomTranslucentDepth.store(mTargets.translucentDepth, std::memory_order_relaxed);
                 }
             }
         }
@@ -974,6 +981,7 @@ void RenderDragonFrontend::OnResourceBarrier(
                    (mTargets.forwardBeginCmdList != nullptr || mTargets.ssrCompositeCmdList != nullptr)) {
             // w57: Order-independent hand/F1 forward-end latch: always prefer g_HandForwardCmdList when present,
             // and fall back to World Forward's 0x4->0x8C0 barrier under F1 so rails, portals & smoke NEVER disappear!
+            if (cmdList == mTargets.selectionOutlineCmdList) mTargets.selectionOutlineEndAfterState = static_cast<uint32_t>(afterState);
             if (cmdList == g_HandForwardCmdList || mTargets.forwardEndCmdList == nullptr ||
                 (mTargets.forwardEndCmdList != g_HandForwardCmdList && afterState != kForwardPreState)) {
                 mTargets.forwardEndCmdList    = cmdList;
@@ -985,13 +993,12 @@ void RenderDragonFrontend::OnResourceBarrier(
 
 void RenderDragonFrontend::OnDispatch(ID3D12GraphicsCommandList* cmdList) noexcept {
     if (!mEnabled || cmdList == nullptr) return;
-    std::lock_guard<std::mutex> lock(mMutex);
-    mDisqualifiedShadowCmdLists.insert(cmdList);
-    mShadowCandidateCmdLists.erase(cmdList);
+    if (auto* e = FindOrInsertCmdEntry(cmdList)) e->hasBarrierOrDispatch.store(1u, std::memory_order_relaxed);
 }
 
 bool RenderDragonFrontend::IsShadowOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
     if (!mEnabled || cmdList == nullptr) return false;
+    if (const auto* e = FindCmdEntry(cmdList); e != nullptr && e->hasBarrierOrDispatch.load(std::memory_order_relaxed) != 0u) return false;
     std::lock_guard<std::mutex> lock(mMutex);
     return mShadowCandidateCmdLists.find(cmdList) != mShadowCandidateCmdLists.end() &&
            mDisqualifiedShadowCmdLists.find(cmdList) == mDisqualifiedShadowCmdLists.end();
@@ -999,6 +1006,7 @@ bool RenderDragonFrontend::IsShadowOnlyCmdList(ID3D12GraphicsCommandList* cmdLis
 
 bool RenderDragonFrontend::IsDeadVvOnlyCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
     if (!mEnabled || cmdList == nullptr) return false;
+    if (const auto* e = FindCmdEntry(cmdList); e != nullptr && e->hasBarrierOrDispatch.load(std::memory_order_relaxed) != 0u) return false;
     std::lock_guard<std::mutex> lock(mMutex);
     return mDeadVvCandidateCmdLists.find(cmdList) != mDeadVvCandidateCmdLists.end() &&
            mDisqualifiedDeadVvCmdLists.find(cmdList) == mDisqualifiedDeadVvCmdLists.end();
@@ -1073,6 +1081,20 @@ bool RenderDragonFrontend::IsCommandListMainOpaqueGbuf(ID3D12GraphicsCommandList
         return e->isOpaqueMrt.load(std::memory_order_relaxed) != 0u;
     }
     return false;
+}
+
+bool RenderDragonFrontend::IsCommandListActorPrepassOnOpaque(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    if (!mEnabled || cmdList == nullptr) return false;
+    if (tl_LastCmd == cmdList) return tl_IsOpaqueMrt != 0u && tl_PsoSkip == static_cast<uint8_t>(PsoClass::ActorPrepass);
+    const auto* e = FindCmdEntry(cmdList);
+    return (e != nullptr) && (e->isOpaqueMrt.load(std::memory_order_relaxed) != 0u) && (e->psoSkip.load(std::memory_order_relaxed) == static_cast<uint8_t>(PsoClass::ActorPrepass));
+}
+
+bool RenderDragonFrontend::IsCommandListSelectionOutline(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    if (!mEnabled || cmdList == nullptr) return false;
+    if (tl_LastCmd == cmdList) return tl_PsoSkip == static_cast<uint8_t>(PsoClass::SelectionOutline);
+    const auto* e = FindCmdEntry(cmdList);
+    return (e != nullptr) && (e->psoSkip.load(std::memory_order_relaxed) == static_cast<uint8_t>(PsoClass::SelectionOutline));
 }
 
 bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList, uint32_t gx, uint32_t gy, uint32_t gz) noexcept {
@@ -1217,6 +1239,8 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         }
         mOpaqueDsvLockedThisFrame           = false;
         mTargets.firstActorPrepassCmdList   = nullptr;
+        mTargets.selectionOutlineCmdList    = nullptr;
+        mTargets.selectionOutlineEndAfterState = 0u;
         mTargets.opaqueGbufDoneCmdList      = nullptr;
         mTargets.translucentGbufDoneCmdList = nullptr;
         mTranslucentGbufReadyThisFrame.store(false, std::memory_order_release);
@@ -1286,8 +1310,7 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
 
 void RenderDragonFrontend::OnBeforeResize() noexcept {
     std::lock_guard<std::mutex> lock(mMutex);
-    mTargets                   = {};
-    g_HandForwardCmdList       = nullptr;
+    mTargets = {}; g_HandForwardCmdList = nullptr; mAtomDepthRolesLocked.store(false, std::memory_order_relaxed); mAtomOpaqueDepth.store(nullptr, std::memory_order_relaxed); mAtomTranslucentDepth.store(nullptr, std::memory_order_relaxed); mAtomGbuf0.store(nullptr, std::memory_order_relaxed); mAtomPreHudLdr.store(nullptr, std::memory_order_relaxed); mAtomDeferredHdr.store(nullptr, std::memory_order_relaxed);
     mOpaqueDsvLockedThisFrame  = false;
     mDepthRolesLockedByBarrier = false;
     mPostRtLogCount            = 0u;

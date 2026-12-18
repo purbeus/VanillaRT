@@ -472,6 +472,12 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("Overrides Bedrock's Present(SyncInterval=1) to SyncInterval=0 for uncapped FPS & true frametime benchmarking.");
                 }
+                {
+                    static const char* kLatLabels[] = { "1 - Serial (Bedrock Default)", "2 - Pipelined (Recommended)", "3 - Max Throughput" };
+                    int latIdx = std::clamp(s.maxFrameLatency, 1, 3) - 1;
+                    if (ImGui::Combo("Frame Pipelining (DXGI Latency)", &latIdx, kLatLabels, 3)) { s.maxFrameLatency = latIdx + 1; changed = true; }
+                    if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Sets IDXGISwapChain2::SetMaximumFrameLatency (2 unlocks CPU-GPU overlap while Reflex caps latency)."); }
+                }
                 changed |= ImGui::Checkbox("Bypass to Native Vibrant Visuals (A/B Bench)", &s.bypassToVibrantVisuals);
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("Passes Mojang's native Vibrant Visuals through untouched for same-camera 600-frame CSV A/B benchmarks.");

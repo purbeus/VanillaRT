@@ -393,7 +393,9 @@ bool ChunkGeometryPool::SetSubchunkEmissiveLights(
 
     // Assign persistent slots for new lights; if cap is exhausted, evict the farthest subchunk from camera
     if (!lights.empty()) {
-        auto evictFarthestSubchunk = [&]() -> bool {
+        bool incomingHasNonLava = false;
+        for (const abi::EmissiveLight& l : lights) if (((l.blockTypeId >> 24u) & 7u) != 3u) { incomingHasNonLava = true; break; }
+        auto evictFarthestSubchunk = [&](bool allowLavaEvict) -> bool {
             const float refX = mHasLastCamPos ? mLastCamPos[0] : static_cast<float>(key.cx * 16 + 8);
             const float refY = mHasLastCamPos ? mLastCamPos[1] : static_cast<float>(key.cy * 16 + 8);
             const float refZ = mHasLastCamPos ? mLastCamPos[2] : static_cast<float>(key.cz * 16 + 8);
@@ -419,6 +421,18 @@ bool ChunkGeometryPool::SetSubchunkEmissiveLights(
                     found  = true;
                 }
             }
+            if (!found && allowLavaEvict) {
+                float bestLavaD2 = -1.0f;
+                for (const auto& [sk, slots] : mSubchunkSlots) {
+                    if (sk == key || slots.empty()) continue;
+                    bool allLava = true;
+                    for (uint32_t s : slots) if (s < cap && (((mSlotLights[s].blockTypeId >> 24u) & 7u) != 3u)) { allLava = false; break; }
+                    if (!allLava) continue;
+                    const float dx = static_cast<float>(sk.cx * 16 + 8) - refX, dy = static_cast<float>(sk.cy * 16 + 8) - refY, dz = static_cast<float>(sk.cz * 16 + 8) - refZ;
+                    const float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 > bestLavaD2) { bestLavaD2 = d2; victim = sk; found = true; }
+                }
+            }
             if (!found) {
                 return false;
             }
@@ -441,7 +455,8 @@ bool ChunkGeometryPool::SetSubchunkEmissiveLights(
         assigned.reserve(lights.size());
         for (const abi::EmissiveLight& l : lights) {
             if (mFreeSlots.empty() && mSlotHighWater >= cap) {
-                if (!evictFarthestSubchunk()) {
+                const bool isPrio = (((l.blockTypeId >> 24u) & 7u) != 3u);
+                if (!evictFarthestSubchunk(incomingHasNonLava && isPrio)) {
                     break;
                 }
             }

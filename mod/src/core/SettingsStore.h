@@ -72,6 +72,7 @@ struct VanillaRTSettings {
     bool  skipDuplicateWaterPrepass = true; // w62: skip redundant post-listA2 WaterPrepass (CMD[59..62], 1,230 draws)
     bool  stripVanillaVertexAO = true; // w66-ao: Strip Bedrock Vibrant Visuals Smooth Lighting vertex AO (preserves biome tint)
     bool  unlockVsync          = false; // w76: Override Present SyncInterval=1 -> 0 for uncapped FPS & benchmarking
+    int   maxFrameLatency      = 2;     // 1.2 W3f: DXGI waitable swapchain frame latency (1=Serial, 2=Pipelined, 3=Max)
     // --- Direct & Indirect Lighting ---
     float sunBrightness       = 1.00f;
     float moonBrightness      = 0.35f;
