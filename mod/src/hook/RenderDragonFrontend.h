@@ -105,6 +105,9 @@ public:
     [[nodiscard]] ID3D12PipelineState* ResolveNeutralPsoForDispatch(ID3D12GraphicsCommandList* cmdList, ID3D12PipelineState** outOrigPso = nullptr) noexcept;
     [[nodiscard]] ID3D12PipelineState* ResolveSelectionOutlinePso(ID3D12PipelineState* origPso) const noexcept;
     [[nodiscard]] bool IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] bool IsSsrCompositeCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] bool IsForwardBeginCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept;
+    [[nodiscard]] uint32_t GetForwardEndAfterState(ID3D12GraphicsCommandList* cmdList) const noexcept;
 
     void OnPresent(uint32_t frameIndex) noexcept;
     void OnBeforeResize() noexcept;
@@ -176,6 +179,9 @@ private:
     uint32_t                 mPostRtLogCount           = 0u;
     std::unordered_set<uint64_t>                   mLoggedPostRtKeys;
     std::unordered_set<ID3D12GraphicsCommandList*> mGbufDoneCmdLists;
+    std::unordered_set<ID3D12GraphicsCommandList*> mSsrCompositeCmdLists;
+    std::unordered_set<ID3D12GraphicsCommandList*> mForwardBeginCmdLists;
+    std::unordered_map<ID3D12GraphicsCommandList*, uint32_t> mForwardEndCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mShadowCandidateCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mDisqualifiedShadowCmdLists;
     std::unordered_set<ID3D12GraphicsCommandList*> mDeadVvCandidateCmdLists;

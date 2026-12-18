@@ -1653,22 +1653,67 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                             const DWORD n = GetEnvironmentVariableA("VANILLART_RD_FORWARD", fb, sizeof(fb));
                             return !(n > 0u && fb[0] == '0');
                         }();
+                        const int baseGbufIdx = hasTranslucentSplice ? transIdx : opaqueIdx;
+                        int selIdx = -1;
                         int ssrCompIdx = -1;
-                        if (targets.ssrCompositeCmdList != nullptr) {
-                            for (UINT si = 0u; si < NumCommandLists; ++si) {
-                                if (ppCommandLists[si] == targets.ssrCompositeCmdList) { ssrCompIdx = static_cast<int>(si); break; }
+                        int fwdBegBarrierIdx = -1;
+                        fwdBegIdx = -1;
+                        fwdEndIdx = -1;
+                        uint32_t resolvedFwdEndState = 0u;
+                        for (UINT fi = 0u; fi < NumCommandLists; ++fi) {
+                            const int ii = static_cast<int>(fi);
+                            auto* gcl = static_cast<ID3D12GraphicsCommandList*>(ppCommandLists[fi]);
+                            if (targets.selectionOutlineCmdList != nullptr && gcl == targets.selectionOutlineCmdList) {
+                                selIdx = ii;
+                            }
+                            if (ii > baseGbufIdx && ii < preHudIdx) {
+                                if (const uint32_t endSt = rdFeIdx.GetForwardEndAfterState(gcl); endSt != 0u) {
+                                    fwdEndIdx = ii;
+                                    resolvedFwdEndState = endSt;
+                                }
                             }
                         }
-                        const int baseGbufIdx = hasTranslucentSplice ? transIdx : opaqueIdx;
-                        if (ssrCompIdx > baseGbufIdx && (ssrCompIdx + 1) < fwdEndIdx) {
-                            // w40-B2: Blit mHdrTarget -> deferredHdr right after SSR composite (before World Forward CMD[69..74]: BeaconBeam, glass, portals, particles)!
-                            fwdBegIdx = ssrCompIdx + 1;
-                            targets.forwardBeginBeforeState = static_cast<uint32_t>(D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        if (fwdEndIdx >= 0 && resolvedFwdEndState != 0u) {
+                            targets.forwardEndAfterState = resolvedFwdEndState;
                         }
-                        int selIdx = -1;
-                        if (targets.selectionOutlineCmdList != nullptr) for (UINT sli = 0u; sli < NumCommandLists; ++sli) if (ppCommandLists[sli] == targets.selectionOutlineCmdList) { selIdx = static_cast<int>(sli); break; }
-                        if (selIdx > baseGbufIdx && fwdBegIdx > selIdx) { fwdBegIdx = selIdx; if (targets.forwardBeginBeforeState == 0u) targets.forwardBeginBeforeState = static_cast<uint32_t>(D3D12_RESOURCE_STATE_RENDER_TARGET); }
-                        if (selIdx > fwdEndIdx && selIdx < preHudIdx && targets.selectionOutlineEndAfterState != 0u) { fwdEndIdx = selIdx; targets.forwardEndAfterState = targets.selectionOutlineEndAfterState; }
+                        if (selIdx > fwdEndIdx && selIdx < preHudIdx && targets.selectionOutlineEndAfterState != 0u) {
+                            fwdEndIdx = selIdx;
+                            targets.forwardEndAfterState = targets.selectionOutlineEndAfterState;
+                        }
+                        for (UINT fi = 0u; fi < NumCommandLists; ++fi) {
+                            const int ii = static_cast<int>(fi);
+                            if (ii <= baseGbufIdx || ii > fwdEndIdx) continue;
+                            auto* gcl = static_cast<ID3D12GraphicsCommandList*>(ppCommandLists[fi]);
+                            if (ii < fwdEndIdx && (rdFeIdx.IsSsrCompositeCmdList(gcl) || gcl == targets.ssrCompositeCmdList)) {
+                                ssrCompIdx = ii;
+                            }
+                            if (rdFeIdx.IsForwardBeginCmdList(gcl) || gcl == targets.forwardBeginCmdList) {
+                                fwdBegBarrierIdx = ii;
+                            }
+                        }
+                        constexpr uint32_t kFwdPreBarrierState = static_cast<uint32_t>(
+                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+                            D3D12_RESOURCE_STATE_COPY_SOURCE);
+                        if (fwdBegBarrierIdx > baseGbufIdx) {
+                            fwdBegIdx = fwdBegBarrierIdx;
+                        }
+                        if (ssrCompIdx > baseGbufIdx && (ssrCompIdx + 1) <= fwdEndIdx) {
+                            // w40-B2: Blit mHdrTarget -> deferredHdr right after SSR composite (before World Forward CMD[69..74]: BeaconBeam, glass, portals, banners, cauldron water, particles)!
+                            fwdBegIdx = ssrCompIdx + 1;
+                        }
+                        if (selIdx > baseGbufIdx && (selIdx + 1) <= fwdEndIdx) {
+                            // v1.3 W2: Always run listCPre AFTER selIdx (at selIdx + 1) so it snapshots the (220,220,220)
+                            // selection outline to t12 and wipes deferredHdr clean before World Forward & CSBloomPrefilter!
+                            if (ssrCompIdx <= baseGbufIdx || fwdBegIdx <= selIdx) {
+                                fwdBegIdx = selIdx + 1;
+                            }
+                        }
+                        if (fwdBegIdx > baseGbufIdx) {
+                            targets.forwardBeginBeforeState = (fwdBegIdx == fwdBegBarrierIdx)
+                                ? kFwdPreBarrierState
+                                : static_cast<uint32_t>(D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        }
                         const bool deferredHdrSizeOk = (targets.deferredHdr != nullptr) &&
                             (targets.deferredHdr->GetDesc().Width == targets.width) &&
                             (targets.deferredHdr->GetDesc().Height == targets.height);

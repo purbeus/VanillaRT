@@ -1,4 +1,4 @@
-// VibrantPT 1.0 — Compact Native Win32 Launcher (tools/VibrantPTLauncher.cpp)
+// VibrantPT v1.3-dev — Compact Native Win32 Launcher (tools/VibrantPTLauncher.cpp)
 // Zero external runtime dependencies: standard Windows system DLLs only.
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -505,7 +505,7 @@ void ScanState() {
     g_State.packs.push_back(PackEntry{
         "vibrantpt_core",
         "VibrantPT (Pure PT — No Style Pack)",
-        "1.0.0",
+        "1.3-dev",
         "VibrantPT",
         "Pure physically based DXR 1.1 path tracing.",
         false
@@ -668,8 +668,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return c;
         };
 
-        addCtrl(L"STATIC", L"VibrantPT 1.0", 0, 18, 14, 410, 26, 0, g_State.fontTitle);
-        addCtrl(L"STATIC", L"Standalone Native DXR 1.1 Path-Tracing Engine for Minecraft Bedrock", 0, 18, 42, 420, 20, 0, g_State.fontUi);
+        addCtrl(L"STATIC", L"VibrantPT v1.3-dev", 0, 18, 14, 420, 26, 0, g_State.fontTitle);
+        addCtrl(L"STATIC", L"v1.2 Art Pass Complete \u2014 Nether & End WIP", 0, 18, 42, 420, 20, 0, g_State.fontUi);
         addCtrl(L"STATIC", L"", 0, 18, 72, 296, 20, kIdLblPeStatus, g_State.fontUi);
         addCtrl(L"BUTTON", L"Update Offsets", BS_PUSHBUTTON, 320, 66, 118, 24, kIdBtnUpdateOff, g_State.fontUi);
         addCtrl(L"STATIC", L"", 0, 18, 98, 296, 20, kIdLblAclStat, g_State.fontUi);
@@ -786,7 +786,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int nCmdShow) {
     RegisterClassW(&wc);
 
     HWND hwnd = CreateWindowExW(
-        0, wc.lpszClassName, L"VibrantPT 1.0 Launcher",
+        0, wc.lpszClassName, L"VibrantPT v1.3-dev Launcher",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 468, 368,
         nullptr, nullptr, hInst, nullptr

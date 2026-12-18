@@ -775,7 +775,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
 
     if (cmdList != nullptr) {
         if (auto* e = FindOrInsertCmdEntry(cmdList)) {
-            e->isOpaqueMrt.store(0u, std::memory_order_relaxed); e->hasBarrierOrDispatch.store(0u, std::memory_order_relaxed);
+            e->isOpaqueMrt.store(0u, std::memory_order_relaxed);
             if (tl_LastCmd == cmdList) tl_IsOpaqueMrt = 0u;
         }
     }
@@ -804,6 +804,9 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 mOpaqueDsvLockedThisFrame  = false;
                 mDepthRolesLockedByBarrier = false; mAtomDepthRolesLocked.store(false, std::memory_order_relaxed); mAtomOpaqueDepth.store(nullptr, std::memory_order_relaxed); mAtomTranslucentDepth.store(nullptr, std::memory_order_relaxed); mAtomGbuf0.store(nullptr, std::memory_order_relaxed); mAtomPreHudLdr.store(nullptr, std::memory_order_relaxed); mAtomDeferredHdr.store(nullptr, std::memory_order_relaxed);
                 mGbufDoneCmdLists.clear();
+                mSsrCompositeCmdLists.clear();
+                mForwardBeginCmdLists.clear();
+                mForwardEndCmdLists.clear();
                 mShadowCandidateCmdLists.clear();
                 mDisqualifiedShadowCmdLists.clear();
                 mDeadVvCandidateCmdLists.clear();
@@ -872,7 +875,8 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
             } else if (d0.Format == DXGI_FORMAT_R8G8B8A8_UNORM && dsv == nullptr && !firstRtvIsBackbuffer) {
                 mTargets.preHudLdr = rtvs[0];
                 mAtomPreHudLdr.store(rtvs[0], std::memory_order_relaxed);
-            } else if (mLocked && rtvs[0] == mTargets.deferredHdr && dsv == nullptr && cmdList != nullptr && mTargets.selectionOutlineCmdList == nullptr && g_HandForwardCmdList == nullptr) {
+            } else if (mLocked && rtvs[0] == mTargets.deferredHdr && dsv == nullptr && cmdList != nullptr) {
+                mSsrCompositeCmdLists.insert(cmdList);
                 mTargets.ssrCompositeCmdList = cmdList;
             }
         }
@@ -964,23 +968,21 @@ void RenderDragonFrontend::OnResourceBarrier(
         }
     }
 
-    if (mTargets.deferredHdr != nullptr && res == mTargets.deferredHdr &&
-        (mTargets.translucentGbufDoneCmdList != nullptr || mTargets.opaqueGbufDoneCmdList != nullptr)) {
+    if (mTargets.deferredHdr != nullptr && res == mTargets.deferredHdr) {
         constexpr D3D12_RESOURCE_STATES kForwardPreState =
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
             D3D12_RESOURCE_STATE_COPY_SOURCE; // 0x8C0
         if (beforeState == kForwardPreState &&
-            (afterState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0 &&
-            mTargets.forwardBeginCmdList == nullptr) {
+            (afterState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0) {
+            mForwardBeginCmdLists.insert(cmdList);
             mTargets.forwardBeginCmdList     = cmdList;
             mTargets.forwardBeginBeforeState = static_cast<uint32_t>(beforeState);
         } else if ((beforeState & D3D12_RESOURCE_STATE_RENDER_TARGET) != 0 &&
-                   (afterState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0 &&
-                   mTargets.preHudDoneCmdList == nullptr &&
-                   (mTargets.forwardBeginCmdList != nullptr || mTargets.ssrCompositeCmdList != nullptr)) {
-            // w57: Order-independent hand/F1 forward-end latch: always prefer g_HandForwardCmdList when present,
-            // and fall back to World Forward's 0x4->0x8C0 barrier under F1 so rails, portals & smoke NEVER disappear!
+                   (afterState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0) {
+            // v1.3 W2: Record all deferredHdr RT->SRV transitions unconditionally and resolve in ExecuteCommandLists submission order
+            // so worker-thread recording order never drops World Forward (banners, cauldron water, firefly particles, portals, hand).
+            mForwardEndCmdLists[cmdList] = static_cast<uint32_t>(afterState);
             if (cmdList == mTargets.selectionOutlineCmdList) mTargets.selectionOutlineEndAfterState = static_cast<uint32_t>(afterState);
             if (cmdList == g_HandForwardCmdList || mTargets.forwardEndCmdList == nullptr ||
                 (mTargets.forwardEndCmdList != g_HandForwardCmdList && afterState != kForwardPreState)) {
@@ -1218,6 +1220,25 @@ bool RenderDragonFrontend::IsGbufDoneCmdList(ID3D12GraphicsCommandList* cmdList)
     return mGbufDoneCmdLists.find(cmdList) != mGbufDoneCmdLists.end();
 }
 
+bool RenderDragonFrontend::IsSsrCompositeCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    if (!mEnabled || cmdList == nullptr) return false;
+    std::lock_guard<std::mutex> lock(mMutex);
+    return mSsrCompositeCmdLists.find(cmdList) != mSsrCompositeCmdLists.end();
+}
+
+bool RenderDragonFrontend::IsForwardBeginCmdList(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    if (!mEnabled || cmdList == nullptr) return false;
+    std::lock_guard<std::mutex> lock(mMutex);
+    return mForwardBeginCmdLists.find(cmdList) != mForwardBeginCmdLists.end();
+}
+
+uint32_t RenderDragonFrontend::GetForwardEndAfterState(ID3D12GraphicsCommandList* cmdList) const noexcept {
+    if (!mEnabled || cmdList == nullptr) return 0u;
+    std::lock_guard<std::mutex> lock(mMutex);
+    const auto it = mForwardEndCmdLists.find(cmdList);
+    return (it != mForwardEndCmdLists.end()) ? it->second : 0u;
+}
+
 void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
     if (!mEnabled) {
         return;
@@ -1256,6 +1277,9 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         mTargets.forwardBeginBeforeState    = 0u;
         mTargets.forwardEndAfterState       = 0u;
         mGbufDoneCmdLists.clear();
+        mSsrCompositeCmdLists.clear();
+        mForwardBeginCmdLists.clear();
+        mForwardEndCmdLists.clear();
         mShadowCandidateCmdLists.clear();
         mDisqualifiedShadowCmdLists.clear();
         mDeadVvCandidateCmdLists.clear();
@@ -1318,6 +1342,9 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
     mLoggedDispatchShapes.clear();
     mLoggedDispatchShapeCount.store(0u, std::memory_order_relaxed);
     mGbufDoneCmdLists.clear();
+    mSsrCompositeCmdLists.clear();
+    mForwardBeginCmdLists.clear();
+    mForwardEndCmdLists.clear();
     mShadowCandidateCmdLists.clear();
     mDisqualifiedShadowCmdLists.clear();
     mDeadVvCandidateCmdLists.clear();
