@@ -179,8 +179,8 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         if (emTier > 0u) {
             float emFrac = float(emTier) * (1.0 / 15.0);
             bool isFieryEm = (emTier >= 10u) && (albedo.r > albedo.b * 3.0) && (albedo.r > albedo.g * 1.10);
-            float3 emAlb = isFieryEm ? lerp(albedo, float3(albedo.r, max(albedo.g, albedo.r * 0.34), min(albedo.b, albedo.r * 0.025)), 0.42) : albedo;
-            emissive = emAlb * (emFrac * emFrac * (isFieryEm ? 7.6 : 9.2) + emFrac * 1.3);
+            float3 emAlb = isFieryEm ? lerp(albedo, float3(albedo.r, clamp(albedo.g, albedo.r * 0.30, albedo.r * 0.52), min(albedo.b, albedo.r * 0.010)), 0.55) : albedo;
+            emissive = emAlb * (emFrac * emFrac * (isFieryEm ? 6.8 : 9.2) + emFrac * 1.25);
         }
     } else {
         emissive = (((g_CacheFlags & TEXEL_CACHE_FLAG_D3D12_Y_DOWN) != 0u) ? (((emTier) > 0u) ? ((albedo) * (pow(float(emTier) * (1.0 / 15.0), 0.72) * 8.5)) : float3(0.0, 0.0, 0.0)) : EvalEmissiveSurfaceRadiance(emTier, albedo));
@@ -419,7 +419,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             if (hasDirLight) {
                 if (isEndFlash) {
                     sunDir = normalize(g_EndFlashDirAndIntensity.xyz);
-                    dirRad = g_EndFlashColorAndPhase.rgb * (g_EndFlashDirAndIntensity.w * 2.8);
+                    dirRad = g_EndFlashColorAndPhase.rgb * (g_EndFlashDirAndIntensity.w * 1.45);
                 } else {
                     sunDir = SampleSoftSunDirPT(rng);
                     dirRad = g_SunRadiance.rgb;
@@ -1120,6 +1120,22 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         ? lerp(float3(1.0, 1.0, 1.0), float3(1.16, 1.04, 0.82), saturate(g_ArtColorB.y * 0.55) * saturate(g_SunRadiance.w * 3.0 + 0.25))
                         : float3(1.0, 1.0, 1.0);
                     specRad += min(F * (D * matteGain * ndlS), float3(2.6, 2.6, 2.6)) * g_SunRadiance.rgb * specTint * cScale;
+                }
+            }
+            if (isEndFlash && skyExposed && roughness < 0.68) {
+                // v1.3 W3: Direct End Flash GGX specular sheen on obsidian pillars, purpur and End Stone
+                float3 fL = normalize(g_EndFlashDirAndIntensity.xyz);
+                float  ndlF = saturate(dot(N, fL));
+                if (ndlF > 0.001) {
+                    float3 Hf = normalize(V + fL);
+                    float  ndhF = saturate(dot(N, Hf));
+                    float  aF = max(roughness * roughness, 0.022);
+                    float  a2F = aF * aF;
+                    float  dnF = ndhF * ndhF * (a2F - 1.0) + 1.0;
+                    float  DF = a2F * rcp(3.14159265 * dnF * dnF + 1e-5);
+                    float3 FF = F_Schlick(saturate(dot(V, Hf)), max(F0, float3(0.05, 0.05, 0.05)));
+                    float  visF = max(sunVis.r, max(sunVis.g, sunVis.b));
+                    specRad += min(FF * (DF * 0.34 * ndlF), float3(2.4, 2.4, 2.4)) * (g_EndFlashColorAndPhase.rgb * (g_EndFlashDirAndIntensity.w * 1.45 * visF));
                 }
             }
             // (1.2 Wave 2c: Grazing Rim Highlights removed)

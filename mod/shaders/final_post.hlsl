@@ -678,7 +678,10 @@ float3 ToneMapKhronos(float3 color, float sc, float dSat) {
         float newPeak = 1.0 - (d * d) * rcp(peak + d - sc);
         col          *= newPeak * rcp(max(peak, 1e-5));
         float g       = 1.0 - rcp(dSat * (peak - newPeak) + 1.0);
-        col           = lerp(col, float3(newPeak, newPeak, newPeak), g);
+        // v1.3 W2c: Keep fiery orange lava/fire rolling into golden-amber instead of pastel peach-white
+        bool  warmEm  = (color.r > color.b * 4.0) && (color.r > color.g * 1.05);
+        float3 hiRoll = warmEm ? float3(newPeak, newPeak * 0.68, newPeak * 0.10) : float3(newPeak, newPeak, newPeak);
+        col           = lerp(col, hiRoll, warmEm ? (g * 0.72) : g);
     }
     return saturate(LinearToSrgb(saturate(col)));
 }

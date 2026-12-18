@@ -68,11 +68,12 @@ inline RevoxEmitterSpec LookupRevoxEmitter(
     // End / Beacon / Conduit / Portal / Amethyst / Nether
     if (has("beacon"))         return { { 0.35f, 1.00f, 0.95f }, 24.0f, false };
     if (has("conduit"))        return { { 0.60f, 0.95f, 1.00f }, 16.0f, true  };
-    if (has("end_rod"))        return { { 1.00f, 0.90f, 0.85f }, 12.5f, true  };
-    if (has("end_portal"))     return { { 0.70f, 1.00f, 0.80f }, 10.0f, false };
-    if (has("ender_chest"))    return { { 0.70f, 1.00f, 0.80f },  9.5f, false };
-    if (has("dragon_egg"))     return { { 0.50f, 0.05f, 0.60f }, 15.0f, true  };
-    if (has("chorus_flower"))  return { { 1.00f, 0.65f, 1.00f }, 18.0f, true  };
+    if (has("end_rod"))        return { { 0.96f, 0.90f, 1.00f }, 16.5f, true  };
+    if (has("end_gateway"))    return { { 0.62f, 0.92f, 1.00f }, 14.0f, false };
+    if (has("end_portal"))     return { { 0.68f, 1.00f, 0.86f }, 14.0f, false };
+    if (has("ender_chest"))    return { { 0.70f, 1.00f, 0.80f }, 10.5f, false };
+    if (has("dragon_egg"))     return { { 0.68f, 0.12f, 0.95f }, 16.0f, true  };
+    if (has("chorus_flower"))  return { { 0.92f, 0.55f, 1.00f }, 14.0f, true  };
     if (has("respawn_anchor") || has("portal")) return { { 0.55f, 0.15f, 1.00f }, 16.0f, false };
     if (has("crying_obsidian")) return { { 0.55f, 0.15f, 1.00f }, 12.0f, false };
     if (has("amethyst"))       return { { 0.75f, 0.45f, 1.00f }, 10.0f, true  };

@@ -332,12 +332,20 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
 
     float3 radiance = directCol + albedo * (stochIrr * kD) + specReflRad;
     if (dimId == 1u) {
-        // v1.3 W1: Nether Y=31 lava-sea directional underglow + biome-keyed cavern fill (prevents crushed obsidian/Warped floors)
+        // v1.3 W2c: Nether Y=31 lava-sea underglow + readable biome-keyed cavern fill (lifts dark soul sand and basalt columns)
         float  lavaProx  = exp(-max(worldPos.y - 31.0, 0.0) * 0.022);
         float  underDir  = saturate(max(0.0, -N.y) * 0.78 + (1.0 - abs(N.y)) * 0.24);
-        float3 lavaGlow  = float3(0.115, 0.036, 0.005) * (lavaProx * underDir);
-        float3 biomeAmb  = g_BiomeFogParams.rgb * (0.040 * (0.45 + 0.55 * saturate(N.y * 0.5 + 0.5)));
+        float3 lavaGlow  = float3(0.120, 0.040, 0.005) * (lavaProx * underDir);
+        float3 biomeAmb  = g_BiomeFogParams.rgb * (0.058 * (0.55 + 0.45 * saturate(N.y * 0.5 + 0.5)) + 0.014 * (1.0 - abs(N.y)));
         radiance        += albedo * (lavaGlow + biomeAmb) * kD;
+    } else if (dimId == 2u) {
+        // v1.3 W3: End floating-island void underglow + cosmic starlight ambient + End Flash ambient bounce
+        float  voidProx   = 0.65 + 0.35 * exp(-max(worldPos.y - 42.0, 0.0) * 0.025);
+        float  underDirE  = saturate(max(0.0, -N.y) * 0.82 + (1.0 - abs(N.y)) * 0.28);
+        float3 voidBounce = float3(0.055, 0.024, 0.110) * (voidProx * underDirE);
+        float3 starAmb    = float3(0.048, 0.036, 0.072) * ((0.45 + 0.55 * saturate(N.y * 0.5 + 0.5)) * (0.35 + 0.65 * skyVis));
+        float3 flashAmb   = g_EndFlashColorAndPhase.rgb * (g_EndFlashDirAndIntensity.w * 0.055 * (0.30 + 0.70 * skyVis));
+        radiance         += albedo * (voidBounce + starAmb + flashAmb) * kD;
     }
     // 1.2 Painterly Aerial Color Perspective (chromatic cool-shadow depth separation on distant terrain)
     if (dimId == 0u && g_ArtColorB.w > 0.005 && distToCam > 18.0 && skyVis > 0.05) {

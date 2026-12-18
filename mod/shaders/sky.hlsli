@@ -581,25 +581,29 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     if (dimId > 0.5 && dimId < 1.5) {
         // v1.3 W1: Seamless enveloping Nether cavern dome (zero flat void horizon cut)
         float tN   = float(g_FrameIndex & 0xFFFFu) * 0.016667;
-        float3 baseF = g_BiomeFogParams.rgb * 0.17;
+        float3 baseF = g_BiomeFogParams.rgb * 0.145;
         float band  = exp(-abs(d.y) * 3.6);
         float roofD = smoothstep(0.02, 0.72, d.y);
         float abyss = smoothstep(-0.02, -0.68, d.y);
         float wisp  = 0.5 + 0.5 * sin(d.x * 5.2 + d.z * 3.7 + tN * 0.18) * cos(d.z * 4.8 - d.y * 6.5 - tN * 0.12);
-        float3 roofC  = baseF * lerp(0.56, 0.78, wisp);
-        float3 abyssC = baseF * 0.48 + float3(0.045, 0.014, 0.002) * exp(-abs(d.y + 0.18) * 5.0);
-        float3 dome   = (d.y >= 0.0) ? lerp(baseF * 1.10, roofC, roofD) : lerp(baseF * 1.10, abyssC, abyss);
-        return dome + baseF * (band * 0.18);
+        float3 roofC  = baseF * lerp(0.54, 0.74, wisp);
+        float3 abyssC = baseF * 0.46 + float3(0.040, 0.012, 0.002) * exp(-abs(d.y + 0.18) * 5.0);
+        float3 dome   = (d.y >= 0.0) ? lerp(baseF * 1.08, roofC, roofD) : lerp(baseF * 1.08, abyssC, abyss);
+        return dome + baseF * (band * 0.16);
     }
     if (dimId >= 1.5) {
-        // w23: Deep moody End void + blocky vertical aurora + clean pinpoint stars + purple End Flash + ordered dither
+        // v1.3 W3: Deep cosmic End void + horizon nebula dust band + aurora + pinpoint stars + purple End Flash
         float  timeS   = float(g_FrameIndex & 0xFFFFu) * 0.016667;
-        float3 endHor  = float3(0.022, 0.008, 0.046);
-        float3 endZen  = float3(0.005, 0.002, 0.014);
-        float3 endLow  = float3(0.003, 0.001, 0.008);
+        float3 endHor  = max(g_BiomeFogParams.rgb * 0.17, float3(0.024, 0.010, 0.052));
+        float3 endZen  = float3(0.006, 0.0025, 0.016);
+        float3 endLow  = float3(0.004, 0.0015, 0.010);
         float3 endVoid = (d.y >= 0.0)
             ? lerp(endHor, endZen, smoothstep(0.0, 0.65, d.y))
             : lerp(endHor, endLow, smoothstep(0.0, -0.45, d.y));
+        float  nebBand = exp(-abs(d.y - 0.05) * 4.8);
+        float  nebWisp = 0.5 + 0.5 * sin(d.x * 4.4 - d.z * 3.1 + timeS * 0.08) * cos(d.z * 5.6 + d.y * 7.2 - timeS * 0.06);
+        endVoid       += lerp(float3(0.016, 0.005, 0.036), float3(0.010, 0.024, 0.038), nebWisp) * (nebBand * (0.45 + 0.55 * nebWisp));
+        endVoid       += float3(0.065, 0.018, 0.125) * (g_EndFlashColorAndPhase.w * 0.38);
         float3 aurEnd  = EvaluateBlockyVerticalAurora(d, timeS, 2u, g_CloudShapeMotion.w, g_EndFlashDirAndIntensity.w, 1.0);
         endVoid       += aurEnd;
         float crushEnd = ResolveSkyCrushLevels(skySteps);

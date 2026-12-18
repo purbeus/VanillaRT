@@ -336,7 +336,10 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         [unroll] for (uint li = 0u; li < 5u; ++li) {
             float  layerD = 2.0 + float(li) * 2.4;
             float3 pL     = worldPos + vDir * layerD;
-            float2 uvL    = pL.xz * (1.2 + float(li) * 0.45) + float2(float(li) * 13.7, -float(li) * 9.3);
+            // v1.3 W3: 3-axis planar End Gateway / End Portal projection (zero vertical side-stripe stretch)
+            float3 absGN  = abs(origWorldN);
+            float2 projP  = (absGN.y >= absGN.x && absGN.y >= absGN.z) ? pL.xz : ((absGN.x >= absGN.z) ? pL.zy : pL.xy);
+            float2 uvL    = projP * (1.2 + float(li) * 0.45) + float2(float(li) * 13.7, -float(li) * 9.3);
             int2   cell   = int2(floor(uvL));
             float2 fCell  = frac(uvL);
             uint   h      = (uint(cell.x) * 374761393u) ^ (uint(cell.y) * 668265263u) ^ (li * 1442695041u);
@@ -369,7 +372,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
                  (isNetherDim && s.r > 0.74 && s.g > 0.24 && s.r > s.b * 3.5 && s.g < s.r * 0.90)))) {
         // 1.2 W3d / 1.3 W2b: Molten lava & distant Nether lava-fall/fire self-emission independent of LightGrid & 122m voxel box
         float heatFrac = saturate((s.r * 0.65 + s.g * 0.35 - 0.24) * 1.45);
-        linearAlbedo = lerp(linearAlbedo, lerp(float3(0.95, 0.18, 0.008), float3(1.00, 0.44, 0.025), heatFrac), 0.38);
+        linearAlbedo = lerp(linearAlbedo, lerp(float3(0.95, 0.22, 0.005), float3(1.00, 0.46, 0.012), heatFrac), 0.48);
         ipbrF0  = float3(0.04, 0.04, 0.04);
         ipbrR   = lerp(0.56, 0.24, heatFrac);
         ipbrEmT = uint(clamp(round(lerp(10.0, 14.0, heatFrac)), 10.0, 14.0));
@@ -420,6 +423,12 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         } else if (blkClass == 25u && albLum > 0.06 && s.b > 0.10 && s.g > 0.10 && s.b >= s.r * 0.50) {
             // w82/w83: Beacon inner star core -> crisp glowing cyan-white emission (leaves obsidian base & orange lava untouched)
             ipbrEmT = 15u;
+        } else if (blkClass == 18u && albLum > 0.42 && s.r > 0.72 && s.g > 0.65 && s.b > 0.58) {
+            // v1.3 W3: End Rod white-lavender shaft glow (leaves dark purple base non-emissive)
+            ipbrEmT = 13u;
+        } else if (blkClass == 12u && (s.r + s.b) > 0.55 && s.b > s.g * 1.10) {
+            // v1.3 W3: Dragon Egg / Chorus Flower royal violet-magenta glow
+            ipbrEmT = 11u;
         }
         if ((bEm == 9u || bEm == 10u) && frac(worldPos.y) <= 0.47 && emissive <= 0.04) {
             matFlags &= ~MAT_EMISSIVE_TIER_MASK;
@@ -436,19 +445,9 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             ipbrEmT = 12u;
         }
     }
-    if (ipbrEmT > 0u 
-&&
- packPbrBlend < 0.75) {
-        uint curT = matFlags 
-&
- MAT_EMISSIVE_TIER_MASK;
-        matFlags = (matFlags 
-&
- ~MAT_EMISSIVE_TIER_MASK) 
-|
- (max(curT, ipbrEmT) 
-&
- MAT_EMISSIVE_TIER_MASK);
+    if (ipbrEmT > 0u && packPbrBlend < 0.75) {
+        uint curT = matFlags & MAT_EMISSIVE_TIER_MASK;
+        matFlags = (matFlags & ~MAT_EMISSIVE_TIER_MASK) | (max(curT, ipbrEmT) & MAT_EMISSIVE_TIER_MASK);
     }
     float3 rawF0    = lerp(float3(0.04, 0.04, 0.04), clamp(linearAlbedo, float3(0.04, 0.04, 0.04), float3(0.96, 0.96, 0.96)), metalness);
     float3 f0       = lerp(ipbrF0, rawF0, packPbrBlend);

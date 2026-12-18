@@ -115,7 +115,7 @@ std::vector<BiomeAtmosphereProfile> BuildDefaultProfiles() {
     v.push_back(MakeProfile("Crimson Forest", "crimson", 1, 0, 0.76f, 0.11f, 0.16f, 0.84f, 0.14f, 0.18f, 0.0f, 3.0f, 192.0f, 0.0f, 0.86f, 0.16f, 0.22f, 0.76f, 0.11f, 0.16f, 1.75f, 1.05f, 22.0f, 0.85f, 0.35f, 0.25f, 0.60f, 0.05f, 1.04f));
     v.push_back(MakeProfile("Warped Forest", "warped", 1, 0, 0.08f, 0.52f, 0.58f, 0.10f, 0.58f, 0.64f, 0.0f, 3.0f, 192.0f, 0.0f, 0.16f, 0.64f, 0.70f, 0.08f, 0.52f, 0.56f, 1.60f, 1.05f, 20.0f, 0.30f, 0.82f, 0.86f, 0.70f, -0.05f, 1.04f));
     v.push_back(MakeProfile("Basalt Deltas", "basalt", 1, 0, 0.38f, 0.36f, 0.42f, 0.44f, 0.40f, 0.46f, 0.0f, 3.0f, 192.0f, 0.0f, 0.46f, 0.44f, 0.50f, 0.38f, 0.36f, 0.42f, 1.90f, 1.15f, 24.0f, 0.60f, 0.55f, 0.58f, 0.50f, -0.02f, 0.92f));
-    v.push_back(MakeProfile("The End", "the_end", 2, 0, 0.05f, 0.02f, 0.11f, 0.14f, 0.05f, 0.24f, 0.0f, 3.0f, 192.0f, 0.0f, 0.40f, 0.22f, 0.62f, 0.032f, 0.014f, 0.062f, 1.15f, 0.40f, 16.0f, 0.52f, 0.36f, 0.78f, 0.80f, -0.03f, 1.02f));
+    v.push_back(MakeProfile("The End", "the_end", 2, 0, 0.05f, 0.02f, 0.11f, 0.14f, 0.05f, 0.24f, 0.0f, 3.0f, 192.0f, 0.0f, 0.40f, 0.22f, 0.62f, 0.14f, 0.06f, 0.28f, 1.00f, 0.35f, 16.0f, 0.52f, 0.36f, 0.78f, 0.80f, -0.03f, 1.04f));
     v.push_back(MakeProfile("Deep Dark / Caves", "deep_dark, lush_caves, dripstone", 0, 0, 0.16f, 0.34f, 0.42f, 0.16f, 0.34f, 0.42f, 0.35f, 5.5f, 192.0f, 0.20f, 0.82f, 0.92f, 0.96f, 0.16f, 0.38f, 0.46f, 1.10f, 0.60f, 16.0f, 0.68f, 0.88f, 0.94f, 0.85f, -0.03f, 0.98f));
     return v;
 }

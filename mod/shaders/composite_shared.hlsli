@@ -185,20 +185,28 @@ float3 ApplyTexelLockedBayerLightingCrush(float3 irrad, float3 worldPos, float3 
 float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float skyVis) {
     uint dimId = uint(round(g_BiomeSkyHorizonTint.w));
     if (dimId == 1u) {
-        // v1.3 W1: Matched directional Nether cavern haze + low-altitude lava-sea thickness
-        float3 nDir     = normalize(worldPos - g_CameraPos.xyz);
-        float  distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);
-        float  lowThick = 1.0 + 0.35 * (1.0 - smoothstep(28.0, 72.0, worldPos.y));
-        float  fogFrac  = clamp(1.0 - exp(-max(distToCam - 8.0, 0.0) * 0.0145 * distScale * lowThick), 0.0, 0.94);
-        float3 baseF    = g_BiomeFogParams.rgb * 0.17;
-        float  band     = exp(-abs(nDir.y) * 3.6);
-        float3 domeHaze = ((nDir.y >= 0.0) ? lerp(baseF * 1.10, baseF * 0.66, smoothstep(0.02, 0.72, nDir.y)) : lerp(baseF * 1.10, baseF * 0.50, smoothstep(-0.02, -0.68, nDir.y))) + baseF * (band * 0.18);
+        // v1.3 W2c: Readable Nether distance haze across all 5 biomes (~20% at 50m, ~45% at 100m, cap 78%)
+        float3 nDir      = normalize(worldPos - g_CameraPos.xyz);
+        float  bFogD     = clamp(0.66 + (g_BiomeFogParams.w - 1.0) * 0.40, 0.35, 1.32);
+        float  distScale = bFogD * clamp(0.62 + g_FogParams.y * 0.36, 0.30, 1.45);
+        float  lowThick  = 1.0 + 0.14 * (1.0 - smoothstep(28.0, 68.0, worldPos.y));
+        float  fogFrac   = clamp(1.0 - exp(-max(distToCam - 16.0, 0.0) * 0.0080 * distScale * lowThick), 0.0, 0.78);
+        float3 baseF     = g_BiomeFogParams.rgb * 0.145;
+        float  band      = exp(-abs(nDir.y) * 3.6);
+        float3 domeHaze  = ((nDir.y >= 0.0) ? lerp(baseF * 1.08, baseF * 0.64, smoothstep(0.02, 0.72, nDir.y)) : lerp(baseF * 1.08, baseF * 0.48, smoothstep(-0.02, -0.68, nDir.y))) + baseF * (band * 0.16);
         return lerp(radiance, domeHaze, fogFrac);
     }
     if (dimId == 2u) {
-        float distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);
-        float fogFrac   = clamp(1.0 - exp(-max(distToCam - 14.0, 0.0) * 0.010 * distScale), 0.0, 0.88);
-        return lerp(radiance, g_BiomeFogParams.rgb * 0.16, fogFrac);
+        // v1.3 W3: Seamless End cosmic abyss haze matched 1:1 to sky.hlsli (outer islands stay crisp)
+        float3 eDir      = normalize(worldPos - g_CameraPos.xyz);
+        float  distScale = clamp(g_BiomeFogParams.w, 0.40, 1.50) * clamp(0.65 + g_FogParams.y * 0.32, 0.35, 1.35);
+        float  fogFrac   = clamp(1.0 - exp(-max(distToCam - 24.0, 0.0) * 0.0062 * distScale), 0.0, 0.82);
+        float3 endHor    = max(g_BiomeFogParams.rgb * 0.17, float3(0.024, 0.010, 0.052));
+        float3 endZen    = float3(0.006, 0.0025, 0.016);
+        float3 endLow    = float3(0.004, 0.0015, 0.010);
+        float3 endHaze   = (eDir.y >= 0.0) ? lerp(endHor, endZen, smoothstep(0.0, 0.65, eDir.y)) : lerp(endHor, endLow, smoothstep(0.0, -0.45, eDir.y));
+        endHaze         += float3(0.065, 0.018, 0.125) * (g_EndFlashColorAndPhase.w * 0.38);
+        return lerp(radiance, endHaze, fogFrac);
     }
     float outdoor = smoothstep(0.06, 0.32, skyVis);
     float3 viewDir = normalize(worldPos - g_CameraPos.xyz);
