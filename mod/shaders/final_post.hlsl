@@ -65,6 +65,7 @@ Texture2D<float>  g_Depth0         : register(t8);
 Texture2D<float4> g_BloomTex       : register(t9);
 Texture2D<float4> g_DlssSpecAlbedo : register(t10);
 Texture2D<float>  g_HandDepth      : register(t11);
+Texture2D<float4> g_SelOutlineSnap : register(t12);
 
 RWTexture2D<float4> g_OutColor5 : register(u0);
 
@@ -857,11 +858,11 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u && !isHandPx) {
             int2   selMax   = int2(g_OutSize) - 1;
             int2   selI     = int2(px);
-            float3 exactFwd = max(g_SrcColor5.Load(int3(selI, 0)).rgb, 0.0);
-            bool   selC     = (exactFwd.r > 120.0 && exactFwd.g > 120.0 && exactFwd.b > 120.0);
+            float3 exactSel = max(g_SelOutlineSnap.Load(int3(selI, 0)).rgb, 0.0);
+            bool   selC     = (exactSel.r > 120.0 && exactSel.g > 120.0 && exactSel.b > 120.0);
             if (!selC) {
-                float3 sR = g_SrcColor5.Load(int3(clamp(selI + int2(1, 0), 0, selMax), 0)).rgb;
-                float3 sD = g_SrcColor5.Load(int3(clamp(selI + int2(0, 1), 0, selMax), 0)).rgb;
+                float3 sR = g_SelOutlineSnap.Load(int3(clamp(selI + int2(1, 0), 0, selMax), 0)).rgb;
+                float3 sD = g_SelOutlineSnap.Load(int3(clamp(selI + int2(0, 1), 0, selMax), 0)).rgb;
                 selC = (sR.r > 120.0 && sR.g > 120.0 && sR.b > 120.0) || (sD.r > 120.0 && sD.g > 120.0 && sD.b > 120.0);
             }
             isSelOutlinePx = selC;
@@ -1341,10 +1342,10 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         if (selMode != 3u) {
             int2 maxPx = int2(g_OutSize) - 1;
             int2 pI    = int2(px);
-            float3 nL = g_SrcColor5.Load(int3(clamp(pI + int2(-2,  0), 0, maxPx), 0)).rgb;
-            float3 nR = g_SrcColor5.Load(int3(clamp(pI + int2( 2,  0), 0, maxPx), 0)).rgb;
-            float3 nU = g_SrcColor5.Load(int3(clamp(pI + int2( 0, -2), 0, maxPx), 0)).rgb;
-            float3 nD = g_SrcColor5.Load(int3(clamp(pI + int2( 0,  2), 0, maxPx), 0)).rgb;
+            float3 nL = g_SelOutlineSnap.Load(int3(clamp(pI + int2(-2,  0), 0, maxPx), 0)).rgb;
+            float3 nR = g_SelOutlineSnap.Load(int3(clamp(pI + int2( 2,  0), 0, maxPx), 0)).rgb;
+            float3 nU = g_SelOutlineSnap.Load(int3(clamp(pI + int2( 0, -2), 0, maxPx), 0)).rgb;
+            float3 nD = g_SelOutlineSnap.Load(int3(clamp(pI + int2( 0,  2), 0, maxPx), 0)).rgb;
             bool allIn = (nL.r > 120.0 && nL.g > 120.0 && nL.b > 120.0) &&
                          (nR.r > 120.0 && nR.g > 120.0 && nR.b > 120.0) &&
                          (nU.r > 120.0 && nU.g > 120.0 && nU.b > 120.0) &&

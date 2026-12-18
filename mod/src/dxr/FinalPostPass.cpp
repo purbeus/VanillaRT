@@ -145,7 +145,7 @@ bool FinalPostPass::Initialize(ID3D12Device* device) {
 
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvRange.NumDescriptors                    = 12u; // t0..t11
+    srvRange.NumDescriptors                    = 13u; // t0..t12
     srvRange.BaseShaderRegister                = 0u;
     srvRange.RegisterSpace                     = 0u;
     srvRange.OffsetInDescriptorsFromTableStart = 0u;
@@ -230,7 +230,7 @@ bool FinalPostPass::Initialize(ID3D12Device* device) {
     // Graphics fullscreen-triangle blit pipeline (mHdrTarget RGBA16F -> deferredHdr R11G11B10F)
     D3D12_DESCRIPTOR_RANGE blitSrvRange{};
     blitSrvRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    blitSrvRange.NumDescriptors                    = 2u;
+    blitSrvRange.NumDescriptors                    = 1u;
     blitSrvRange.BaseShaderRegister                = 0u;
     blitSrvRange.RegisterSpace                     = 0u;
     blitSrvRange.OffsetInDescriptorsFromTableStart = 0u;
@@ -278,7 +278,7 @@ bool FinalPostPass::Initialize(ID3D12Device* device) {
 
     D3D12_DESCRIPTOR_HEAP_DESC blitSrvHeapDesc{};
     blitSrvHeapDesc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    blitSrvHeapDesc.NumDescriptors = kFrameSlots * 2u;
+    blitSrvHeapDesc.NumDescriptors = kFrameSlots;
     blitSrvHeapDesc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(mDevice->CreateDescriptorHeap(&blitSrvHeapDesc, IID_PPV_ARGS(&mBlitSrvHeap)))) {
         Shutdown();
@@ -347,6 +347,7 @@ void FinalPostPass::Shutdown() noexcept {
     }
     mHdrTarget.Reset();
     mDeferredHdrSnap.Reset();
+    mHasValidPreBlitSnap = false;
     mBloomQtrA.Reset();
     mBloomEighth.Reset();
     mBloomQtrB.Reset();
@@ -380,6 +381,7 @@ void FinalPostPass::Shutdown() noexcept {
 void FinalPostPass::DeferReleaseSizedResources() noexcept {
     mHdrTarget.Reset();
     mDeferredHdrSnap.Reset();
+    mHasValidPreBlitSnap = false;
     mBloomQtrA.Reset();
     mBloomEighth.Reset();
     mBloomQtrB.Reset();
@@ -407,7 +409,7 @@ bool FinalPostPass::EnsureSizedResources(uint32_t width, uint32_t height) {
 
     const bool ok =
         CreateUavTex2D(mDevice.Get(), width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,           mHdrTarget) &&
-        CreateUavTex2D(mDevice.Get(), width, height, DXGI_FORMAT_R11G11B10_FLOAT,    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,     mDeferredHdrSnap) &&
+        CreateUavTex2D(mDevice.Get(), width, height, DXGI_FORMAT_R11G11B10_FLOAT,    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mDeferredHdrSnap) &&
         CreateUavTex2D(mDevice.Get(), qW,    qH,     DXGI_FORMAT_R11G11B10_FLOAT,    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,    mBloomQtrA) &&
         CreateUavTex2D(mDevice.Get(), eW,    eH,     DXGI_FORMAT_R11G11B10_FLOAT,    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,    mBloomEighth) &&
         CreateUavTex2D(mDevice.Get(), qW,    qH,     DXGI_FORMAT_R11G11B10_FLOAT,    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,    mBloomQtrB);
@@ -453,14 +455,10 @@ bool FinalPostPass::BlitHdrToRenderTarget(
 
     const bool canSnap = (mDeferredHdrSnap != nullptr && dstRt->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT);
     D3D12_CPU_DESCRIPTOR_HANDLE srvCpu = mBlitSrvHeap->GetCPUDescriptorHandleForHeapStart();
-    srvCpu.ptr += static_cast<SIZE_T>(blitSlot) * 2u * mDescriptorSize;
+    srvCpu.ptr += static_cast<SIZE_T>(blitSlot) * mDescriptorSize;
     D3D12_GPU_DESCRIPTOR_HANDLE srvGpu = mBlitSrvHeap->GetGPUDescriptorHandleForHeapStart();
-    srvGpu.ptr += static_cast<UINT64>(blitSlot) * 2u * mDescriptorSize;
+    srvGpu.ptr += static_cast<UINT64>(blitSlot) * mDescriptorSize;
     CreateTexSRV(mDevice.Get(), mHdrTarget.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, srvCpu);
-    D3D12_CPU_DESCRIPTOR_HANDLE srvCpu1 = srvCpu;
-    srvCpu1.ptr += mDescriptorSize;
-    if (canSnap) { CreateTexSRV(mDevice.Get(), mDeferredHdrSnap.Get(), DXGI_FORMAT_R11G11B10_FLOAT, srvCpu1); }
-    else { CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, srvCpu1); }
 
     const D3D12_CPU_DESCRIPTOR_HANDLE rtvCpu = mBlitRtvHeap->GetCPUDescriptorHandleForHeapStart();
     D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
@@ -472,12 +470,13 @@ bool FinalPostPass::BlitHdrToRenderTarget(
         D3D12_RESOURCE_BARRIER cpPre[2]{};
         uint32_t cpPreN = 0u;
         if (dstRtInitialState != D3D12_RESOURCE_STATE_COPY_SOURCE) cpPre[cpPreN++] = MakeTransition(dstRt, dstRtInitialState, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        cpPre[cpPreN++] = MakeTransition(mDeferredHdrSnap.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        cpPre[cpPreN++] = MakeTransition(mDeferredHdrSnap.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         cmdList->ResourceBarrier(cpPreN, cpPre);
         cmdList->CopyResource(mDeferredHdrSnap.Get(), dstRt);
+        mHasValidPreBlitSnap = true;
         D3D12_RESOURCE_BARRIER pre[3]{};
         pre[0] = MakeTransition(dstRt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        pre[1] = MakeTransition(mDeferredHdrSnap.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        pre[1] = MakeTransition(mDeferredHdrSnap.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         pre[2] = MakeTransition(mHdrTarget.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         cmdList->ResourceBarrier(3u, pre);
     } else {
@@ -669,7 +668,6 @@ void FinalPostPass::Dispatch(
     cb.postArtC[1] = (!smoothPt && settings.enablePixelHeatShimmer) ? settings.pixelHeatShimmerStr : 0.0f;
     cb.postArtC[2] = (!smoothPt && settings.enableHybridBloom)      ? settings.hybridBloomCoreStr  : 0.0f;
     cb.postArtC[3] = static_cast<float>(core::SettingsStore::Instance().Telemetry().activeDimensionId);
-    cb.postArtC[3] = 0.0f;
 
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kCbSlotBytes;
     std::memcpy(mMappedCb + cbOffset, &cb, sizeof(cb));
@@ -711,19 +709,20 @@ void FinalPostPass::Dispatch(
         CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 10u));
         CreateTexSRV(mDevice.Get(), handDepthInput ? handDepthInput : mDummyTex.Get(),
                      handDepthInput ? ResolveDepthSrvFmt(handDepthInput->GetDesc().Format) : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0u, 11u));
-        CreateTexUAV(mDevice.Get(), mBloomQtrA.Get(),    DXGI_FORMAT_R11G11B10_FLOAT,    cpuAt(0u, 12u));
+        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 12u));
+        CreateTexUAV(mDevice.Get(), mBloomQtrA.Get(),    DXGI_FORMAT_R11G11B10_FLOAT,    cpuAt(0u, 13u));
 
         D3D12_RESOURCE_BARRIER bPre = MakeTransition(mBloomQtrA.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cmdList->ResourceBarrier(1u, &bPre);
         cmdList->SetPipelineState(mBloomPrefilterPSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(0u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u, 12u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u, 13u));
         cmdList->Dispatch((mBloomQtrW + 7u) / 8u, (mBloomQtrH + 7u) / 8u, 1u);
 
         // Sub-table 1: CSBloomDownsample (mBloomQtrA -> mBloomEighth)
         CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(1u, 0u));
-        for (uint32_t k = 1u; k <= 11u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(1u, k));
-        CreateTexUAV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(1u, 12u));
+        for (uint32_t k = 1u; k <= 12u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(1u, k));
+        CreateTexUAV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(1u, 13u));
 
         D3D12_RESOURCE_BARRIER bDown[2] = {
             MakeTransition(mBloomQtrA.Get(),   D3D12_RESOURCE_STATE_UNORDERED_ACCESS,         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -732,7 +731,7 @@ void FinalPostPass::Dispatch(
         cmdList->ResourceBarrier(2u, bDown);
         cmdList->SetPipelineState(mBloomDownsamplePSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(1u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(1u, 12u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(1u, 13u));
         cmdList->Dispatch((mBloomEighthW + 7u) / 8u, (mBloomEighthH + 7u) / 8u, 1u);
 
         // Sub-table 2: CSBloomUpsample (mBloomEighth + mBloomQtrA -> mBloomQtrB)
@@ -741,7 +740,8 @@ void FinalPostPass::Dispatch(
         CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 9u));
         CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,  cpuAt(2u, 10u));
         CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,  cpuAt(2u, 11u));
-        CreateTexUAV(mDevice.Get(), mBloomQtrB.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 12u));
+        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,  cpuAt(2u, 12u));
+        CreateTexUAV(mDevice.Get(), mBloomQtrB.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 13u));
 
         D3D12_RESOURCE_BARRIER bUp[2] = {
             MakeTransition(mBloomEighth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -750,7 +750,7 @@ void FinalPostPass::Dispatch(
         cmdList->ResourceBarrier(2u, bUp);
         cmdList->SetPipelineState(mBloomUpsamplePSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(2u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(2u, 12u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(2u, 13u));
         cmdList->Dispatch((mBloomQtrW + 7u) / 8u, (mBloomQtrH + 7u) / 8u, 1u);
 
         D3D12_RESOURCE_BARRIER bDone = MakeTransition(mBloomQtrB.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -777,28 +777,31 @@ void FinalPostPass::Dispatch(
     if (runPostAa && !mPostAaScratch) {
         runPostAa = CreateUavTex2D(mDevice.Get(), outW, outH, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, mPostAaScratch);
     }
+    const bool bindSelSnap = (bindPreFwdHdr && mHasValidPreBlitSnap && mDeferredHdrSnap != nullptr);
+    CreateTexSRV(mDevice.Get(), bindSelSnap ? mDeferredHdrSnap.Get() : mDummyTex.Get(), bindSelSnap ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 12u));
+    mHasValidPreBlitSnap = false;
     ID3D12Resource* finalOutRes = runPostAa ? mPostAaScratch.Get() : nativeRes.colortex5;
-    CreateTexUAV(mDevice.Get(), finalOutRes, finalOutRes->GetDesc().Format, cpuAt(3u, 12u));
+    CreateTexUAV(mDevice.Get(), finalOutRes, finalOutRes->GetDesc().Format, cpuAt(3u, 13u));
 
     cmdList->SetPipelineState(mStyleOverridePso ? mStyleOverridePso : mPipelineState.Get());
     cmdList->SetComputeRootDescriptorTable(1u, gpuAt(3u, 0u));
-    cmdList->SetComputeRootDescriptorTable(2u, gpuAt(3u, 12u));
+    cmdList->SetComputeRootDescriptorTable(2u, gpuAt(3u, 13u));
     cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);
 
     if (runPostAa) {
         D3D12_RESOURCE_BARRIER aaToSrv = MakeTransition(mPostAaScratch.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         cmdList->ResourceBarrier(1u, &aaToSrv);
         CreateTexSRV(mDevice.Get(), mPostAaScratch.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(4u, 0u));
-        for (uint32_t k = 1u; k <= 11u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(4u, k));
+        for (uint32_t k = 1u; k <= 12u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(4u, k));
         CreateTexSRV(mDevice.Get(), nativeRes.colortex3,  DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(4u, 4u));
         CreateTexSRV(mDevice.Get(), nativeRes.depthtex0,  depthFmt,                       cpuAt(4u, 8u));
         if (handDepthInput != nullptr) {
             CreateTexSRV(mDevice.Get(), handDepthInput, ResolveDepthSrvFmt(handDepthInput->GetDesc().Format), cpuAt(4u, 11u));
         }
-        CreateTexUAV(mDevice.Get(), nativeRes.colortex5, nativeRes.colortex5->GetDesc().Format, cpuAt(4u, 12u));
+        CreateTexUAV(mDevice.Get(), nativeRes.colortex5, nativeRes.colortex5->GetDesc().Format, cpuAt(4u, 13u));
         cmdList->SetPipelineState(mPostAaPSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(4u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(4u, 12u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(4u, 13u));
         cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);
         D3D12_RESOURCE_BARRIER aaToUav = MakeTransition(mPostAaScratch.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cmdList->ResourceBarrier(1u, &aaToUav);

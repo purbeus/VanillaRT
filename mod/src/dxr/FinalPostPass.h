@@ -59,7 +59,7 @@ public:
 private:
     static constexpr uint32_t kFrameSlots         = 4u;
     static constexpr uint32_t kSubTablesPerSlot   = 5u;  // Prefilter, Downsample, Upsample, FinalPost, PostAA
-    static constexpr uint32_t kDescriptorsPerSub  = 13u; // 12 SRVs (t0..t11) + 1 UAV (u0)
+    static constexpr uint32_t kDescriptorsPerSub  = 14u; // 13 SRVs (t0..t12) + 1 UAV (u0)
     static constexpr uint32_t kDescriptorsPerSlot = kSubTablesPerSlot * kDescriptorsPerSub;
     static constexpr uint64_t kCbSlotBytes        = 512ull;
 
@@ -96,6 +96,7 @@ private:
     uint32_t                                     mDescriptorSize = 0u;
     uint32_t                                     mSlotCursor = 0u;
     uint32_t                                     mBlitSlotCursor = 0u;
+    bool                                         mHasValidPreBlitSnap = false;
     bool                                         mInitialized = false;
 };
 
