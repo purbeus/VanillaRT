@@ -699,10 +699,11 @@ void FinalPostPass::Dispatch(
     // 3. 1/4-res Dual-Kawase Bloom Pyramid (only when bloom is enabled, strength > 0, and not in G-buffer debug view)
     const bool runBloom = settings.enableBloom && (cb.bloomQuality > 0u) && (cb.bloomStrength > 0.001f) && (cb.debugView <= 2u);
     if (runBloom) {
-        // Sub-table 0: CSBloomPrefilter (srcHdrRes + c0Res + c7Res + depth0 + handDepth -> mBloomQtrA)
+        // Sub-table 0: CSBloomPrefilter (srcHdrRes + c0Res + c1Res + c7Res + depth0 + handDepth -> mBloomQtrA)
         CreateTexSRV(mDevice.Get(), srcHdrRes,           srcHdrFmt,                      cpuAt(0u, 0u));
         CreateTexSRV(mDevice.Get(), c0Res,               DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(0u, 1u));
-        for (uint32_t k = 2u; k <= 6u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0u, k));
+        CreateTexSRV(mDevice.Get(), nativeRes.colortex1, DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 2u));
+        for (uint32_t k = 3u; k <= 6u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0u, k));
         CreateTexSRV(mDevice.Get(), c7Res,               c7Res->GetDesc().Format,        cpuAt(0u, 7u));
         CreateTexSRV(mDevice.Get(), nativeRes.depthtex0, depthFmt,                       cpuAt(0u, 8u));
         CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 9u));

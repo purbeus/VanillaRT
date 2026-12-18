@@ -731,7 +731,7 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
     }
 }
 
-void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfDay, float moonPhaseNorm, std::string_view biomeName = {}) noexcept {
+void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfDay, float moonPhaseNorm, std::string_view biomeName = {}, const float* camPosOpt = nullptr) noexcept {
     if (g_Bridge == nullptr) return;
     constexpr float kPi = 3.14159265359f;
     const float celAngle = timeOfDay * 2.0f * kPi;
@@ -867,7 +867,19 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
     float targetScaleXZ = 1.0f, targetWispy = 0.0f;
     core::GetCloudNoiseScaleAndWispy(usingCloudPreview ? cloudPreviewIdx : target.cloudNoiseType, targetScaleXZ, targetWispy);
 
-    static float sCloudWindPhase = 0.0f;
+    // v1.3 W2b: Smooth exponential temporal biome & cloud transitions (ported from legacy VanillaRTMod.cpp)
+    static core::BiomeAtmosphereProfile sBlended{};
+    static core::CloudShapePreset       sBlendedCloud{};
+    static float    sCloudScaleXZ    = 1.0f;
+    static float    sCloudWispy      = 0.0f;
+    static float    sCloudWindPhase  = 0.0f;
+    static bool     sAtmosInit       = false;
+    static int      sPrevDim         = -999;
+    static int      sPrevPreview     = -1;
+    static int      sPrevCloudPrev   = -1;
+    static uint64_t sPrevBiomeVer    = 0ull;
+    static uint64_t sPrevCloudVer    = 0ull;
+    static float    sPrevPos[3]{ 0.0f, 0.0f, 0.0f };
     static LARGE_INTEGER sPrevQpc{}, sFreqQpc{};
     LARGE_INTEGER nowQpc{};
     QueryPerformanceCounter(&nowQpc);
@@ -877,21 +889,93 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
         dt = std::clamp(static_cast<float>(static_cast<double>(nowQpc.QuadPart - sPrevQpc.QuadPart) / static_cast<double>(sFreqQpc.QuadPart)), 0.001f, 0.25f);
     }
     sPrevQpc = nowQpc;
-    sCloudWindPhase = std::fmod(sCloudWindPhase + dt * targetCloud.windSpeed * 0.05f, 4096.0f);
 
-    g_Bridge->SetCloudNoiseParams(targetScaleXZ, targetWispy);
+    const uint64_t curBiomeVer = biomeStore.Version();
+    const uint64_t curCloudVer = cloudStore.Version();
+    bool snap = !sAtmosInit || (dimId != sPrevDim) || (previewIdx != sPrevPreview) || (curBiomeVer != sPrevBiomeVer);
+    bool snapCloud = snap || (cloudPreviewIdx != sPrevCloudPrev) || (curCloudVer != sPrevCloudVer);
+    sPrevPreview   = previewIdx;
+    sPrevCloudPrev = cloudPreviewIdx;
+    sPrevBiomeVer  = curBiomeVer;
+    sPrevCloudVer  = curCloudVer;
+    if (camPosOpt != nullptr && sAtmosInit) {
+        const float dx = camPosOpt[0] - sPrevPos[0];
+        const float dy = camPosOpt[1] - sPrevPos[1];
+        const float dz = camPosOpt[2] - sPrevPos[2];
+        if ((dx * dx + dy * dy + dz * dz) > (64.0f * 64.0f)) {
+            snap = true;
+            snapCloud = true;
+        }
+    }
+    sPrevDim = dimId;
+    if (camPosOpt != nullptr) {
+        sPrevPos[0] = camPosOpt[0]; sPrevPos[1] = camPosOpt[1]; sPrevPos[2] = camPosOpt[2];
+    }
+
+    const float alpha = snap ? 1.0f : (1.0f - std::exp(-dt / 2.5f));
+    const float alphaCloud = snapCloud ? 1.0f : (usingCloudPreview ? (1.0f - std::exp(-dt / 0.15f)) : alpha);
+    sAtmosInit = true;
+    for (int i = 0; i < 3; ++i) {
+        sBlended.skyZenithTint[i]  = lerpf(sBlended.skyZenithTint[i],  target.skyZenithTint[i],  alpha);
+        sBlended.skyHorizonTint[i] = lerpf(sBlended.skyHorizonTint[i], target.skyHorizonTint[i], alpha);
+        sBlended.cloudTint[i]      = lerpf(sBlended.cloudTint[i],      target.cloudTint[i],      alphaCloud);
+        sBlended.fogColor[i]       = lerpf(sBlended.fogColor[i],       target.fogColor[i],       alpha);
+        sBlended.waterTint[i]      = lerpf(sBlended.waterTint[i],      target.waterTint[i],      alpha);
+        sBlended.ambientTint[i]    = lerpf(sBlended.ambientTint[i],    target.ambientTint[i],    alpha);
+    }
+    sBlended.ambientFloor = lerpf(sBlended.ambientFloor, target.ambientFloor, alpha);
+    for (int k = 0; k < 4; ++k) {
+        for (int i = 0; i < 3; ++i) {
+            sBlended.todKeyframes[k].skyTint[i] = lerpf(sBlended.todKeyframes[k].skyTint[i], target.todKeyframes[k].skyTint[i], alpha);
+            sBlended.todKeyframes[k].fogTint[i] = lerpf(sBlended.todKeyframes[k].fogTint[i], target.todKeyframes[k].fogTint[i], alpha);
+            sBlended.todKeyframes[k].sunTint[i] = lerpf(sBlended.todKeyframes[k].sunTint[i], target.todKeyframes[k].sunTint[i], alpha);
+        }
+        sBlended.todKeyframes[k].fogDensityMult   = lerpf(sBlended.todKeyframes[k].fogDensityMult,   target.todKeyframes[k].fogDensityMult,   alpha);
+        sBlended.todKeyframes[k].sunIntensityMult = lerpf(sBlended.todKeyframes[k].sunIntensityMult, target.todKeyframes[k].sunIntensityMult, alpha);
+    }
+    sBlended.cloudCoverage      = lerpf(sBlended.cloudCoverage,      target.cloudCoverage,      alphaCloud);
+    sBlended.cloudThickness     = lerpf(sBlended.cloudThickness,     target.cloudThickness,     alphaCloud);
+    sBlended.cloudAltitude      = lerpf(sBlended.cloudAltitude,      target.cloudAltitude,      alphaCloud);
+    sBlended.cloudUpperCoverage = lerpf(sBlended.cloudUpperCoverage, target.cloudUpperCoverage, alphaCloud);
+    sBlended.fogDensityScale    = lerpf(sBlended.fogDensityScale,    target.fogDensityScale,    alpha);
+    sBlended.groundMistDensity  = lerpf(sBlended.groundMistDensity,  target.groundMistDensity,  alpha);
+    sBlended.groundMistHeight   = lerpf(sBlended.groundMistHeight,   target.groundMistHeight,   alpha);
+    sBlended.waterClarityScale  = lerpf(sBlended.waterClarityScale,  target.waterClarityScale,  alpha);
+    sBlended.colorGradeTemp     = lerpf(sBlended.colorGradeTemp,     target.colorGradeTemp,     alpha);
+    sBlended.colorGradeSat      = lerpf(sBlended.colorGradeSat,      target.colorGradeSat,      alpha);
+    sCloudScaleXZ               = lerpf(sCloudScaleXZ,               targetScaleXZ,             alphaCloud);
+    sCloudWispy                 = lerpf(sCloudWispy,                 targetWispy,               alphaCloud);
+
+    sBlendedCloud.macroCumulusWeight  = lerpf(sBlendedCloud.macroCumulusWeight,  targetCloud.macroCumulusWeight,  alphaCloud);
+    sBlendedCloud.midClumpWeight      = lerpf(sBlendedCloud.midClumpWeight,      targetCloud.midClumpWeight,      alphaCloud);
+    sBlendedCloud.fineBreakupWeight   = lerpf(sBlendedCloud.fineBreakupWeight,   targetCloud.fineBreakupWeight,   alphaCloud);
+    sBlendedCloud.streakAnisotropy    = lerpf(sBlendedCloud.streakAnisotropy,    targetCloud.streakAnisotropy,    alphaCloud);
+    sBlendedCloud.verticalTaper       = lerpf(sBlendedCloud.verticalTaper,       targetCloud.verticalTaper,       alphaCloud);
+    sBlendedCloud.edgeBevel           = lerpf(sBlendedCloud.edgeBevel,           targetCloud.edgeBevel,           alphaCloud);
+    sBlendedCloud.selfShadowDepth     = lerpf(sBlendedCloud.selfShadowDepth,     targetCloud.selfShadowDepth,     alphaCloud);
+    sBlendedCloud.silverLiningSss     = lerpf(sBlendedCloud.silverLiningSss,     targetCloud.silverLiningSss,     alphaCloud);
+    sBlendedCloud.upperAltitudeOffset = lerpf(sBlendedCloud.upperAltitudeOffset, targetCloud.upperAltitudeOffset, alphaCloud);
+    sBlendedCloud.upperThickness      = lerpf(sBlendedCloud.upperThickness,      targetCloud.upperThickness,      alphaCloud);
+    sBlendedCloud.upperStreakWeight   = lerpf(sBlendedCloud.upperStreakWeight,   targetCloud.upperStreakWeight,   alphaCloud);
+    sBlendedCloud.upperOpacity        = lerpf(sBlendedCloud.upperOpacity,        targetCloud.upperOpacity,        alphaCloud);
+    sBlendedCloud.frontContrast       = lerpf(sBlendedCloud.frontContrast,       targetCloud.frontContrast,       alphaCloud);
+    sBlendedCloud.windSpeed           = lerpf(sBlendedCloud.windSpeed,           targetCloud.windSpeed,           alphaCloud);
+
+    sCloudWindPhase = std::fmod(sCloudWindPhase + dt * sBlendedCloud.windSpeed * 0.05f, 4096.0f);
+
+    g_Bridge->SetCloudNoiseParams(sCloudScaleXZ, sCloudWispy);
     const float cloudShape16[16] = {
-        targetCloud.macroCumulusWeight, targetCloud.midClumpWeight, targetCloud.fineBreakupWeight, targetCloud.streakAnisotropy,
-        targetCloud.verticalTaper, targetCloud.edgeBevel, targetCloud.selfShadowDepth, targetCloud.silverLiningSss,
-        targetCloud.upperAltitudeOffset, targetCloud.upperThickness, targetCloud.upperStreakWeight, targetCloud.upperOpacity,
-        sCloudWindPhase, targetCloud.frontContrast, snapSettings.cloudHorizonFade, 0.0f
+        sBlendedCloud.macroCumulusWeight, sBlendedCloud.midClumpWeight, sBlendedCloud.fineBreakupWeight, sBlendedCloud.streakAnisotropy,
+        sBlendedCloud.verticalTaper, sBlendedCloud.edgeBevel, sBlendedCloud.selfShadowDepth, sBlendedCloud.silverLiningSss,
+        sBlendedCloud.upperAltitudeOffset, sBlendedCloud.upperThickness, sBlendedCloud.upperStreakWeight, sBlendedCloud.upperOpacity,
+        sCloudWindPhase, sBlendedCloud.frontContrast, snapSettings.cloudHorizonFade, 0.0f
     };
     g_Bridge->SetCloudShape(cloudShape16);
 
-    float effZenithTint[3]{ target.skyZenithTint[0], target.skyZenithTint[1], target.skyZenithTint[2] };
-    float effHorizonTint[3]{ target.skyHorizonTint[0], target.skyHorizonTint[1], target.skyHorizonTint[2] };
-    float effFogColor[3]{ target.fogColor[0], target.fogColor[1], target.fogColor[2] };
-    float effFogDens = target.fogDensityScale;
+    float effZenithTint[3]{ sBlended.skyZenithTint[0], sBlended.skyZenithTint[1], sBlended.skyZenithTint[2] };
+    float effHorizonTint[3]{ sBlended.skyHorizonTint[0], sBlended.skyHorizonTint[1], sBlended.skyHorizonTint[2] };
+    float effFogColor[3]{ sBlended.fogColor[0], sBlended.fogColor[1], sBlended.fogColor[2] };
+    float effFogDens = sBlended.fogDensityScale;
     if (dimId == 0 && snapSettings.enableTodBiomeKeyframes) {
         const float wNoon     = smoothstepf(0.10f, 0.65f, sy);
         const float wMidnight = smoothstepf(-0.10f, -0.65f, sy);
@@ -901,7 +985,7 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
         float skyM[3]{}, fogM[3]{};
         float fogDM = 0.0f;
         for (int k = 0; k < 4; ++k) {
-            const auto& kf = target.todKeyframes[k];
+            const auto& kf = sBlended.todKeyframes[k];
             for (int i = 0; i < 3; ++i) {
                 skyM[i] += kf.skyTint[i] * w[k];
                 fogM[i] += kf.fogTint[i] * w[k];
@@ -946,11 +1030,11 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
     const float packed28[28] = {
         effZenithTint[0], effZenithTint[1], effZenithTint[2], rain,
         effHorizonTint[0], effHorizonTint[1], effHorizonTint[2], static_cast<float>(dimId),
-        target.cloudCoverage, target.cloudThickness, target.cloudAltitude, target.cloudUpperCoverage,
-        target.cloudTint[0], target.cloudTint[1], target.cloudTint[2], 0.0f,
+        sBlended.cloudCoverage, sBlended.cloudThickness, sBlended.cloudAltitude, sBlended.cloudUpperCoverage,
+        sBlended.cloudTint[0], sBlended.cloudTint[1], sBlended.cloudTint[2], 0.0f,
         effFogColor[0], effFogColor[1], effFogColor[2], effFogDens,
-        target.waterTint[0], target.waterTint[1], target.waterTint[2], target.waterClarityScale,
-        target.groundMistDensity, target.groundMistHeight, target.colorGradeTemp, target.colorGradeSat
+        sBlended.waterTint[0], sBlended.waterTint[1], sBlended.waterTint[2], sBlended.waterClarityScale,
+        sBlended.groundMistDensity, sBlended.groundMistHeight, sBlended.colorGradeTemp, sBlended.colorGradeSat
     };
     g_Bridge->SetBiomeAtmosphere(packed28);
 
@@ -1166,7 +1250,7 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         std::string liveBiome = StandaloneChunkStreamer::Instance().SampleBiomeName(ce.pos);
         if (!liveBiome.empty()) { sLastValidBiome = liveBiome; }
         else if (!sLastValidBiome.empty()) { liveBiome = sLastValidBiome; }
-        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon, liveBiome);
+        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon, liveBiome, ce.pos);
         SyncDynamicEntitiesStandalone(TryReadDimPtrSafe(lrcSelf, g_Structs.lrcDimension), g_Structs, ce.pos);
 
         if ((g_CamFrameCount % 600u) == 0u && g_Log != nullptr) {
@@ -1229,7 +1313,7 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         void* chunkSrc = nullptr;
         TryReadEnvironment(self, g_Structs, dimId, rain, thunder, tod, moon, chunkSrc);
         const std::string scBio = StandaloneChunkStreamer::Instance().SampleBiomeName(ce.pos);
-        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon, scBio);
+        PushEnvironmentToBridge(dimId, rain, thunder, tod, moon, scBio, ce.pos);
 
         if ((g_CamFrameCount % 600u) == 0u && g_Log != nullptr) {
             char buf[224]{};

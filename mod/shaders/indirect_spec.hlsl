@@ -350,7 +350,14 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         float3 atmHue = skyAtm * (rL * rcp(saL));
         radiance      = lerp(radiance, atmHue * float3(0.86, 0.95, 1.16), apW);
     }
+    uint   emTierF   = matFlags & MAT_EMISSIVE_TIER_MASK;
+    float3 preFogRad = radiance;
     radiance = ApplyOutdoorFog(radiance, worldPos, distToCam, skyVis);
+    if (emTierF > 0u) {
+        // v1.3 W2b: Let emissive light sources (lava, glowstone, lanterns, torches, fire) punch through distance/Nether haze
+        float emPunch = lerp(0.32, 0.58, float(emTierF) * (1.0 / 15.0));
+        radiance = lerp(radiance, preFogRad, emPunch);
+    }
     float3 volCol = SampleVolumetricBilateral(px, distToCam);
     float  volL   = dot(volCol, float3(0.2126, 0.7152, 0.0722));
     radiance = radiance * rcp(1.0 + volL * 0.40) + volCol;

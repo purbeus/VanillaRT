@@ -508,10 +508,10 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
     skyProbeLum = WaveReadLaneFirst(skyProbeLum);
     float nightBloomFogW = 1.0 - smoothstep(0.035, 0.14, skyProbeLum);
 
+    float tapD    = g_Depth0.SampleLevel(g_PointClamp, uv, 0);
+    float tapDist = IsFarSkyDepth(tapD) ? 240.0 : LinearizeDist(tapD);
     float distMist = 0.0;
     if (nightBloomFogW > 0.01) {
-        float tapD    = g_Depth0.SampleLevel(g_PointClamp, uv, 0);
-        float tapDist = IsFarSkyDepth(tapD) ? 240.0 : LinearizeDist(tapD);
         float b1      = 1.0 - exp(-tapDist * 0.02);
         float b2      = b1 * b1;
         distMist      = b2 * b2 * nightBloomFogW;
@@ -520,15 +520,25 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
     static const float2 kBox[4] = {
         float2(-1.0, -1.0), float2( 1.0, -1.0), float2(-1.0,  1.0), float2( 1.0,  1.0)
     };
-    float3 tightAcc = 0.0;
-    float  tightW   = 0.0;
-    float3 wideAcc  = 0.0;
-    float  wideW    = 0.0;
-    float threshScale = max(g_PostGradeA.z, 0.20);
+    float3 tightSum   = 0.0;
+    float3 wideSum    = 0.0;
+    float3 emTightMax = 0.0;
+    float3 emWideMax  = 0.0;
+    bool   anyEmTap   = false;
+    float  threshScale = max(g_PostGradeA.z, 0.20);
     [unroll]
     for (uint i = 0u; i < 4u; ++i) {
         float2 suv   = clamp(uv + kBox[i] * srcTexel, 0.001, 0.999);
         float3 s     = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
+        bool   isEmTap = (g_GbufSize.x > 1u && g_GbufSize.y > 1u) &&
+                         ((uint(round(g_Color1.Load(int3(UvToGbufPx(suv), 0)).a * 255.0)) & MAT_EMISSIVE_TIER_MASK) > 0u);
+        if (isEmTap) {
+            // Preserve small distant emissives (1-2px torches/lanterns/lava) from bilinear dilution below threshold
+            float3 sPt = max(g_SrcColor5.SampleLevel(g_PointClamp, suv, 0).rgb, 0.0);
+            if (max(sPt.r, max(sPt.g, sPt.b)) <= 120.0) {
+                s = max(s, sPt);
+            }
+        }
         if ((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             if (max(s.r, max(s.g, s.b)) > 120.0) {
                 s = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
@@ -570,21 +580,33 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
                 s = lerp(nBloomCol, bBloomCol, beaconWB);
             }
         }
-        float  lum   = Luminance(s);
+        // v1.3 W2b: Energy-conserving firefly-clamped box prefilter + distant emissive peak retention
+        // (eliminates 15-30x Karis collapse when distant glowing blocks shrink below a 4x4 bloom tile).
+        float lum = Luminance(s);
+        if (!isEmTap && lum > 8.0) {
+            float capL = 8.0 + (lum - 8.0) * rcp(1.0 + (lum - 8.0) * 0.25);
+            s  *= capL * rcp(max(lum, 1e-4));
+            lum = capL;
+        }
         float  invL  = rcp(max(lum, 1e-4));
         float3 tBr   = s * (max(lum - 0.95 * threshScale, 0.0) * invL);
-        float  tk    = rcp(1.0 + Luminance(tBr));
-        tightAcc    += tBr * tk;
-        tightW      += tk;
-
         float  wSoft = max(lum - 0.44 * threshScale, 0.0) * invL;
         float3 wBr   = s * (wSoft * 0.82 + distMist * (0.55 + 0.55 * smoothstep(0.02, 0.25, lum)));
-        float  wk    = rcp(1.0 + Luminance(wBr) * 0.72);
-        wideAcc     += wBr * wk;
-        wideW       += wk;
+        tightSum    += tBr;
+        wideSum     += wBr;
+        if (isEmTap && !isHandBloomPx) {
+            anyEmTap   = true;
+            emTightMax = max(emTightMax, min(tBr, float3(10.0, 10.0, 10.0)));
+            emWideMax  = max(emWideMax,  min(wBr, float3(10.0, 10.0, 10.0)));
+        }
     }
-    float3 tightCol = tightAcc * rcp(max(tightW, 1e-4));
-    float3 wideCol  = wideAcc  * rcp(max(wideW,  1e-4));
+    float3 tightCol = tightSum * 0.25;
+    float3 wideCol  = wideSum  * 0.25;
+    if (anyEmTap) {
+        float distantEmW = smoothstep(14.0, 48.0, tapDist) * 0.72;
+        tightCol = max(tightCol, lerp(tightCol, emTightMax * 0.62, distantEmW));
+        wideCol  = max(wideCol,  lerp(wideCol,  emWideMax  * 0.62, distantEmW));
+    }
     g_OutColor5[px] = float4(tightCol * 0.41 + wideCol * 0.59, 1.0);
 }
 

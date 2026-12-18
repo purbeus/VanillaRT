@@ -131,6 +131,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     uint  subOx            = (g_Pad0 >> 26u) & 3u;
     uint  subOy            = (g_Pad0 >> 28u) & 3u;
     bool  useExactSubPx    = ((g_Pad0 >> 30u) & 1u) != 0u;
+    bool  isNetherDim      = ((g_Pad0 >> 31u) & 1u) != 0u;
     uint2 intScale         = max(g_SrcSize / max(g_DstSize, uint2(1u, 1u)), uint2(1u, 1u));
     uint2 srcPx            = useExactSubPx
         ? min(dstPx * intScale + uint2(subOx, subOy), g_SrcSize - 1u)
@@ -265,7 +266,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float3 worldPos      = g_CameraPos.xyz + relP;
     float  maxRelAxis    = max(abs(relP.x), max(abs(relP.y), abs(relP.z)));
     uint   blkClass      = 0u;
-    bool   hasVoxelClass = (entityMask < 0.5 && maxRelAxis < 116.0);
+    bool   hasVoxelClass = (entityMask < 0.5 && maxRelAxis < 122.0);
     if (hasVoxelClass) {
         uint3 vc3      = uint3(int3(floor(worldPos + origWorldN * 0.05))) & 255u;
         uint  blkAbove = g_VoxelBlockIdTex.Load(int4(int3(vc3), 0));
@@ -289,7 +290,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         if (blkClass == 0u && blkAbove != 29u) {
             blkClass = blkAbove;
         }
-    } else if (entityMask >= 0.5 && maxRelAxis < 116.0) {
+    } else if (entityMask >= 0.5 && maxRelAxis < 122.0) {
         // w82: Ender Chest / Beacon block-entity pixels (entityMask == 0.75); recover voxel block class.
         uint3 vcEnt = uint3(int3(floor(worldPos - origWorldN * 0.08))) & 255u;
         uint  eCls  = g_VoxelBlockIdTex.Load(int4(int3(vcEnt), 0));
@@ -363,14 +364,17 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         ipbrF0 = lerp(mF0, float3(0.045, 0.045, 0.045), patina);
         ipbrR  = lerp(mR, clamp(0.64 - albLum * 0.08, 0.52, 0.72), patina);
     } else if ((blkClass == 25u && s.r > s.b + 0.14 && s.r > 0.24) ||
-               (blkClass == 0u && maxRelAxis >= 116.0 && origWorldN.y > 0.70 && s.r > 0.62 && s.r > s.b * 3.0 && s.g > 0.18 && s.g < s.r * 0.88)) {
-        // 1.2 W3d: Molten lava self-emission independent of LightGrid cell overflow (restores glowing Nether lava seas + pixel heat shimmer)
+               (blkClass == 0u && maxRelAxis >= 122.0 &&
+                ((origWorldN.y > 0.70 && s.r > 0.62 && s.r > s.b * 3.0 && s.g > 0.18 && s.g < s.r * 0.88) ||
+                 (isNetherDim && s.r > 0.74 && s.g > 0.24 && s.r > s.b * 3.5 && s.g < s.r * 0.90)))) {
+        // 1.2 W3d / 1.3 W2b: Molten lava & distant Nether lava-fall/fire self-emission independent of LightGrid & 122m voxel box
         float heatFrac = saturate((s.r * 0.65 + s.g * 0.35 - 0.24) * 1.45);
         linearAlbedo = lerp(linearAlbedo, lerp(float3(0.95, 0.18, 0.008), float3(1.00, 0.44, 0.025), heatFrac), 0.38);
         ipbrF0  = float3(0.04, 0.04, 0.04);
         ipbrR   = lerp(0.56, 0.24, heatFrac);
         ipbrEmT = uint(clamp(round(lerp(10.0, 14.0, heatFrac)), 10.0, 14.0));
-    } else if (blkClass == 57u || blkClass == 58u) {
+    } else if (blkClass == 57u || blkClass == 58u ||
+               (isNetherDim && blkClass == 0u && maxRelAxis >= 122.0 && s.b > 0.84 && s.g > 0.78 && s.b > s.r * 2.6 && s.r < 0.26)) {
         float flameHeat = saturate((max(s.r, max(s.g, s.b)) - 0.10) * 1.35);
         if (blkClass == 57u) { linearAlbedo = lerp(linearAlbedo, lerp(float3(1.00, 0.22, 0.008), float3(1.00, 0.54, 0.035), flameHeat), 0.45); }
         else { linearAlbedo = lerp(linearAlbedo, lerp(float3(0.03, 0.56, 0.78), float3(0.18, 0.92, 1.00), flameHeat), 0.28); }

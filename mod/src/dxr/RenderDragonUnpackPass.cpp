@@ -312,8 +312,10 @@ void RenderDragonUnpackPass::Dispatch(
         const uint32_t b2 = static_cast<uint32_t>(std::clamp((vs.dielectricGlossBoost - 0.5f) * 255.0f + 0.5f, 0.0f, 255.0f));
         const uint32_t b3 = vs.enableGeneratedNormals ? 1u : 0u;
         const uint32_t b4 = (preActorDepth != nullptr) ? 1u : 0u;
+        const bool isNether = (core::SettingsStore::Instance().Telemetry().activeDimensionId == 1);
         cb.pad0 = b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u) | (b4 << 25u) |
-                  ((subOx & 3u) << 26u) | ((subOy & 3u) << 28u) | (useExactSubPx ? (1u << 30u) : 0u);
+                  ((subOx & 3u) << 26u) | ((subOy & 3u) << 28u) | (useExactSubPx ? (1u << 30u) : 0u) |
+                  (isNether ? (1u << 31u) : 0u);
     }
 
     const uint64_t cbOffset  = static_cast<uint64_t>(slot) * kCbSlotBytes;
