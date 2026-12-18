@@ -2065,7 +2065,8 @@ void StandaloneChunkStreamer::SetFallbackChunkSource(void* chunkSrc) noexcept {
 int StandaloneChunkStreamer::SampleEyeMedium(const float camPos[3]) noexcept {
     if (mDisabledByEnv.load(std::memory_order_relaxed) || camPos == nullptr) return 0;
     // w49: Prefer Dimension::mChunkSource (full world) over RenderChunkBuilder::mLocalSource (tiny worker window)
-    void* chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
+    void* chunkSrc = g_ActiveDimChunkSource.load(std::memory_order_acquire);
+    if (chunkSrc == nullptr) chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
     if (chunkSrc == nullptr) chunkSrc = g_LatestChunkSource.load(std::memory_order_acquire);
     if (chunkSrc == nullptr) return 0;
 
@@ -2206,7 +2207,6 @@ bool TryReadBiomeNameFromChunk(
     outLen = 0u;
     if (!vanillart::core::IsLikelyUserPtr(lcPtr, 7u)) return false;
     const int32_t cachedHash = g_BiomeHashOff.load(std::memory_order_acquire);
-    if (cachedHash < 0 && g_BiomeProbeAttempts.load(std::memory_order_relaxed) >= 64u) return false;
     __try {
         const auto* lc = static_cast<const uint8_t*>(lcPtr);
         const int32_t minY = *reinterpret_cast<const int32_t*>(lc + st.lcMin + 4u);
@@ -2255,7 +2255,6 @@ bool TryReadBiomeNameFromChunk(
             }
             return false;
         }
-        g_BiomeProbeAttempts.fetch_add(1u, std::memory_order_relaxed);
         const void* candBases[2] = { elemPtr, nullptr };
         if (vanillart::core::IsReadableUserMemory(elemPtr, 8u, 7u)) {
             const void* inner = *reinterpret_cast<const void* const*>(elemPtr);
@@ -2300,6 +2299,7 @@ bool TryReadBiomeNameFromChunk(
                 }
             }
         }
+        if (g_BiomeProbeAttempts.load(std::memory_order_relaxed) < 64u) { g_BiomeProbeAttempts.fetch_add(1u, std::memory_order_relaxed);
         for (int deref = 0; deref < 2; ++deref) {
             if (candBases[deref] == nullptr) continue;
             const auto* bp = static_cast<const uint8_t*>(candBases[deref]);
@@ -2317,6 +2317,7 @@ bool TryReadBiomeNameFromChunk(
                     return true;
                 }
             }
+        }
         }
         // Fallback: LevelChunk::mBiomes.m2DBiomes[256] (uint16_t BiomeIdType at LevelChunk + 0x240)
         const uint16_t bId2d = *reinterpret_cast<const uint16_t*>(lc + 0x240u + static_cast<size_t>(((bz & 15) << 4) | (bx & 15)) * 2u);
@@ -2378,7 +2379,8 @@ bool TryReadBiomeNameFromChunk(
 std::string StandaloneChunkStreamer::SampleBiomeName(const float camPos[3]) noexcept {
     if (mDisabledByEnv.load(std::memory_order_relaxed) || camPos == nullptr) return {};
     // w49: Prefer Dimension::mChunkSource (full world) over RenderChunkBuilder::mLocalSource (tiny worker window)
-    void* chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
+    void* chunkSrc = g_ActiveDimChunkSource.load(std::memory_order_acquire);
+    if (chunkSrc == nullptr) chunkSrc = g_FallbackChunkSource.load(std::memory_order_acquire);
     if (chunkSrc == nullptr) chunkSrc = g_LatestChunkSource.load(std::memory_order_acquire);
     if (chunkSrc == nullptr) return {};
 
@@ -2390,8 +2392,9 @@ std::string StandaloneChunkStreamer::SampleBiomeName(const float camPos[3]) noex
 
     char nameBuf[64]{};
     size_t nameLen = 0u;
-    const int32_t tryYs[3] = { by, 64, 80 };
-    for (int yi = 0; yi < 3; ++yi) {
+    const int32_t clampedNethY = std::clamp(by, 8, 118);
+    const int32_t tryYs[4] = { by, clampedNethY, 64, 36 };
+    for (int yi = 0; yi < 4; ++yi) {
         if (TryReadBiomeNameFromChunk(lc.get(), bx, tryYs[yi], bz, mStructs, nameBuf, sizeof(nameBuf), nameLen) && nameLen > 0u) {
             return std::string(nameBuf, nameLen);
         }

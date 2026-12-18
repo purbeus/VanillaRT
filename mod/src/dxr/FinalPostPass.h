@@ -80,6 +80,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> mBlitRtvHeap;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mCbUpload;
     Microsoft::WRL::ComPtr<ID3D12Resource>       mHdrTarget;     // Invariant state: UNORDERED_ACCESS
+    Microsoft::WRL::ComPtr<ID3D12Resource>       mDeferredHdrSnap; // 1.3 W1: R11G11B10F pre-blit snapshot preserving SelectionOutline sentinel
     Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomQtrA;     // Invariant state: NON_PIXEL_SHADER_RESOURCE
     Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomEighth;   // Invariant state: NON_PIXEL_SHADER_RESOURCE
     Microsoft::WRL::ComPtr<ID3D12Resource>       mBloomQtrB;     // Invariant state: NON_PIXEL_SHADER_RESOURCE

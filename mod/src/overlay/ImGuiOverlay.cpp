@@ -331,7 +331,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
     ImGui::SetNextWindowPos(ImVec2(24.0f * scale, 24.0f * scale), ImGuiCond_FirstUseEver);
 
     bool open = true;
-    if (ImGui::Begin("VibrantPT v1.2  |  Settings & Live Telemetry  [F8]", &open, ImGuiWindowFlags_NoCollapse)) {
+    if (ImGui::Begin("VibrantPT v1.3  |  Settings & Live Telemetry  [F8]", &open, ImGuiWindowFlags_NoCollapse)) {
         // Compact live status header
         const float vramFrac = (t.vramBudgetMb > 0u)
             ? std::clamp(static_cast<float>(t.vramUsageMb) / static_cast<float>(t.vramBudgetMb), 0.0f, 1.0f)
@@ -341,6 +341,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
         char vramLbl[96]{};
         std::snprintf(vramLbl, sizeof(vramLbl), "VRAM: %u / %u MB", t.vramUsageMb, t.vramBudgetMb);
         ImGui::ProgressBar(vramFrac, ImVec2(-1.0f, 0.0f), vramLbl);
+        ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.36f, 1.0f), "v1.2 Art Pass complete  |  v1.3 Dimensions (Nether & End) WIP / not final");
         ImGui::Separator();
 
         {

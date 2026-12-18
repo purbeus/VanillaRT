@@ -690,11 +690,13 @@ float3 ToneMapSelect(float3 color) {
     } else if (tmMode == 2u) {
         return ToneMapAgXClassic(color);
     }
-    // Mode 1 (Default): Soft Filmic Reimagined (Vibrant Visuals + Complementary Reimagined)
+    // Mode 1 (Default): Soft Filmic Reimagined with warm blackbody fire/lava protection
     float lHdr = Luminance(color);
     if (lHdr > 1.15) {
         float hiW = saturate((lHdr - 1.15) * 0.45) * dSat;
-        color = lerp(color, lHdr.xxx, hiW * 0.65);
+        bool isWarmFire = (color.r > color.b * 3.5) && (color.g > color.b * 1.4);
+        float3 hiTgt = isWarmFire ? (float3(1.22, 0.82, 0.26) * lHdr) : lHdr.xxx;
+        color = lerp(color, hiTgt, hiW * (isWarmFire ? 0.42 : 0.65));
     }
     float3 s = ToneMapKhronos(color, 0.62, dSat);
     float up = clamp(g_PostGradeC.z, 0.60, 1.50);
@@ -1125,6 +1127,61 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
+    // v1.3 W1: Depth-aware floating Nether embers, volcanic ash and biome spores
+    if (g_DebugView == 0u && uint(round(g_PostArtC.w)) == 1u && g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
+        float hDn = ((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) ? g_HandDepth.Load(int3(px, 0)) : 1.0;
+        if (!(((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) && (hDn > 1e-5 && hDn < (1.0 - 1e-5)))) {
+            int2   nGp   = UvToGbufPx(sampleUv);
+            float  nRawD = g_Depth0.Load(int3(nGp, 0));
+            float  nLinD = IsFarSkyDepth(nRawD) ? 120.0 : LinearizeDist(nRawD);
+            float3 nRel  = ReconstructRelPos(sampleUv, IsFarSkyDepth(nRawD) ? ((g_DepthInverted != 0u) ? 0.001 : 0.999) : nRawD);
+            float3 nDir  = (dot(nRel, nRel) > 1e-6) ? normalize(nRel) : float3(0.0, 0.0, 1.0);
+            bool   pxMote = ((g_Flags & POST_FLAG_TEXEL_SNAP) != 0u);
+            float  tMote  = g_CamUp.w;
+            float  bTmp   = g_BiomeGradeParams.x;
+            float  bSat   = g_BiomeGradeParams.y;
+            float3 moteCol = float3(2.40, 0.72, 0.09);
+            float  riseVel = 0.62;
+            if (bTmp < -0.03) {
+                moteCol = (bSat > 1.025) ? float3(0.16, 1.75, 1.68) : float3(0.38, 0.70, 0.88);
+                riseVel = (bSat > 1.025) ? 0.24 : -0.35;
+            } else if (bSat < 0.96) {
+                moteCol = float3(0.50, 0.52, 0.58);
+                riseVel = -0.45;
+            } else if (bSat > 1.035) {
+                moteCol = float3(1.55, 0.24, 0.30);
+                riseVel = 0.20;
+            }
+            float3 moteAcc = float3(0.0, 0.0, 0.0);
+            [unroll] for (uint ml = 0u; ml < 2u; ++ml) {
+                float shellD = (ml == 0u) ? 6.5 : 14.5;
+                if (nLinD > shellD + 0.4) {
+                    float3 pW = g_CamPos.xyz + nDir * shellD;
+                    pW.y -= tMote * riseVel * ((ml == 0u) ? 1.0 : 0.65);
+                    pW.x += sin(tMote * 0.55 + pW.z * 0.35 + float(ml) * 2.1) * 0.32;
+                    float  cellS = (ml == 0u) ? 0.58 : 0.42;
+                    float3 gP = pW * cellS;
+                    int3   cI = int3(floor(gP));
+                    float3 fP = frac(gP);
+                    uint   h  = (uint(cI.x) * 374761393u) ^ (uint(cI.y) * 668265263u) ^ (uint(cI.z) * 1442695041u) ^ (ml * 2654435761u);
+                    h = (h ^ (h >> 13u)) * 1274126177u; h ^= (h >> 16u);
+                    float  sp = float(h & 0xFFFFu) * (1.0 / 65535.0);
+                    if (sp > 0.962) {
+                        float3 ctr = float3(float((h >> 8u) & 255u), float((h >> 16u) & 255u), float((h >> 24u) & 255u)) * (0.6 / 255.0) + 0.2;
+                        float3 dd  = abs(fP - ctr);
+                        float  rad = pxMote ? max(dd.x, max(dd.y, dd.z)) : length(dd);
+                        float  sz  = (ml == 0u) ? 0.055 : 0.068;
+                        float  mW  = pxMote ? step(rad, sz * 0.85) : smoothstep(sz, sz * 0.25, rad);
+                        float  twk = 0.55 + 0.45 * sin(tMote * 2.8 + sp * 120.0);
+                        float  fade = smoothstep(shellD + 0.4, shellD + 3.0, nLinD) * ((ml == 0u) ? 0.85 : 0.55);
+                        float3 cThis = (bSat < 0.96 && sp > 0.992) ? float3(2.40, 0.72, 0.09) : moteCol;
+                        moteAcc += cThis * (mW * twk * fade);
+                    }
+                }
+            }
+            hdr += moteAcc;
+        }
+    }
     if (g_DebugView != 1u && (g_Flags & POST_FLAG_BLOOM) != 0u && g_BloomQuality > 0u) {
         float3 smoothBloom = max(g_BloomTex.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
         if (g_PostArtC.z > 0.005 && g_DebugView == 0u) {

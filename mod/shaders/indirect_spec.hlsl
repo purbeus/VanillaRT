@@ -331,6 +331,14 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
                          metalW);
 
     float3 radiance = directCol + albedo * (stochIrr * kD) + specReflRad;
+    if (dimId == 1u) {
+        // v1.3 W1: Nether Y=31 lava-sea directional underglow + biome-keyed cavern fill (prevents crushed obsidian/Warped floors)
+        float  lavaProx  = exp(-max(worldPos.y - 31.0, 0.0) * 0.022);
+        float  underDir  = saturate(max(0.0, -N.y) * 0.78 + (1.0 - abs(N.y)) * 0.24);
+        float3 lavaGlow  = float3(0.115, 0.036, 0.005) * (lavaProx * underDir);
+        float3 biomeAmb  = g_BiomeFogParams.rgb * (0.040 * (0.45 + 0.55 * saturate(N.y * 0.5 + 0.5)));
+        radiance        += albedo * (lavaGlow + biomeAmb) * kD;
+    }
     // 1.2 Painterly Aerial Color Perspective (chromatic cool-shadow depth separation on distant terrain)
     if (dimId == 0u && g_ArtColorB.w > 0.005 && distToCam > 18.0 && skyVis > 0.05) {
         float  apDist = smoothstep(18.0, 110.0, distToCam) * saturate(skyVis);

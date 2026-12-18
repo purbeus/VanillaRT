@@ -185,9 +185,15 @@ float3 ApplyTexelLockedBayerLightingCrush(float3 irrad, float3 worldPos, float3 
 float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float skyVis) {
     uint dimId = uint(round(g_BiomeSkyHorizonTint.w));
     if (dimId == 1u) {
-        float distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);
-        float fogFrac   = clamp(1.0 - exp(-max(distToCam - 9.0, 0.0) * 0.013 * distScale), 0.0, 0.86);
-        return lerp(radiance, g_BiomeFogParams.rgb * 0.19, fogFrac);
+        // v1.3 W1: Matched directional Nether cavern haze + low-altitude lava-sea thickness
+        float3 nDir     = normalize(worldPos - g_CameraPos.xyz);
+        float  distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);
+        float  lowThick = 1.0 + 0.35 * (1.0 - smoothstep(28.0, 72.0, worldPos.y));
+        float  fogFrac  = clamp(1.0 - exp(-max(distToCam - 8.0, 0.0) * 0.0145 * distScale * lowThick), 0.0, 0.94);
+        float3 baseF    = g_BiomeFogParams.rgb * 0.17;
+        float  band     = exp(-abs(nDir.y) * 3.6);
+        float3 domeHaze = ((nDir.y >= 0.0) ? lerp(baseF * 1.10, baseF * 0.66, smoothstep(0.02, 0.72, nDir.y)) : lerp(baseF * 1.10, baseF * 0.50, smoothstep(-0.02, -0.68, nDir.y))) + baseF * (band * 0.18);
+        return lerp(radiance, domeHaze, fogFrac);
     }
     if (dimId == 2u) {
         float distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);

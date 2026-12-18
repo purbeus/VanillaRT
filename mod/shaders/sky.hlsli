@@ -579,7 +579,17 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     float3 bHorTint = g_BiomeSkyHorizonTint.rgb;
     float  dimId    = g_BiomeSkyHorizonTint.w;
     if (dimId > 0.5 && dimId < 1.5) {
-        return g_BiomeFogParams.rgb * 0.19;
+        // v1.3 W1: Seamless enveloping Nether cavern dome (zero flat void horizon cut)
+        float tN   = float(g_FrameIndex & 0xFFFFu) * 0.016667;
+        float3 baseF = g_BiomeFogParams.rgb * 0.17;
+        float band  = exp(-abs(d.y) * 3.6);
+        float roofD = smoothstep(0.02, 0.72, d.y);
+        float abyss = smoothstep(-0.02, -0.68, d.y);
+        float wisp  = 0.5 + 0.5 * sin(d.x * 5.2 + d.z * 3.7 + tN * 0.18) * cos(d.z * 4.8 - d.y * 6.5 - tN * 0.12);
+        float3 roofC  = baseF * lerp(0.56, 0.78, wisp);
+        float3 abyssC = baseF * 0.48 + float3(0.045, 0.014, 0.002) * exp(-abs(d.y + 0.18) * 5.0);
+        float3 dome   = (d.y >= 0.0) ? lerp(baseF * 1.10, roofC, roofD) : lerp(baseF * 1.10, abyssC, abyss);
+        return dome + baseF * (band * 0.18);
     }
     if (dimId >= 1.5) {
         // w23: Deep moody End void + blocky vertical aurora + clean pinpoint stars + purple End Flash + ordered dither

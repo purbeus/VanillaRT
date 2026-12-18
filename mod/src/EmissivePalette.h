@@ -50,11 +50,11 @@ inline RevoxEmitterSpec LookupRevoxEmitter(
     if (has("lantern"))                                return { { 1.00f, 0.60f, 0.05f }, 22.0f, true  };
     if (has("torch"))                                  return { { 1.00f, 0.60f, 0.05f }, 20.0f, true  };
     if (has("campfire"))                               return { { 1.00f, 0.55f, 0.10f }, 20.0f, true  };
-    if (has("fire"))                                   return { { 1.00f, 0.55f, 0.10f }, 23.0f, true  };
+    if (has("fire"))                                   return { { 1.00f, 0.58f, 0.10f }, 24.0f, true  };
 
     // Lava / Magma / Glowstone / Shroomlight / Furnaces / Copper Bulb
-    if (has("lava_cauldron"))          return { { 1.00f, 0.35f, 0.10f }, 20.0f, false };
-    if (has("lava"))                   return { { 1.00f, 0.35f, 0.10f }, 24.0f, false };
+    if (has("lava_cauldron"))          return { { 1.00f, 0.49f, 0.08f }, 21.0f, false };
+    if (has("lava"))                   return { { 1.00f, 0.49f, 0.08f }, 24.0f, false };
     if (has("magma"))                  return { { 0.90f, 0.40f, 0.05f }, 17.0f, false };
     if (has("glowstone"))              return { { 1.00f, 0.60f, 0.40f }, 22.0f, false };
     if (has("shroomlight"))            return { { 1.00f, 0.50f, 0.20f }, 22.0f, false };

@@ -965,7 +965,7 @@ void RenderDragonFrontend::OnResourceBarrier(
     }
 
     if (mTargets.deferredHdr != nullptr && res == mTargets.deferredHdr &&
-        mTargets.translucentGbufDoneCmdList != nullptr) {
+        (mTargets.translucentGbufDoneCmdList != nullptr || mTargets.opaqueGbufDoneCmdList != nullptr)) {
         constexpr D3D12_RESOURCE_STATES kForwardPreState =
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |

@@ -178,7 +178,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         // w39d: Native RenderDragon stores scalar MERS emissive (1..15); preserve exact hue & core brightness (no lava 1.4-lum clamp).
         if (emTier > 0u) {
             float emFrac = float(emTier) * (1.0 / 15.0);
-            emissive = albedo * (emFrac * emFrac * 9.2 + emFrac * 1.3);
+            bool isFieryEm = (emTier >= 10u) && (albedo.r > albedo.b * 3.0) && (albedo.r > albedo.g * 1.10);
+            float3 emAlb = isFieryEm ? lerp(albedo, float3(albedo.r, max(albedo.g, albedo.r * 0.34), min(albedo.b, albedo.r * 0.025)), 0.42) : albedo;
+            emissive = emAlb * (emFrac * emFrac * (isFieryEm ? 7.6 : 9.2) + emFrac * 1.3);
         }
     } else {
         emissive = (((g_CacheFlags & TEXEL_CACHE_FLAG_D3D12_Y_DOWN) != 0u) ? (((emTier) > 0u) ? ((albedo) * (pow(float(emTier) * (1.0 / 15.0), 0.72) * 8.5)) : float3(0.0, 0.0, 0.0)) : EvalEmissiveSurfaceRadiance(emTier, albedo));
@@ -186,7 +188,9 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
     float  emDesat  = saturate(g_LightingTuningA.y);
     if (emDesat > 1e-4) {
         float emLum = dot(emissive, float3(0.2126, 0.7152, 0.0722));
-        emissive = lerp(emissive, float3(emLum, emLum, emLum) * 1.15, emDesat * saturate(emLum * 0.18));
+        bool fieryD = (emissive.r > emissive.b * 4.0) && (emissive.r > emissive.g * 1.10);
+        float3 desatTgt = fieryD ? float3(emLum * 1.32, emLum * 0.78, emLum * 0.14) : (float3(emLum, emLum, emLum) * 1.15);
+        emissive = lerp(emissive, desatTgt, emDesat * saturate(emLum * 0.18) * (fieryD ? 0.45 : 1.0));
     }
     float3 N = (dot(c3.rgb, c3.rgb) > 1e-6) ? normalize(c3.rgb) : float3(0,1,0);
     float3 relPos = ReconstructRelPosTexel(px, depth), worldPos = g_CameraPos.xyz + relPos, V = normalize(-relPos);

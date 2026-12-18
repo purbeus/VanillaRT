@@ -366,13 +366,16 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
                (blkClass == 0u && maxRelAxis >= 116.0 && origWorldN.y > 0.70 && s.r > 0.62 && s.r > s.b * 3.0 && s.g > 0.18 && s.g < s.r * 0.88)) {
         // 1.2 W3d: Molten lava self-emission independent of LightGrid cell overflow (restores glowing Nether lava seas + pixel heat shimmer)
         float heatFrac = saturate((s.r * 0.65 + s.g * 0.35 - 0.24) * 1.45);
+        linearAlbedo = lerp(linearAlbedo, lerp(float3(0.95, 0.18, 0.008), float3(1.00, 0.44, 0.025), heatFrac), 0.38);
         ipbrF0  = float3(0.04, 0.04, 0.04);
         ipbrR   = lerp(0.56, 0.24, heatFrac);
-        ipbrEmT = uint(clamp(round(lerp(10.0, 15.0, heatFrac)), 10.0, 15.0));
+        ipbrEmT = uint(clamp(round(lerp(10.0, 14.0, heatFrac)), 10.0, 14.0));
     } else if (blkClass == 57u || blkClass == 58u) {
         float flameHeat = saturate((max(s.r, max(s.g, s.b)) - 0.10) * 1.35);
+        if (blkClass == 57u) { linearAlbedo = lerp(linearAlbedo, lerp(float3(1.00, 0.22, 0.008), float3(1.00, 0.54, 0.035), flameHeat), 0.45); }
+        else { linearAlbedo = lerp(linearAlbedo, lerp(float3(0.03, 0.56, 0.78), float3(0.18, 0.92, 1.00), flameHeat), 0.28); }
         ipbrF0 = float3(0.032, 0.032, 0.032); ipbrR = 0.94;
-        ipbrEmT = uint(clamp(round(lerp(12.0, 15.0, flameHeat)), 12.0, 15.0));
+        ipbrEmT = uint(clamp(round(lerp(11.0, 14.0, flameHeat)), 11.0, 14.0));
     } else if (blkClass >= 31u && blkClass <= 36u) {
         // 5. Polished Stone, Gems, Amethyst: clean satin dielectric
         float f0S = clamp(lerp(0.06, 0.13, smoothstep(0.04, 0.55, albLum)) * dielecGlossBoost, 0.04, 0.16);
@@ -417,6 +420,16 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         if ((bEm == 9u || bEm == 10u) && frac(worldPos.y) <= 0.47 && emissive <= 0.04) {
             matFlags &= ~MAT_EMISSIVE_TIER_MASK;
             emissive = 0.0;
+        }
+    }
+    else if (entityMask >= 0.5 && blkClass == 0u) {
+        // v1.3 W1: Glowing Nether/Overworld mob eyes and cores (Endermen, Blazes, Magma Cubes)
+        if (emissive > 0.01) {
+            ipbrEmT = max(ipbrEmT, uint(clamp(round(emissive * 15.0) + 2.0, 6.0, 14.0)));
+        } else if (s.r > 0.55 && s.b > 0.55 && s.g < min(s.r, s.b) * 0.65 && (s.r + s.b) > 1.25) {
+            ipbrEmT = 13u;
+        } else if (s.r > 0.80 && s.g > 0.45 && s.b < 0.28) {
+            ipbrEmT = 12u;
         }
     }
     if (ipbrEmT > 0u 

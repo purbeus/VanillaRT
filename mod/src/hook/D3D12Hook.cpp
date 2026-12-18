@@ -1659,22 +1659,23 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                 if (ppCommandLists[si] == targets.ssrCompositeCmdList) { ssrCompIdx = static_cast<int>(si); break; }
                             }
                         }
-                        if (ssrCompIdx > transIdx && (ssrCompIdx + 1) < fwdEndIdx) {
+                        const int baseGbufIdx = hasTranslucentSplice ? transIdx : opaqueIdx;
+                        if (ssrCompIdx > baseGbufIdx && (ssrCompIdx + 1) < fwdEndIdx) {
                             // w40-B2: Blit mHdrTarget -> deferredHdr right after SSR composite (before World Forward CMD[69..74]: BeaconBeam, glass, portals, particles)!
                             fwdBegIdx = ssrCompIdx + 1;
                             targets.forwardBeginBeforeState = static_cast<uint32_t>(D3D12_RESOURCE_STATE_RENDER_TARGET);
                         }
                         int selIdx = -1;
                         if (targets.selectionOutlineCmdList != nullptr) for (UINT sli = 0u; sli < NumCommandLists; ++sli) if (ppCommandLists[sli] == targets.selectionOutlineCmdList) { selIdx = static_cast<int>(sli); break; }
-                        if (selIdx > transIdx && fwdBegIdx > selIdx) { fwdBegIdx = selIdx; if (targets.forwardBeginBeforeState == 0u) targets.forwardBeginBeforeState = static_cast<uint32_t>(D3D12_RESOURCE_STATE_RENDER_TARGET); }
+                        if (selIdx > baseGbufIdx && fwdBegIdx > selIdx) { fwdBegIdx = selIdx; if (targets.forwardBeginBeforeState == 0u) targets.forwardBeginBeforeState = static_cast<uint32_t>(D3D12_RESOURCE_STATE_RENDER_TARGET); }
                         if (selIdx > fwdEndIdx && selIdx < preHudIdx && targets.selectionOutlineEndAfterState != 0u) { fwdEndIdx = selIdx; targets.forwardEndAfterState = targets.selectionOutlineEndAfterState; }
                         const bool deferredHdrSizeOk = (targets.deferredHdr != nullptr) &&
                             (targets.deferredHdr->GetDesc().Width == targets.width) &&
                             (targets.deferredHdr->GetDesc().Height == targets.height);
                         const bool hasForwardSplice =
-                            sRdForwardEnabled && hasTranslucentSplice &&
+                            sRdForwardEnabled &&
                             deferredHdrSizeOk && (targets.forwardBeginBeforeState != 0u) &&
-                            (fwdBegIdx > transIdx) && (fwdEndIdx >= fwdBegIdx) && (fwdEndIdx < preHudIdx);
+                            (fwdBegIdx > baseGbufIdx) && (fwdEndIdx >= fwdBegIdx) && (fwdEndIdx < preHudIdx);
                         if (selIdx >= 0) { static std::atomic<uint32_t> sSelO{0u}; if (sSelO.fetch_add(1u, std::memory_order_relaxed) < 3u) { char b[256]{}; std::snprintf(b, sizeof(b), "[RD_SEL_ORDER] sel=%d opq=%d trans=%d ssr=%d fwdBeg=%d fwdEnd=%d preHud=%d selEndSt=0x%X hasFwd=%d n=%u", selIdx, opaqueIdx, transIdx, ssrCompIdx, fwdBegIdx, fwdEndIdx, preHudIdx, targets.selectionOutlineEndAfterState, hasForwardSplice ? 1 : 0, NumCommandLists); D3D12ArkeHook::LogInfoLine(b); } }
                         if (hasForwardSplice) {
                             static bool sLoggedFwd = false;
@@ -3610,6 +3611,8 @@ void D3D12ArkeHook::TriggerWorldReset(const char* reason) noexcept {
         std::lock_guard<std::mutex> lock(mMutex);
         mResetDlssHistory         = true;
         mPendingResizeResetFrames = 6u;
+        SetResizeResetFramesRemaining(6u);
+        if (mStateTracker != nullptr) mStateTracker->RequestVolumetricReset();
         mCamera.InvalidateHistory();
         g_PendingCamQueue.clear();
         g_RdNeedsCamDrain.store(true, std::memory_order_release);
@@ -3619,6 +3622,7 @@ void D3D12ArkeHook::TriggerWorldReset(const char* reason) noexcept {
     }
     g_WorldResetEpoch.fetch_add(1ull, std::memory_order_acq_rel);
     dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
+    if (RenderDragonFrontend::Instance().IsRenderDragonPrimary()) { RenderDragonFrontend::Instance().ResetForMenuExit(); }
     if (cb) {
         cb();
     }

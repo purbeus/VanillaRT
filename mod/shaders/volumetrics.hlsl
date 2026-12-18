@@ -104,10 +104,11 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
 float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, bool isSkyRay, inout uint rng) {
     uint volQ = GetVolumetricQuality();
     if (volQ == 0u || maxDist < 6.0) return float3(0.0, 0.0, 0.0);
-    float nightW = saturate((-g_SunRadiance.w - 0.01) / 0.14);
+    bool  isNetherV = (g_BiomeSkyHorizonTint.w > 0.5 && g_BiomeSkyHorizonTint.w < 1.5);
+    float nightW    = isNetherV ? 1.0 : saturate((-g_SunRadiance.w - 0.01) / 0.14);
     if (isSkyRay && nightW < 0.05) return float3(0.0, 0.0, 0.0);
     float envSky    = (maxDist > 22.0) ? max(skyVis, 0.88) : skyVis;
-    float sceneMult = lerp(lerp(0.55, 0.22, envSky), isSkyRay ? 0.52 : 0.82, nightW);
+    float sceneMult = isNetherV ? (isSkyRay ? 0.95 : 1.35) : lerp(lerp(0.55, 0.22, envSky), isSkyRay ? 0.52 : 0.82, nightW);
     float marchCap  = isSkyRay ? lerp(32.0, 96.0, nightW) : lerp(40.0, 96.0, nightW);
     float marchDist = min(maxDist, marchCap);
     if (marchDist <= 4.5 || g_LightGridCellSize != 8u || g_LightGridIndexCount != 32768u || g_EmissiveLightCount == 0u) return float3(0, 0, 0);
@@ -139,7 +140,7 @@ float3 EvalVolumetricBlocklight(float3 viewDir, float maxDist, float skyVis, boo
             if (lSlot >= g_EmissiveLightCount) continue;
             EmissiveLight cl = g_EmissiveLights[lSlot];
             if (cl.radius <= 0.0) continue;
-            float maxR = min(cl.radius * 0.68, 10.5);
+            float maxR = isNetherV ? min(cl.radius * 0.85, 13.5) : min(cl.radius * 0.68, 10.5);
             float3 toL = cl.position - pWorld; float d2 = dot(toL, toL);
             if (d2 >= maxR * maxR) continue;
             float invDist = rsqrt(max(d2, 1e-6));

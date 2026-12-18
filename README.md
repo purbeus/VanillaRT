@@ -1,4 +1,6 @@
-# VibrantPT `v1.0.0`
+# VibrantPT `v1.3-dev` (v1.2 Art Pass Complete)
+
+> **Development Notice:** The **v1.2 Art Pass** (Overworld lighting, weather optics, DitherTracer stylization, and DXGI pipelining) is now capped. **v1.3 Dimensions** (Nether and The End) is actively in development and not yet final.
 
 **VibrantPT** is a standalone native **DXR 1.1 (`cs_6_5` inline `RayQuery`) + 2-Bounce SHaRC GI + ReSTIR DI + NVIDIA Streamline DLSS Ray Reconstruction** path-tracing engine for retail **Minecraft Bedrock (`1.26.7003.0`, PE key `6AFF85C6_149C6000`)** with **zero LeviLamina and zero Arke dependencies**.
 
