@@ -42,6 +42,7 @@ Texture2D<float4> g_SrcLdr    : register(t0);
 Texture2D<float4> g_Color3    : register(t4);
 Texture2D<float>  g_Depth0    : register(t8);
 Texture2D<float>  g_HandDepth : register(t11);
+Texture2D<float>  g_NativeDepth : register(t14);
 
 RWTexture2D<float4> g_OutLdr : register(u0);
 
@@ -115,11 +116,21 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
     if (aaMode == 1u && g_GbufSize.x > 1u && g_GbufSize.y > 1u) {
         int2 gMax = int2(g_GbufSize) - 1;
         int2 gPx  = clamp(int2(floor(uv * float2(g_GbufSize) + g_BiomeGradeParams.zw)), int2(0, 0), gMax);
-        float dM  = LinearizeDepthAA(g_Depth0.Load(int3(gPx, 0)));
-        float dN  = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2( 0, -1), int2(0, 0), gMax), 0)));
-        float dS  = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2( 0,  1), int2(0, 0), gMax), 0)));
-        float dW  = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2(-1,  0), int2(0, 0), gMax), 0)));
-        float dE  = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2( 1,  0), int2(0, 0), gMax), 0)));
+        float dM, dN, dS, dW, dE;
+        if ((g_Flags & (1u << 22)) != 0u) {
+            int2 oMax = int2(g_OutSize) - 1; int2 oPx = int2(px);
+            dM = LinearizeDepthAA(g_NativeDepth.Load(int3(oPx, 0)));
+            dN = LinearizeDepthAA(g_NativeDepth.Load(int3(clamp(oPx + int2( 0, -1), 0, oMax), 0)));
+            dS = LinearizeDepthAA(g_NativeDepth.Load(int3(clamp(oPx + int2( 0,  1), 0, oMax), 0)));
+            dW = LinearizeDepthAA(g_NativeDepth.Load(int3(clamp(oPx + int2(-1,  0), 0, oMax), 0)));
+            dE = LinearizeDepthAA(g_NativeDepth.Load(int3(clamp(oPx + int2( 1,  0), 0, oMax), 0)));
+        } else {
+            dM = LinearizeDepthAA(g_Depth0.Load(int3(gPx, 0)));
+            dN = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2( 0, -1), int2(0, 0), gMax), 0)));
+            dS = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2( 0,  1), int2(0, 0), gMax), 0)));
+            dW = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2(-1,  0), int2(0, 0), gMax), 0)));
+            dE = LinearizeDepthAA(g_Depth0.Load(int3(clamp(gPx + int2( 1,  0), int2(0, 0), gMax), 0)));
+        }
         float dDiff = max(max(abs(dM - dN), abs(dM - dS)), max(abs(dM - dW), abs(dM - dE)));
         float depthSil = smoothstep(max(dM * 0.025, 0.05), max(dM * 0.07, 0.16), dDiff);
 

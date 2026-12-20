@@ -18,6 +18,7 @@ static const uint POST_FLAG_D3D12_Y_DOWN        = 1u << 6;
 static const uint POST_FLAG_HAS_FORWARD_HDR     = 1u << 7;
 static const uint POST_FLAG_HAS_HAND_DEPTH      = 1u << 8;
 static const uint POST_FLAG_HUE_SHIFT           = 1u << 13;
+static const uint POST_FLAG_HAS_NATIVE_GBUF     = 1u << 22;
 
 cbuffer FinalPostCB : register(b0) {
     row_major float4x4 g_ViewProj;
@@ -66,6 +67,8 @@ Texture2D<float4> g_BloomTex       : register(t9);
 Texture2D<float4> g_DlssSpecAlbedo : register(t10);
 Texture2D<float>  g_HandDepth      : register(t11);
 Texture2D<float4> g_SelOutlineSnap : register(t12);
+Texture2D<float4> g_NativeAlbedo   : register(t13);
+Texture2D<float>  g_NativeDepth    : register(t14);
 
 RWTexture2D<float4> g_OutColor5 : register(u0);
 
@@ -79,6 +82,13 @@ float Luminance(float3 c) {
 float3 LinearToSrgb(float3 c) {
     c = max(c, float3(0.0, 0.0, 0.0));
     return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+float3 SrgbToLinearPost(float3 c) {
+    c = max(c, 0.0);
+    return select(c <= 0.04045, c / 12.92, pow((c + 0.055) / 1.055, 2.4));
+}
+int2 UvToOutPx(float2 uvIn) {
+    return clamp(int2(floor(uvIn * float2(g_OutSize))), int2(0, 0), int2(g_OutSize) - 1);
 }
 
 bool IsFarSkyDepth(float d) {
@@ -154,12 +164,24 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
         }
     }
 
-    // w81: 4K ray-plane feetPos reconstruction eliminates 1080p->4K depth staircase error & close-up planeErr rejections.
-    float2 hereGbufUv  = (float2(herePx) + 0.5 - g_BiomeGradeParams.zw) / float2(g_GbufSize);
-    float3 feetPosGbuf = ReconstructRelPos(hereGbufUv, depth);
-    float3 rayDir4k    = normalize(ReconstructRelPos(uv, depth));
-    float  rayDenom    = dot(rayDir4k, geoN);
-    float3 feetPos     = (abs(rayDenom) > 0.05) ? (rayDir4k * (dot(feetPosGbuf, geoN) / rayDenom)) : feetPosGbuf;
+    // v1.3 W6b: True native-4K albedo & depth reconstruction (zero 1080p->4K staircase on PT DLSS-RR)
+    bool   hasNatGb    = (g_Flags & POST_FLAG_HAS_NATIVE_GBUF) != 0u;
+    int2   hereOutPx   = UvToOutPx(uv);
+    float  natDepthH   = hasNatGb ? g_NativeDepth.Load(int3(hereOutPx, 0)) : depth;
+    float  linNatD     = LinearizeDist(natDepthH);
+    float  linGbufD    = LinearizeDist(depth);
+    bool   natSameSurf = hasNatGb && !IsFarSkyDepth(natDepthH) && (abs(linNatD - linGbufD) <= max(linGbufD * 0.03, 0.05));
+    float3 natAlbHere  = natSameSurf ? clamp(SrgbToLinearPost(g_NativeAlbedo.Load(int3(hereOutPx, 0)).rgb), 0.03, 0.99) : clamp(col1.rgb, 0.03, 0.99);
+    float3 feetPos;
+    if (natSameSurf) {
+        feetPos = ReconstructRelPos(uv, natDepthH);
+    } else {
+        float2 hereGbufUv  = (float2(herePx) + 0.5 - g_BiomeGradeParams.zw) / float2(g_GbufSize);
+        float3 feetPosGbuf = ReconstructRelPos(hereGbufUv, depth);
+        float3 rayDir4k    = normalize(ReconstructRelPos(uv, depth));
+        float  rayDenom    = dot(rayDir4k, geoN);
+        feetPos            = (abs(rayDenom) > 0.05) ? (rayDir4k * (dot(feetPosGbuf, geoN) / rayDenom)) : feetPosGbuf;
+    }
     float  viewDist = length(feetPos);
     if (viewDist < 0.35) {
         return hdrHere;
@@ -169,6 +191,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
 
     // 1. Motion-invariant 16x16 world-texel snap
     float3 baseHdr = hdrHere;
+    float appliedSnapW = 0.0;
     if ((g_Flags & POST_FLAG_TEXEL_SNAP) != 0u && (((g_Flags & POST_FLAG_HAS_HAND_DEPTH) != 0u) || viewDist >= 0.85)) {
         float distFade   = 1.0 - smoothstep(48.0, 80.0, viewDist);
         float grazeFade  = smoothstep(0.03, 0.10, abs(dot(geoN, V)));
@@ -223,9 +246,9 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                             if (planeErr <= 0.065 && centerErr <= 0.12) {
                                 float  f0Max      = max(col2.r, max(col2.g, col2.b));
                                 float  glossyMask = max(1.0 - smoothstep(0.24, 0.44, col2.a), smoothstep(0.14, 0.30, f0Max));
-                                float3 albedoHere = clamp(col1.rgb, 0.03, 0.99);
+                                float3 albedoHere = natAlbHere;
                                 float3 c5Center   = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, snapUv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, snapUv, 0).rgb), 0.0);
-                                float3 albCenter  = max(col1Snap.rgb, 0.03);
+                                float3 albCenter  = natSameSurf ? clamp(SrgbToLinearPost(g_NativeAlbedo.Load(int3(UvToOutPx(snapUv), 0)).rgb), 0.03, 0.99) : max(col1Snap.rgb, 0.03);
                                 float3 matteSum   = (c5Center * clamp(albedoHere / albCenter, 0.25, 4.0)) * 2.0;
                                 float3 radSum     = c5Center * 2.0;
                                 float  wSum       = 2.0;
@@ -243,7 +266,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                                         float  ntLenSq = dot(nt, nt);
                                         if (ntLenSq > 1e-5 && dot(nt * rsqrt(ntLenSq), geoN) > 0.78) {
                                             float3 c5Tap  = max(((g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u ? g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb : g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb), 0.0);
-                                            float3 albTap = max(g_Color1.Load(int3(gp, 0)).rgb, 0.03);
+                                            float3 albTap = natSameSurf ? clamp(SrgbToLinearPost(g_NativeAlbedo.Load(int3(UvToOutPx(suv), 0)).rgb), 0.03, 0.99) : max(g_Color1.Load(int3(gp, 0)).rgb, 0.03);
                                             matteSum += c5Tap * clamp(albedoHere / albTap, 0.25, 4.0);
                                             radSum   += c5Tap;
                                             wSum     += 1.0;
@@ -254,7 +277,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                                 float3 snappedGlossy = radSum / wSum;
                                 float3 snappedHdr    = lerp(snappedMatte, snappedGlossy, glossyMask);
 
-                                baseHdr = lerp(hdrHere, snappedHdr, snapWeight);
+                                baseHdr = lerp(hdrHere, snappedHdr, snapWeight); appliedSnapW = snapWeight;
                             }
                         }
                     }
@@ -263,6 +286,12 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
         }
     }
 
+    if (natSameSurf && appliedSnapW < 0.99 && g_GbufSize.x < g_OutSize.x) {
+        float  f0M = max(col2.r, max(col2.g, col2.b));
+        float  glM = max(1.0 - smoothstep(0.24, 0.44, col2.a), smoothstep(0.14, 0.30, f0M));
+        float3 r4k = clamp(natAlbHere * rcp(clamp(col1.rgb, 0.03, 0.99)), 0.58, 1.72);
+        baseHdr    = lerp(baseHdr, baseHdr * r4k, (1.0 - appliedSnapW) * (1.0 - glM) * 0.72);
+    }
     // 2. Native-Resolution Perceptual Extruded 16x16 Tiny-Block Bevel Normals + Crevice Depth (w39k-2 / w74: 32m cull)
     if ((g_Flags & POST_FLAG_GEN_NORMALS) != 0u && viewDist < 32.0) {
         float  gnFade     = 1.0 - smoothstep(16.0, 32.0, viewDist);
@@ -297,7 +326,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             float  anyRim   = max(max(rimPU, rimNU), max(rimPV, rimNV));
             if (anyRim > 0.005) {
                 // Perceptual sqrt(luma) height gives 3-5x crisper mid-gray stone/brick steps while ignoring flat concrete noise
-                float  hC       = sqrt(max(Luminance(col1.rgb), 0.0));
+                float  hC       = sqrt(max(Luminance(natAlbHere), 0.0));
                 bool   yDownG   = (g_Flags & POST_FLAG_D3D12_Y_DOWN) != 0u;
                 const float stW = 1.0 / 16.0;
                 float3 nbAxes[4] = { faceU, -faceU, faceV, -faceV };
@@ -313,12 +342,20 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     float2 nNdc = nClip.xy * rcp(nClip.w);
                     float2 nUv  = float2(nNdc.x * 0.5 + 0.5, yDownG ? (0.5 - nNdc.y * 0.5) : (nNdc.y * 0.5 + 0.5));
                     if (!all(nUv > 0.001) || !all(nUv < 0.999)) continue;
-                    int2   nGp     = UvToGbufPx(nUv);
-                    float  nD      = g_Depth0.Load(int3(nGp, 0));
-                    float2 nGbufUv = GbufPxToUv(nGp);
-                    float3 nFeet   = ReconstructRelPos(nGbufUv, nD);
+                    float3 nFeet; float hN;
+                    if (natSameSurf) {
+                        int2  nOp = UvToOutPx(nUv);
+                        float nD4 = g_NativeDepth.Load(int3(nOp, 0));
+                        nFeet     = ReconstructRelPos(nUv, nD4);
+                        hN        = sqrt(max(Luminance(SrgbToLinearPost(g_NativeAlbedo.Load(int3(nOp, 0)).rgb)), 0.0));
+                    } else {
+                        int2   nGp     = UvToGbufPx(nUv);
+                        float  nD      = g_Depth0.Load(int3(nGp, 0));
+                        float2 nGbufUv = GbufPxToUv(nGp);
+                        nFeet          = ReconstructRelPos(nGbufUv, nD);
+                        hN             = sqrt(max(Luminance(g_Color1.Load(int3(nGp, 0)).rgb), 0.0));
+                    }
                     if (abs(dot(nFeet - feetPos, geoN)) > 0.035) continue;
-                    float  hN   = sqrt(max(Luminance(g_Color1.Load(int3(nGp, 0)).rgb), 0.0));
                     float  dh   = hC - hN;
                     float  stepMag = smoothstep(0.014, 0.090, abs(dh));
                     if (dh > 0.0) {
@@ -473,7 +510,11 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float  bScreen  = kBayer4x4D[(biScreen.y << 2u) | biScreen.x];
     float  bVal     = lerp(bWorld, bScreen, smoothstep(12.0, 24.0, viewDist));
 
-    float3 alb    = clamp(col1.rgb, 0.03, 0.99);
+    bool   hasNatB = (g_Flags & POST_FLAG_HAS_NATIVE_GBUF) != 0u;
+    float  natDB   = hasNatB ? g_NativeDepth.Load(int3(UvToOutPx(uv), 0)) : depth;
+    bool   okNatB  = hasNatB && !IsFarSkyDepth(natDB) && (abs(LinearizeDist(natDB) - LinearizeDist(depth)) <= max(LinearizeDist(depth) * 0.03, 0.05));
+    if (okNatB) feetPos = ReconstructRelPos(uv, natDB);
+    float3 alb     = okNatB ? clamp(SrgbToLinearPost(g_NativeAlbedo.Load(int3(UvToOutPx(uv), 0)).rgb), 0.03, 0.99) : clamp(col1.rgb, 0.03, 0.99);
     float3 irr    = max(hdrHere, 0.0) / alb;
     float  luma   = Luminance(irr);
     if (luma <= 1e-5) return hdrHere;

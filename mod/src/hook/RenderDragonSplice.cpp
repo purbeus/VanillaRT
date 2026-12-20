@@ -732,10 +732,20 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             c67ToSrv[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; c67ToSrv[1].Transition.pResource = mRdC7.Get(); c67ToSrv[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; c67ToSrv[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS; c67ToSrv[1].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             mainList->ResourceBarrier(2u, c67ToSrv);
         }
+        D3D12_RESOURCE_BARRIER f1Opq{};
+        if (mRdOpaqueDepthCopy) {
+            f1Opq.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; f1Opq.Transition.pResource = mRdOpaqueDepthCopy.Get(); f1Opq.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; f1Opq.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; f1Opq.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            mainList->ResourceBarrier(1u, &f1Opq);
+        }
         g_FinalPostPass.Dispatch(
             mainList, postRes, execRes.colortex0, true, camSnap, postSettings, eyeMedium, frameTimeSec,
-            ba[26], ba[27], mStateTracker->SpecAlbedoResource(), nullptr, nullptr, jitter
+            ba[26], ba[27], mStateTracker->SpecAlbedoResource(), nullptr, nullptr, jitter,
+            targets.gbuf1Unorm8, mRdOpaqueDepthCopy.Get()
         );
+        if (mRdOpaqueDepthCopy) {
+            std::swap(f1Opq.Transition.StateBefore, f1Opq.Transition.StateAfter);
+            mainList->ResourceBarrier(1u, &f1Opq);
+        }
         if (mRdC6 && mRdC7) {
             D3D12_RESOURCE_BARRIER c67ToUav[2]{};
             c67ToUav[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; c67ToUav[0].Transition.pResource = mRdC6.Get(); c67ToUav[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; c67ToUav[0].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; c67ToUav[0].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -776,7 +786,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             const D3D12_RESOURCE_DESC hdd = targets.handDepth->GetDesc();
             if (hdd.Width == targets.width && hdd.Height == targets.height) { handDepthRes = targets.handDepth; }
         }
-        D3D12_RESOURCE_BARRIER prePost[4]{};
+        D3D12_RESOURCE_BARRIER prePost[5]{};
         uint32_t prePostCount = 0u;
         if (needHdrStateFix) {
             prePost[prePostCount].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -823,12 +833,16 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         prePost[prePostCount].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         prePost[prePostCount].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         ++prePostCount;
+        if (mRdOpaqueDepthCopy) {
+            prePost[prePostCount].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; prePost[prePostCount].Transition.pResource = mRdOpaqueDepthCopy.Get(); prePost[prePostCount].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; prePost[prePostCount].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; prePost[prePostCount].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; ++prePostCount;
+        }
         listC->ResourceBarrier(prePostCount - c67Beg, prePost + c67Beg);
 
         if (finalPostReady) {
             g_FinalPostPass.Dispatch(
                 listC, postRes, execRes.colortex0, true, camSnap, postSettings, eyeMedium, frameTimeSec,
-                ba[26], ba[27], mStateTracker->SpecAlbedoResource(), targets.deferredHdr, handDepthRes, jitter
+                ba[26], ba[27], mStateTracker->SpecAlbedoResource(), targets.deferredHdr, handDepthRes, jitter,
+                targets.gbuf1Unorm8, mRdOpaqueDepthCopy.Get()
             );
         }
 

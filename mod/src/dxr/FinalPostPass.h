@@ -49,7 +49,9 @@ public:
         ID3D12Resource*                     specAlbedoRes    = nullptr,
         ID3D12Resource*                     externalHdrInput = nullptr,
         ID3D12Resource*                     handDepthInput   = nullptr,
-        const camera::JitterSample&         gbufJitter       = camera::JitterSample{}
+        const camera::JitterSample&         gbufJitter       = camera::JitterSample{},
+        ID3D12Resource*                     nativeAlbedoInput = nullptr,
+        ID3D12Resource*                     nativeDepthInput  = nullptr
     );
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
@@ -60,7 +62,7 @@ public:
 private:
     static constexpr uint32_t kFrameSlots         = 4u;
     static constexpr uint32_t kSubTablesPerSlot   = 5u;  // Prefilter, Downsample, Upsample, FinalPost, PostAA
-    static constexpr uint32_t kDescriptorsPerSub  = 14u; // 13 SRVs (t0..t12) + 1 UAV (u0)
+    static constexpr uint32_t kDescriptorsPerSub  = 16u; // 15 SRVs (t0..t14) + 1 UAV (u0)
     static constexpr uint32_t kDescriptorsPerSlot = kSubTablesPerSlot * kDescriptorsPerSub;
     static constexpr uint64_t kCbSlotBytes        = 512ull;
 
