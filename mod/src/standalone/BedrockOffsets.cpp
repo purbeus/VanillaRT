@@ -250,6 +250,8 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
                         if (auto it = m.find("mMax"); it != m.end()) mStructs.lcMax = it->second;
                         if (auto it = m.find("mSubChunks"); it != m.end()) mStructs.lcSubChunks = it->second;
                         if (auto it = m.find("subChunkSize"); it != m.end()) mStructs.lcSubChunkSize = it->second;
+                        if (auto it = m.find("mBiomeSubchunks"); it != m.end()) mStructs.lcBiomeSubchunks = it->second;
+                        if (auto it = m.find("m2DBiomes"); it != m.end()) mStructs.lc2dBiomes = it->second;
                     });
                     loadStruct("SubChunk", [&](const auto& m) {
                         if (auto it = m.find("mBlocksReadPtr"); it != m.end()) mStructs.scBlocksReadPtr = it->second;
@@ -269,6 +271,9 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
                     loadStruct("BlockType", [&](const auto& m) {
                         if (auto it = m.find("mNameInfo"); it != m.end()) mStructs.btNameInfo = it->second;
                         if (auto it = m.find("mFullNameStrOffset"); it != m.end()) mStructs.btFullNameStrOffset = it->second;
+                    });
+                    loadStruct("Biome", [&](const auto& m) {
+                        if (auto it = m.find("mNameDirect"); it != m.end()) mStructs.biomeNameDirect = it->second;
                     });
                 }
             }

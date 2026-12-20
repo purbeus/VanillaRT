@@ -48,8 +48,8 @@ Single source of truth across C++ ([ContractABI.h](../mod/src/ContractABI.h), [F
 ## 3. Automated ABI Contract (`tools/check_abi.py` Verified)
 **33 bitflags** and **5 structs** checked across C++ & HLSL:
 - **`FrameConstants` — `368 B` (`22` fields):** `viewProj[16]`, `invViewProj[16]`, `prevViewProj[16]`, `cameraPos[4]`, `prevCameraPos[4]`, `sunDir[4]`, `sunRadiance[4]`, `skyZenith[4]`, `skyHorizon[4]`, `renderSize[2]`, `outputSize[2]`, `jitterPx[2]`, `frameIndex`, `emissiveLightCount`, `depthInverted`, `flags`, `texelGridDensity`, `lightGridCellSize`, `lightGridOrigin[3]`, `lightGridIndexCount`, `lightGridDims[3]`, `_pad0`.
-- **`TexelCacheParams` — `1024 B` (`42` fields):** Tuning parameters, dirty AABBs, bitflags (`kTexelCacheFlag*` bits `0..11`, `15..19`), `perfFlags`, biome atmosphere (`7 x float4`), cloud/creative vectors (`8 x float4`), VV parity (`4 x float4`).
-- **`FinalPostCBData` — `368 B` (`28` fields):** Post matrices, camera vectors, sizes, flags (`POST_FLAG_*` / `FINAL_POST_FLAG_*`), grading, optics, and `v1.0.0` `F8` overlay / corner badge state (`ApplyVersionBadge`).
+- **`TexelCacheParams` — `1088 B` (`46` fields):** Tuning parameters, dirty AABBs, bitflags (`kTexelCacheFlag*` bits `0..11`, `15..19`), `perfFlags`, biome atmosphere (`7 x float4`), cloud/creative vectors (`8 x float4`), VV parity (`4 x float4`).
+- **`FinalPostCBData` — `416 B` (`31` fields):** Post matrices, camera vectors, sizes, flags (`POST_FLAG_*` / `FINAL_POST_FLAG_*`), grading, optics, and `v1.0.0` `F8` overlay / corner badge state (`ApplyVersionBadge`).
 - **`EmissiveLight` — `32 B` (`4` fields):** `position[3]`, `radius`, `radiance[3]`, `blockTypeId` (`kEmitterFlagSolidCube = 0x80000000u`, `kEmitterFlagBeaconBeam = 0x08000000u`, `kEmitterOpenFaceMaskBits = 0x3Fu`).
 - **`InstanceMetadata` — `32 B` (`6` fields):** `vertexByteOffset`, `indexByteOffset`, `vertexStrideBytes` (`0u` for GPU-skinned dynamic actors), `instanceFlags`, `chunkOrigin[3]`, `_pad`.
 - **`DIReservoir` (`32 B`), `TexelCacheEntry` (`32 B`, `2^20` entries = 32 MB):** Unchanged compact layouts.

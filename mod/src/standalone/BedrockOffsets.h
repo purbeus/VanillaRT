@@ -61,6 +61,9 @@ struct BedrockStructOffsets {
     uint32_t bcddLightEmission     = 44u;
     uint32_t btNameInfo            = 152u;
     uint32_t btFullNameStrOffset   = 88u;
+    uint32_t lcBiomeSubchunks      = 0x440u;
+    uint32_t lc2dBiomes            = 0x240u;
+    uint32_t biomeNameDirect       = 0x198u;
 };
 
 class BedrockOffsets {

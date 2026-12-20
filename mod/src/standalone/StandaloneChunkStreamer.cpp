@@ -2224,7 +2224,7 @@ bool TryReadBiomeNameFromChunk(
 
         // Verified on 1.26.7003.0 (0x3D8C6C0): LevelChunk::mBiomes.mBiomeSubchunks is at +0x440,
         // and pruneBiomesAboveHeightmap trims its length to the highest non-air subchunk!
-        const int32_t vecOff = 0x440;
+        const int32_t vecOff = static_cast<int32_t>(st.lcBiomeSubchunks);
         if (!vanillart::core::IsReadableUserMemory(lc + vecOff, 16u, 7u)) return false;
         const auto* beg = *reinterpret_cast<const void* const* const*>(lc + vecOff);
         const auto* end = *reinterpret_cast<const void* const* const*>(lc + vecOff + 8u);
@@ -2267,8 +2267,8 @@ bool TryReadBiomeNameFromChunk(
             if (vanillart::core::IsLikelyUserPtr(inner, 7u)) candBases[1] = inner;
         }
         // w47: Exact Biome name std::string at +0x198 (verified via 1.26.7003.0 Biome dtor RVA 0xC52B40)
-        if (vanillart::core::IsReadableUserMemory(elemPtr, 0x1C0u, 7u)) {
-            const auto* bpDirect = static_cast<const uint8_t*>(elemPtr) + 0x198u;
+        if (vanillart::core::IsReadableUserMemory(elemPtr, st.biomeNameDirect + 0x28u, 7u)) {
+            const auto* bpDirect = static_cast<const uint8_t*>(elemPtr) + st.biomeNameDirect;
             const size_t bSize = *reinterpret_cast<const size_t*>(bpDirect + 16u);
             const size_t bRes  = *reinterpret_cast<const size_t*>(bpDirect + 24u);
             if (bSize >= 3u && bSize <= 48u && bRes >= bSize && bRes <= 256u) {
@@ -2326,7 +2326,7 @@ bool TryReadBiomeNameFromChunk(
         }
         }
         // Fallback: LevelChunk::mBiomes.m2DBiomes[256] (uint16_t BiomeIdType at LevelChunk + 0x240)
-        const uint16_t bId2d = *reinterpret_cast<const uint16_t*>(lc + 0x240u + static_cast<size_t>(((bz & 15) << 4) | (bx & 15)) * 2u);
+        const uint16_t bId2d = *reinterpret_cast<const uint16_t*>(lc + st.lc2dBiomes + static_cast<size_t>(((bz & 15) << 4) | (bx & 15)) * 2u);
         static std::atomic<bool> sBioDiagLogged{ false };
         if (!sBioDiagLogged.exchange(true, std::memory_order_acq_rel) && g_LogFn != nullptr) {
             char dbuf[192]{};
