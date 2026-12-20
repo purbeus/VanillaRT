@@ -135,7 +135,9 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
     float3 relPos = ReconstructRelPosTexel(px, depth);
     float  distToCam = length(relPos);
     float3 worldPos  = g_CameraPos.xyz + relPos;
-    float3 rawSnap   = SnapToTexelCenter(worldPos, DominantFaceIndex(geoN), lod);
+    bool   isFineRt  = IsWorldTexelRTMode() && (lod != 7u);
+    uint   effLod    = (lod == 7u) ? 2u : lod;
+    float3 rawSnap   = isFineRt ? SnapToRtTexelCenter(worldPos, DominantFaceIndex(geoN), effLod) : SnapToTexelCenter(worldPos, DominantFaceIndex(geoN), effLod);
     // Tangent-plane snap only: never jump along geoN on half-slabs or D24 depth quantization seams
     float3 snapDelta = rawSnap - worldPos;
     snapDelta -= geoN * dot(snapDelta, geoN);
@@ -148,16 +150,19 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
     float3 irrad = float3(0, 0, 0);
 
     // 1. Direct Sun / Moon (tinted shadows within 64m for secondary GI)
-    if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-        float3 sunDir = SampleSoftSunDir(rng);
+    uint dimIdT = uint(round(g_BiomeSkyHorizonTint.w));
+    bool isEndFlashT = (dimIdT == 2u) && (g_EndFlashDirAndIntensity.w > 0.005);
+    if (isEndFlashT || ((dimIdT == 0u) && ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4))) {
+        float3 sunDir = isEndFlashT ? normalize(g_EndFlashDirAndIntensity.xyz) : SampleSoftSunDir(rng);
+        float3 dirRad = isEndFlashT ? (g_EndFlashColorAndPhase.rgb * (g_EndFlashDirAndIntensity.w * 1.45)) : g_SunRadiance.rgb;
         float  ndotl  = saturate(dot(N, sunDir));
         if (ndotl > 0.001) {
             float3 vis = ((g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u && distToCam <= 64.0)
                 ? TraceTintedShadowVisibility(originRel, sunDir, 0.01, 256.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas)
                 : TraceShadowVisibility(originRel, sunDir, 0.01, 256.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas).xxx;
             if (max(vis.r, max(vis.g, vis.b)) > 0.05) skyExposed = true;
-            float cScale = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
-            irrad += g_SunRadiance.rgb * vis * (ndotl * cScale);
+            float cScale = isEndFlashT ? 1.0 : ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z);
+            irrad += dirRad * vis * (ndotl * cScale);
         }
     }
 
@@ -220,7 +225,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                 topIds[m] = lSlot;
                 EmissiveLight cl = g_EmissiveLights[lSlot];
                 float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
-                float vis = TraceEmitterBlockOpaqueVis(cl, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                float3 vis = isFineRt ? TraceEmitterVisibilityTexel(cl, originRel, L, dist, hasRealAtlas) : TraceEmitterBlockOpaqueVis(cl, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY).xxx;
                 irrad += bestC[m] * vis;
             }
             if (tailSlot != 0xFFFFFFFFu && tailTarget > 1e-5 && distToCam <= 72.0) {
@@ -304,7 +309,8 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                          : (hMat == 20u) ? float3(3.2, 0.15, 0.12)
                                          : float3(0.0, 0.0, 0.0);
             float bLuma = dot(hit.albedo, float3(0.2126, 0.7152, 0.0722));
-            float3 bounceAlb = clamp(lerp(bLuma.xxx, hit.albedo, 1.22), 0.02, 0.99);
+            float  giChrT    = isFineRt ? clamp(g_ArtColorA.x, 1.0, 2.2) : 1.22;
+            float3 bounceAlb = clamp(lerp(bLuma.xxx, hit.albedo, giChrT), 0.02, 0.99);
             irrad += ClampHueSafeT((bounceAlb * hIrr + hEmit * 0.30) * clamp(g_MaterialParams.w, 0.0, 2.5), 40.0);
         } else {
             skyExposed = true;

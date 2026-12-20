@@ -51,7 +51,7 @@ cbuffer TexelCacheParamsCB : register(b1, space0) {
     float4 g_ArtStyleD;
 };
 
-static const uint SHARC_MAX_WORK_ITEMS = 131072u;
+static const uint SHARC_MAX_WORK_ITEMS = 262144u;
 static const uint SHARC_WORK_COUNT_IDX = SHARC_MAX_WORK_ITEMS;
 
 Texture2D<uint>                     g_InTexelSlot       : register(t14, space0);
@@ -68,6 +68,9 @@ uint GetDirectLightQuality() { return (g_PerfFlags >> 0u) & 3u; } // 0=Fast(2+2)
 uint GetVolumetricQuality()  { return (g_PerfFlags >> 2u) & 3u; } // 0=Off, 1=Perf(2-step), 2=High(4-step)
 uint GetReflectionQuality()  { return (g_PerfFlags >> 4u) & 3u; } // 0=SpecOnly, 1=Perf(48m), 2=High(72m)
 uint GetSharcUpdateRate()    { return (g_PerfFlags >> 6u) & 3u; } // 0=1/8, 1=1/4, 2=1/2
+bool IsWorldTexelRTMode()       { return ((g_PerfFlags >> 9u) & 1u) != 0u; }
+uint GetWorldTexelResTier()     { return (g_PerfFlags >> 10u) & 3u; } // 0=8x8, 1=16x16, 2=32x32
+bool IsWorldTexelSmoothFilter() { return ((g_PerfFlags >> 12u) & 1u) != 0u; }
 
 float3 SampleVolumetricBilateralUv(float2 uv, float curDist) {
     if (GetVolumetricQuality() == 0u) return float3(0.0, 0.0, 0.0);
@@ -328,6 +331,45 @@ TexelKey BuildTexelKeyFromWorld(float3 worldPos, float3 geomNormal, uint lod) {
     uint res = max(16u >> lod, 1u);
     return MakeTexelKey(bp, face, min(uint2(floor(uv * float(res))), uint2(res - 1u, res - 1u)), lod);
 }
+uint RtResFromLod(uint rtLod) { return max(32u >> min(rtLod, 5u), 1u); }
+uint SelectRtTexelLod(float distToCam, uint tier, uint2 px) {
+    uint  baseLod = (tier >= 2u) ? 0u : ((tier == 1u) ? 1u : 2u); // 0=32x32, 1=16x16, 2=8x8
+    float baseRes = float(RtResFromLod(baseLod));
+    float focalPx = float(g_RenderSize.y) * 0.5 * max(abs(g_ViewProj[1][1]), 0.5);
+    float bayer   = float((((px.y & 3u) << 2u) | (px.x & 3u)) ^ 5u) * (1.0 / 16.0) - 0.5;
+    float effDist = max(distToCam * (1.0 + bayer * 0.24), 0.25);
+    float texPx   = (focalPx / effDist) / baseRes;
+    uint  stepDn  = (texPx >= 1.35) ? 0u : uint(clamp(ceil(log2(1.35 / max(texPx, 1e-4))), 0.0, 5.0));
+    return min(baseLod + stepDn, 5u);
+}
+float3 SnapToRtTexelCenter(float3 worldPos, uint face, uint rtLod) {
+    int3 blockPos; float2 faceUv;
+    FacePlaneCoords(worldPos, face, blockPos, faceUv);
+    float fRes = float(RtResFromLod(rtLod));
+    float2 cc  = (floor(faceUv * fRes) + 0.5) / fRes;
+    float3 s   = float3(blockPos);
+    if (face <= 1u)      { s.x = worldPos.x; s.z += cc.x; s.y += cc.y; }
+    else if (face <= 3u) { s.y = worldPos.y; s.x += cc.x; s.z += cc.y; }
+    else                 { s.z = worldPos.z; s.x += cc.x; s.y += cc.y; }
+    return s;
+}
+TexelKey MakeRtTexelKey(int3 bp, uint face, uint2 cell, uint rtLod) {
+    uint h0   = HashMix32(uint(bp.x) * 73856093u ^ uint(bp.y) * 19349663u ^ uint(bp.z) * 83492791u);
+    uint meta = (face & 7u) | ((rtLod & 7u) << 3u) | ((cell.x & 31u) << 6u) | ((cell.y & 31u) << 11u) | 0x10000u;
+    TexelKey k;
+    k.bucket = HashMix32(h0 ^ (meta * 0x9E3779B9u));
+    k.tag    = HashMix32((h0 * 0x85EBCA6Bu) ^ (meta * 0xC2B2AE35u) ^ 0x5A5A5A5Au);
+    if (k.tag == 0u) k.tag = 1u;
+    k.posKey = PackBlockCoords32(bp);
+    return k;
+}
+TexelKey BuildRtTexelKeyFromWorld(float3 worldPos, float3 geomNormal, uint rtLod) {
+    uint face = DominantFaceIndex(geomNormal);
+    int3 bp; float2 uv; FacePlaneCoords(worldPos, face, bp, uv);
+    uint res = RtResFromLod(rtLod);
+    return MakeRtTexelKey(bp, face, min(uint2(floor(uv * float(res))), uint2(res - 1u, res - 1u)), rtLod);
+}
+
 
 uint TexelCacheInsert(RWStructuredBuffer<TexelCacheEntry> table, TexelKey k, uint tableMask, uint maxProbes, uint frameIndex, uint evictFrames) {
     uint base = k.bucket & tableMask, staleSlot = TEXEL_SLOT_INVALID, staleTag = 0u;

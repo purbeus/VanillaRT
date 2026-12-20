@@ -416,6 +416,53 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             float3 sunVis       = 0.0;
             float3 sunDir       = normalize(g_SunDir.xyz);
             float3 dirRad       = g_SunRadiance.rgb;
+            bool   useWorldTexelRt = IsWorldTexelRTMode() && !isDynEntity && !isFoliage;
+            if (useWorldTexelRt) {
+                uint  pkSlot  = g_InTexelSlot.Load(int3(px, 0));
+                uint  fSlot   = UnpackSlotIndex(pkSlot);
+                uint  rtLod   = UnpackSlotLod(pkSlot);
+                uint  cAge    = (fSlot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[fSlot].age16_lastFrame16) : 0u;
+                float cSkyV   = (fSlot != TEXEL_SLOT_INVALID) ? UnpackSkyVis(g_TexelCache[fSlot].age16_lastFrame16) : 0.0;
+                float3 cIrr   = (fSlot != TEXEL_SLOT_INVALID) ? UnpackRGB9E5(g_TexelCache[fSlot].historyRGB9E5) : float3(0.0, 0.0, 0.0);
+                if (cAge == 0u && dot(cIrr, cIrr) <= 1e-8) {
+                    uint pS = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(worldPos, geoN, 2u), g_TableMask, 8u);
+                    if (pS != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[pS].age16_lastFrame16) > 0u) {
+                        cIrr  = UnpackRGB9E5(g_TexelCache[pS].historyRGB9E5);
+                        cSkyV = UnpackSkyVis(g_TexelCache[pS].age16_lastFrame16);
+                    }
+                }
+                if (fSlot != TEXEL_SLOT_INVALID && (cAge < 8u || IsWorldTexelSmoothFilter())) {
+                    uint   faceR = DominantFaceIndex(geoN);
+                    float  stepW = rcp(float(RtResFromLod(rtLod)));
+                    float3 tU    = (faceR <= 1u) ? float3(0, 0, 1) : ((faceR <= 3u) ? float3(1, 0, 0) : float3(1, 0, 0));
+                    float3 tV    = (faceR <= 1u) ? float3(0, 1, 0) : ((faceR <= 3u) ? float3(0, 0, 1) : float3(0, 1, 0));
+                    float  cLum  = dot(cIrr, float3(0.2126, 0.7152, 0.0722));
+                    float  w0    = max(float(cAge), 1.0) * (IsWorldTexelSmoothFilter() ? 1.5 : 2.2);
+                    float3 bSum  = cIrr * w0; float wSum = w0;
+                    static const float2 kNb4[4] = { float2(-1,0), float2(1,0), float2(0,-1), float2(0,1) };
+                    [unroll] for (uint ni = 0u; ni < 4u; ++ni) {
+                        float3 nbW = worldPos + (tU * kNb4[ni].x + tV * kNb4[ni].y) * stepW;
+                        uint   nbS = TexelCacheLookup(g_TexelCache, BuildRtTexelKeyFromWorld(nbW, geoN, rtLod), g_TableMask, 6u);
+                        if (nbS != TEXEL_SLOT_INVALID) {
+                            uint nbAge = UnpackAge(g_TexelCache[nbS].age16_lastFrame16);
+                            if (nbAge > 0u) {
+                                float3 nbIrr = UnpackRGB9E5(g_TexelCache[nbS].historyRGB9E5);
+                                float  nbLum = dot(nbIrr, float3(0.2126, 0.7152, 0.0722));
+                                float  edgeW = exp(-abs(nbLum - cLum) * rcp(max(cLum * 0.65 + 0.12, 0.12)));
+                                float  wNb   = min(float(nbAge), 16.0) * edgeW;
+                                bSum += nbIrr * wNb; wSum += wNb;
+                            }
+                        }
+                    }
+                    cIrr = bSum * rcp(max(wSum, 1e-4));
+                }
+                if (cSkyV > 0.12) { skyExposed = true; sunVis = float3(cSkyV, cSkyV, cSkyV); }
+                if (geoN.y > 0.5 && skyExposed && distToCam < 12.0 && hasDirLight && !isEndFlash) {
+                    cIrr *= TraceSunContactShadow(relPos, sunDir, distToCam, rng);
+                }
+                irrad += cIrr;
+            } else {
+
             if (hasDirLight) {
                 if (isEndFlash) {
                     sunDir = normalize(g_EndFlashDirAndIntensity.xyz);
@@ -1027,6 +1074,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         outRes.M = 1.0; outRes.hitPos = directWorld; outRes.rngState = rng;
                     }
                 }
+            }
             }
             float puddleW = 0.0;
             if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed) {

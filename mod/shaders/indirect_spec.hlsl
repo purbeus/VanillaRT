@@ -105,7 +105,8 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     // Skipped checkerboard lanes reuse matching depth+normal quad neighbors; edges/creases & fast-moving pixels trace full-res.
     bool doHalfGiRate  = ((g_CacheFlags & TEXEL_CACHE_FLAG_HALF_RATE_GI) != 0u) && (g_SrMode != 0u);
     bool isPrimaryHalf = (((px.x ^ px.y) & 1u) == (g_FrameIndex & 1u));
-    bool needGi        = active && (farGiW < 0.99);
+    bool rtMode        = IsWorldTexelRTMode();
+    bool needGi        = active && !rtMode && (farGiW < 0.99);
 
     uint   myQMeta = (needGi ? 1u : 0u) | (isPrimaryHalf ? 2u : 0u);
     uint   xQMeta  = QuadReadAcrossX(myQMeta);
@@ -182,7 +183,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
 
     if (!active) return;
 
-    if (farGiW > 0.01) {
+    if (!rtMode && farGiW > 0.01) {
         float  hemiUp = saturate(N.y * 0.5 + 0.5);
         float3 skyUp  = EvaluateSkyNoCloudsEx(normalize(float3(N.x * 0.35, max(N.y, 0.25), N.z * 0.35)), 0.0, g_SkyCloudParams.y);
         float3 skyHor = EvaluateSkyNoCloudsEx(normalize(float3(N.x, 0.05, N.z)), 0.0, g_SkyCloudParams.y);
@@ -196,6 +197,15 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     uint  slotAge    = (slot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[slot].age16_lastFrame16) : 0u;
     float skyVis     = (slotAge > 0u) ? UnpackSkyVis(g_TexelCache[slot].age16_lastFrame16) : (skyExposed ? 1.0 : 0.0);
     if (farGiW > 0.01) skyVis = max(skyVis, farGiW * saturate(N.y * 0.5 + 0.65));
+    if (rtMode && (isFoliage || (c3.a > 0.60 && c3.a < 0.88))) {
+        uint eS = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(worldPos, N, 2u), g_TableMask, 8u);
+        if (eS != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[eS].age16_lastFrame16) > 0u) {
+            stochIrr += ClampHueSafeGI(UnpackRGB9E5(g_TexelCache[eS].historyRGB9E5) * (0.48 * clamp(g_MaterialParams.w, 0.0, 2.5)), 6.0);
+        } else {
+            stochIrr += lerp(g_SkyHorizon.rgb * 0.14, g_SkyZenith.rgb * 0.24, saturate(N.y * 0.5 + 0.5)) * max(skyVis, 0.25);
+        }
+    }
+
 
     if (coldGi && slotAge >= 4u) {
         float cLum    = dot(UnpackRGB9E5(g_TexelCache[slot].historyRGB9E5), float3(0.2126, 0.7152, 0.0722));
@@ -288,7 +298,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float3 V_spec       = ((g_CacheFlags & TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP) != 0u && dot(snapRel, snapRel) > 1e-6) ? normalize(-snapRel) : V;
     uint   reflQ        = GetReflectionQuality();
     float  reflMaxDist  = (reflQ >= 2u) ? 72.0 : ((reflQ == 1u) ? 40.0 : 0.0);
-    float  reflRoughMax = (reflQ >= 2u) ? 0.44 : 0.36;
+    float  reflRoughMax = rtMode ? ((reflQ >= 2u) ? 0.24 : 0.18) : ((reflQ >= 2u) ? 0.44 : 0.36);
     float  reflFadeW    = 0.14;
     float  reflActive   = 0.0;
     float3 specReflRad  = 0.0;
@@ -324,6 +334,12 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         }
     }
 
+    if (rtMode && reflMaxDist > 0.0 && roughness >= reflRoughMax && roughness < 0.46) {
+        float satW = (1.0 - smoothstep(reflRoughMax, 0.46, roughness)) * saturate(skyVis);
+        float3 Fsat = F_Schlick(saturate(dot(N, V)), max(F0, float3(0.05, 0.05, 0.05)));
+        float3 envSat = lerp(g_SkyHorizon.rgb * 0.24, g_SkyZenith.rgb * 0.36 + g_SkyHorizon.rgb * 0.18, saturate(N.y * 0.5 + 0.5));
+        specReflRad += Fsat * envSat * (satW * 0.65);
+    }
     float  f0Peak = max(F0.r, max(F0.g, F0.b));
     float  metalW = smoothstep(0.18, 0.30, f0Peak);
     float3 kD     = lerp(float3(1.0, 1.0, 1.0) - F0 * (0.45 * reflActive),
