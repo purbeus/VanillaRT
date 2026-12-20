@@ -407,8 +407,8 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     }
 
     // 2. Unpack Mojang's 3 RenderDragon MRTs + opaqueDepth into ScaledColor1..4 + ScaledDepth
-    if (hasTranslucentSplice) {
-        // Snapshot opaqueDepth (DEPTH_WRITE at opaqueIdx) into the mod-owned copy BEFORE the unpack transitions it.
+    if (mRdOpaqueDepthCopy) {
+        // v1.3 W3b: Waterless End/Nether also snapshot opaqueDepth for native-4K analytical sky bypass and DXR glass/grates.
         D3D12_RESOURCE_BARRIER copyOpq[2]{};
         copyOpq[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         copyOpq[0].Transition.pResource   = targets.opaqueDepth;
@@ -535,40 +535,25 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         }
         if (doTel) tel.WriteTimestamp(mainList, telSlot, core::FrameTelemetry::kQ_PostTlas);
 
-        // translucentDepth is ALREADY DEPTH_READ|NON_PIXEL_SHADER_RESOURCE|PIXEL_SHADER_RESOURCE (Mojang cmds[50]).
-        D3D12_RESOURCE_BARRIER preTrans[2]{};
-        preTrans[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        preTrans[0].Transition.pResource   = mRdOpaqueDepthCopy.Get();
-        preTrans[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        preTrans[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-        preTrans[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        mainList->ResourceBarrier(1u, preTrans);
+    }
+    if (mRdOpaqueDepthCopy && mRdC6 && mRdC7) {
+        D3D12_RESOURCE_BARRIER preTrans{};
+        preTrans.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        preTrans.Transition.pResource   = mRdOpaqueDepthCopy.Get();
+        preTrans.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        preTrans.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        preTrans.Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        mainList->ResourceBarrier(1u, &preTrans);
 
+        ID3D12Resource* transDepthSrv = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
         g_RdUnpackPass.DispatchTranslucent(
-            mainList,
-            targets.gbuf1Unorm8,
-            targets.gbuf0Uint16,
-            targets.gbuf2Fp16,
-            targets.translucentDepth,
-            mRdOpaqueDepthCopy.Get(),
-            mRdC6.Get(),
-            mRdC7.Get(),
-            camSnap,
-            targets.width,
-            targets.height
+            mainList, targets.gbuf1Unorm8, targets.gbuf0Uint16, targets.gbuf2Fp16,
+            transDepthSrv, mRdOpaqueDepthCopy.Get(), mRdC6.Get(), mRdC7.Get(), camSnap, targets.width, targets.height
         );
 
         D3D12_RESOURCE_BARRIER postTrans[2]{};
-        postTrans[0].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        postTrans[0].Transition.pResource   = mRdC6.Get();
-        postTrans[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        postTrans[0].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        postTrans[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        postTrans[1].Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        postTrans[1].Transition.pResource   = mRdC7.Get();
-        postTrans[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        postTrans[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        postTrans[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        postTrans[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; postTrans[0].Transition.pResource = mRdC6.Get(); postTrans[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; postTrans[0].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS; postTrans[0].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        postTrans[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; postTrans[1].Transition.pResource = mRdC7.Get(); postTrans[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; postTrans[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS; postTrans[1].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         mainList->ResourceBarrier(2u, postTrans);
     }
     if (doTel) tel.WriteTimestamp(mainList, telSlot, core::FrameTelemetry::kQ_PostTransUnp);
@@ -636,7 +621,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     if (doTel) tel.WriteTimestamp(mainList, telSlot, core::FrameTelemetry::kQ_PostDlss);
 
     // 4.5. Stage C2: Translucent Water / Glass / Portal composite onto hdrTarget
-    if (hasTranslucentSplice) {
+    if (mRdOpaqueDepthCopy && mRdC6 && mRdC7) {
         D3D12_RESOURCE_BARRIER uavHdr{};
         uavHdr.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         uavHdr.UAV.pResource = hdrTarget;
@@ -645,7 +630,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             abi::ArkeFrameResources transRes = execRes;
             transRes.colortex6 = mRdC6.Get();
             transRes.colortex7 = mRdC7.Get();
-            transRes.depthtex0 = targets.translucentDepth;
+            transRes.depthtex0 = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
             mTranslucentCb(mainList, transRes, mRdOpaqueDepthCopy.Get());
             mainList->ResourceBarrier(1u, &uavHdr);
         }
@@ -708,7 +693,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     }
     abi::ArkeFrameResources postRes = execRes;
     postRes.colortex5 = mRdOutputLdr.Get();
-    if (hasTranslucentSplice) { postRes.colortex6 = mRdC6.Get(); postRes.colortex7 = mRdC7.Get(); }
+    if (mRdC6 && mRdC7) { postRes.colortex6 = mRdC6.Get(); postRes.colortex7 = mRdC7.Get(); }
     float frameTimeSec = 0.0f;
     core::VanillaRTSettings postSettings{};
     int eyeMedium = 0;
@@ -724,13 +709,13 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         GetLiveBiomeAtmosphere(ba);
     }
 
-    if (!hasForwardSplice && hasTranslucentSplice && mGlassCompositeCb && mRdOpaqueDepthCopy && mRdC7) {
-        // w48: Run CSGlassComposite BEFORE Stage D FinalPost and mainList->Close() when F1 hides forward pass
+    if (!hasForwardSplice && mGlassCompositeCb && mRdOpaqueDepthCopy && mRdC7) {
+        // w48/W3b: Run CSGlassComposite BEFORE Stage D FinalPost when F1 hides forward pass (incl. waterless End/Nether)
         D3D12_RESOURCE_BARRIER opqSrv{}; opqSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         opqSrv.Transition.pResource = mRdOpaqueDepthCopy.Get(); opqSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         opqSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; opqSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         mainList->ResourceBarrier(1u, &opqSrv);
-        abi::ArkeFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = targets.translucentDepth;
+        abi::ArkeFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
         mGlassCompositeCb(mainList, glassRes, execRes.colortex1, mRdOpaqueDepthCopy.Get(), nullptr);
         D3D12_RESOURCE_BARRIER pG[2]{};
         pG[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; pG[0].UAV.pResource = hdrTarget;
@@ -740,10 +725,22 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         mainList->ResourceBarrier(2u, pG);
     }
     if (!hasForwardSplice && finalPostReady) {
+        if (mRdC6 && mRdC7) {
+            D3D12_RESOURCE_BARRIER c67ToSrv[2]{};
+            c67ToSrv[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; c67ToSrv[0].Transition.pResource = mRdC6.Get(); c67ToSrv[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; c67ToSrv[0].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS; c67ToSrv[0].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            c67ToSrv[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; c67ToSrv[1].Transition.pResource = mRdC7.Get(); c67ToSrv[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; c67ToSrv[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS; c67ToSrv[1].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            mainList->ResourceBarrier(2u, c67ToSrv);
+        }
         g_FinalPostPass.Dispatch(
             mainList, postRes, execRes.colortex0, true, camSnap, postSettings, eyeMedium, frameTimeSec,
             ba[26], ba[27], mStateTracker->SpecAlbedoResource(), nullptr, nullptr, jitter
         );
+        if (mRdC6 && mRdC7) {
+            D3D12_RESOURCE_BARRIER c67ToUav[2]{};
+            c67ToUav[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; c67ToUav[0].Transition.pResource = mRdC6.Get(); c67ToUav[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; c67ToUav[0].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; c67ToUav[0].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            c67ToUav[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; c67ToUav[1].Transition.pResource = mRdC7.Get(); c67ToUav[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; c67ToUav[1].Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; c67ToUav[1].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            mainList->ResourceBarrier(2u, c67ToUav);
+        }
     }
 
     mStateTracker->AdvanceRenderDragonPingPong();
@@ -797,12 +794,12 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             ++prePostCount;
         }
         if (prePostCount > 0u) { listC->ResourceBarrier(prePostCount, prePost); }
-        if (hasTranslucentSplice && mGlassCompositeCb && mRdOpaqueDepthCopy && mRdC7) {
+        if (mGlassCompositeCb && mRdOpaqueDepthCopy && mRdC7) {
             D3D12_RESOURCE_BARRIER opqSrv{}; opqSrv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             opqSrv.Transition.pResource = mRdOpaqueDepthCopy.Get(); opqSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             opqSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; opqSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             listC->ResourceBarrier(1u, &opqSrv);
-            abi::ArkeFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = targets.translucentDepth;
+            abi::ArkeFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
             mGlassCompositeCb(listC, glassRes, targets.deferredHdr, mRdOpaqueDepthCopy.Get(), handDepthRes);
             D3D12_RESOURCE_BARRIER pG[2]{};
             pG[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; pG[0].UAV.pResource = hdrTarget;

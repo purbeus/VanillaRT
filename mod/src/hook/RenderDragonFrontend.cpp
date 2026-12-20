@@ -98,6 +98,7 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
     static const std::unordered_set<std::string> kSkipSet = {
         "Clouds.material.bin", "CloudsForwardPBR.material.bin",
         "SunMoonForwardPBR.material.bin", "StarsForwardPBR.material.bin",
+        "Sky.material.bin", "SkyForwardPBR.material.bin", "EndSky.material.bin", "EndSkyForwardPBR.material.bin", "Cubemap.material.bin",
         "Bloom.material.bin",
         "DeferredMixedResolutionSurfaceRadiance.material.bin",
         "WaterExtinction.material.bin", "DeferredWater.material.bin"

@@ -55,7 +55,7 @@ inline VanillaRTSettings MakeDefaultVanillaRTSettings() {
     s.underwaterDistortion = 0.5000f;
     s.enablePostDlssSnap = true;
     s.enableGeneratedNormals = true;
-    s.generatedNormalMult = 1.0000f;
+    s.generatedNormalMult = 1.5000f;
     s.enableBloom = true;
     s.bloomStrength = 1.2500f;
     s.exposurePct = 1.0500f;

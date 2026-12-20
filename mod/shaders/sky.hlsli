@@ -460,7 +460,7 @@ float3 EvaluateBlockyVerticalAurora(
         float3 col = lerp(float3(0.16, 0.03, 0.30), float3(0.42, 0.13, 0.64), smoothstep(0.04, 0.52, curtain));
         col = lerp(col, float3(0.72, 0.42, 0.90), smoothstep(0.52, 1.02, curtain) * 0.68);
         float flashBoost = 1.0 + saturate(endFlashIntensity) * 0.35;
-        return col * (curtain * 0.32 * auroraStrength * flashBoost);
+        return col * (curtain * 0.58 * max(auroraStrength, 0.75) * flashBoost);
     }
 
     // Overworld: Slowly shifting & rippling overhead auroral ribbons (d.y 0.06..0.88) in crisp vertical pixel rays
@@ -592,18 +592,18 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         return dome + baseF * (band * 0.16);
     }
     if (dimId >= 1.5) {
-        // v1.3 W3: Deep cosmic End void + horizon nebula dust band + aurora + pinpoint stars + purple End Flash
+        // v1.3 W3b: Vivid cosmic End sky (violet-indigo void, luminous horizon nebula, vertical curtains, crisp stars)
         float  timeS   = float(g_FrameIndex & 0xFFFFu) * 0.016667;
-        float3 endHor  = max(g_BiomeFogParams.rgb * 0.17, float3(0.024, 0.010, 0.052));
-        float3 endZen  = float3(0.006, 0.0025, 0.016);
-        float3 endLow  = float3(0.004, 0.0015, 0.010);
+        float3 endHor  = max(g_BiomeFogParams.rgb * 0.24, float3(0.042, 0.018, 0.088));
+        float3 endZen  = float3(0.014, 0.006, 0.036);
+        float3 endLow  = float3(0.008, 0.003, 0.020);
         float3 endVoid = (d.y >= 0.0)
             ? lerp(endHor, endZen, smoothstep(0.0, 0.65, d.y))
             : lerp(endHor, endLow, smoothstep(0.0, -0.45, d.y));
-        float  nebBand = exp(-abs(d.y - 0.05) * 4.8);
+        float  nebBand = exp(-abs(d.y - 0.06) * 4.2);
         float  nebWisp = 0.5 + 0.5 * sin(d.x * 4.4 - d.z * 3.1 + timeS * 0.08) * cos(d.z * 5.6 + d.y * 7.2 - timeS * 0.06);
-        endVoid       += lerp(float3(0.016, 0.005, 0.036), float3(0.010, 0.024, 0.038), nebWisp) * (nebBand * (0.45 + 0.55 * nebWisp));
-        endVoid       += float3(0.065, 0.018, 0.125) * (g_EndFlashColorAndPhase.w * 0.38);
+        endVoid       += lerp(float3(0.038, 0.012, 0.082), float3(0.018, 0.048, 0.074), nebWisp) * (nebBand * (0.50 + 0.50 * nebWisp));
+        endVoid       += float3(0.085, 0.024, 0.165) * (g_EndFlashColorAndPhase.w * 0.45);
         float3 aurEnd  = EvaluateBlockyVerticalAurora(d, timeS, 2u, g_CloudShapeMotion.w, g_EndFlashDirAndIntensity.w, 1.0);
         endVoid       += aurEnd;
         float crushEnd = ResolveSkyCrushLevels(skySteps);
@@ -614,7 +614,7 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
             endVoid         = lerp(endVoid, endCrush, smoothstep(0.012, 0.045, endLum));
         }
         float  aurLum  = dot(aurEnd, float3(0.2126, 0.7152, 0.0722));
-        endVoid       += EvaluateMultiDepthStars(d, 1.0, g_SkyTuningA.x, 0.0, timeS, aurLum) * 0.65;
+        endVoid       += EvaluateMultiDepthStars(d, 1.0, max(g_SkyTuningA.x, 0.85), 0.0, timeS, aurLum) * 1.15;
         if (g_EndFlashDirAndIntensity.w > 0.001 || g_EndFlashColorAndPhase.w > 0.001) {
             float3 fDir        = normalize(g_EndFlashDirAndIntensity.xyz);
             float  cosF        = saturate(dot(d, fDir));

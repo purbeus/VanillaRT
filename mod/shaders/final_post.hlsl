@@ -530,7 +530,7 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
     for (uint i = 0u; i < 4u; ++i) {
         float2 suv   = clamp(uv + kBox[i] * srcTexel, 0.001, 0.999);
         float3 s     = max(g_SrcColor5.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
-        bool   isEmTap = (g_GbufSize.x > 1u && g_GbufSize.y > 1u) &&
+        bool   isEmTap = (max(s.r, max(s.g, s.b)) > 0.04) && (g_GbufSize.x > 1u && g_GbufSize.y > 1u) &&
                          ((uint(round(g_Color1.Load(int3(UvToGbufPx(suv), 0)).a * 255.0)) & MAT_EMISSIVE_TIER_MASK) > 0u);
         if (isEmTap) {
             // Preserve small distant emissives (1-2px torches/lanterns/lava) from bilinear dilution below threshold
@@ -1037,13 +1037,16 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                             }
                             float3 basePortal = fwdAdd * (2.60 * rcp(1.0 + fLum * 0.85));
                             hdr = preF * 0.32 + basePortal + vortex * saturate(0.45 + fLum * 1.8);
+                        } else if (isSkyDepth && !isActorFwd && beaconW <= 0.001 && hdrLum <= preLum + 0.015) {
+                            // v1.3 W3b: Never let Mojang dark forward End/Overworld skyboxes overwrite VibrantPT sky (aurora/nebula/stars)
+                            hdr = preF;
                         } else if (!isSkyDepth && !isActorFwd && beaconW <= 0.001 && hdrLum > preLum * 0.45 && ((max(preLum, prePeak * 0.72) > 2.0 && hdrLum < preLum) || (prePeak > 2.8 && hdrPeak < prePeak * 0.88))) {
                             // w89e: Preserve glowing VanillaRT cores under faint 0.20x veils without letting lanterns punch through solid opaque banners
                             hdr = preF;
                         } else {
                             // w89e: Solid opaque forward cloth/entities (banners, signs) use scene-uniform ceiling (zero per-pixel preLum watermark bleed!)
-                            float darkOverlayW = smoothstep(0.0005, 0.004, preLum - hdrLum);
-                            float dropW        = smoothstep(0.0005, 0.004, -minChanDrop);
+                            float darkOverlayW = isSkyDepth ? 0.0 : smoothstep(0.0005, 0.004, preLum - hdrLum);
+                            float dropW        = isSkyDepth ? 0.0 : smoothstep(0.0005, 0.004, -minChanDrop);
                             float chromaW      = smoothstep(0.006, 0.022, hdrChroma);
                             float opaqueDarkW   = (preLum < 0.18)
                                 ? smoothstep(preLum * 1.15 + 0.004, preLum * 1.35 + 0.016, hdrLum)
