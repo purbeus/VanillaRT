@@ -6,6 +6,7 @@
 #endif
 #include <Windows.h>
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstring>
 #include <fstream>
@@ -117,8 +118,8 @@ bool IsSafeRelativePath(const std::string& rel) noexcept {
 } // namespace
 
 StylePackManager& StylePackManager::Instance() noexcept {
-    static StylePackManager sInstance;
-    return sInstance;
+    static StylePackManager* sInstance = new StylePackManager();
+    return *sInstance;
 }
 
 void StylePackManager::ResolveDirectoriesLocked() noexcept {
@@ -151,6 +152,12 @@ std::filesystem::path StylePackManager::SdkDirectory() const noexcept {
 
 bool StylePackManager::ParsePackJson(const std::filesystem::path& jsonPath, StylePackInfo& outInfo, std::string& outErr) const noexcept {
     try {
+        std::error_code szEc;
+        const auto fSz = std::filesystem::file_size(jsonPath, szEc);
+        if (szEc || fSz == 0u || fSz > 262144u) {
+            outErr = "Invalid or oversized pack.json (>256KB): " + jsonPath.string();
+            return false;
+        }
         std::ifstream ifs(jsonPath, std::ios::in | std::ios::binary);
         if (!ifs.is_open()) {
             outErr = "Failed to open " + jsonPath.string();
@@ -279,8 +286,11 @@ bool StylePackManager::LoadSlotShader(
     }
     const auto fullPath = pack.folderPath / std::filesystem::path(rel);
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(fullPath, ec)) {
-        outErr = "Missing shader file: " + rel;
+    const auto canonBase = std::filesystem::weakly_canonical(pack.folderPath, ec);
+    const auto canonFile = std::filesystem::weakly_canonical(fullPath, ec);
+    const auto relCheck  = std::filesystem::relative(canonFile, canonBase, ec);
+    if (ec || relCheck.empty() || relCheck.wstring().rfind(L"..", 0) == 0u || !std::filesystem::is_regular_file(canonFile, ec)) {
+        outErr = "Rejected missing or escaped shader file: " + rel;
         return false;
     }
     const std::string ext = fullPath.extension().string();
@@ -288,7 +298,7 @@ bool StylePackManager::LoadSlotShader(
         std::ifstream ifs(fullPath, std::ios::binary | std::ios::ate);
         if (!ifs.is_open()) { outErr = "Cannot open " + rel; return false; }
         const std::streamsize sz = ifs.tellg();
-        if (sz < 64) { outErr = "Invalid DXIL/CSO size (<64B): " + rel; return false; }
+        if (sz < 64 || sz > (4 * 1024 * 1024)) { outErr = "Invalid DXIL/CSO size (64B..4MB): " + rel; return false; }
         ifs.seekg(0, std::ios::beg);
         outBytes.resize(static_cast<size_t>(sz));
         ifs.read(reinterpret_cast<char*>(outBytes.data()), sz);
@@ -348,8 +358,10 @@ bool StylePackManager::ActivatePack(const std::string& packId, core::VanillaRTSe
         settings.skyDitherSize            = st.skyDitherSize;
 
         // Step 3: Apply optional overrides map
-        for (const auto& [k, v] : target->overrides) {
-            if (k == "sunIntensity" || k == "sunBrightness") settings.sunBrightness = v;
+        for (const auto& [k, rawV] : target->overrides) {
+            if (!std::isfinite(rawV)) continue;
+            const float v = std::clamp(rawV, -4.0f, 16.0f);
+            if (k == "sunIntensity" || k == "sunBrightness") settings.sunBrightness = std::clamp(v, 0.0f, 4.0f);
             else if (k == "ambientScale" || k == "ambientFloorScale") settings.ambientFloorScale = v;
             else if (k == "giBounceStrength") settings.giBounceStrength = v;
             else if (k == "fogDensity" || k == "distFogDensity") settings.distFogDensity = v;
@@ -368,7 +380,7 @@ bool StylePackManager::ActivatePack(const std::string& packId, core::VanillaRTSe
             else if (k == "colorTemp") settings.colorTemp = v;
             else if (k == "colorTint") settings.colorTint = v;
             else if (k == "vignetteStrength") settings.vignetteStrength = v;
-            else if (k == "toneMapMode") settings.toneMapMode = static_cast<int>(v);
+            else if (k == "toneMapMode") settings.toneMapMode = std::clamp(static_cast<int>(v), 0, 2);
             else if (k == "purkinjeStrength") settings.purkinjeStrength = v;
             else if (k == "starGlareStrength") settings.starGlareStrength = v;
             else if (k == "blocklightWarmth" || k == "blocklightR") settings.blocklightR = v;

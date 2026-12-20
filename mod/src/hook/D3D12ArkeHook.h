@@ -455,7 +455,7 @@ private:
 
     ID3D12Device*            mDevice       = nullptr;
     ID3D12CommandQueue*      mCommandQueue = nullptr;
-    IDXGISwapChain3*         mSwapChain    = nullptr;
+    Microsoft::WRL::ComPtr<IDXGISwapChain3> mSwapChain;
     ID3D12Resource*          mTlasResource = nullptr;
 
     abi::ArkeFrameResources      mFrameRes{};

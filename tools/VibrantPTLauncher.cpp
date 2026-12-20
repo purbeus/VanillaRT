@@ -482,20 +482,32 @@ bool CheckAppContainerAcl(const std::filesystem::path& dirPath) {
     return found;
 }
 
+bool RunIcaclsDirect(const std::filesystem::path& dir, const wchar_t* grantArg) noexcept {
+    wchar_t sysDir[MAX_PATH]{};
+    const UINT n = GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (n == 0u || n >= MAX_PATH - 16u) return false;
+    const std::wstring icaclsExe = std::wstring(sysDir, n) + L"\icacls.exe";
+    std::wstring cmd = L"\"" + icaclsExe + L"\" \"" + dir.wstring() + L"\" /grant \"" + grantArg + L"\" /T /Q";
+    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(icaclsExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
+    WaitForSingleObject(pi.hProcess, 15000u);
+    DWORD ec = 1u; GetExitCodeProcess(pi.hProcess, &ec);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return ec == 0u;
+}
 void RunFixPermissionsElevated() {
-    std::wstring args = L"/c icacls \"" + g_State.exeDir.wstring() +
-                        L"\" /grant \"*S-1-15-2-1:(OI)(CI)(RX)\" /T & icacls \"" +
-                        g_State.logsDir.wstring() +
-                        L"\" /grant \"*S-1-15-2-1:(OI)(CI)(M)\" /T";
+    wchar_t selfExe[MAX_PATH]{};
+    const DWORD len = GetModuleFileNameW(nullptr, selfExe, MAX_PATH);
+    if (len == 0u || len >= MAX_PATH) return;
     SHELLEXECUTEINFOW sei{};
     sei.cbSize       = sizeof(sei);
     sei.fMask        = SEE_MASK_NOCLOSEPROCESS;
     sei.lpVerb       = L"runas";
-    sei.lpFile       = L"cmd.exe";
-    sei.lpParameters = args.c_str();
+    sei.lpFile       = selfExe;
+    sei.lpParameters = L"--fix-acls";
     sei.nShow        = SW_HIDE;
     if (ShellExecuteExW(&sei) && sei.hProcess != nullptr) {
-        WaitForSingleObject(sei.hProcess, 15000u);
+        WaitForSingleObject(sei.hProcess, 20000u);
         CloseHandle(sei.hProcess);
     }
 }
@@ -765,6 +777,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int nCmdShow) {
         std::filesystem::copy_file(g_State.exeDir / L"vanillart_settings.json", g_State.settingsPath, ecLog);
     }
 
+    if (cmdLine != nullptr && std::wcsstr(cmdLine, L"--fix-acls") != nullptr) {
+        const bool ok1 = RunIcaclsDirect(g_State.exeDir,  L"*S-1-15-2-1:(OI)(CI)(RX)");
+        const bool ok2 = RunIcaclsDirect(g_State.logsDir, L"*S-1-15-2-1:(OI)(CI)(M)");
+        return (ok1 && ok2) ? 0 : 1;
+    }
     ScanState();
 
     const bool silent = (cmdLine != nullptr && std::wcsstr(cmdLine, L"--silent") != nullptr);

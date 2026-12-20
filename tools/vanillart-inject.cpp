@@ -297,7 +297,7 @@ int wmain(int argc, wchar_t** argv) {
     GetExitCodeThread(hThread, &exitCode);
 
     CloseHandle(hThread);
-    VirtualFreeEx(hProc, remoteBuf, 0u, MEM_RELEASE);
+    if (waitRes == WAIT_OBJECT_0) VirtualFreeEx(hProc, remoteBuf, 0u, MEM_RELEASE);
     CloseHandle(hProc);
 
     if (waitRes != WAIT_OBJECT_0) {

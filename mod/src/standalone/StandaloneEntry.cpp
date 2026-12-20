@@ -20,6 +20,7 @@ PVOID                          g_VehHandle  = nullptr;
 std::mutex                     g_LogMutex;
 std::string                    g_LogPath;
 std::string                    g_CrashLogPath;
+char                           g_CrashLogPathBuf[MAX_PATH]{ "vanillart_crash.log" };
 vanillart::RuntimeBridge*      g_RuntimeBridge = nullptr;
 
 bool IsProcessTerminatingStandalone() noexcept {
@@ -42,6 +43,7 @@ void EnsureLogPath() noexcept {
         g_LogPath      = "vanillart_standalone.log";
         g_CrashLogPath = "vanillart_crash.log";
     }
+    std::snprintf(g_CrashLogPathBuf, sizeof(g_CrashLogPathBuf), "%s", g_CrashLogPath.c_str());
 }
 
 LONG CALLBACK StandaloneVehHandler(PEXCEPTION_POINTERS info) noexcept {
@@ -89,9 +91,8 @@ LONG CALLBACK StandaloneVehHandler(PEXCEPTION_POINTERS info) noexcept {
     const ULONG_PTR info0 = (info->ExceptionRecord->NumberParameters > 0u) ? info->ExceptionRecord->ExceptionInformation[0] : 0u;
     const ULONG_PTR info1 = (info->ExceptionRecord->NumberParameters > 1u) ? info->ExceptionRecord->ExceptionInformation[1] : 0u;
 
-    EnsureLogPath();
     HANDLE hFile = CreateFileA(
-        g_CrashLogPath.c_str(),
+        g_CrashLogPathBuf,
         FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr,
@@ -271,6 +272,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReasonForCall, LPVOID lpReserved)
     case DLL_PROCESS_ATTACH: {
         DisableThreadLibraryCalls(hModule);
         g_SelfModule = hModule;
+        EnsureLogPath();
         g_VehHandle  = AddVectoredExceptionHandler(1u, &StandaloneVehHandler);
         HANDLE hThread = CreateThread(nullptr, 0u, &StandaloneInitThread, hModule, 0u, nullptr);
         if (hThread != nullptr) {

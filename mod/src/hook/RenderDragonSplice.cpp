@@ -287,6 +287,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         }
     }
     ID3D12GraphicsCommandList4* mainList = hasTranslucentSplice ? listA2 : listA1;
+    g_FinalPostPass.ClearPreBlitSnapFlag();
     LARGE_INTEGER rdCpuStart{};
     QueryPerformanceCounter(&rdCpuStart);
     double rdPreDxrMs = 0.0;

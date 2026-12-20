@@ -55,6 +55,7 @@ public:
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
     [[nodiscard]] ID3D12RootSignature* RootSignature() const noexcept { return mRootSignature.Get(); }
     void SetStyleOverridePso(ID3D12PipelineState* customPso) noexcept { mStyleOverridePso = customPso; }
+    void ClearPreBlitSnapFlag() noexcept { mHasValidPreBlitSnap = false; }
 
 private:
     static constexpr uint32_t kFrameSlots         = 4u;

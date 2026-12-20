@@ -242,7 +242,7 @@ void D3D12ArkeHook::Uninstall() {
         mFrameRes               = {};
         mDevice                 = nullptr;
         mCommandQueue           = nullptr;
-        mSwapChain              = nullptr;
+        mSwapChain.Reset();
         mTlasResource           = nullptr;
         mLastRgba16fToSrv       = nullptr;
         mGbufferSeenThisFrame     = false;
@@ -1641,9 +1641,16 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                         hook.mRdSpliceCursor   = (hook.mRdSpliceCursor + 1u) % kRdSpliceSlots;
                         auto& slot = hook.mRdSpliceRing[slotIdx];
 
+                        bool fenceWaitOk = true;
                         if (slot.fenceValue > hook.mRdSpliceFence->GetCompletedValue()) {
                             hook.mRdSpliceFence->SetEventOnCompletion(slot.fenceValue, hook.mRdSpliceFenceEvent);
-                            WaitForSingleObject(hook.mRdSpliceFenceEvent, 2000u);
+                            fenceWaitOk = (WaitForSingleObject(hook.mRdSpliceFenceEvent, 2000u) == WAIT_OBJECT_0);
+                        }
+                        if (!fenceWaitOk) {
+                            WriteCalibrationLine("[RD_SPLICE_WARN] Fence wait timed out (2000ms); skipping splice frame safely.");
+                            RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false, false);
+                            hook.mOrigExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+                            return;
                         }
 
                         // w39j2: Forward PBR splice ON by default (restores Nether portals, stained glass, and held items;
@@ -2720,9 +2727,9 @@ HRESULT STDMETHODCALLTYPE D3D12ArkeHook::HookPresent(
         hook.mPrevPresentQpc = nowQpc;
         hook.mHasPrevQpc     = true;
 
-        if (self != nullptr && static_cast<IDXGISwapChain*>(hook.mSwapChain) != self) {
-            hook.mSwapChain = nullptr;
-            self->QueryInterface(IID_PPV_ARGS(&hook.mSwapChain));
+        if (self != nullptr && static_cast<IDXGISwapChain*>(hook.mSwapChain.Get()) != self) {
+            hook.mSwapChain.Reset();
+            self->QueryInterface(IID_PPV_ARGS(hook.mSwapChain.ReleaseAndGetAddressOf()));
             hook.mSwapchainBackbuffers.clear();
         }
         if (hook.mDevice == nullptr && hook.mSwapChain != nullptr) {
@@ -3496,8 +3503,8 @@ void D3D12ArkeHook::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT
         if (self != nullptr) {
             Microsoft::WRL::ComPtr<IDXGISwapChain3> sc3;
             if (SUCCEEDED(self->QueryInterface(IID_PPV_ARGS(&sc3))) && sc3) {
-                if (mSwapChain != sc3.Get()) {
-                    mSwapChain = sc3.Get();
+                if (mSwapChain.Get() != sc3.Get()) {
+                    mSwapChain = sc3;
                 }
                 DXGI_SWAP_CHAIN_DESC1 scDesc1{};
                 if (SUCCEEDED(sc3->GetDesc1(&scDesc1))) {

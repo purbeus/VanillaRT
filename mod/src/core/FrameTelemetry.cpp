@@ -23,8 +23,8 @@ double DeltaMs(UINT64 tStart, UINT64 tEnd, double invFreqMs) noexcept {
 } // namespace
 
 FrameTelemetry& FrameTelemetry::Instance() noexcept {
-    static FrameTelemetry sInstance;
-    return sInstance;
+    static FrameTelemetry* sInstance = new FrameTelemetry();
+    return *sInstance;
 }
 
 void FrameTelemetry::ReleaseCachedVramAdapter() noexcept {

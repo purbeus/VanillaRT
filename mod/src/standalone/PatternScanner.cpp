@@ -56,19 +56,28 @@ bool PatternScanner::GetHostTextSection(
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
 
+    if (dos->e_lfanew < 0 || dos->e_lfanew > 0x10000) return false;
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
 
     outModuleBase    = base;
     outTimeDateStamp = nt->FileHeader.TimeDateStamp;
     outSizeOfImage   = nt->OptionalHeader.SizeOfImage;
+    if (outSizeOfImage < 0x1000u) return false;
 
     const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     for (WORD i = 0u; i < nt->FileHeader.NumberOfSections; ++i) {
         if (std::strncmp(reinterpret_cast<const char*>(sec[i].Name), ".text", 5u) == 0) {
-            outTextStart = base + sec[i].VirtualAddress;
-            outTextSize  = sec[i].Misc.VirtualSize;
-            return outTextSize > 0u;
+            const uint64_t va = sec[i].VirtualAddress;
+            const uint64_t vs = sec[i].Misc.VirtualSize;
+            if (va >= outSizeOfImage || vs == 0u) return false;
+            const uint64_t maxVs = static_cast<uint64_t>(outSizeOfImage) - va;
+            const uint64_t secEnd = va + (vs < maxVs ? vs : maxVs);
+            if (secEnd <= outSizeOfImage) {
+                outTextStart = base + static_cast<uintptr_t>(va);
+                outTextSize  = static_cast<size_t>(secEnd - va);
+                return outTextSize > 0u;
+            }
         }
     }
     return false;

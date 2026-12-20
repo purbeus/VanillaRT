@@ -106,8 +106,8 @@ bool CreateDefaultBuffer(
 } // namespace
 
 ActorGeometryCapture& ActorGeometryCapture::Instance() noexcept {
-    static ActorGeometryCapture sInstance;
-    return sInstance;
+    static ActorGeometryCapture* sInstance = new ActorGeometryCapture();
+    return *sInstance;
 }
 
 bool ActorGeometryCapture::Initialize(ID3D12Device* device) noexcept {

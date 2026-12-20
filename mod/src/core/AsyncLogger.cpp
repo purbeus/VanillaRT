@@ -24,8 +24,8 @@ std::string MakeLogFilePath(const char* filename) {
 } // namespace
 
 AsyncLogger& AsyncLogger::Instance() noexcept {
-    static AsyncLogger sInstance;
-    return sInstance;
+    static AsyncLogger* sInstance = new AsyncLogger();
+    return *sInstance;
 }
 
 void AsyncLogger::EnsureStartedLocked() {

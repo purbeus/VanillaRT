@@ -138,7 +138,9 @@ void OnSubchunkEvictedFromGpu(int32_t cx, int32_t cy, int32_t cz) noexcept {
     g_EmptyRetryFrame.erase(k);
     g_SettledEmptySet.erase(k);
 }
-std::unordered_map<const void*, CachedBlockInfo>    g_BlockCache;
+std::atomic<uint64_t>                                   g_BlockCacheEpoch{ 1ull };
+thread_local std::unordered_map<const void*, CachedBlockInfo> g_BlockCache;
+thread_local uint64_t                                   g_BlockCacheLocalEpoch = 0ull;
 
 void EnqueueSubchunk(int32_t cx, int32_t cy, int32_t cz, bool urgent) noexcept {
     if (cy < -8 || cy > 24) return;
@@ -464,13 +466,14 @@ bool ReadStdStringRawNoSeh(const uint8_t* base, char* outBuf, size_t outCap, siz
 const uint8_t* FindCompoundMapValueNoSeh(const uint8_t* compoundTag, const char* keyName) noexcept {
     if (compoundTag == nullptr || keyName == nullptr) return nullptr;
     // CompoundTag: +0 vptr (8B), +8 std::map._Myhead (8B), +16 std::map._Mysize (8B)
+    if (!vanillart::core::IsLikelyUserPtr(compoundTag, 7u)) return nullptr;
     const auto* head   = *reinterpret_cast<const uint8_t* const*>(compoundTag + 8u);
     const size_t mSize = *reinterpret_cast<const size_t*>(compoundTag + 16u);
-    if (head == nullptr || mSize == 0u || mSize > 64u) return nullptr;
+    if (!vanillart::core::IsLikelyUserPtr(head, 7u) || mSize == 0u || mSize > 64u) return nullptr;
     if (*(head + 25u) != 1u) return nullptr; // MSVC _Tree_node::_Isnil must be 1 on sentinel head
     const uint8_t* node = *reinterpret_cast<const uint8_t* const*>(head + 8u); // _Parent == root
     char kbuf[128]{};
-    for (int step = 0; step < 64 && node != nullptr && node != head; ++step) {
+    for (int step = 0; step < 64 && vanillart::core::IsLikelyUserPtr(node, 7u) && node != head; ++step) {
         if (*(node + 25u) != 0u) break;
         size_t klen = 0u;
         if (!ReadStdStringRawNoSeh(node + 32u, kbuf, sizeof(kbuf), klen)) return nullptr;
@@ -505,9 +508,10 @@ struct DecodedBlockStates {
 
 void DumpCompoundMapStatesNoSeh(const uint8_t* compoundTag, const char* blockName, const DecodedBlockStates& ds) noexcept {
     if (compoundTag == nullptr || g_LogFn == nullptr) return;
+    if (!vanillart::core::IsLikelyUserPtr(compoundTag, 7u)) return;
     const auto* head   = *reinterpret_cast<const uint8_t* const*>(compoundTag + 8u);
     const size_t mSize = *reinterpret_cast<const size_t*>(compoundTag + 16u);
-    if (head == nullptr || mSize == 0u || mSize > 64u || *(head + 25u) != 1u) return;
+    if (!vanillart::core::IsLikelyUserPtr(head, 7u) || mSize == 0u || mSize > 64u || *(head + 25u) != 1u) return;
 
     char msg[512]{};
     int pos = std::snprintf(msg, sizeof(msg), "[STANDALONE_NBT_STATE] name=%s dir=%d(%d) card=%u(%d) open=%d hinge=%d upper=%d raw=[",
@@ -519,8 +523,8 @@ void DumpCompoundMapStatesNoSeh(const uint8_t* compoundTag, const char* blockNam
     int sp = 0;
     const uint8_t* cur = *reinterpret_cast<const uint8_t* const*>(head + 8u);
     int visited = 0;
-    while ((cur != nullptr && cur != head && *(cur + 25u) == 0u) || sp > 0) {
-        while (cur != nullptr && cur != head && *(cur + 25u) == 0u && sp < 32) {
+    while ((vanillart::core::IsLikelyUserPtr(cur, 7u) && cur != head && *(cur + 25u) == 0u) || sp > 0) {
+        while (vanillart::core::IsLikelyUserPtr(cur, 7u) && cur != head && *(cur + 25u) == 0u && sp < 32) {
             stack[sp++] = cur;
             cur = *reinterpret_cast<const uint8_t* const*>(cur + 0u);
         }
@@ -793,6 +797,8 @@ bool TryReadBlockRawFields(
 
 CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets& st) noexcept {
     if (blkPtr == nullptr) return {};
+    const uint64_t curBcEp = g_BlockCacheEpoch.load(std::memory_order_acquire);
+    if (g_BlockCacheLocalEpoch != curBcEp) { g_BlockCache.clear(); g_BlockCacheLocalEpoch = curBcEp; }
     if (auto it = g_BlockCache.find(blkPtr); it != g_BlockCache.end()) {
         return it->second;
     }
@@ -2048,7 +2054,7 @@ void StandaloneChunkStreamer::Uninstall() noexcept {
     g_DirtyQueue.clear();
     g_QueuedSet.clear();
     g_BuiltSet.clear();
-    g_BlockCache.clear();
+    g_BlockCacheEpoch.fetch_add(1ull, std::memory_order_acq_rel);
 }
 
 void StandaloneChunkStreamer::SetFallbackChunkSource(void* chunkSrc) noexcept {
@@ -2466,7 +2472,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             g_NearResetRetryQueue.clear();
             g_TicksSinceWorldReset = 0u;
         }
-        g_BlockCache.clear();
+        g_BlockCacheEpoch.fetch_add(1ull, std::memory_order_acq_rel);
         g_VoxelSliceCache.clear();
         g_BuiltStorPtr.clear();
         ResetVoxelOwnershipTable();
