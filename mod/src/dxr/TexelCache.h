@@ -123,6 +123,7 @@ private:
     uint32_t mSlotTexWidth   = 0u;
     uint32_t mSlotTexHeight  = 0u;
     bool     mInitialized    = false;
+    void PrepopulateStaticDescriptors() noexcept;
     std::atomic<bool> mForceResetNextDispatch{ false };
 };
 

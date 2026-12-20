@@ -696,6 +696,29 @@ void FinalPostPass::Dispatch(
     cmdList->SetComputeRootSignature(mRootSignature.Get());
     cmdList->SetComputeRootConstantBufferView(0u, cbGpuVa);
 
+    static ID3D12Resource* sPrebakedBloomA = nullptr;
+    static uint32_t sPrebakedW = 0u, sPrebakedH = 0u;
+    if (mBloomQtrA && mBloomEighth && mBloomQtrB && mDummyTex &&
+        (sPrebakedBloomA != mBloomQtrA.Get() || sPrebakedW != mBloomQtrW || sPrebakedH != mBloomQtrH)) {
+        sPrebakedBloomA = mBloomQtrA.Get(); sPrebakedW = mBloomQtrW; sPrebakedH = mBloomQtrH;
+        const D3D12_CPU_DESCRIPTOR_HANDLE h0 = mDescriptorHeap->GetCPUDescriptorHandleForHeapStart();
+        for (uint32_t sl = 0u; sl < kFrameSlots; ++sl) {
+            auto at = [&](uint32_t sub, uint32_t idx) noexcept {
+                D3D12_CPU_DESCRIPTOR_HANDLE h = h0;
+                h.ptr += static_cast<SIZE_T>(sl * kDescriptorsPerSlot + sub * kDescriptorsPerSub + idx) * mDescriptorSize;
+                return h;
+            };
+            for (uint32_t sub = 0u; sub <= 2u; ++sub) {
+                for (uint32_t k = 0u; k <= 12u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, at(sub, k));
+            }
+            CreateTexUAV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(0u, 13u));
+            CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(1u, 0u));
+            CreateTexUAV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, at(1u, 13u));
+            CreateTexSRV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, at(2u, 0u));
+            CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(2u, 9u));
+            CreateTexUAV(mDevice.Get(), mBloomQtrB.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(2u, 13u));
+        }
+    }
     // 3. 1/4-res Dual-Kawase Bloom Pyramid (only when bloom is enabled, strength > 0, and not in G-buffer debug view)
     const bool runBloom = settings.enableBloom && (cb.bloomQuality > 0u) && (cb.bloomStrength > 0.001f) && (cb.debugView <= 2u);
     if (runBloom) {
@@ -703,15 +726,10 @@ void FinalPostPass::Dispatch(
         CreateTexSRV(mDevice.Get(), srcHdrRes,           srcHdrFmt,                      cpuAt(0u, 0u));
         CreateTexSRV(mDevice.Get(), c0Res,               DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(0u, 1u));
         CreateTexSRV(mDevice.Get(), nativeRes.colortex1, DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 2u));
-        for (uint32_t k = 3u; k <= 6u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0u, k));
         CreateTexSRV(mDevice.Get(), c7Res,               c7Res->GetDesc().Format,        cpuAt(0u, 7u));
         CreateTexSRV(mDevice.Get(), nativeRes.depthtex0, depthFmt,                       cpuAt(0u, 8u));
-        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 9u));
-        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 10u));
         CreateTexSRV(mDevice.Get(), handDepthInput ? handDepthInput : mDummyTex.Get(),
                      handDepthInput ? ResolveDepthSrvFmt(handDepthInput->GetDesc().Format) : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(0u, 11u));
-        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,     cpuAt(0u, 12u));
-        CreateTexUAV(mDevice.Get(), mBloomQtrA.Get(),    DXGI_FORMAT_R11G11B10_FLOAT,    cpuAt(0u, 13u));
 
         D3D12_RESOURCE_BARRIER bPre = MakeTransition(mBloomQtrA.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cmdList->ResourceBarrier(1u, &bPre);
@@ -720,10 +738,7 @@ void FinalPostPass::Dispatch(
         cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u, 13u));
         cmdList->Dispatch((mBloomQtrW + 7u) / 8u, (mBloomQtrH + 7u) / 8u, 1u);
 
-        // Sub-table 1: CSBloomDownsample (mBloomQtrA -> mBloomEighth)
-        CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(1u, 0u));
-        for (uint32_t k = 1u; k <= 12u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(1u, k));
-        CreateTexUAV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(1u, 13u));
+        // Sub-table 1: CSBloomDownsample (pre-baked static descriptors)
 
         D3D12_RESOURCE_BARRIER bDown[2] = {
             MakeTransition(mBloomQtrA.Get(),   D3D12_RESOURCE_STATE_UNORDERED_ACCESS,         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -735,14 +750,7 @@ void FinalPostPass::Dispatch(
         cmdList->SetComputeRootDescriptorTable(2u, gpuAt(1u, 13u));
         cmdList->Dispatch((mBloomEighthW + 7u) / 8u, (mBloomEighthH + 7u) / 8u, 1u);
 
-        // Sub-table 2: CSBloomUpsample (mBloomEighth + mBloomQtrA -> mBloomQtrB)
-        CreateTexSRV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 0u));
-        for (uint32_t k = 1u; k <= 8u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(2u, k));
-        CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 9u));
-        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,  cpuAt(2u, 10u));
-        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,  cpuAt(2u, 11u));
-        CreateTexSRV(mDevice.Get(), mDummyTex.Get(),     DXGI_FORMAT_R8G8B8A8_UNORM,  cpuAt(2u, 12u));
-        CreateTexUAV(mDevice.Get(), mBloomQtrB.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, cpuAt(2u, 13u));
+        // Sub-table 2: CSBloomUpsample (pre-baked static descriptors)
 
         D3D12_RESOURCE_BARRIER bUp[2] = {
             MakeTransition(mBloomEighth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),

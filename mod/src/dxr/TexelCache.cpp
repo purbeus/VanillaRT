@@ -360,6 +360,24 @@ void TexelCache::Shutdown() noexcept {
     mInitialized    = false;
 }
 
+void TexelCache::PrepopulateStaticDescriptors() noexcept {
+    if (!mDevice || !mDescriptorHeap || !mTexelSlotTex || !mCacheTable || !mWorkListBuffer || !mIndirectArgsBuffer) return;
+    const D3D12_CPU_DESCRIPTOR_HANDLE heapStart = mDescriptorHeap->GetCPUDescriptorHandleForHeapStart();
+    for (uint32_t sl = 0u; sl < kFrameSlots; ++sl) {
+        auto at = [&](uint32_t idx) noexcept {
+            D3D12_CPU_DESCRIPTOR_HANDLE h = heapStart;
+            h.ptr += static_cast<SIZE_T>(sl * kDescriptorsPerFrame + idx) * mDescriptorSize;
+            return h;
+        };
+        CreateTex2DSRV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, at(13));
+        CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), at(21));
+        CreateTex2DUAV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, at(22));
+        CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), at(23));
+        CreateStructBufUAV(mDevice.Get(), mWorkListBuffer.Get(), 8u, at(24));
+        CreateRawBufUAV(mDevice.Get(), mIndirectArgsBuffer.Get(), at(25));
+    }
+}
+
 bool TexelCache::EnsureSlotTexture(uint32_t width, uint32_t height) {
     if (!mDevice || width == 0u || height == 0u) {
         return false;
@@ -395,6 +413,7 @@ bool TexelCache::EnsureSlotTexture(uint32_t width, uint32_t height) {
 
     mSlotTexWidth  = width;
     mSlotTexHeight = height;
+    PrepopulateStaticDescriptors();
     return true;
 }
 
@@ -477,7 +496,7 @@ void TexelCache::Dispatch(
     CreateTex2DSRV(mDevice.Get(), blockAtlas, blockAtlas->GetDesc().Format, cpuAt(10));
     CreateStructBufSRV(mDevice.Get(), treeBuf, sizeof(abi::LightTreeNode), cpuAt(11));
     CreateStructBufSRV(mDevice.Get(), top4GridBuffer ? top4GridBuffer : dummyBuffer, sizeof(uint32_t), cpuAt(12));
-    CreateTex2DSRV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, cpuAt(13));
+    // slot 13 (mTexelSlotTex SRV) pre-baked in PrepopulateStaticDescriptors()
     ID3D12Resource* prevVolSrv = prevVolumetric ? prevVolumetric : blockAtlas;
     ID3D12Resource* currVolSrv = currVolumetric ? currVolumetric : blockAtlas;
     CreateTex2DSRV(mDevice.Get(), prevVolSrv, prevVolSrv->GetDesc().Format, cpuAt(14));
@@ -490,11 +509,7 @@ void TexelCache::Dispatch(
     if (roughnessRes) CreateTex2DUAV(mDevice.Get(), roughnessRes, DXGI_FORMAT_R8_UNORM, cpuAt(18)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8_UNORM, cpuAt(18));
     if (specHitDistRes) CreateTex2DUAV(mDevice.Get(), specHitDistRes, DXGI_FORMAT_R16_FLOAT, cpuAt(19)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16_FLOAT, cpuAt(19));
     if (currReservoirs) CreateStructBufUAV(mDevice.Get(), currReservoirs, sizeof(abi::DIReservoir), cpuAt(20)); else CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::DIReservoir), cpuAt(20));
-    CreateNullStructBufUAV(mDevice.Get(), sizeof(abi::IrradianceCacheEntry), cpuAt(21));
-    CreateTex2DUAV(mDevice.Get(), mTexelSlotTex.Get(), DXGI_FORMAT_R32_UINT, cpuAt(22));
-    CreateStructBufUAV(mDevice.Get(), mCacheTable.Get(), sizeof(abi::TexelCacheEntry), cpuAt(23));
-    CreateStructBufUAV(mDevice.Get(), mWorkListBuffer.Get(), 8u, cpuAt(24));
-    CreateRawBufUAV(mDevice.Get(), mIndirectArgsBuffer.Get(), cpuAt(25));
+    // slots 21..25 (null/slotTex/cacheTable/workList/indirectArgs UAVs) pre-baked in PrepopulateStaticDescriptors()
     if (currVolumetric) CreateTex2DUAV(mDevice.Get(), currVolumetric, DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(26)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(26));
     if (specAlbedoRes) CreateTex2DUAV(mDevice.Get(), specAlbedoRes, DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(27)); else CreateNullTex2DUAV(mDevice.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(27));
 

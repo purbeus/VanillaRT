@@ -500,6 +500,7 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
         if (selCompPso != nullptr) {
             mSelectionPsoMap[pso] = std::move(selCompPso);
         }
+        mPsoMapVersion.fetch_add(1ull, std::memory_order_release);
         mClassifiedGfxPsos.fetch_add(1u, std::memory_order_relaxed);
     }
 }
@@ -551,6 +552,7 @@ void RenderDragonFrontend::OnCreateComputePipelineState(ID3D12Device* device, co
     }
     std::unique_lock<std::shared_mutex> lk(mPsoMutex);
     mPsoClasses[pso] = cls;
+    mPsoMapVersion.fetch_add(1ull, std::memory_order_release);
     if (neutralPso != nullptr) {
         mNeutralPsoMap[pso] = std::move(neutralPso);
     }
@@ -612,10 +614,22 @@ void RenderDragonFrontend::OnSetPipelineState(ID3D12GraphicsCommandList* cmdList
     if (!mEnabled || cmdList == nullptr) return;
     uint8_t pSkip = 0u;
     if (pso != nullptr && (mClassifiedGfxPsos.load(std::memory_order_relaxed) > 0u || mClassifiedCsPsos.load(std::memory_order_relaxed) > 0u)) {
-        std::shared_lock<std::shared_mutex> lk(mPsoMutex);
-        auto it = mPsoClasses.find(pso);
-        if (it != mPsoClasses.end()) {
-            pSkip = static_cast<uint8_t>(it->second);
+        struct PsoLru { ID3D12PipelineState* k; uint8_t v; };
+        static thread_local uint64_t tl_PsoCacheVer = 0ull;
+        static thread_local PsoLru   tl_PsoCache[8]{};
+        static thread_local uint32_t tl_PsoCursor = 0u;
+        const uint64_t curVer = mPsoMapVersion.load(std::memory_order_acquire);
+        if (tl_PsoCacheVer != curVer) { std::memset(tl_PsoCache, 0, sizeof(tl_PsoCache)); tl_PsoCacheVer = curVer; tl_PsoCursor = 0u; }
+        bool hit = false;
+        for (uint32_t ci = 0u; ci < 8u; ++ci) {
+            if (tl_PsoCache[ci].k == pso) { pSkip = tl_PsoCache[ci].v; hit = true; break; }
+        }
+        if (!hit) {
+            std::shared_lock<std::shared_mutex> lk(mPsoMutex);
+            auto it = mPsoClasses.find(pso);
+            if (it != mPsoClasses.end()) pSkip = static_cast<uint8_t>(it->second);
+            tl_PsoCache[tl_PsoCursor & 7u] = { pso, pSkip };
+            ++tl_PsoCursor;
         }
     }
     const uintptr_t psoPtr = reinterpret_cast<uintptr_t>(pso);
@@ -656,11 +670,13 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
 
     std::lock_guard<std::mutex> lock(mMutex);
 
+    bool isShadowDsv = false;
     if (cmdList != nullptr) {
         if (numRTVs == 0u && dsv != nullptr) {
             const D3D12_RESOURCE_DESC dd = dsv->GetDesc();
-            if (dd.Width >= 1024u && dd.Height >= 1024u &&
-                (dd.Format == DXGI_FORMAT_R16_TYPELESS || dd.Format == DXGI_FORMAT_D16_UNORM)) {
+            isShadowDsv = (dd.Width >= 1024u && dd.Height >= 1024u &&
+                (dd.Format == DXGI_FORMAT_R16_TYPELESS || dd.Format == DXGI_FORMAT_D16_UNORM));
+            if (isShadowDsv) {
                 if (mDisqualifiedShadowCmdLists.find(cmdList) == mDisqualifiedShadowCmdLists.end()) {
                     mShadowCandidateCmdLists.insert(cmdList);
                 }
@@ -679,12 +695,8 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
         if (firstRtvIsBackbuffer) {
             skipKind = 4u; // Swapchain HUD/Pause/EXP bar unconditionally allowed
         } else if (numRTVs == 0u && dsv != nullptr) {
-            if (mSkipShadowsActive.load(std::memory_order_relaxed)) {
-                const D3D12_RESOURCE_DESC dd = dsv->GetDesc();
-                if (dd.Width >= 1024u && dd.Height >= 1024u &&
-                    (dd.Format == DXGI_FORMAT_R16_TYPELESS || dd.Format == DXGI_FORMAT_D16_UNORM)) {
-                    skipKind = 1u;
-                }
+            if (isShadowDsv && mSkipShadowsActive.load(std::memory_order_relaxed)) {
+                skipKind = 1u;
             }
         } else if (mSkipVvActive.load(std::memory_order_relaxed) && !firstRtvIsBackbuffer && numRTVs >= 1u && rtvs != nullptr) {
             const bool isGbufMrt = (numRTVs == 3u && rtvs[0] != nullptr &&

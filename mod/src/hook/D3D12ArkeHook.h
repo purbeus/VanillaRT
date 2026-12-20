@@ -154,7 +154,8 @@ private:
     };
 
     struct CommandListState {
-        std::vector<ID3D12DescriptorHeap*>                   descriptorHeaps;
+        ID3D12DescriptorHeap*                                descriptorHeaps[2]{};
+        uint32_t                                             descriptorHeapCount = 0u;
         ID3D12DescriptorHeap*                                cbvSrvUavHeap   = nullptr;
         ID3D12RootSignature*                                 graphicsRootSig = nullptr;
         ID3D12PipelineState*                                 pipelineState   = nullptr;

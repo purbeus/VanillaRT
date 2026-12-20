@@ -207,6 +207,7 @@ private:
     std::atomic<uint32_t>                          mClassifiedGfxPsos{ 0u };
     std::atomic<uint32_t>                          mClassifiedCsPsos{ 0u };
     std::atomic<uint32_t>                          mClassifiedActorPsos{ 0u };
+    std::atomic<uint64_t>                          mPsoMapVersion{ 1ull };
 
     mutable std::shared_mutex                                                     mPsoMutex;
     std::unordered_map<ID3D12PipelineState*, PsoClass>                            mPsoClasses;

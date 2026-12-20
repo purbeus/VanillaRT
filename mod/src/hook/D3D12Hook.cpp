@@ -511,12 +511,8 @@ void D3D12ArkeHook::RestoreCommandListState(ID3D12GraphicsCommandList* cmdList, 
         return;
     }
     ScopedInternalGuard guard;
-    if (!state.descriptorHeaps.empty() && mOrigSetDescriptorHeaps != nullptr) {
-        mOrigSetDescriptorHeaps(
-            cmdList,
-            static_cast<UINT>(state.descriptorHeaps.size()),
-            state.descriptorHeaps.data()
-        );
+    if (state.descriptorHeapCount > 0u && mOrigSetDescriptorHeaps != nullptr) {
+        mOrigSetDescriptorHeaps(cmdList, state.descriptorHeapCount, state.descriptorHeaps);
     }
     if (state.pipelineState != nullptr && mOrigSetPipelineState != nullptr) {
         mOrigSetPipelineState(cmdList, state.pipelineState);
@@ -2207,10 +2203,10 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookSetDescriptorHeaps(
         std::lock_guard<std::mutex> lock(shard.mutex);
         auto& state = shard.map[self];
         const bool rdPrim = RenderDragonFrontend::Instance().IsRenderDragonPrimary();
-        if (!rdPrim) state.descriptorHeaps.clear();
+        state.descriptorHeapCount = 0u;
         state.cbvSrvUavHeap = nullptr;
         if (ppDescriptorHeaps != nullptr && NumDescriptorHeaps > 0u) {
-            if (!rdPrim) state.descriptorHeaps.assign(ppDescriptorHeaps, ppDescriptorHeaps + NumDescriptorHeaps);
+            if (!rdPrim) { const UINT nCopy = (NumDescriptorHeaps <= 2u) ? NumDescriptorHeaps : 2u; for (UINT hi = 0u; hi < nCopy; ++hi) state.descriptorHeaps[hi] = ppDescriptorHeaps[hi]; state.descriptorHeapCount = nCopy; }
             for (UINT i = 0u; i < NumDescriptorHeaps; ++i) {
                 if (ppDescriptorHeaps[i] != nullptr &&
                     ppDescriptorHeaps[i]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) {

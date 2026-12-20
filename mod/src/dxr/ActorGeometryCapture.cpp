@@ -220,6 +220,7 @@ void ActorGeometryCapture::Shutdown() noexcept {
     {
         std::unique_lock<std::shared_mutex> lk(mPsoMutex);
         mPsoLayouts.clear();
+        mPsoLayoutVersion.fetch_add(1ull, std::memory_order_release);
     }
     ClearCbvDescriptorMap();
     ResetFrameCaptures();
@@ -287,16 +288,32 @@ void ActorGeometryCapture::RegisterActorPso(
     if (layout.valid) {
         std::unique_lock<std::shared_mutex> lk(mPsoMutex);
         mPsoLayouts[pso] = layout;
+        mPsoLayoutVersion.fetch_add(1ull, std::memory_order_release);
     }
 }
 
 bool ActorGeometryCapture::LookupActorPsoLayout(ID3D12PipelineState* pso, ActorPsoLayout& outLayout) const noexcept {
     if (pso == nullptr) return false;
-    std::shared_lock<std::shared_mutex> lk(mPsoMutex);
-    auto it = mPsoLayouts.find(pso);
-    if (it == mPsoLayouts.end() || !it->second.valid) return false;
-    outLayout = it->second;
-    return true;
+    struct ActPsoEnt { ID3D12PipelineState* k; ActorPsoLayout v; bool hitValid; };
+    static thread_local uint64_t  tl_ActPsoVer = 0ull;
+    static thread_local ActPsoEnt tl_ActCache[8]{};
+    static thread_local uint32_t  tl_ActCur = 0u;
+    const uint64_t curVer = mPsoLayoutVersion.load(std::memory_order_acquire);
+    if (tl_ActPsoVer != curVer) { for (auto& e : tl_ActCache) { e.k = nullptr; e.hitValid = false; } tl_ActPsoVer = curVer; tl_ActCur = 0u; }
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        if (tl_ActCache[i].k == pso) { if (tl_ActCache[i].hitValid) outLayout = tl_ActCache[i].v; return tl_ActCache[i].hitValid; }
+    }
+    ActorPsoLayout found{};
+    bool ok = false;
+    {
+        std::shared_lock<std::shared_mutex> lk(mPsoMutex);
+        auto it = mPsoLayouts.find(pso);
+        if (it != mPsoLayouts.end() && it->second.valid) { found = it->second; ok = true; }
+    }
+    tl_ActCache[tl_ActCur & 7u] = { pso, found, ok };
+    ++tl_ActCur;
+    if (ok) outLayout = found;
+    return ok;
 }
 
 void ActorGeometryCapture::RecordCbvDescriptor(SIZE_T cpuDescPtr, D3D12_GPU_VIRTUAL_ADDRESS gpuVa) noexcept {

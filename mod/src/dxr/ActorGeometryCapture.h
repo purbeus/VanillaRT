@@ -109,6 +109,7 @@ private:
 
     mutable std::shared_mutex                                   mPsoMutex;
     std::unordered_map<ID3D12PipelineState*, ActorPsoLayout>    mPsoLayouts;
+    std::atomic<uint64_t>                                       mPsoLayoutVersion{ 1ull };
 
     mutable std::shared_mutex                                   mCbvMutex;
     std::unordered_map<SIZE_T, D3D12_GPU_VIRTUAL_ADDRESS>       mCpuCbvMap;
