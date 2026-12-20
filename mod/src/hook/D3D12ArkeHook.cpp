@@ -144,13 +144,20 @@ bool SyncSettingsStoreToStreamline(dlss::StreamlineManager* slMgr) noexcept {
     const bool modeChanged     = (m != slMgr->QualityMode());
     const bool presetChanged   = (s.dlssRrPreset != slMgr->DlssRrPreset());
     const bool reflexChanged   = (s.reflexMode != slMgr->ReflexMode());
-    const bool rrToggleChanged = (s.enableDlssRr != g_PrevEnableDlssRr);
-    g_PrevEnableDlssRr         = s.enableDlssRr;
+    static int  sPrevLightingPipeline = 0;
+    static bool sPrevEnableRtDlssSr   = true;
+    const bool rrToggleChanged  = (s.enableDlssRr != g_PrevEnableDlssRr);
+    const bool pipeChanged      = (s.lightingPipeline != sPrevLightingPipeline);
+    const bool rtSrChanged      = (s.enableRtDlssSr != sPrevEnableRtDlssSr);
+    g_PrevEnableDlssRr          = s.enableDlssRr;
+    sPrevLightingPipeline       = s.lightingPipeline;
+    sPrevEnableRtDlssSr         = s.enableRtDlssSr;
     core::g_BypassToVibrantVisuals.store(s.bypassToVibrantVisuals, std::memory_order_relaxed);
+    slMgr->SetUseSrMode(s.lightingPipeline == 1);
     if (modeChanged)   slMgr->SetQualityMode(m);
     if (presetChanged) slMgr->SetDlssRrPreset(s.dlssRrPreset);
     if (reflexChanged) slMgr->SetReflexMode(s.reflexMode);
-    return modeChanged || presetChanged || rrToggleChanged;
+    return modeChanged || presetChanged || rrToggleChanged || pipeChanged || rtSrChanged;
 }
 
 std::mutex                       g_EntityMotionMutex;
@@ -268,6 +275,10 @@ D3D12ArkeHook::LiveTuning D3D12ArkeHook::GetLiveTuning() noexcept {
     const core::VanillaRTSettings s = core::SettingsStore::Instance().Snapshot();
     LiveTuning out{};
     out.enableDlssRr        = s.enableDlssRr;
+    out.lightingPipeline    = s.lightingPipeline;
+    out.worldTexelRes       = s.worldTexelRes;
+    out.enableRtDlssSr      = s.enableRtDlssSr;
+    out.worldTexelSmooth    = s.worldTexelSmooth;
     out.bayerCrush          = s.bayerCrush;
     out.preDlssShadowSnap   = s.preDlssShadowSnap && s.debugView != 2;
     out.debugView           = s.debugView;

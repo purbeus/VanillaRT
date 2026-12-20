@@ -16,6 +16,10 @@ namespace vanillart::core {
 struct VanillaRTSettings {
     // --- Performance & Upscaling ---
     bool  enableDlssRr        = true;
+    int   lightingPipeline    = 0; // 0=Path Traced (DLSS-RR), 1=Ray Traced (World-Texel + SR/Native)
+    int   worldTexelRes       = 1; // 0=8x8 (Perf/Retro), 1=16x16 (Exact MC), 2=32x32 (Ultra)
+    bool  enableRtDlssSr      = true;  // Ray Traced mode: use DLSS-SR (false = pure 1:1 Native)
+    bool  worldTexelSmooth    = false; // Ray Traced mode: coplanar 4-tap bilinear texel blend
     int   dlssMode            = 1; // 0=UltraPerf, 1=Perf, 2=Balanced, 3=Quality, 4=DLAA
     int   dlssRrPreset        = 1; // 0=PresetD, 1=PresetE (Balanced), 2=PresetF (Transformer HQ), 3=eDefault
     int   reflexMode          = 1; // w88: 0=Off, 1=On (Low Latency), 2=On + Boost

@@ -367,14 +367,18 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
 
     uint32_t scaledW = targets.width;
     uint32_t scaledH = targets.height;
+    const auto ltSpl = GetLiveTuning();
     const sl::DLSSMode activeMode = mStreamline->QualityMode();
-    if (mStreamline->IsDLSSRRSupported() && activeMode != sl::DLSSMode::eDLAA && activeMode != sl::DLSSMode::eOff) {
+    const bool useSrUpscaler = mStreamline->UseSrMode();
+    const bool upscalerSupported = mStreamline->IsActiveUpscalerSupported();
+    const bool wantUpscaler = (useSrUpscaler ? ltSpl.enableRtDlssSr : ltSpl.enableDlssRr) && (activeMode != sl::DLSSMode::eOff);
+    if (wantUpscaler && upscalerSupported && activeMode != sl::DLSSMode::eDLAA) {
         uint32_t qW = targets.width, qH = targets.height;
         mStreamline->QueryOptimalSettings(targets.width, targets.height, qW, qH);
         scaledW = std::clamp(qW & ~1u, 16u, targets.width);
         scaledH = std::clamp(qH & ~1u, 16u, targets.height);
     }
-    const bool srOff = !GetLiveTuning().enableDlssRr || (activeMode == sl::DLSSMode::eOff);
+    const bool srOff = !wantUpscaler || !upscalerSupported;
 
     if (!mStateTracker->EnsureScaledResources(mDevice, scaledW, scaledH) ||
         !mStateTracker->EnsureAuxiliaryResources(mDevice, scaledW, scaledH) ||
@@ -435,7 +439,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     uint32_t subOx = 0u, subOy = 0u;
     bool useExactSubPx = false;
     if (core::SettingsStore::Instance().Snapshot().subpixelUnpackJitter &&
-        !srOff && mStreamline->IsDLSSRRSupported() && !resetHist &&
+        !srOff && mStreamline->IsActiveUpscalerSupported() && !resetHist &&
         scaledW > 0u && scaledH > 0u && scaledW < targets.width && scaledH < targets.height) {
         if (targets.width == scaledW * 3u && targets.height == scaledH * 3u) {
             static constexpr uint32_t kSub3[9][2] = {

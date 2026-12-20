@@ -152,11 +152,7 @@ bool StreamlineManager::Initialize(const std::wstring& pluginDirectory, void (*l
         return false;
     }
 
-#if VANILLART_LEGACY_RR
-    const sl::Feature features[] = { sl::kFeatureDLSS_RR, sl::kFeatureReflex, sl::kFeaturePCL };
-#else
-    const sl::Feature features[] = { sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL };
-#endif
+    const sl::Feature features[] = { sl::kFeatureDLSS_RR, sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL };
     const wchar_t*    pluginPaths[1]{ pluginDirectory.c_str() };
 
     sl::Preferences pref{};
@@ -215,31 +211,25 @@ bool StreamlineManager::AttachD3D12Device(ID3D12Device* device, IDXGIAdapter* ad
         adapterInfo.deviceLUIDSizeInBytes = sizeof(LUID);
     }
 
-#if VANILLART_LEGACY_RR
-    if (SL_FAILED(res, mFnIsFeatureSupported(sl::kFeatureDLSS_RR, adapterInfo))) {
-        mDlssRrSupported = false;
-        return false;
+    if (mFnIsFeatureSupported(sl::kFeatureDLSS_RR, adapterInfo) == sl::Result::eOk) {
+        const bool dlssdLoaded =
+            (mFnGetFeatureFunction(sl::kFeatureDLSS_RR, "slDLSSDGetOptimalSettings", reinterpret_cast<void*&>(mFnDLSSDGetOptimalSettings)) == sl::Result::eOk) &&
+            (mFnGetFeatureFunction(sl::kFeatureDLSS_RR, "slDLSSDSetOptions", reinterpret_cast<void*&>(mFnDLSSDSetOptions)) == sl::Result::eOk) &&
+            (mFnGetFeatureFunction(sl::kFeatureDLSS_RR, "slDLSSDGetState", reinterpret_cast<void*&>(mFnDLSSDGetState)) == sl::Result::eOk);
+        mDlssRrSupported = dlssdLoaded && mFnDLSSDGetOptimalSettings != nullptr && mFnDLSSDSetOptions != nullptr;
     }
-
-    const bool dlssdLoaded =
-        (mFnGetFeatureFunction(sl::kFeatureDLSS_RR, "slDLSSDGetOptimalSettings", reinterpret_cast<void*&>(mFnDLSSDGetOptimalSettings)) == sl::Result::eOk) &&
-        (mFnGetFeatureFunction(sl::kFeatureDLSS_RR, "slDLSSDSetOptions", reinterpret_cast<void*&>(mFnDLSSDSetOptions)) == sl::Result::eOk) &&
-        (mFnGetFeatureFunction(sl::kFeatureDLSS_RR, "slDLSSDGetState", reinterpret_cast<void*&>(mFnDLSSDGetState)) == sl::Result::eOk);
-
-    mDlssRrSupported = dlssdLoaded && mFnDLSSDGetOptimalSettings != nullptr && mFnDLSSDSetOptions != nullptr;
-#else
-    if (SL_FAILED(res, mFnIsFeatureSupported(sl::kFeatureDLSS, adapterInfo))) {
-        mDlssRrSupported = false;
-        return false;
+    if (mFnIsFeatureSupported(sl::kFeatureDLSS, adapterInfo) == sl::Result::eOk) {
+        const bool dlssLoaded =
+            (mFnGetFeatureFunction(sl::kFeatureDLSS, "slDLSSGetOptimalSettings", reinterpret_cast<void*&>(mFnDLSSGetOptimalSettings)) == sl::Result::eOk) &&
+            (mFnGetFeatureFunction(sl::kFeatureDLSS, "slDLSSSetOptions", reinterpret_cast<void*&>(mFnDLSSSetOptions)) == sl::Result::eOk) &&
+            (mFnGetFeatureFunction(sl::kFeatureDLSS, "slDLSSGetState", reinterpret_cast<void*&>(mFnDLSSGetState)) == sl::Result::eOk);
+        mDlssSrSupported = dlssLoaded && mFnDLSSGetOptimalSettings != nullptr && mFnDLSSSetOptions != nullptr;
     }
-
-    const bool dlssLoaded =
-        (mFnGetFeatureFunction(sl::kFeatureDLSS, "slDLSSGetOptimalSettings", reinterpret_cast<void*&>(mFnDLSSGetOptimalSettings)) == sl::Result::eOk) &&
-        (mFnGetFeatureFunction(sl::kFeatureDLSS, "slDLSSSetOptions", reinterpret_cast<void*&>(mFnDLSSSetOptions)) == sl::Result::eOk) &&
-        (mFnGetFeatureFunction(sl::kFeatureDLSS, "slDLSSGetState", reinterpret_cast<void*&>(mFnDLSSGetState)) == sl::Result::eOk);
-
-    mDlssRrSupported = dlssLoaded && mFnDLSSGetOptimalSettings != nullptr && mFnDLSSSetOptions != nullptr;
-#endif
+    if (mLogFn != nullptr) {
+        char fbuf[160]{};
+        std::snprintf(fbuf, sizeof(fbuf), "[SL_FEATURES] dlssRr=%d dlssSr=%d", mDlssRrSupported ? 1 : 0, mDlssSrSupported ? 1 : 0);
+        mLogFn(fbuf);
+    }
     if (mFnGetFeatureFunction != nullptr) {
         if (mFnIsFeatureSupported(sl::kFeatureReflex, adapterInfo) == sl::Result::eOk) {
             const bool rOk = (mFnGetFeatureFunction(sl::kFeatureReflex, "slReflexSetOptions", reinterpret_cast<void*&>(mFnReflexSetOptions)) == sl::Result::eOk) &&
@@ -297,8 +287,7 @@ void StreamlineManager::QueryOptimalSettings(
     }
 
 #ifdef VANILLART_HAS_STREAMLINE
-#if VANILLART_LEGACY_RR
-    if (mDlssRrSupported && mFnDLSSDGetOptimalSettings != nullptr && mMode != sl::DLSSMode::eOff) {
+    if (!mUseSrMode && mDlssRrSupported && mFnDLSSDGetOptimalSettings != nullptr && mMode != sl::DLSSMode::eOff) {
         const sl::DLSSDPreset activePreset =
             (mPresetIdx == 0) ? sl::DLSSDPreset::ePresetD :
             (mPresetIdx == 1) ? sl::DLSSDPreset::ePresetE :
@@ -315,7 +304,6 @@ void StreamlineManager::QueryOptimalSettings(
         opts.performancePreset      = activePreset;
         opts.qualityPreset          = activePreset;
         opts.dlaaPreset             = activePreset;
-
         sl::DLSSDOptimalSettings settings{};
         if (mFnDLSSDGetOptimalSettings(opts, settings) == sl::Result::eOk &&
             settings.optimalRenderWidth > 0u && settings.optimalRenderHeight > 0u) {
@@ -323,15 +311,12 @@ void StreamlineManager::QueryOptimalSettings(
             outRenderHeight = settings.optimalRenderHeight;
             return;
         }
-    }
-#else
-    if (mDlssRrSupported && mFnDLSSGetOptimalSettings != nullptr && mMode != sl::DLSSMode::eOff) {
+    } else if (mUseSrMode && mDlssSrSupported && mFnDLSSGetOptimalSettings != nullptr && mMode != sl::DLSSMode::eOff) {
         sl::DLSSOptions opts{};
         opts.mode            = mMode;
         opts.outputWidth     = outputWidth;
         opts.outputHeight    = outputHeight;
         opts.colorBuffersHDR = sl::Boolean::eTrue;
-
         sl::DLSSOptimalSettings settings{};
         if (mFnDLSSGetOptimalSettings(opts, settings) == sl::Result::eOk &&
             settings.optimalRenderWidth > 0u && settings.optimalRenderHeight > 0u) {
@@ -340,7 +325,6 @@ void StreamlineManager::QueryOptimalSettings(
             return;
         }
     }
-#endif
 #endif
 
     ComputeFallbackResolution(mMode, outputWidth, outputHeight, outRenderWidth, outRenderHeight);
@@ -361,7 +345,7 @@ bool StreamlineManager::Evaluate(
     mLastErrorStep = "ok";
     mLastSlResult  = 0;
 
-    if (!mDlssRrSupported) {
+    if (mUseSrMode ? !mDlssSrSupported : !mDlssRrSupported) {
         mLastErrorStep = "not_supported";
         return false;
     }
@@ -422,51 +406,43 @@ bool StreamlineManager::Evaluate(
     mLastOutH = arkeRes.outputHeight;
     const bool isNativeRes = (arkeRes.renderWidth == arkeRes.outputWidth &&
                               arkeRes.renderHeight == arkeRes.outputHeight);
-#if VANILLART_LEGACY_RR
-    const sl::DLSSDPreset activePreset =
-        (mPresetIdx == 0) ? sl::DLSSDPreset::ePresetD :
-        (mPresetIdx == 1) ? sl::DLSSDPreset::ePresetE :
-        (mPresetIdx == 2) ? sl::DLSSDPreset::ePresetF :
-                            sl::DLSSDPreset::eDefault;
-    sl::DLSSDOptions dlssdOpts{};
-    dlssdOpts.mode                   = isNativeRes ? sl::DLSSMode::eDLAA : mMode;
-    dlssdOpts.outputWidth            = arkeRes.outputWidth;
-    dlssdOpts.outputHeight           = arkeRes.outputHeight;
-    dlssdOpts.preExposure            = 1.0f;
-    dlssdOpts.exposureScale          = 1.0f;
-    dlssdOpts.colorBuffersHDR        = sl::Boolean::eTrue;
-    dlssdOpts.normalRoughnessMode    = sl::DLSSDNormalRoughnessMode::eUnpacked;
-    dlssdOpts.worldToCameraView      = ToSlFloat4x4(cam.View());
-    dlssdOpts.cameraViewToWorld      = ToSlFloat4x4(cam.InvView());
-    dlssdOpts.alphaUpscalingEnabled  = sl::Boolean::eFalse;
-    dlssdOpts.dlaaPreset             = activePreset;
-    dlssdOpts.qualityPreset          = activePreset;
-    dlssdOpts.balancedPreset         = activePreset;
-    dlssdOpts.performancePreset      = activePreset;
-    dlssdOpts.ultraPerformancePreset = activePreset;
-
-    if (SL_FAILED(res, mFnDLSSDSetOptions(viewport, dlssdOpts))) {
-        mLastErrorStep = "DLSSDSetOptions";
-        mLastSlResult  = static_cast<int>(res);
-        return false;
+    if (!mUseSrMode) {
+        const sl::DLSSDPreset activePreset =
+            (mPresetIdx == 0) ? sl::DLSSDPreset::ePresetD :
+            (mPresetIdx == 1) ? sl::DLSSDPreset::ePresetE :
+            (mPresetIdx == 2) ? sl::DLSSDPreset::ePresetF :
+                                sl::DLSSDPreset::eDefault;
+        sl::DLSSDOptions dlssdOpts{};
+        dlssdOpts.mode                   = isNativeRes ? sl::DLSSMode::eDLAA : mMode;
+        dlssdOpts.outputWidth            = arkeRes.outputWidth;
+        dlssdOpts.outputHeight           = arkeRes.outputHeight;
+        dlssdOpts.preExposure            = 1.0f;
+        dlssdOpts.exposureScale          = 1.0f;
+        dlssdOpts.colorBuffersHDR        = sl::Boolean::eTrue;
+        dlssdOpts.normalRoughnessMode    = sl::DLSSDNormalRoughnessMode::eUnpacked;
+        dlssdOpts.worldToCameraView      = ToSlFloat4x4(cam.View());
+        dlssdOpts.cameraViewToWorld      = ToSlFloat4x4(cam.InvView());
+        dlssdOpts.alphaUpscalingEnabled  = sl::Boolean::eFalse;
+        dlssdOpts.dlaaPreset             = activePreset;
+        dlssdOpts.qualityPreset          = activePreset;
+        dlssdOpts.balancedPreset         = activePreset;
+        dlssdOpts.performancePreset      = activePreset;
+        dlssdOpts.ultraPerformancePreset = activePreset;
+        if (SL_FAILED(res, mFnDLSSDSetOptions(viewport, dlssdOpts))) {
+            mLastErrorStep = "DLSSDSetOptions"; mLastSlResult = static_cast<int>(res); return false;
+        }
+    } else {
+        sl::DLSSOptions dlssOpts{};
+        dlssOpts.mode            = isNativeRes ? sl::DLSSMode::eDLAA : mMode;
+        dlssOpts.outputWidth     = arkeRes.outputWidth;
+        dlssOpts.outputHeight    = arkeRes.outputHeight;
+        dlssOpts.colorBuffersHDR = sl::Boolean::eTrue;
+        dlssOpts.preExposure     = 1.0f;
+        dlssOpts.exposureScale   = 1.0f;
+        if (SL_FAILED(res, mFnDLSSSetOptions(viewport, dlssOpts))) {
+            mLastErrorStep = "DLSSSetOptions"; mLastSlResult = static_cast<int>(res); return false;
+        }
     }
-#else
-    (void)roughnessRes;
-    (void)specHitDistRes;
-    sl::DLSSOptions dlssOpts{};
-    dlssOpts.mode            = isNativeRes ? sl::DLSSMode::eDLAA : mMode;
-    dlssOpts.outputWidth     = arkeRes.outputWidth;
-    dlssOpts.outputHeight    = arkeRes.outputHeight;
-    dlssOpts.colorBuffersHDR = sl::Boolean::eTrue;
-    dlssOpts.preExposure     = 1.0f;
-    dlssOpts.exposureScale   = 1.0f;
-
-    if (SL_FAILED(res, mFnDLSSSetOptions(viewport, dlssOpts))) {
-        mLastErrorStep = "DLSSSetOptions";
-        mLastSlResult  = static_cast<int>(res);
-        return false;
-    }
-#endif
 
     // 3. Tag all buffers with exact Barrier-Set-2 D3D12_RESOURCE_STATES
     const sl::Extent internalExtent{ 0u, 0u, arkeRes.renderWidth, arkeRes.renderHeight };
@@ -502,38 +478,32 @@ bool StreamlineManager::Evaluate(
         arkeRes.colortex5, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         arkeRes.outputWidth, arkeRes.outputHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
 
-#if VANILLART_LEGACY_RR
-    const sl::ResourceTag tags[] = {
-        sl::ResourceTag(&resColorIn,     sl::kBufferTypeScalingInputColor,   sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resAlbedo,      sl::kBufferTypeAlbedo,               sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resSpecAlbedo,  sl::kBufferTypeSpecularAlbedo,       sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resNormals,     sl::kBufferTypeNormals,              sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resMvec,        sl::kBufferTypeMotionVectors,        sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resDepth,       sl::kBufferTypeDepth,                sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resRoughness,   sl::kBufferTypeRoughness,            sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resSpecHitDist, sl::kBufferTypeSpecularHitDistance,  sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resColorOut,    sl::kBufferTypeScalingOutputColor,  sl::ResourceLifecycle::eValidUntilEvaluate, &nativeExtent),
-    };
-    const sl::Feature evalFeature = sl::kFeatureDLSS_RR;
-#else
-    (void)resAlbedo;
-    (void)resSpecAlbedo;
-    (void)resNormals;
-    (void)resRoughness;
-    (void)resSpecHitDist;
-    const sl::ResourceTag tags[] = {
-        sl::ResourceTag(&resColorIn,  sl::kBufferTypeScalingInputColor,  sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resMvec,     sl::kBufferTypeMotionVectors,      sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resDepth,    sl::kBufferTypeDepth,              sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
-        sl::ResourceTag(&resColorOut, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &nativeExtent),
-    };
-    const sl::Feature evalFeature = sl::kFeatureDLSS;
-#endif
-
-    if (SL_FAILED(res, mFnSetTagForFrame(*frameToken, viewport, tags, static_cast<uint32_t>(std::size(tags)), cmdList))) {
-        mLastErrorStep = "SetTagForFrame";
-        mLastSlResult  = static_cast<int>(res);
-        return false;
+    const sl::Feature evalFeature = mUseSrMode ? sl::kFeatureDLSS : sl::kFeatureDLSS_RR;
+    if (!mUseSrMode) {
+        const sl::ResourceTag tags[] = {
+            sl::ResourceTag(&resColorIn,     sl::kBufferTypeScalingInputColor,   sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resAlbedo,      sl::kBufferTypeAlbedo,               sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resSpecAlbedo,  sl::kBufferTypeSpecularAlbedo,       sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resNormals,     sl::kBufferTypeNormals,              sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resMvec,        sl::kBufferTypeMotionVectors,        sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resDepth,       sl::kBufferTypeDepth,                sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resRoughness,   sl::kBufferTypeRoughness,            sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resSpecHitDist, sl::kBufferTypeSpecularHitDistance,  sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resColorOut,    sl::kBufferTypeScalingOutputColor,   sl::ResourceLifecycle::eValidUntilEvaluate, &nativeExtent),
+        };
+        if (SL_FAILED(res, mFnSetTagForFrame(*frameToken, viewport, tags, static_cast<uint32_t>(std::size(tags)), cmdList))) {
+            mLastErrorStep = "SetTagForFrame"; mLastSlResult = static_cast<int>(res); return false;
+        }
+    } else {
+        const sl::ResourceTag tags[] = {
+            sl::ResourceTag(&resColorIn,  sl::kBufferTypeScalingInputColor,  sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resMvec,     sl::kBufferTypeMotionVectors,      sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resDepth,    sl::kBufferTypeDepth,              sl::ResourceLifecycle::eValidUntilEvaluate, &internalExtent),
+            sl::ResourceTag(&resColorOut, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &nativeExtent),
+        };
+        if (SL_FAILED(res, mFnSetTagForFrame(*frameToken, viewport, tags, static_cast<uint32_t>(std::size(tags)), cmdList))) {
+            mLastErrorStep = "SetTagForFrame"; mLastSlResult = static_cast<int>(res); return false;
+        }
     }
 
     // 4. Evaluate DLSS SR (or legacy RR) on Bedrock's graphics command list
@@ -586,27 +556,22 @@ void StreamlineManager::FreeViewportResources() {
     mLastFreeRes2   = -999;
     if (mDeviceAttached && mFnFreeResources != nullptr) {
         const sl::ViewportHandle viewport(0u);
-#if VANILLART_LEGACY_RR
-        mLastFreeRes1 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS_RR, viewport));
-        if (mFnDLSSDSetOptions != nullptr) {
-            sl::DLSSDOptions offOpts{};
-            offOpts.mode         = sl::DLSSMode::eOff;
-            offOpts.outputWidth  = mLastOutW;
-            offOpts.outputHeight = mLastOutH;
-            mLastFreeOffRes      = static_cast<int>(mFnDLSSDSetOptions(viewport, offOpts));
+        if (mDlssRrSupported) {
+            mLastFreeRes1 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS_RR, viewport));
+            if (mFnDLSSDSetOptions != nullptr) {
+                sl::DLSSDOptions offOpts{}; offOpts.mode = sl::DLSSMode::eOff; offOpts.outputWidth = mLastOutW; offOpts.outputHeight = mLastOutH;
+                mLastFreeOffRes = static_cast<int>(mFnDLSSDSetOptions(viewport, offOpts));
+            }
+            mLastFreeRes2 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS_RR, viewport));
         }
-        mLastFreeRes2 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS_RR, viewport));
-#else
-        mLastFreeRes1 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS, viewport));
-        if (mFnDLSSSetOptions != nullptr) {
-            sl::DLSSOptions offOpts{};
-            offOpts.mode         = sl::DLSSMode::eOff;
-            offOpts.outputWidth  = mLastOutW;
-            offOpts.outputHeight = mLastOutH;
-            mLastFreeOffRes      = static_cast<int>(mFnDLSSSetOptions(viewport, offOpts));
+        if (mDlssSrSupported) {
+            (void)mFnFreeResources(sl::kFeatureDLSS, viewport);
+            if (mFnDLSSSetOptions != nullptr) {
+                sl::DLSSOptions offOpts{}; offOpts.mode = sl::DLSSMode::eOff; offOpts.outputWidth = mLastOutW; offOpts.outputHeight = mLastOutH;
+                (void)mFnDLSSSetOptions(viewport, offOpts);
+            }
+            (void)mFnFreeResources(sl::kFeatureDLSS, viewport);
         }
-        mLastFreeRes2 = static_cast<int>(mFnFreeResources(sl::kFeatureDLSS, viewport));
-#endif
         // Pump sl.common garbage collector (GPU queue is already flushed idle before FreeViewportResources)
         for (uint32_t i = 0u; i < 4u; ++i) {
             OnBeforePresent(nullptr, 0u, 0u);
@@ -687,15 +652,13 @@ void StreamlineManager::Shutdown() {
     mFnReflexSleep            = nullptr;
     mFnReflexGetState         = nullptr;
     mFnPCLSetMarker           = nullptr;
-#if VANILLART_LEGACY_RR
     mFnDLSSDGetOptimalSettings = nullptr;
     mFnDLSSDSetOptions         = nullptr;
     mFnDLSSDGetState           = nullptr;
-#else
     mFnDLSSGetOptimalSettings  = nullptr;
     mFnDLSSSetOptions          = nullptr;
     mFnDLSSGetState            = nullptr;
-#endif
+    mDlssSrSupported           = false;
 #endif
 }
 

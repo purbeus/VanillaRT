@@ -418,6 +418,15 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 }
                 ImGui::Separator();
 
+                const char* pipeModes[] = { "Path Traced (DLSS-RR)", "Ray Traced (World-Texel + SR/Native)" };
+                changed |= ImGui::Combo("Lighting Pipeline", &s.lightingPipeline, pipeModes, 2);
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Path Traced: per-pixel Monte Carlo + DLSS-RR.\nRay Traced: deduplicated world-space texel rays + hybrid denoiser + DLSS-SR or 1:1 Native."); }
+                if (s.lightingPipeline == 1) {
+                    const char* wtRes[] = { "8x8 / Block (Fastest / Chunky Retro)", "16x16 / Block (Balanced / Exact MC)", "32x32 / Block (Ultra / Sub-Texel)" };
+                    changed |= ImGui::Combo("World Texel Resolution", &s.worldTexelRes, wtRes, 3);
+                    changed |= ImGui::Checkbox("Enable DLSS Super Resolution (OFF = 1:1 Native)", &s.enableRtDlssSr);
+                    changed |= ImGui::Checkbox("Smooth Coplanar Texel Blend", &s.worldTexelSmooth);
+                }
                 const char* dlssModes[] = { "Ultra Performance", "Performance (1080p 3050)", "Balanced", "Quality", "DLAA (Native)" };
                 changed |= ImGui::Combo("DLSS Upscaling Mode", &s.dlssMode, dlssModes, 5);
                 changed |= ImGui::Checkbox("Enable DLSS Ray Reconstruction", &s.enableDlssRr);

@@ -23,6 +23,8 @@ std::string TrimStr(const std::string& s) {
 
 void ClampSettings(VanillaRTSettings& s) noexcept {
     s.dlssMode             = std::clamp(s.dlssMode, 0, 4);
+    s.lightingPipeline     = std::clamp(s.lightingPipeline, 0, 1);
+    s.worldTexelRes        = std::clamp(s.worldTexelRes, 0, 2);
     s.dlssRrPreset         = std::clamp(s.dlssRrPreset, 0, 3);
     s.reflexMode           = std::clamp(s.reflexMode, 0, 2);
     s.postAaMode           = std::clamp(s.postAaMode, 0, 2);
@@ -312,6 +314,10 @@ bool SettingsStore::Save() const {
     auto bStr = [](bool v) { return v ? "true" : "false"; };
     out << "{\n";
     out << "  \"enableDlssRr\": " << bStr(s.enableDlssRr) << ",\n";
+    out << "  \"lightingPipeline\": " << s.lightingPipeline << ",\n";
+    out << "  \"worldTexelRes\": " << s.worldTexelRes << ",\n";
+    out << "  \"enableRtDlssSr\": " << bStr(s.enableRtDlssSr) << ",\n";
+    out << "  \"worldTexelSmooth\": " << bStr(s.worldTexelSmooth) << ",\n";
     out << "  \"dlssMode\": " << s.dlssMode << ",\n";
     out << "  \"dlssRrPreset\": " << s.dlssRrPreset << ",\n";
     out << "  \"reflexMode\": " << s.reflexMode << ",\n";
@@ -533,6 +539,10 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     };
 
     getBool("enableDlssRr", out.enableDlssRr);
+    getInt("lightingPipeline", out.lightingPipeline);
+    getInt("worldTexelRes", out.worldTexelRes);
+    getBool("enableRtDlssSr", out.enableRtDlssSr);
+    getBool("worldTexelSmooth", out.worldTexelSmooth);
     getInt("dlssMode", out.dlssMode);
     getInt("dlssRrPreset", out.dlssRrPreset);
     getInt("reflexMode", out.reflexMode);

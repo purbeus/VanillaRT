@@ -17,9 +17,7 @@
 #include <sl_consts.h>
 #include <sl_dlss.h>
 #include <sl_reflex.h>
-#if VANILLART_LEGACY_RR
 #include <sl_dlss_d.h>
-#endif
 #else
 namespace sl {
 enum class DLSSMode : uint32_t {
@@ -105,6 +103,10 @@ public:
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
     [[nodiscard]] bool IsDeviceAttached() const noexcept { return mDeviceAttached; }
     [[nodiscard]] bool IsDLSSRRSupported() const noexcept { return mDlssRrSupported; }
+    [[nodiscard]] bool IsDLSSSRSupported() const noexcept { return mDlssSrSupported; }
+    void SetUseSrMode(bool useSr) noexcept { mUseSrMode = useSr; }
+    [[nodiscard]] bool UseSrMode() const noexcept { return mUseSrMode; }
+    [[nodiscard]] bool IsActiveUpscalerSupported() const noexcept { return mUseSrMode ? mDlssSrSupported : mDlssRrSupported; }
     [[nodiscard]] const char* LastErrorStep() const noexcept { return mLastErrorStep; }
     [[nodiscard]] int LastSlResult() const noexcept { return mLastSlResult; }
     [[nodiscard]] int LastFreeRes1() const noexcept { return mLastFreeRes1; }
@@ -136,6 +138,8 @@ private:
     bool         mInitialized     = false;
     bool         mDeviceAttached  = false;
     bool         mDlssRrSupported = false;
+    bool         mDlssSrSupported = false;
+    bool         mUseSrMode       = false;
     bool         mReflexSupported = false;
     bool         mPclSupported    = false;
 
@@ -163,15 +167,12 @@ private:
     PFun_slReflexGetState*     mFnReflexGetState     = nullptr;
     PFun_slPCLSetMarker*       mFnPCLSetMarker       = nullptr;
 
-#if VANILLART_LEGACY_RR
     PFun_slDLSSDGetOptimalSettings* mFnDLSSDGetOptimalSettings = nullptr;
     PFun_slDLSSDSetOptions*         mFnDLSSDSetOptions         = nullptr;
     PFun_slDLSSDGetState*           mFnDLSSDGetState           = nullptr;
-#else
     PFun_slDLSSGetOptimalSettings*  mFnDLSSGetOptimalSettings  = nullptr;
     PFun_slDLSSSetOptions*          mFnDLSSSetOptions          = nullptr;
     PFun_slDLSSGetState*            mFnDLSSGetState            = nullptr;
-#endif
 #endif
 };
 

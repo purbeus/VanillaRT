@@ -519,12 +519,20 @@ void RayQueryLightingPass::Dispatch(
                          ((tuning.halfRateGi && tuning.enableDlssRr) ? abi::kTexelCacheFlagHalfRateGi : 0u) |
                          (hook::RenderDragonFrontend::Instance().CurrentFrameHasForwardSplice() ? abi::kTexelCacheFlagHasForwardHdr : 0u) |
                          ((resizeFramesLeft >= 3u) ? abi::kTexelCacheFlagFreezeSharcWrites : 0u);
+        static int sPrevRtPipe = -1, sPrevRtRes = -1;
+        if (sPrevRtPipe != tuning.lightingPipeline || sPrevRtRes != tuning.worldTexelRes) {
+            sPrevRtPipe = tuning.lightingPipeline; sPrevRtRes = tuning.worldTexelRes;
+            tcParams.flags |= abi::kTexelCacheFlagForceReset;
+        }
         tcParams.perfFlags =
             ((static_cast<uint32_t>(std::clamp(tuning.directLightSamples, 0, 2)) & 3u) << 0u) |
             ((static_cast<uint32_t>(std::clamp(tuning.volumetricQuality,  0, 2)) & 3u) << 2u) |
             ((static_cast<uint32_t>(std::clamp(tuning.reflectionQuality,  0, 2)) & 3u) << 4u) |
             ((static_cast<uint32_t>(std::clamp(tuning.sharcUpdateRate,    0, 2)) & 3u) << 6u) |
-            (tuning.entityMotionVectors ? (1u << 8u) : 0u);
+            (tuning.entityMotionVectors ? (1u << 8u) : 0u) |
+            ((tuning.lightingPipeline == 1) ? (1u << 9u) : 0u) |
+            ((static_cast<uint32_t>(std::clamp(tuning.worldTexelRes, 0, 2)) & 3u) << 10u) |
+            (tuning.worldTexelSmooth ? (1u << 12u) : 0u);
         tcParams.bayerLevels       = tuning.bayerLevels;
         tcParams.shadowSoftness    = tuning.shadowSoftness;
         tcParams.blocklightTint[0] = tuning.blocklightR;

@@ -601,7 +601,7 @@ void FinalPostPass::Dispatch(
     cb.depthInverted = fc.depthInverted;
     const bool smoothPt = (settings.renderType == 1);
     cb.flags =
-        ((!smoothPt && settings.enablePostDlssSnap)     ? (1u << 0) : 0u) |
+        ((!smoothPt && settings.lightingPipeline == 0 && settings.enablePostDlssSnap) ? (1u << 0) : 0u) |
         ((!smoothPt && settings.enableGeneratedNormals) ? (1u << 1) : 0u) |
         (settings.enableBloom            ? (1u << 2) : 0u) |
         (settings.enableUnderwaterFx     ? (1u << 3) : 0u) |
