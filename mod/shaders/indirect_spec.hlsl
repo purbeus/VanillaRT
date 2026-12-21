@@ -221,7 +221,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         float3 netherAmbient  = lerp(netherBaseFill, g_BiomeFogParams.rgb, 0.45) * (0.085 * g_WaterTuningB.w) * biomeAmb;
         stochIrr += netherAmbient;
     } else if (dimId == 2u) {
-        stochIrr += g_BiomeFogParams.rgb * (0.035 * g_WaterTuningB.w) * biomeAmb;
+        stochIrr += float3(0.010, 0.005, 0.020) * (0.45 * g_WaterTuningB.w) * biomeAmb;
     } else {
         // Subtle per-biome cave/overhang ambient floor modulation (1.0 = neutral)
         stochIrr += float3(0.004, 0.005, 0.006) * g_WaterTuningB.w * biomeAmb;
@@ -298,12 +298,13 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float3 V_spec       = ((g_CacheFlags & TEXEL_CACHE_FLAG_PRE_DLSS_SHADOW_SNAP) != 0u && dot(snapRel, snapRel) > 1e-6) ? normalize(-snapRel) : V;
     uint   reflQ        = GetReflectionQuality();
     float  reflMaxDist  = (reflQ >= 2u) ? 72.0 : ((reflQ == 1u) ? 40.0 : 0.0);
-    float  reflRoughMax = rtMode ? ((reflQ >= 2u) ? 0.24 : 0.18) : ((reflQ >= 2u) ? 0.44 : 0.36);
+    float  reflRoughMax = rtMode ? ((reflQ >= 2u) ? 0.42 : 0.36) : ((reflQ >= 2u) ? 0.44 : 0.36);
     float  reflFadeW    = 0.14;
     float  reflActive   = 0.0;
     float3 specReflRad  = 0.0;
     if (reflMaxDist > 0.0 && roughness < reflRoughMax && distToCam <= reflMaxDist) {
-        float3 H     = (roughness <= 0.04) ? N : SampleGGXVNDF(V_spec, N, roughness, NextFloat2(rng));
+        float  effReflR = rtMode ? (roughness * 0.22) : roughness;
+        float3 H        = (effReflR <= 0.04) ? N : SampleGGXVNDF(V_spec, N, effReflR, NextFloat2(rng));
         float3 L     = reflect(-V_spec, H);
         float  fadeR = saturate((reflRoughMax - roughness) * rcp(reflFadeW));
         reflActive   = fadeR;
@@ -355,13 +356,10 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         float3 biomeAmb  = g_BiomeFogParams.rgb * (0.058 * (0.55 + 0.45 * saturate(N.y * 0.5 + 0.5)) + 0.014 * (1.0 - abs(N.y)));
         radiance        += albedo * (lavaGlow + biomeAmb) * kD;
     } else if (dimId == 2u) {
-        // v1.3 W3: End floating-island void underglow + cosmic starlight ambient + End Flash ambient bounce
-        float  voidProx   = 0.65 + 0.35 * exp(-max(worldPos.y - 42.0, 0.0) * 0.025);
-        float  underDirE  = saturate(max(0.0, -N.y) * 0.82 + (1.0 - abs(N.y)) * 0.28);
-        float3 voidBounce = float3(0.055, 0.024, 0.110) * (voidProx * underDirE);
-        float3 starAmb    = float3(0.048, 0.036, 0.072) * ((0.45 + 0.55 * saturate(N.y * 0.5 + 0.5)) * (0.35 + 0.65 * skyVis));
-        float3 flashAmb   = g_EndFlashColorAndPhase.rgb * (g_EndFlashDirAndIntensity.w * 0.055 * (0.30 + 0.70 * skyVis));
-        radiance         += albedo * (voidBounce + starAmb + flashAmb) * kD;
+        // v1.3 W3c: Void underglow removed for dark cosmic End void; subtle starlight + End Flash bounce only
+        float3 starAmb  = float3(0.012, 0.009, 0.020) * ((0.45 + 0.55 * saturate(N.y * 0.5 + 0.5)) * (0.35 + 0.65 * skyVis));
+        float3 flashAmb = g_EndFlashColorAndPhase.rgb * (g_EndFlashDirAndIntensity.w * 0.050 * (0.30 + 0.70 * skyVis));
+        radiance       += albedo * (starAmb + flashAmb) * kD;
     }
     // 1.2 Painterly Aerial Color Perspective (chromatic cool-shadow depth separation on distant terrain)
     if (dimId == 0u && g_ArtColorB.w > 0.005 && distToCam > 18.0 && skyVis > 0.05) {

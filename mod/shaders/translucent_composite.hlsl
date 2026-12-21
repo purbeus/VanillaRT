@@ -130,7 +130,7 @@ float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
     if (dimId == 2u) {
         float distScale = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25);
         float fogFrac   = clamp(1.0 - exp(-max(dist - 14.0, 0.0) * 0.010 * distScale), 0.0, 0.88);
-        return lerp(col, g_BiomeFogParams.rgb * 0.16, fogFrac);
+        return lerp(col, float3(0.0065, 0.0024, 0.0145), fogFrac);
     }
     float outdoor = smoothstep(0.06, 0.32, skyVis);
     if (outdoor <= 0.01) return col;

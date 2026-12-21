@@ -201,11 +201,11 @@ float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float 
         float3 eDir      = normalize(worldPos - g_CameraPos.xyz);
         float  distScale = clamp(g_BiomeFogParams.w, 0.40, 1.50) * clamp(0.65 + g_FogParams.y * 0.32, 0.35, 1.35);
         float  fogFrac   = clamp(1.0 - exp(-max(distToCam - 24.0, 0.0) * 0.0062 * distScale), 0.0, 0.82);
-        float3 endHor    = max(g_BiomeFogParams.rgb * 0.24, float3(0.042, 0.018, 0.088));
-        float3 endZen    = float3(0.014, 0.006, 0.036);
-        float3 endLow    = float3(0.008, 0.003, 0.020);
-        float3 endHaze   = (eDir.y >= 0.0) ? lerp(endHor, endZen, smoothstep(0.0, 0.65, eDir.y)) : lerp(endHor, endLow, smoothstep(0.0, -0.45, eDir.y));
-        endHaze         += float3(0.085, 0.024, 0.165) * (g_EndFlashColorAndPhase.w * 0.45);
+        float3 endHor    = float3(0.0095, 0.0035, 0.0210);
+        float3 endZen    = float3(0.0020, 0.0008, 0.0052);
+        float3 endLow    = float3(0.0012, 0.0004, 0.0030);
+        float3 endHaze   = (eDir.y >= 0.0) ? lerp(endHor, endZen, smoothstep(0.0, 0.55, eDir.y)) : lerp(endHor, endLow, smoothstep(0.0, -0.40, eDir.y));
+        endHaze         += float3(0.042, 0.012, 0.088) * (g_EndFlashColorAndPhase.w * 0.35);
         return lerp(radiance, endHaze, fogFrac);
     }
     float outdoor = smoothstep(0.06, 0.32, skyVis);

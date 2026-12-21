@@ -294,7 +294,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         // w82: Ender Chest / Beacon block-entity pixels (entityMask == 0.75); recover voxel block class.
         uint3 vcEnt = uint3(int3(floor(worldPos - origWorldN * 0.08))) & 255u;
         uint  eCls  = g_VoxelBlockIdTex.Load(int4(int3(vcEnt), 0));
-        if (eCls == 13u || eCls == 25u || eCls == 56u) {
+        if (eCls == 12u || eCls == 13u || eCls == 25u || eCls == 56u || eCls == 59u) {
             blkClass = eCls;
         }
     }
@@ -406,6 +406,17 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             ipbrF0  = float3(0.032, 0.032, 0.032);
             ipbrR   = 0.62;
             ipbrEmT = (blkClass == 55u) ? 14u : 11u;
+        }
+    } else if (blkClass == 59u) {
+        if (sPeak > 0.14) {
+            linearAlbedo = lerp(linearAlbedo, float3(0.56, 0.10, 0.98) * max(sPeak, 0.52), 0.88);
+            ipbrF0       = float3(0.04, 0.04, 0.04);
+            ipbrR        = 0.42;
+            ipbrEmT      = 12u;
+        } else {
+            linearAlbedo = lerp(linearAlbedo, float3(0.028, 0.010, 0.055), 0.70);
+            ipbrF0       = float3(0.075, 0.055, 0.110);
+            ipbrR        = 0.28;
         }
     } else if (blkClass >= 11u && blkClass <= 25u) {
         // Emitter blocks: trust native MERS emissive from gbuf0Uint16.x; only suppress lower wooden torch sticks

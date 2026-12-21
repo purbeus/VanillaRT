@@ -445,22 +445,23 @@ float3 EvaluateBlockyVerticalAurora(
         float angB  = (floor(azNorm * kColsB) + 0.5) * (6.2831853 / kColsB);
         float yQ    = (floor(dir.y * 44.0) + 0.5) * (1.0 / 44.0);
         float yEval = lerp(dir.y, yQ, 0.85);
-        float waveA = 0.50 + 0.24 * sin(angA * 3.0 + tSlow * 0.85) + 0.18 * sin(angA * 7.0 - tSlow * 0.62 + 1.40) + 0.14 * sin(angA * 13.0 + tSlow * 0.45 + 2.90);
-        float pillarA = smoothstep(0.36, 0.88, waveA);
+        float tEnd  = timeSec * 0.24;
+        float waveA = 0.50 + 0.24 * sin(angA * 3.0 + tEnd * 1.15) + 0.18 * sin(angA * 7.0 - tEnd * 0.82 + 1.40) + 0.14 * sin(angA * 13.0 + tEnd * 0.58 + 2.90);
+        float pillarA = smoothstep(0.40, 0.90, waveA);
         pillarA *= pillarA;
-        float waveB = 0.50 + 0.28 * sin(angB * 2.0 - tSlow * 0.50 + 0.90) + 0.20 * sin(angB * 5.0 + tSlow * 0.38 + 2.10);
-        float veilB = smoothstep(0.28, 0.86, waveB);
-        float colHeight = lerp(0.36, 0.86, saturate(0.50 + 0.34 * sin(angA * 5.0 + tSlow * 0.35 + 1.10) + 0.24 * sin(angA * 11.0 - tSlow * 0.28 + 3.20)));
+        float waveB = 0.50 + 0.28 * sin(angB * 2.0 - tEnd * 0.65 + 0.90) + 0.20 * sin(angB * 5.0 + tEnd * 0.48 + 2.10);
+        float veilB = smoothstep(0.32, 0.88, waveB);
+        float colHeight = lerp(0.32, 0.78, saturate(0.50 + 0.34 * sin(angA * 5.0 + tEnd * 0.45 + 1.10) + 0.24 * sin(angA * 11.0 - tEnd * 0.36 + 3.20)));
         float vBase  = smoothstep(-0.14, 0.10, yEval);
         float vTopA  = 1.0 - smoothstep(0.14, colHeight, yEval);
-        float vTopB  = 1.0 - smoothstep(0.06, 0.50, yEval);
-        float vBelly = exp(-pow((yEval - 0.16) * 3.2, 2.0));
-        float curtain = (pillarA * vTopA * (0.62 + 0.52 * vBelly) + veilB * vTopB * 0.40) * vBase;
-        curtain *= (0.84 + 0.16 * sin(angA * 37.0 + tSlow * 0.40));
-        float3 col = lerp(float3(0.16, 0.03, 0.30), float3(0.42, 0.13, 0.64), smoothstep(0.04, 0.52, curtain));
-        col = lerp(col, float3(0.72, 0.42, 0.90), smoothstep(0.52, 1.02, curtain) * 0.68);
-        float flashBoost = 1.0 + saturate(endFlashIntensity) * 0.35;
-        return col * (curtain * 0.58 * max(auroraStrength, 0.75) * flashBoost);
+        float vTopB  = 1.0 - smoothstep(0.06, 0.46, yEval);
+        float vBelly = exp(-pow((yEval - 0.15) * 3.4, 2.0));
+        float curtain = (pillarA * vTopA * (0.60 + 0.48 * vBelly) + veilB * vTopB * 0.36) * vBase;
+        curtain *= (0.82 + 0.18 * sin(angA * 37.0 + tEnd * 0.95));
+        float3 col = lerp(float3(0.065, 0.014, 0.130), float3(0.175, 0.042, 0.285), smoothstep(0.06, 0.55, curtain));
+        col = lerp(col, float3(0.30, 0.11, 0.46), smoothstep(0.55, 1.00, curtain) * 0.50);
+        float flashBoost = 1.0 + saturate(endFlashIntensity) * 0.45;
+        return col * (curtain * 0.32 * max(auroraStrength, 0.70) * flashBoost);
     }
 
     // Overworld: Slowly shifting & rippling overhead auroral ribbons (d.y 0.06..0.88) in crisp vertical pixel rays
@@ -594,16 +595,16 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     if (dimId >= 1.5) {
         // v1.3 W3b: Vivid cosmic End sky (violet-indigo void, luminous horizon nebula, vertical curtains, crisp stars)
         float  timeS   = float(g_FrameIndex & 0xFFFFu) * 0.016667;
-        float3 endHor  = max(g_BiomeFogParams.rgb * 0.24, float3(0.042, 0.018, 0.088));
-        float3 endZen  = float3(0.014, 0.006, 0.036);
-        float3 endLow  = float3(0.008, 0.003, 0.020);
+        float3 endHor  = float3(0.0095, 0.0035, 0.0210);
+        float3 endZen  = float3(0.0020, 0.0008, 0.0052);
+        float3 endLow  = float3(0.0012, 0.0004, 0.0030);
         float3 endVoid = (d.y >= 0.0)
-            ? lerp(endHor, endZen, smoothstep(0.0, 0.65, d.y))
-            : lerp(endHor, endLow, smoothstep(0.0, -0.45, d.y));
-        float  nebBand = exp(-abs(d.y - 0.06) * 4.2);
-        float  nebWisp = 0.5 + 0.5 * sin(d.x * 4.4 - d.z * 3.1 + timeS * 0.08) * cos(d.z * 5.6 + d.y * 7.2 - timeS * 0.06);
-        endVoid       += lerp(float3(0.038, 0.012, 0.082), float3(0.018, 0.048, 0.074), nebWisp) * (nebBand * (0.50 + 0.50 * nebWisp));
-        endVoid       += float3(0.085, 0.024, 0.165) * (g_EndFlashColorAndPhase.w * 0.45);
+            ? lerp(endHor, endZen, smoothstep(0.0, 0.55, d.y))
+            : lerp(endHor, endLow, smoothstep(0.0, -0.40, d.y));
+        float  nebBand = exp(-abs(d.y - 0.05) * 4.8);
+        float  nebWisp = 0.5 + 0.5 * sin(d.x * 4.4 - d.z * 3.1 + timeS * 0.16) * cos(d.z * 5.6 + d.y * 7.2 - timeS * 0.12);
+        endVoid       += lerp(float3(0.0070, 0.0018, 0.0155), float3(0.0035, 0.0065, 0.0140), nebWisp) * (nebBand * (0.45 + 0.55 * nebWisp));
+        endVoid       += float3(0.042, 0.012, 0.088) * (g_EndFlashColorAndPhase.w * 0.35);
         float3 aurEnd  = EvaluateBlockyVerticalAurora(d, timeS, 2u, g_CloudShapeMotion.w, g_EndFlashDirAndIntensity.w, 1.0);
         endVoid       += aurEnd;
         float crushEnd = ResolveSkyCrushLevels(skySteps);
@@ -611,7 +612,7 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
             int2   endCell  = SkySpherePixelCoords(d, SkyDitherGridRes());
             float3 endCrush = ApplyPerceptualBayerCrushRGB(endVoid, uint2(endCell), crushEnd);
             float  endLum   = dot(endVoid, float3(0.2126, 0.7152, 0.0722));
-            endVoid         = lerp(endVoid, endCrush, smoothstep(0.012, 0.045, endLum));
+            endVoid         = lerp(endVoid, endCrush, smoothstep(0.004, 0.022, endLum));
         }
         float  aurLum  = dot(aurEnd, float3(0.2126, 0.7152, 0.0722));
         endVoid       += EvaluateMultiDepthStars(d, 1.0, max(g_SkyTuningA.x, 0.85), 0.0, timeS, aurLum) * 1.15;

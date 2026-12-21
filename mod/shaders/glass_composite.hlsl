@@ -88,7 +88,7 @@ float3 ShadeHitG(float3 hitWorld, float3 hitN, float hitDist, out float outSkyVi
 float3 ApplyFogG(float3 col, float3 worldPos, float dist, float skyVis) {
     uint dimId = uint(round(g_BiomeSkyHorizonTint.w));
     if (dimId == 1u) { float ds = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25); return lerp(col, g_BiomeFogParams.rgb * 0.19, clamp(1.0 - exp(-max(dist - 9.0, 0.0) * 0.013 * ds), 0.0, 0.86)); }
-    if (dimId == 2u) { float ds = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25); return lerp(col, g_BiomeFogParams.rgb * 0.16, clamp(1.0 - exp(-max(dist - 14.0, 0.0) * 0.010 * ds), 0.0, 0.88)); }
+    if (dimId == 2u) { float ds = max(g_BiomeFogParams.w, 0.25) * max(g_FogParams.y * 0.85, 0.25); return lerp(col, float3(0.0065, 0.0024, 0.0145), clamp(1.0 - exp(-max(dist - 14.0, 0.0) * 0.010 * ds), 0.0, 0.88)); }
     float outdoor = smoothstep(0.06, 0.32, skyVis); float3 viewDir = normalize(worldPos - g_CameraPos.xyz);
     float3 fogCol = EvaluateSkyNoCloudsEx(normalize(float3(viewDir.x, clamp(viewDir.y, 0.02, 0.35), viewDir.z)), 0.0, g_SkyCloudParams.y);
     float dayMidW = smoothstep(0.06, 0.35, g_SunRadiance.w);

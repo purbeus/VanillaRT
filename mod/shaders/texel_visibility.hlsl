@@ -40,6 +40,7 @@ void CSVisibility(uint3 dtid : SV_DispatchThreadID) {
         if (pSlot != TEXEL_SLOT_INVALID) {
             uint pAge = UnpackAge(g_TexelCache[pSlot].age16_lastFrame16);
             if (pAge < 4u || ((pSlot & 7u) == (g_FrameIndex & 7u))) {
+                if (g_SharcWorkList[SHARC_WORK_COUNT_IDX].x < (SHARC_MAX_WORK_ITEMS - 2048u)) {
                 uint prevP = 0u;
                 InterlockedOr(g_TexelCache[pSlot].sampleCount, 0x80000000u, prevP);
                 if ((prevP & 0x80000000u) == 0u) {
@@ -48,6 +49,7 @@ void CSVisibility(uint3 dtid : SV_DispatchThreadID) {
                     if (wIdx < SHARC_MAX_WORK_ITEMS) {
                         g_SharcWorkList[wIdx] = uint2(PackSlotLod(pSlot, 7u), (px.x & 0xFFFFu) | ((px.y & 0xFFFFu) << 16u));
                     }
+                }
                 }
             }
         }
@@ -67,6 +69,7 @@ void CSVisibility(uint3 dtid : SV_DispatchThreadID) {
             if (GetWorldTexelResTier() >= 2u && mask < 3u) mask = (mask << 1u) | 1u;
             if (mask > 0u && ((fSlot & mask) != (g_FrameIndex & mask))) return;
         }
+        if (g_SharcWorkList[SHARC_WORK_COUNT_IDX].x >= (SHARC_MAX_WORK_ITEMS - 1024u)) return;
         uint prevF = 0u;
         InterlockedOr(g_TexelCache[fSlot].sampleCount, 0x80000000u, prevF);
         if ((prevF & 0x80000000u) == 0u) {

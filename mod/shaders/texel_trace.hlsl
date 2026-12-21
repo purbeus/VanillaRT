@@ -143,6 +143,14 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
     snapDelta -= geoN * dot(snapDelta, geoN);
     float3 snappedWorld = worldPos + snapDelta;
     float  tBias = max(0.020, distToCam * 0.0009 + distToCam * distToCam * 0.000018);
+    if (isFineRt && GetWorldTexelResTier() >= 2u && effLod == 1u) {
+        uint qIdx = g_FrameIndex & 3u;
+        float3 qU = (abs(geoN.x) > 0.5) ? float3(0,0,1) : float3(1,0,0);
+        float3 qV = (abs(geoN.y) > 0.5) ? float3(0,0,1) : float3(0,1,0);
+        float qOffU = ((qIdx & 1u) != 0u) ? 0.015625 : -0.015625;
+        float qOffV = ((qIdx & 2u) != 0u) ? 0.015625 : -0.015625;
+        snappedWorld += qU * qOffU + qV * qOffV;
+    }
     float3 originRel = (snappedWorld - g_CameraPos.xyz) + geoN * tBias;
 
     uint rng = InitRng(uint2(slot & 0xFFFFu, (slot >> 16u) & 0xFFFFu), g_FrameIndex);
@@ -168,7 +176,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
 
     // 2. Local Emissives: Top-2 opaque-shadowed local grid + 1 RIS cell tail (feeds 2nd-bounce diffuse GI only)
     float3 blScale = g_BlocklightTint.rgb * g_BlocklightTint.w;
-    uint topIds[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };
+    uint topIds[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
     bool hasTopGrid = (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u);
     bool cellOverflow = false;
     bool inGrid = false;
@@ -177,9 +185,9 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
         if (all(tc >= 0) && all(tc < int3(32, 32, 32))) {
             inGrid = true;
             uint cBase = (uint(tc.z) * 1024u + uint(tc.y) * 32u + uint(tc.x)) * 256u;
-            uint bestId[2] = { 0xFFFFFFFFu, 0xFFFFFFFFu };
-            float bestSc[2] = { 0.0, 0.0 };
-            float3 bestC[2] = { float3(0,0,0), float3(0,0,0) };
+            uint bestId[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            float bestSc[4] = { 0.0, 0.0, 0.0, 0.0 };
+            float3 bestC[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
             uint tailSlot = 0xFFFFFFFFu; float tailWSum = 0.0, tailTarget = 0.0; float3 tailC = 0.0;
             [loop] for (uint b = 0u; b < 2u; ++b) {
                 uint bOff = (b == 0u) ? 0u : 192u;
@@ -204,13 +212,15 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                     float3 contrib = (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * ((win * win) * rcp(d2 + 0.55) * nl);
                     float sc = dot(contrib, float3(0.2126, 0.7152, 0.0722));
                     uint evSlot = lSlot; float evSc = sc; float3 evC = contrib;
-                    if (sc > bestSc[1]) {
-                        evSlot = bestId[1]; evSc = bestSc[1]; evC = bestC[1];
-                        bestSc[1] = sc; bestId[1] = lSlot; bestC[1] = contrib;
-                        if (bestSc[1] > bestSc[0]) {
-                            float ts = bestSc[0]; bestSc[0] = bestSc[1]; bestSc[1] = ts;
-                            uint ti = bestId[0]; bestId[0] = bestId[1]; bestId[1] = ti;
-                            float3 tc3 = bestC[0]; bestC[0] = bestC[1]; bestC[1] = tc3;
+                    if (sc > bestSc[3]) {
+                        evSlot = bestId[3]; evSc = bestSc[3]; evC = bestC[3];
+                        bestSc[3] = sc; bestId[3] = lSlot; bestC[3] = contrib;
+                        [unroll] for (uint s = 3u; s > 0u; --s) {
+                            if (bestSc[s] > bestSc[s - 1u]) {
+                                float ts = bestSc[s - 1u]; bestSc[s - 1u] = bestSc[s]; bestSc[s] = ts;
+                                uint ti = bestId[s - 1u]; bestId[s - 1u] = bestId[s]; bestId[s] = ti;
+                                float3 tc3 = bestC[s - 1u]; bestC[s - 1u] = bestC[s]; bestC[s] = tc3;
+                            }
                         }
                     }
                     if (evSlot != 0xFFFFFFFFu && evSc > 0.002) {
@@ -219,12 +229,23 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                     }
                 }
             }
-            [loop] for (uint m = 0u; m < 2u; ++m) {
+            uint nTraceTop = isFineRt ? 4u : 2u;
+            if (!isFineRt) {
+                [unroll] for (uint ei = 2u; ei < 4u; ++ei) {
+                    if (bestId[ei] != 0xFFFFFFFFu && bestSc[ei] > 0.002) {
+                        tailWSum += bestSc[ei];
+                        if (NextFloat(rng) * tailWSum < bestSc[ei]) { tailSlot = bestId[ei]; tailTarget = bestSc[ei]; tailC = bestC[ei]; }
+                    }
+                }
+            }
+            [loop] for (uint m = 0u; m < nTraceTop; ++m) {
                 uint lSlot = bestId[m];
                 if (lSlot == 0xFFFFFFFFu || distToCam > 88.0) break;
                 topIds[m] = lSlot;
                 EmissiveLight cl = g_EmissiveLights[lSlot];
-                float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
+                float3 xiS = float3(NextFloat(rng), NextFloat(rng), NextFloat(rng));
+                float3 tgt = isFineRt ? SampleJitteredEmitterTarget(cl, snappedWorld, geoN, xiS) : cl.position;
+                float3 toL = tgt - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                 float3 vis = isFineRt ? TraceEmitterVisibilityTexel(cl, originRel, L, dist, hasRealAtlas) : TraceEmitterBlockOpaqueVis(cl, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY).xxx;
                 irrad += bestC[m] * vis;
             }
@@ -232,7 +253,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                 EmissiveLight cl = g_EmissiveLights[tailSlot];
                 float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                 float vis = TraceEmitterBlockOpaqueVis(cl, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
-                irrad += ClampHueSafeT(tailC * (vis * min(tailWSum * rcp(tailTarget), 8.0)), 3.0);
+                irrad += ClampHueSafeT(tailC * (vis * min(tailWSum * rcp(tailTarget), isFineRt ? 4.0 : 8.0)), isFineRt ? 1.8 : 3.0);
             }
         }
     }
@@ -245,7 +266,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
         for (uint c = 0u; c < risCands; ++c) {
             uint cSlot; float cPdf;
             if (SampleLightTree(snappedWorld, N, rng, cSlot, cPdf)) {
-                bool inTop = (cSlot == topIds[0] || cSlot == topIds[1]);
+                bool inTop = (cSlot == topIds[0] || cSlot == topIds[1] || cSlot == topIds[2] || cSlot == topIds[3]);
                 if (!inTop) {
                     EmissiveLight cl = g_EmissiveLights[cSlot];
                     if (cl.radius > 0.0) {

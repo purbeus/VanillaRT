@@ -333,13 +333,14 @@ TexelKey BuildTexelKeyFromWorld(float3 worldPos, float3 geomNormal, uint lod) {
 }
 uint RtResFromLod(uint rtLod) { return max(32u >> min(rtLod, 5u), 1u); }
 uint SelectRtTexelLod(float distToCam, uint tier, uint2 px) {
-    uint  baseLod = (tier >= 2u) ? 0u : ((tier == 1u) ? 1u : 2u); // 0=32x32, 1=16x16, 2=8x8
+    // SS-32x32 into 16x16: tier 2 stores in 16x16 (baseLod=1) and supersamples 4 quadrants in texel_trace
+    (void)px;
+    uint  baseLod = (tier >= 1u) ? 1u : 2u;
     float baseRes = float(RtResFromLod(baseLod));
     float focalPx = float(g_RenderSize.y) * 0.5 * max(abs(g_ViewProj[1][1]), 0.5);
-    float bayer   = float((((px.y & 3u) << 2u) | (px.x & 3u)) ^ 5u) * (1.0 / 16.0) - 0.5;
-    float effDist = max(distToCam * (1.0 + bayer * 0.24), 0.25);
+    float effDist = max(distToCam, 0.25);
     float texPx   = (focalPx / effDist) / baseRes;
-    uint  stepDn  = (texPx >= 1.35) ? 0u : uint(clamp(ceil(log2(1.35 / max(texPx, 1e-4))), 0.0, 5.0));
+    uint  stepDn  = (texPx >= 1.85) ? 0u : uint(clamp(ceil(log2(1.85 / max(texPx, 1e-4))), 0.0, 4.0));
     return min(baseLod + stepDn, 5u);
 }
 float3 SnapToRtTexelCenter(float3 worldPos, uint face, uint rtLod) {

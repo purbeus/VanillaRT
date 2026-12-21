@@ -606,7 +606,7 @@ void FinalPostPass::Dispatch(
         (settings.enableBloom            ? (1u << 2) : 0u) |
         (settings.enableUnderwaterFx     ? (1u << 3) : 0u) |
         (settings.showVersionBadge       ? (1u << 4) : 0u) |
-        ((!smoothPt && settings.bayerCrush)             ? (1u << 5) : 0u) |
+        ((!smoothPt && settings.lightingPipeline == 0 && settings.bayerCrush) ? (1u << 5) : 0u) |
         (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kFinalPostFlagD3D12YDown : 0u) |
         (bindPreFwdHdr ? (1u << 7) : 0u) | ((handDepthInput != nullptr) ? (1u << 8) : 0u) |
         ((static_cast<uint32_t>(std::clamp(settings.postAaMode, 0, 2)) & 3u) << 9u) |
