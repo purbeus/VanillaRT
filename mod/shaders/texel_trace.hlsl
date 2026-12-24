@@ -188,7 +188,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
             uint bestId[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
             float bestSc[4] = { 0.0, 0.0, 0.0, 0.0 };
             float3 bestC[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
-            uint tailSlot = 0xFFFFFFFFu; float tailWSum = 0.0, tailTarget = 0.0; float3 tailC = 0.0;
+            uint tailSlot = 0xFFFFFFFFu, tailSlotB = 0xFFFFFFFFu; float tailWSum = 0.0, tailTarget = 0.0, tailTargetB = 0.0; float3 tailC = 0.0, tailCB = 0.0;
             [loop] for (uint b = 0u; b < 2u; ++b) {
                 uint bOff = (b == 0u) ? 0u : 192u;
                 uint bCap = (b == 0u) ? 191u : 63u;
@@ -226,6 +226,7 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                     if (evSlot != 0xFFFFFFFFu && evSc > 0.002) {
                         tailWSum += evSc;
                         if (NextFloat(rng) * tailWSum < evSc) { tailSlot = evSlot; tailTarget = evSc; tailC = evC; }
+                        if (isFineRt && NextFloat(rng) * tailWSum < evSc) { tailSlotB = evSlot; tailTargetB = evSc; tailCB = evC; }
                     }
                 }
             }
@@ -253,7 +254,14 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
                 EmissiveLight cl = g_EmissiveLights[tailSlot];
                 float3 toL = cl.position - snappedWorld; float dist = length(toL); float3 L = toL * rcp(max(dist, 1e-5));
                 float vis = TraceEmitterBlockOpaqueVis(cl, originRel, L, dist, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
-                irrad += ClampHueSafeT(tailC * (vis * min(tailWSum * rcp(tailTarget), isFineRt ? 4.0 : 8.0)), isFineRt ? 1.8 : 3.0);
+                float3 tSum = ClampHueSafeT(tailC * (vis * min(tailWSum * rcp(tailTarget), isFineRt ? 4.5 : 8.0)), isFineRt ? 2.0 : 3.0);
+                if (isFineRt && tailSlotB != 0xFFFFFFFFu && tailTargetB > 1e-5) {
+                    EmissiveLight clB = g_EmissiveLights[tailSlotB];
+                    float3 toLB = clB.position - snappedWorld; float distB = length(toLB); float3 LB = toLB * rcp(max(distB, 1e-5));
+                    float visB = TraceEmitterBlockOpaqueVis(clB, originRel, LB, distB, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                    tSum = 0.5 * (tSum + ClampHueSafeT(tailCB * (visB * min(tailWSum * rcp(tailTargetB), 4.5)), 2.0));
+                }
+                irrad += tSum;
             }
         }
     }

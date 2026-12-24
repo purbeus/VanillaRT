@@ -464,7 +464,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     float3 tU    = (faceR <= 1u) ? float3(0, 0, 1) : ((faceR <= 3u) ? float3(1, 0, 0) : float3(1, 0, 0));
                     float3 tV    = (faceR <= 1u) ? float3(0, 1, 0) : ((faceR <= 3u) ? float3(0, 0, 1) : float3(0, 1, 0));
                     float  cLum  = dot(cIrr, float3(0.2126, 0.7152, 0.0722));
-                    float  w0    = max(float(cAge), 1.0) * (IsWorldTexelSmoothFilter() ? 1.5 : 2.2);
+                    float  w0    = (cAge <= 2u) ? 0.85 : (max(float(cAge), 1.0) * (IsWorldTexelSmoothFilter() ? 1.5 : 2.2));
                     float3 bSum  = cIrr * w0; float wSum = w0;
                     static const float2 kNb4[4] = { float2(-1,0), float2(1,0), float2(0,-1), float2(0,1) };
                     [unroll] for (uint ni = 0u; ni < 4u; ++ni) {
@@ -475,7 +475,8 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                             if (nbAge > 0u) {
                                 float3 nbIrr = UnpackRGB9E5(g_TexelCache[nbS].historyRGB9E5);
                                 float  nbLum = dot(nbIrr, float3(0.2126, 0.7152, 0.0722));
-                                float  edgeW = exp(-abs(nbLum - cLum) * rcp(max(cLum * 0.65 + 0.12, 0.12)));
+                                float  refLum = (cAge <= 4u) ? (max(cLum, nbLum) * 1.15 + 0.35) : (cLum * 0.65 + 0.12);
+                                float  edgeW  = exp(-abs(nbLum - cLum) * rcp(max(refLum, 0.12)));
                                 float  wNb   = min(float(nbAge), 16.0) * edgeW;
                                 bSum += nbIrr * wNb; wSum += wNb;
                             }

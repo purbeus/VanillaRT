@@ -1737,10 +1737,15 @@ void STDMETHODCALLTYPE D3D12ArkeHook::HookExecuteCommandLists(
                                 WriteCalibrationLine(fbuf);
                             }
                         }
+                        // earliestActorScan: pick earliest ActorPrepass list in GPU order (fixes chest bevel flicker)
                         int actorIdx = -1;
-                        if (targets.firstActorPrepassCmdList != nullptr) {
-                            for (UINT ai = 0u; ai < NumCommandLists; ++ai) {
-                                if (ppCommandLists[ai] == targets.firstActorPrepassCmdList) { actorIdx = static_cast<int>(ai); break; }
+                        const UINT maxActorScan = (opaqueIdx > 0) ? static_cast<UINT>(opaqueIdx) : NumCommandLists;
+                        for (UINT ai = 0u; ai < maxActorScan; ++ai) {
+                            auto* gcl = static_cast<ID3D12GraphicsCommandList*>(ppCommandLists[ai]);
+                            if ((targets.firstActorPrepassCmdList != nullptr && ppCommandLists[ai] == targets.firstActorPrepassCmdList) ||
+                                RenderDragonFrontend::Instance().IsCommandListActorPrepassOnOpaque(gcl)) {
+                                actorIdx = static_cast<int>(ai);
+                                break;
                             }
                         }
                         const bool hasPreActorCopy = (actorIdx >= 0 && actorIdx < opaqueIdx);

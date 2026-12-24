@@ -607,15 +607,6 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         endVoid       += float3(0.042, 0.012, 0.088) * (g_EndFlashColorAndPhase.w * 0.35);
         float3 aurEnd  = EvaluateBlockyVerticalAurora(d, timeS, 2u, g_CloudShapeMotion.w, g_EndFlashDirAndIntensity.w, 1.0);
         endVoid       += aurEnd;
-        float crushEnd = ResolveSkyCrushLevels(skySteps);
-        if (crushEnd >= 3.0) {
-            int2   endCell  = SkySpherePixelCoords(d, SkyDitherGridRes());
-            float3 endCrush = ApplyPerceptualBayerCrushRGB(endVoid, uint2(endCell), crushEnd);
-            float  endLum   = dot(endVoid, float3(0.2126, 0.7152, 0.0722));
-            endVoid         = lerp(endVoid, endCrush, smoothstep(0.004, 0.022, endLum));
-        }
-        float  aurLum  = dot(aurEnd, float3(0.2126, 0.7152, 0.0722));
-        endVoid       += EvaluateMultiDepthStars(d, 1.0, max(g_SkyTuningA.x, 0.85), 0.0, timeS, aurLum) * 1.15;
         if (g_EndFlashDirAndIntensity.w > 0.001 || g_EndFlashColorAndPhase.w > 0.001) {
             float3 fDir        = normalize(g_EndFlashDirAndIntensity.xyz);
             float  cosF        = saturate(dot(d, fDir));
@@ -626,6 +617,15 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
             float3 flashSkyCol = lerp(float3(0.48, 0.08, 0.95), float3(0.88, 0.56, 1.00), coreMask);
             endVoid           += flashSkyCol * burst;
         }
+        float crushEnd = ResolveSkyCrushLevels(skySteps);
+        if (crushEnd >= 3.0) {
+            int2   endCell  = SkySpherePixelCoords(d, SkyDitherGridRes());
+            float3 endCrush = ApplyPerceptualBayerCrushRGB(endVoid, uint2(endCell), crushEnd);
+            float  endLum   = dot(endVoid, float3(0.2126, 0.7152, 0.0722));
+            endVoid         = lerp(endVoid, endCrush, smoothstep(0.0002, 0.0020, endLum));
+        }
+        float  aurLum  = dot(aurEnd, float3(0.2126, 0.7152, 0.0722));
+        endVoid       += EvaluateMultiDepthStars(d, 1.0, max(g_SkyTuningA.x, 0.85), 0.0, timeS, aurLum) * 1.15;
         return max(endVoid, 0.0);
     }
 #else
