@@ -3721,13 +3721,17 @@ void D3D12Runtime::TriggerWorldReset(const char* reason) noexcept {
     if (cb) {
         cb();
     }
-    const bool isMenuExit = (reason != nullptr && std::strcmp(reason, "menu_exit") == 0);
-    interop::InteropHost::Instance().NotifyWorldReset(
-        isMenuExit ? -1 : core::SettingsStore::Instance().Telemetry().activeDimensionId
-    );
+    const bool isMenuExit     = (reason != nullptr && std::strcmp(reason, "menu_exit") == 0);
+    const bool isTeleportJump = (reason != nullptr && std::strcmp(reason, "teleport_jump") == 0);
+    if (!isTeleportJump) {
+        interop::InteropHost::Instance().NotifyWorldReset(
+            isMenuExit ? -1 : core::SettingsStore::Instance().Telemetry().activeDimensionId
+        );
+    }
     if (logFn != nullptr) {
-        char wbuf[160]{};
-        std::snprintf(wbuf, sizeof(wbuf), "[WORLD_RESET] Cleared TLAS/SHaRC/voxel/actor state (%s)", reason ? reason : "unknown");
+        char wbuf[192]{};
+        std::snprintf(wbuf, sizeof(wbuf), "[WORLD_RESET] Cleared TLAS/SHaRC/voxel/actor state (%s%s)",
+                      reason ? reason : "unknown", isTeleportJump ? "; preserved BedrockLOD" : "");
         logFn(wbuf);
     }
 }
