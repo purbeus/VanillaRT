@@ -367,6 +367,20 @@ TexelKey BuildRtTexelKeyFromWorld(float3 worldPos, float3 geomNormal, uint rtLod
     uint res = RtResFromLod(rtLod);
     return MakeRtTexelKey(bp, face, min(uint2(floor(uv * float(res))), uint2(res - 1u, res - 1u)), rtLod);
 }
+TexelKey BuildRtCoarseGiKeyFromWorld(float3 worldPos, float3 geomNormal) {
+    uint face = DominantFaceIndex(geomNormal);
+    int3 bp; float2 uv; FacePlaneCoords(worldPos, face, bp, uv);
+    uint2 cell = min(uint2(floor(uv * 4.0)), uint2(3u, 3u));
+    uint h0   = HashMix32(uint(bp.x) * 73856093u ^ uint(bp.y) * 19349663u ^ uint(bp.z) * 83492791u);
+    uint meta = (face & 7u) | (2u << 3u) | ((cell.x & 15u) << 6u) | ((cell.y & 15u) << 10u) | 0x20000u;
+    TexelKey k;
+    k.bucket = HashMix32(h0 ^ (meta * 0x9E3779B9u));
+    k.tag    = HashMix32((h0 * 0x85EBCA6Bu) ^ (meta * 0xC2B2AE35u) ^ 0x3C3C3C3Cu);
+    if (k.tag == 0u) k.tag = 1u;
+    k.posKey = PackBlockCoords32(bp);
+    return k;
+}
+
 
 
 uint TexelCacheInsert(RWStructuredBuffer<TexelCacheEntry> table, TexelKey k, uint tableMask, uint maxProbes, uint frameIndex, uint evictFrames) {

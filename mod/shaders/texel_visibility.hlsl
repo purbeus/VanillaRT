@@ -54,23 +54,35 @@ void CSVisibility(uint3 dtid : SV_DispatchThreadID) {
             }
         }
         if (isFoliage) { g_OutTexelSlot[px] = (pSlot != TEXEL_SLOT_INVALID) ? PackSlotLod(pSlot, 2u) : TEXEL_SLOT_INVALID; return; }
+        TexelKey giKey = BuildRtCoarseGiKeyFromWorld(worldPos, N);
+        uint giSlot = TexelCacheInsert(g_TexelCache, giKey, g_TableMask, g_MaxProbes, g_FrameIndex, g_EvictFrames);
+        if (giSlot != TEXEL_SLOT_INVALID) {
+            uint giAge = UnpackAge(g_TexelCache[giSlot].age16_lastFrame16);
+            if (giAge < 6u || ((giSlot & 1u) == (g_FrameIndex & 1u))) {
+                if (g_SharcWorkList[SHARC_WORK_COUNT_IDX].x < (SHARC_MAX_WORK_ITEMS - 1536u)) {
+                    uint prevG = 0u;
+                    InterlockedOr(g_TexelCache[giSlot].sampleCount, 0x80000000u, prevG);
+                    if ((prevG & 0x80000000u) == 0u) {
+                        uint wIdxG = 0u;
+                        InterlockedAdd(g_SharcWorkList[SHARC_WORK_COUNT_IDX].x, 1u, wIdxG);
+                        if (wIdxG < SHARC_MAX_WORK_ITEMS) {
+                            g_SharcWorkList[wIdxG] = uint2(PackSlotLod(giSlot, 6u), (px.x & 0xFFFFu) | ((px.y & 0xFFFFu) << 16u));
+                        }
+                    }
+                }
+            }
+        }
         TexelKey fKey = BuildRtTexelKeyFromWorld(worldPos, N, rtLod);
         uint fSlot = TexelCacheInsert(g_TexelCache, fKey, g_TableMask, g_MaxProbes, g_FrameIndex, g_EvictFrames);
         uint packedF = PackSlotLod(fSlot, rtLod);
         g_OutTexelSlot[px] = packedF;
         if (fSlot == TEXEL_SLOT_INVALID) return;
         uint fAge = UnpackAge(g_TexelCache[fSlot].age16_lastFrame16);
-        if (fAge == 0u && pSlot != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[pSlot].age16_lastFrame16) >= 2u) {
-            uint pMeta = g_TexelCache[pSlot].age16_lastFrame16;
-            g_TexelCache[fSlot].historyRGB9E5     = g_TexelCache[pSlot].historyRGB9E5;
-            g_TexelCache[fSlot].age16_lastFrame16 = PackAgeSkyLastFrame(2u, (pMeta >> 8u) & 0xFFu, g_FrameIndex);
-            fAge = 2u;
-        }
-        if (fAge >= 6u) {
+        uint settleAge = (GetWorldTexelResTier() >= 2u && rtLod == 1u) ? 4u : 1u;
+        if (fAge >= settleAge) {
             uint shRate = GetSharcUpdateRate();
-            uint mask = (shRate == 0u) ? 3u : ((shRate == 1u) ? 1u : 0u);
-            if (GetWorldTexelResTier() >= 2u && mask < 3u) mask = (mask << 1u) | 1u;
-            if (mask > 0u && ((fSlot & mask) != (g_FrameIndex & mask))) return;
+            uint mask = (shRate == 0u) ? 7u : ((shRate == 1u) ? 3u : 1u);
+            if ((fSlot & mask) != (g_FrameIndex & mask)) return;
         }
         if (g_SharcWorkList[SHARC_WORK_COUNT_IDX].x >= (SHARC_MAX_WORK_ITEMS - 1024u)) return;
         uint prevF = 0u;

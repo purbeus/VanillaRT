@@ -439,12 +439,14 @@ float3 EvaluateBlockyVerticalAurora(
     float azNorm = frac(azRad * 0.159154943 + 1.0);
 
     if (isEnd) {
-        const float kColsA = 96.0;
-        const float kColsB = 48.0;
-        float angA  = (floor(azNorm * kColsA) + 0.5) * (6.2831853 / kColsA);
-        float angB  = (floor(azNorm * kColsB) + 0.5) * (6.2831853 / kColsB);
-        float yQ    = (floor(dir.y * 44.0) + 0.5) * (1.0 / 44.0);
-        float yEval = lerp(dir.y, yQ, 0.85);
+        const float kColsA = (sDmA == 1u) ? 96.0 : 192.0;
+        const float kColsB = (sDmA == 1u) ? 48.0 : 96.0;
+        float angQ_A = (floor(azNorm * kColsA) + 0.5) * (6.2831853 / kColsA);
+        float angQ_B = (floor(azNorm * kColsB) + 0.5) * (6.2831853 / kColsB);
+        float angA   = (sDmA == 2u) ? (azNorm * 6.2831853) : angQ_A;
+        float angB   = (sDmA == 2u) ? (azNorm * 6.2831853) : angQ_B;
+        float yQ     = (floor(dir.y * 44.0) + 0.5) * (1.0 / 44.0);
+        float yEval  = (sDmA == 2u) ? dir.y : lerp(dir.y, yQ, (sDmA == 1u) ? 0.85 : 0.30);
         float tEnd  = timeSec * 0.24;
         float waveA = 0.50 + 0.24 * sin(angA * 3.0 + tEnd * 1.15) + 0.18 * sin(angA * 7.0 - tEnd * 0.82 + 1.40) + 0.14 * sin(angA * 13.0 + tEnd * 0.58 + 2.90);
         float pillarA = smoothstep(0.40, 0.90, waveA);
@@ -617,12 +619,16 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
             float3 flashSkyCol = lerp(float3(0.48, 0.08, 0.95), float3(0.88, 0.56, 1.00), coreMask);
             endVoid           += flashSkyCol * burst;
         }
+        uint mPhEnd, skyDithEnd, aurEndM; bool cBioEnd;
+        UnpackSkyArtFlags(mPhEnd, skyDithEnd, aurEndM, cBioEnd);
         float crushEnd = ResolveSkyCrushLevels(skySteps);
-        if (crushEnd >= 3.0) {
-            int2   endCell  = SkySpherePixelCoords(d, SkyDitherGridRes());
-            float3 endCrush = ApplyPerceptualBayerCrushRGB(endVoid, uint2(endCell), crushEnd);
+        if (crushEnd >= 3.0 && skyDithEnd != 2u) {
+            int2   endCell  = SkyScreenBayerCoords(d, skyDithEnd);
+            float  effLvEnd = (skyDithEnd == 1u) ? min(crushEnd, 20.0) : max(crushEnd, 31.0);
+            float3 endCrush = ApplyPerceptualBayerCrushRGB(endVoid, uint2(endCell), effLvEnd);
             float  endLum   = dot(endVoid, float3(0.2126, 0.7152, 0.0722));
-            endVoid         = lerp(endVoid, endCrush, smoothstep(0.0002, 0.0020, endLum));
+            float  dithAmtE = (skyDithEnd == 1u) ? 1.0 : 0.55;
+            endVoid         = lerp(endVoid, endCrush, smoothstep(0.0002, 0.0020, endLum) * dithAmtE);
         }
         float  aurLum  = dot(aurEnd, float3(0.2126, 0.7152, 0.0722));
         endVoid       += EvaluateMultiDepthStars(d, 1.0, max(g_SkyTuningA.x, 0.85), 0.0, timeS, aurLum) * 1.15;

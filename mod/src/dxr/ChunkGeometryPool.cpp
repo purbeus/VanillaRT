@@ -408,7 +408,7 @@ bool ChunkGeometryPool::SetSubchunkEmissiveLights(
             float       bestD2 = keyD2;
             bool        found  = false;
             for (const auto& [sk, slots] : mSubchunkSlots) {
-                if (sk == key || slots.empty()) {
+                if (sk == key || sk.cy == 127 || slots.empty()) {
                     continue;
                 }
                 const float dx = static_cast<float>(sk.cx * 16 + 8) - refX;

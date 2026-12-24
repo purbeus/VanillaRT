@@ -108,6 +108,7 @@ public:
     void UpdateDynamicEntity(uint64_t entityId, const float transform3x4[12], bool meshDirty);
     void RemoveDynamicEntity(uint64_t entityId);
     void UpdateEntityMotionBoxes(const BridgeEntityMotionBox* boxes, uint32_t count);
+    void SetDynamicEntityEmitters(const BridgeEmissiveLight* lights, uint32_t count);
     void LogCalibrationLine(const char* line) noexcept;
     void RecordStreamerMs(double ms) noexcept;
     void ResetWorldRenderState(const char* reason = "chunk_streamer") noexcept;

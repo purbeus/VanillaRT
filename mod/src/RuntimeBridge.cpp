@@ -327,6 +327,16 @@ void RuntimeBridge::RemoveDynamicEntity(uint64_t entityId) {
     mImpl->asManager.RemoveDynamicEntity(entityId);
 }
 
+void RuntimeBridge::SetDynamicEntityEmitters(const BridgeEmissiveLight* lights, uint32_t count) {
+    if (!mImpl) return;
+    std::vector<abi::EmissiveLight> dst;
+    if (lights != nullptr && count > 0u) {
+        dst.resize(count);
+        std::memcpy(dst.data(), lights, static_cast<size_t>(count) * sizeof(abi::EmissiveLight));
+    }
+    mImpl->asManager.SetDynamicEntityEmitters(std::move(dst));
+}
+
 void RuntimeBridge::UpdateEntityMotionBoxes(const BridgeEntityMotionBox* boxes, uint32_t count) {
     static_assert(sizeof(BridgeEntityMotionBox) == sizeof(abi::EntityMotionBox));
     hook::D3D12ArkeHook::Instance().SetEntityMotionBoxes(

@@ -485,7 +485,7 @@ uint32_t TryCollectRawEntities(const void* dimPtr, const BedrockStructOffsets& s
     return rawCount;
 }
 
-void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffsets& st, const float camPos[3]) noexcept {
+void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffsets& st, const float camPos[3], int dimId) noexcept {
     if (g_Bridge == nullptr || dimPtr == nullptr || camPos == nullptr) return;
     struct PrevState { float x, y, z, yaw; };
     static std::unordered_map<uint64_t, PrevState> sGpuPrev;
@@ -509,6 +509,7 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
     struct MotCand { float d2; BridgeEntityMotionBox mb; };
     std::vector<EntCand> cands;
     std::vector<MotCand> mots;
+    std::vector<BridgeEmissiveLight> dynEmitters;
     std::unordered_set<uint64_t> seen;
     cands.reserve(64u);
     mots.reserve(128u);
@@ -560,6 +561,16 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
         }
         sLatest[eid] = PrevState{ cx, cy, cz, yaw };
 
+        if (dimId == 2 && dx >= 1.75f && dx <= 2.25f && dz >= 1.75f && dz <= 2.25f && dy >= 1.75f && dy <= 2.25f && dynEmitters.size() < 32u) {
+            BridgeEmissiveLight ecl{};
+            ecl.position[0] = std::floor(cx * 4.0f + 0.5f) * 0.25f;
+            ecl.position[1] = std::floor((cy + 0.35f) * 4.0f + 0.5f) * 0.25f;
+            ecl.position[2] = std::floor(cz * 4.0f + 0.5f) * 0.25f;
+            ecl.radius      = 18.0f;
+            ecl.radiance[0] = 14.0f; ecl.radiance[1] = 4.6f; ecl.radiance[2] = 17.0f;
+            ecl.blockTypeId = (1u << 24u);
+            dynEmitters.push_back(ecl);
+        }
         if (d2 <= 64.0f * 64.0f) {
             // w55: Armor stands (0.50x1.975, baby 0.25x0.9875) used by Actions & Stuff for shelf plushies get compact shadows (no 2m human wall silhouette!)
             const bool isArmorStand =
@@ -707,6 +718,7 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
         }
     }
     g_Bridge->UpdateEntityMotionBoxes(upMots.empty() ? nullptr : upMots.data(), static_cast<uint32_t>(upMots.size()));
+    g_Bridge->SetDynamicEntityEmitters(dynEmitters.empty() ? nullptr : dynEmitters.data(), static_cast<uint32_t>(dynEmitters.size()));
     if (cands.size() > 64u) {
         std::partial_sort(cands.begin(), cands.begin() + 64u, cands.end(), [](const EntCand& a, const EntCand& b) noexcept { return a.d2 < b.d2; });
         cands.resize(64u);
@@ -1252,7 +1264,7 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         if (!liveBiome.empty()) { sLastValidBiome = liveBiome; }
         else if (!sLastValidBiome.empty()) { liveBiome = sLastValidBiome; }
         PushEnvironmentToBridge(dimId, rain, thunder, tod, moon, liveBiome, ce.pos);
-        SyncDynamicEntitiesStandalone(TryReadDimPtrSafe(lrcSelf, g_Structs.lrcDimension), g_Structs, ce.pos);
+        SyncDynamicEntitiesStandalone(TryReadDimPtrSafe(lrcSelf, g_Structs.lrcDimension), g_Structs, ce.pos, dimId);
 
         if ((g_CamFrameCount % 600u) == 0u && g_Log != nullptr) {
             char buf[320]{};

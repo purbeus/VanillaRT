@@ -424,32 +424,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 uint  cAge    = (fSlot != TEXEL_SLOT_INVALID) ? UnpackAge(g_TexelCache[fSlot].age16_lastFrame16) : 0u;
                 float cSkyV   = (fSlot != TEXEL_SLOT_INVALID) ? UnpackSkyVis(g_TexelCache[fSlot].age16_lastFrame16) : 0.0;
                 float3 cIrr   = (fSlot != TEXEL_SLOT_INVALID) ? UnpackRGB9E5(g_TexelCache[fSlot].historyRGB9E5) : float3(0.0, 0.0, 0.0);
-                if (cAge == 0u && dot(cIrr, cIrr) <= 1e-8) {
-                    uint pS = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(worldPos, geoN, 2u), g_TableMask, 8u);
-                    if (pS != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[pS].age16_lastFrame16) > 0u) {
-                        cIrr = UnpackRGB9E5(g_TexelCache[pS].historyRGB9E5); cSkyV = UnpackSkyVis(g_TexelCache[pS].age16_lastFrame16);
-                    } else {
-                        if (hasDirLight && !isEndFlash) {
-                            float ndlFb = saturate(dot(N, sunDir));
-                            if (ndlFb > 0.001) { float vFb = TraceOpaqueShadowVisibility(directOrigin, sunDir, 0.01, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY); float cSFb = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z; cIrr += dirRad * (ndlFb * vFb * cSFb); cSkyV = vFb; }
-                        }
-                        if (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u) {
-                            int3 tcFb = int3(floor((directWorld - float3(g_LightGridOrigin)) * 0.125));
-                            if (all(tcFb >= 0) && all(tcFb < int3(32,32,32))) {
-                                uint cbFb = (uint(tcFb.z) * 1024u + uint(tcFb.y) * 32u + uint(tcFb.x)) * 256u;
-                                float3 blFb = max(g_BlocklightTint.rgb, float3(0.0,0.0,0.0)) * max(g_BlocklightTint.w, 0.0);
-                                uint nFb = min(g_LightGridIndices[cbFb], 16u);
-                                [loop] for (uint kFb = 0u; kFb < nFb; ++kFb) {
-                                    uint lsFb = g_LightGridIndices[cbFb + 1u + kFb]; if (lsFb >= g_EmissiveLightCount) continue;
-                                    cIrr += EvalLocalEmitterContrib(g_EmissiveLights[lsFb], directWorld, N, blFb) * 0.65;
-                                }
-                            }
-                        }
-                        cIrr += lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18, saturate(N.y * 0.5 + 0.5)) * max(cSkyV, 0.12);
-                    }
-                }
                 if (isFoliage) {
-                    // Smooth 4x4 world-cached foliage + direct sun SSS (zero 1-spp ReSTIR leaf fireflies)
                     if (hasDirLight && !isEndFlash) {
                         float fSv = TraceShadowVisibility(directOrigin, sunDir, 0.24, 256.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY, hasAtlas);
                         if (fSv > 0.05) { skyExposed = true; sunVis = fSv.xxx; }
@@ -458,31 +433,73 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         float fRim = (saturate(-fNdl * 0.55 + 0.45) * 0.32 + pow(saturate(dot(-V, sunDir)), 3.0) * 0.45) * g_LightingTuningA.x;
                         cIrr = max(cIrr, dirRad * (fSv * fSc * (saturate(fNdl) + fRim)));
                     }
-                } else if (fSlot != TEXEL_SLOT_INVALID && (cAge < 8u || IsWorldTexelSmoothFilter())) {
-                    uint   faceR = DominantFaceIndex(geoN);
-                    float  stepW = rcp(float(RtResFromLod(rtLod)));
-                    float3 tU    = (faceR <= 1u) ? float3(0, 0, 1) : ((faceR <= 3u) ? float3(1, 0, 0) : float3(1, 0, 0));
-                    float3 tV    = (faceR <= 1u) ? float3(0, 1, 0) : ((faceR <= 3u) ? float3(0, 0, 1) : float3(0, 1, 0));
-                    float  cLum  = dot(cIrr, float3(0.2126, 0.7152, 0.0722));
-                    float  w0    = (cAge <= 2u) ? 0.85 : (max(float(cAge), 1.0) * (IsWorldTexelSmoothFilter() ? 1.5 : 2.2));
-                    float3 bSum  = cIrr * w0; float wSum = w0;
-                    static const float2 kNb4[4] = { float2(-1,0), float2(1,0), float2(0,-1), float2(0,1) };
-                    [unroll] for (uint ni = 0u; ni < 4u; ++ni) {
-                        float3 nbW = worldPos + (tU * kNb4[ni].x + tV * kNb4[ni].y) * stepW;
-                        uint   nbS = TexelCacheLookup(g_TexelCache, BuildRtTexelKeyFromWorld(nbW, geoN, rtLod), g_TableMask, 6u);
-                        if (nbS != TEXEL_SLOT_INVALID) {
-                            uint nbAge = UnpackAge(g_TexelCache[nbS].age16_lastFrame16);
-                            if (nbAge > 0u) {
-                                float3 nbIrr = UnpackRGB9E5(g_TexelCache[nbS].historyRGB9E5);
-                                float  nbLum = dot(nbIrr, float3(0.2126, 0.7152, 0.0722));
-                                float  refLum = (cAge <= 4u) ? (max(cLum, nbLum) * 1.15 + 0.35) : (cLum * 0.65 + 0.12);
-                                float  edgeW  = exp(-abs(nbLum - cLum) * rcp(max(refLum, 0.12)));
-                                float  wNb   = min(float(nbAge), 16.0) * edgeW;
-                                bSum += nbIrr * wNb; wSum += wNb;
+                } else {
+                    if (cAge == 0u && dot(cIrr, cIrr) <= 1e-8) {
+                        if (hasDirLight) {
+                            float3 fSD = isEndFlash ? normalize(g_EndFlashDirAndIntensity.xyz) : sunDir;
+                            float3 fDR = isEndFlash ? (g_EndFlashColorAndPhase.rgb * (g_EndFlashDirAndIntensity.w * 1.45)) : dirRad;
+                            float ndlFb = saturate(dot(geoN, fSD));
+                            if (ndlFb > 0.001) { float vFb = TraceOpaqueShadowVisibility(directOrigin, fSD, 0.01, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY); float cSFb = isEndFlash ? 1.0 : ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z); cIrr += fDR * (ndlFb * vFb * cSFb); cSkyV = max(cSkyV, vFb); }
+                        }
+                        if (g_LightGridCellSize == 8u && g_LightGridIndexCount == 32768u && g_EmissiveLightCount > 0u) {
+                            int3 tcFb = int3(floor((directWorld - float3(g_LightGridOrigin)) * 0.125));
+                            if (all(tcFb >= 0) && all(tcFb < int3(32,32,32))) {
+                                uint cbFb = (uint(tcFb.z) * 1024u + uint(tcFb.y) * 32u + uint(tcFb.x)) * 256u;
+                                float3 blFb = max(g_BlocklightTint.rgb, float3(0.0,0.0,0.0)) * max(g_BlocklightTint.w, 0.0);
+                                uint nFb = min(g_LightGridIndices[cbFb], 24u);
+                                uint fbId[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu }; float fbSc[4] = { 0,0,0,0 }; float3 fbC[4] = { float3(0,0,0), float3(0,0,0), float3(0,0,0), float3(0,0,0) };
+                                [loop] for (uint kFb = 0u; kFb < nFb; ++kFb) {
+                                    uint lsFb = g_LightGridIndices[cbFb + 1u + kFb]; if (lsFb >= g_EmissiveLightCount) continue;
+                                    float3 eC = EvalLocalEmitterContrib(g_EmissiveLights[lsFb], directWorld, geoN, blFb);
+                                    float eS = dot(eC, float3(0.2126, 0.7152, 0.0722));
+                                    if (eS > fbSc[3]) { fbSc[3] = eS; fbId[3] = lsFb; fbC[3] = eC; [unroll] for (uint fs = 3u; fs > 0u; --fs) { if (fbSc[fs] > fbSc[fs-1u]) { float ts=fbSc[fs-1u]; fbSc[fs-1u]=fbSc[fs]; fbSc[fs]=ts; uint ti=fbId[fs-1u]; fbId[fs-1u]=fbId[fs]; fbId[fs]=ti; float3 tc3=fbC[fs-1u]; fbC[fs-1u]=fbC[fs]; fbC[fs]=tc3; } } }
+                                }
+                                [unroll] for (uint fi = 0u; fi < 4u; ++fi) {
+                                    if (fbId[fi] == 0xFFFFFFFFu) break;
+                                    EmissiveLight clF = g_EmissiveLights[fbId[fi]]; float3 toF = clF.position - directWorld; float dF = length(toF);
+                                    cIrr += fbC[fi] * TraceEmitterBlockOpaqueVis(clF, directOrigin, toF * rcp(max(dF, 1e-5)), dF, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+                                }
                             }
                         }
                     }
-                    cIrr = bSum * rcp(max(wSum, 1e-4));
+                    uint   faceR = DominantFaceIndex(geoN);
+                    float3 tU    = (faceR <= 1u) ? float3(0, 0, 1) : ((faceR <= 3u) ? float3(1, 0, 0) : float3(1, 0, 0));
+                    float3 tV    = (faceR <= 1u) ? float3(0, 1, 0) : ((faceR <= 3u) ? float3(0, 0, 1) : float3(0, 1, 0));
+                    static const float2 kGiTap[5] = { float2(0,0), float2(-0.25,0), float2(0.25,0), float2(0,-0.25), float2(0,0.25) };
+                    float3 giSum = float3(0.0, 0.0, 0.0); float giWSum = 0.0; float giSkyS = 0.0;
+                    [unroll] for (uint gi = 0u; gi < 5u; ++gi) {
+                        float3 gPos = worldPos + tU * kGiTap[gi].x + tV * kGiTap[gi].y;
+                        uint   gS   = TexelCacheLookup(g_TexelCache, BuildRtCoarseGiKeyFromWorld(gPos, geoN), g_TableMask, 6u);
+                        if (gS != TEXEL_SLOT_INVALID) {
+                            uint gAge = UnpackAge(g_TexelCache[gS].age16_lastFrame16);
+                            if (gAge > 0u) {
+                                float wG = ((gi == 0u) ? 2.0 : 1.0) * min(float(gAge), 12.0);
+                                giSum  += UnpackRGB9E5(g_TexelCache[gS].historyRGB9E5) * wG;
+                                giSkyS += UnpackSkyVis(g_TexelCache[gS].age16_lastFrame16) * wG;
+                                giWSum += wG;
+                            }
+                        }
+                    }
+                    float3 coarseGi = (giWSum > 1e-4) ? (giSum * rcp(giWSum)) : (lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18, saturate(geoN.y * 0.5 + 0.5)) * max(cSkyV, 0.12));
+                    if (giWSum > 1e-4) cSkyV = max(cSkyV, giSkyS * rcp(giWSum));
+                    if (fSlot != TEXEL_SLOT_INVALID && IsWorldTexelSmoothFilter()) {
+                        float  stepW = rcp(float(RtResFromLod(rtLod)));
+                        float  cLum  = dot(cIrr, float3(0.2126, 0.7152, 0.0722));
+                        float3 bSum  = cIrr * 2.0; float wSum = 2.0;
+                        static const float2 kNb4[4] = { float2(-1,0), float2(1,0), float2(0,-1), float2(0,1) };
+                        [unroll] for (uint ni = 0u; ni < 4u; ++ni) {
+                            float3 nbW = worldPos + (tU * kNb4[ni].x + tV * kNb4[ni].y) * stepW;
+                            uint   nbS = TexelCacheLookup(g_TexelCache, BuildRtTexelKeyFromWorld(nbW, geoN, rtLod), g_TableMask, 6u);
+                            if (nbS != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[nbS].age16_lastFrame16) > 0u) {
+                                float3 nbIrr = UnpackRGB9E5(g_TexelCache[nbS].historyRGB9E5);
+                                float  nbLum = dot(nbIrr, float3(0.2126, 0.7152, 0.0722));
+                                float  edgeW = exp(-abs(nbLum - cLum) * rcp(max(cLum * 0.65 + 0.12, 0.12)));
+                                bSum += nbIrr * edgeW; wSum += edgeW;
+                            }
+                        }
+                        cIrr = bSum * rcp(max(wSum, 1e-4));
+                    }
+                    cIrr += coarseGi;
                 }
                 if (cSkyV > 0.12) { skyExposed = true; }
                 if (geoN.y > 0.5 && skyExposed && distToCam < 12.0 && hasDirLight && !isEndFlash) {

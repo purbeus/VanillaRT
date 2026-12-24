@@ -304,10 +304,9 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float3 specReflRad  = 0.0;
     bool skipRtEmRefl = rtMode && ((matFlags & MAT_EMISSIVE_TIER_MASK) > 0u);
     if (!skipRtEmRefl && reflMaxDist > 0.0 && roughness < reflRoughMax && distToCam <= reflMaxDist) {
-        float  effReflR = rtMode ? (roughness * 0.48) : roughness;
-        float3 H        = (effReflR <= 0.04) ? N : SampleGGXVNDF(V_spec, N, effReflR, NextFloat2(rng));
+        float3 H        = rtMode ? N : ((roughness <= 0.04) ? N : SampleGGXVNDF(V_spec, N, roughness, NextFloat2(rng)));
         float3 L     = reflect(-V_spec, H);
-        float  rtReflGain = rtMode ? lerp(1.0, 0.38, smoothstep(0.08, 0.34, roughness)) : 1.0;
+        float  rtReflGain = rtMode ? lerp(1.0, 0.24, smoothstep(0.06, 0.36, roughness)) : 1.0;
         float  fadeR = saturate((reflRoughMax - roughness) * rcp(reflFadeW)) * rtReflGain;
         reflActive   = fadeR;
         if (dot(N, L) > 0.001 && dot(geoN, L) > 0.01) {

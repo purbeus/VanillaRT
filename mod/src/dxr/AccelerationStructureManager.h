@@ -51,6 +51,7 @@ public:
     /// Thread-safe ingestion of dynamic entity meshes/transforms (kRayMaskEntity).
     void UpdateDynamicEntity(const DynamicEntityInstance& entity);
     void RemoveDynamicEntity(uint64_t entityId);
+    void SetDynamicEntityEmitters(std::vector<abi::EmissiveLight> lights) { mGeometryPool.SetSubchunkEmissiveLights(SubchunkKey{ 0, 127, 0 }, std::move(lights)); }
     void SetGpuActorBlas(D3D12_GPU_VIRTUAL_ADDRESS blasVa, uint32_t triCount) noexcept;
     static void SetActiveGpuActorBlas(D3D12_GPU_VIRTUAL_ADDRESS blasVa, uint32_t triCount) noexcept;
 
