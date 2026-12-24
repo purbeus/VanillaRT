@@ -1,4 +1,4 @@
-# VanillaRT Locked Milestones
+# VibrantPT Locked Milestones
 
 > **Test Environment:** Minecraft Bedrock Creative world `"test"`  
 > **Verification Harness:** `python tools/verify_capture.py` (automated visual + frametime gates)  
@@ -11,7 +11,7 @@
 
 ### Scope
 * Instrument and fix **shadow flickering** (audit async BLAS fence waits, Halton jitter un-projection sign in `RayQuery`, unjittered `colortex4` motion vectors, ReSTIR history rejection, and `sl::Resource::state`).
-* Instrument and fix **intermittent total lighting dropouts** (audit Arke `colortex0`/`colortex5` hook stability, null/empty TLAS frames, descriptor heap restoration, UAV barriers before DLSS-RR, and NaN/Inf clamping).
+* Instrument and fix **intermittent total lighting dropouts** (audit RenderDragon `colortex0`/`colortex5` hook stability, null/empty TLAS frames, descriptor heap restoration, UAV barriers before DLSS-RR, and NaN/Inf clamping).
 * Wire lightweight `D3D12_QUERY_TYPE_TIMESTAMP` brackets (TLAS, `RayQuery` CS, DLSS-RR, `final.fsh`) and CSV output for `tools/verify_capture.py`.
 * Capture and lock the initial performance baseline (`M1`) in `.agents/perf/baselines.json`.
 
@@ -21,8 +21,8 @@
   * [x] **0** unlit/dropout frames (`mean_luma >= 0.65 * burst_median`, zero dark-spike anomalies — static `0/32`, daylight moving pan `0/32`).
   * [x] **0** `NaN`/`Inf`/negative pixels in `colortex0` and `colortex5` (`4/4` `.f16` HDR dumps clean).
   * [x] Static shadow flicker score below threshold (`temporal_std_p99 = 0.031532 <= 0.045`, `flicker_pixel_ratio = 0.003116 <= 0.025`).
-  * [x] **0** D3D12 validation errors, `DEVICE_REMOVED`, Streamline errors, or Arke handle-loss logs.
-* [x] `perf-optimizer`: 600-frame benchmark trace recorded in `.agents/perf/baselines.json` (`version = "M1"`) with `vanillart_stall_16ms_count = 0` (`present_ms` median `7.5624 ms`, VanillaRT GPU total median `6.7062 ms` / max `8.4951 ms`, `cpu_dxr_ms` median `1.2001 ms` / max `3.3001 ms`).
+  * [x] **0** D3D12 validation errors, `DEVICE_REMOVED`, Streamline errors, or RenderDragon handle-loss logs.
+* [x] `perf-optimizer`: 600-frame benchmark trace recorded in `.agents/perf/baselines.json` (`version = "M1"`) with `vibrantpt_stall_16ms_count = 0` (`present_ms` median `7.5624 ms`, VibrantPT GPU total median `6.7062 ms` / max `8.4951 ms`, `cpu_dxr_ms` median `1.2001 ms` / max `3.3001 ms`).
 
 ---
 
@@ -36,8 +36,8 @@
 * Polish `final.fsh` (bloom, auto-exposure, AgX tone mapping) so `../Revox` colors render faithfully without hue shifting.
 
 ### Exit Criteria (Automated Gates) — **ALL PASSED**
-* [x] `visual-verifier`: Crisp 16×16 texel-aligned blocklight shadows verified in `"test"` (`m2_static` daylight `temporal_std_p99 = 0.026279`, `flicker = 0.27%`, HDR `0 NaN/Inf/neg`; `m2_night` static `temporal_std_p99 = 0.013835`, `flicker = 0.16%`; moving-camera `m2_pan` `dropout = 0`, zero entity/texel swimming, `0` D3D12/Streamline/Arke log errors).
-* [x] `perf-optimizer`: Math & `RayQuery` register-pressure audit passed; locked as `"M2"` in `.agents/perf/baselines.json` (`median_ms = 7.4109 ms` [`-2.0%` vs M1], `rayquery_ms = 0.6881 ms` [`-35.76%` vs M1], `vanillart_gpu_total_median_ms = 6.5817 ms` [`-1.86%` vs M1], `p99_ms = 11.6550 ms` [`-41.29%`], `vanillart_stall_16ms_count = 0`).
+* [x] `visual-verifier`: Crisp 16×16 texel-aligned blocklight shadows verified in `"test"` (`m2_static` daylight `temporal_std_p99 = 0.026279`, `flicker = 0.27%`, HDR `0 NaN/Inf/neg`; `m2_night` static `temporal_std_p99 = 0.013835`, `flicker = 0.16%`; moving-camera `m2_pan` `dropout = 0`, zero entity/texel swimming, `0` D3D12/Streamline/RenderDragon log errors).
+* [x] `perf-optimizer`: Math & `RayQuery` register-pressure audit passed; locked as `"M2"` in `.agents/perf/baselines.json` (`median_ms = 7.4109 ms` [`-2.0%` vs M1], `rayquery_ms = 0.6881 ms` [`-35.76%` vs M1], `vibrantpt_gpu_total_median_ms = 6.5817 ms` [`-1.86%` vs M1], `p99_ms = 11.6550 ms` [`-41.29%`], `vibrantpt_stall_16ms_count = 0`).
 
 ---
 

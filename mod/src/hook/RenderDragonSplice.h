@@ -6,7 +6,7 @@
 #include "dxr/GBufferDownsamplePass.h"
 #include "dxr/RenderDragonUnpackPass.h"
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
 struct PendingCameraFrame {
     float view[16]{};
@@ -35,8 +35,8 @@ struct DeferredOpaqueDepth {
 
 extern std::vector<DeferredOpaqueDepth> g_DeferredOpaqueDepths;
 extern uint32_t                        g_ReloadCooldownFrames;
-extern uint64_t                        g_LastArkeRgba16fBurstFrame;
-extern bool                            g_HasArkeRgba16fBurst;
+extern uint64_t                        g_LastHdrRgba16fBurstFrame;
+extern bool                            g_HasHdrRgba16fBurst;
 extern std::mutex                      g_EntityMotionMutex;
 extern std::vector<abi::EntityMotionBox> g_EntityMotionBoxes;
 extern LARGE_INTEGER                   g_PostStartQpc;
@@ -46,4 +46,4 @@ extern sl::DLSSMode                    g_LoggedDlssMode;
 extern std::atomic<double>             g_LastCpuStreamerMs;
 const char* DlssModeName(sl::DLSSMode mode) noexcept;
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

@@ -9,7 +9,7 @@
 #include <vector>
 #include <wrl/client.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 struct alignas(4) ChunkVertex {
     float    position[3];
@@ -223,4 +223,4 @@ private:
     bool       mOverflowLogged     = false;
 };
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

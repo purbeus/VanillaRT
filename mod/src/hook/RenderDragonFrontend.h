@@ -13,7 +13,7 @@
 #include <unordered_set>
 #include <wrl/client.h>
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
 struct RenderDragonFrameTargets {
     ID3D12Resource* gbuf0Uint16      = nullptr; // R16G16B16A16_UINT
@@ -124,7 +124,7 @@ public:
     [[nodiscard]] const char* FrontendName() const noexcept override { return "RenderDragon-VV-D3D12"; }
     [[nodiscard]] bool IsInstalled() const noexcept override { return mEnabled && mLocked; }
     [[nodiscard]] ID3D12Device* Device() const noexcept override { return mDevice; }
-    [[nodiscard]] const abi::ArkeFrameResources& FrameResources() const noexcept override { return mFrameRes; }
+    [[nodiscard]] const abi::VibrantPtFrameResources& FrameResources() const noexcept override { return mFrameRes; }
     [[nodiscard]] uint32_t FrameIndex() const noexcept override { return mFrameIndex; }
 
 private:
@@ -170,7 +170,7 @@ private:
     uint32_t                mLoggedH     = 0u;
     ID3D12Device*           mDevice      = nullptr;
     uint32_t                mFrameIndex  = 0u;
-    abi::ArkeFrameResources mFrameRes{};
+    abi::VibrantPtFrameResources mFrameRes{};
 
     mutable std::mutex       mMutex;
     RenderDragonFrameTargets mTargets{};
@@ -216,4 +216,4 @@ private:
     std::array<CmdSkipEntry, kCmdSkipTableSize>    mCmdSkipTable{};
 };
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

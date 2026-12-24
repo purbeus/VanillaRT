@@ -10,7 +10,7 @@
 #include <wincodec.h>
 #include <windows.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 namespace {
 
@@ -520,4 +520,4 @@ void CutoutAlphaAtlas::Shutdown() noexcept {
     mGpuUploaded       = false;
 }
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

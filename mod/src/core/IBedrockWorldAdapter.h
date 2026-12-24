@@ -3,17 +3,17 @@
 #include "RuntimeBridge.h"
 #include <cstdint>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 /// Phase 1 Decoupling Boundary (DECOUPLING_INVESTIGATION.md):
 /// Isolates the engine-agnostic DXR/SHaRC/ReSTIR/DLSS-RR/Post/Overlay core from
-/// Minecraft Bedrock world access (currently LeviLamina in VanillaRTMod.cpp;
+/// Minecraft Bedrock world access (currently legacy-loader in StandaloneEntry.cpp;
 /// swappable to a standalone pattern-scanned/offsets.json backend in Phase 2).
 class IBedrockWorldAdapter {
 public:
     virtual ~IBedrockWorldAdapter() = default;
 
-    /// Returns a short diagnostic name for the active world adapter (e.g. "LeviLamina-26.60").
+    /// Returns a short diagnostic name for the active world adapter (e.g. "Bedrock-26.60").
     [[nodiscard]] virtual const char* AdapterName() const noexcept = 0;
 
     /// Returns the camera eye medium for the current frame (0 = air, 1 = water, 2 = lava).
@@ -23,4 +23,4 @@ public:
     [[nodiscard]] virtual bool IsWorldActive() const noexcept = 0;
 };
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace vanillart::camera {
+namespace vibrantpt::camera {
 
 namespace {
 
@@ -295,4 +295,4 @@ void CameraHistoryTracker::FillFrameConstants(
     out._pad0               = 0u;
 }
 
-} // namespace vanillart::camera
+} // namespace vibrantpt::camera

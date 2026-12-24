@@ -249,7 +249,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
-    // When VanillaRT IntegratedPBR+ has precedence (packPbrBlend -> 0), keep block face normals crisp & axis-aligned
+    // When VibrantPT IntegratedPBR+ has precedence (packPbrBlend -> 0), keep block face normals crisp & axis-aligned
     // so Stage D native-res extruded 16x16 bevel normals dominate over soft pack bump maps (e.g. Actions & Stuff).
     float3 origWorldN = worldN;
     if (genNormEnabled && packPbrBlend < 0.99 && entityMask < 0.5 && subsurface <= 0.15) {

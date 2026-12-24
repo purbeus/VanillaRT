@@ -1,4 +1,4 @@
-// VanillaRT Stage B1: CSVisibility + Unique-Cell SHaRC Compaction (cs_6_5)
+// VibrantPT Stage B1: CSVisibility + Unique-Cell SHaRC Compaction (cs_6_5)
 #include "texel_key.hlsli"
 
 RWByteAddressBuffer g_SharcIndirectArgs : register(u8, space0);

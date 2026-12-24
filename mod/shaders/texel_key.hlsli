@@ -1,5 +1,5 @@
-#ifndef VANILLART_TEXEL_KEY_HLSLI
-#define VANILLART_TEXEL_KEY_HLSLI
+#ifndef VIBRANTPT_TEXEL_KEY_HLSLI
+#define VIBRANTPT_TEXEL_KEY_HLSLI
 #include "contract_abi.hlsli"
 
 cbuffer TexelCacheParamsCB : register(b1, space0) {

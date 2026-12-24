@@ -1,5 +1,5 @@
-#ifndef VANILLART_BRDF_HLSLI
-#define VANILLART_BRDF_HLSLI
+#ifndef VIBRANTPT_BRDF_HLSLI
+#define VIBRANTPT_BRDF_HLSLI
 
 static const float PI = 3.14159265359;
 
@@ -124,4 +124,4 @@ float3 SampleGGXVNDF(float3 V, float3 N, float linearRoughness, float2 u) {
     return normalize(T * Hlocal.x + B * Hlocal.y + N * Hlocal.z);
 }
 
-#endif // VANILLART_BRDF_HLSLI
+#endif // VIBRANTPT_BRDF_HLSLI

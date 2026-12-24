@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace vanillart::standalone {
+namespace vibrantpt::standalone {
 
 /// Runtime IDA-style AOB pattern scanner over the host executable's .text section.
 class PatternScanner {
@@ -30,4 +30,4 @@ public:
     static uintptr_t ResolveFunctionStartRva(uintptr_t hitAddr, uintptr_t moduleBase) noexcept;
 };
 
-} // namespace vanillart::standalone
+} // namespace vibrantpt::standalone

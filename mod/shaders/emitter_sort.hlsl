@@ -1,4 +1,4 @@
-// VanillaRT Stage B0: GPU Emitter Morton Codes & In-Place Bitonic Sort (2^14 = 16,384)
+// VibrantPT Stage B0: GPU Emitter Morton Codes & In-Place Bitonic Sort (2^14 = 16,384)
 // CONTRACT.md §10.2 (cs_6_5)
 
 struct EmissiveLight {

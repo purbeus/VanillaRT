@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 namespace {
 
@@ -212,7 +212,7 @@ void GBufferDownsamplePass::Shutdown() noexcept {
 
 void GBufferDownsamplePass::Dispatch(
     ID3D12GraphicsCommandList*          cmdList,
-    const abi::ArkeFrameResources&      nativeRes,
+    const abi::VibrantPtFrameResources&      nativeRes,
     const hook::ResourceStateTracker&   stateTracker,
     const camera::CameraHistoryTracker& camera,
     const abi::EntityMotionBox*         entityBoxes,
@@ -302,4 +302,4 @@ void GBufferDownsamplePass::Dispatch(
     cmdList->Dispatch((dstWidth + 7u) / 8u, (dstHeight + 7u) / 8u, 1u);
 }
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

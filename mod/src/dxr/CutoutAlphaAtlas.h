@@ -9,7 +9,7 @@
 #include <vector>
 #include <wrl/client.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 /// Automatically extracts 16x16 1-bit alpha cutout masks from retail Bedrock's
 /// installed PNG textures via Windows WIC (windowscodecs.dll) and uploads them
@@ -55,4 +55,4 @@ private:
     bool                                    mGpuUploaded       = false;
 };
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

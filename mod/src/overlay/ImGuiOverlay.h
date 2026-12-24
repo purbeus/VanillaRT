@@ -8,17 +8,17 @@
 #include <Windows.h>
 #include <wrl/client.h>
 
-namespace vanillart::overlay {
+namespace vibrantpt::overlay {
 
 /// In-game F8 D3D12 Dear ImGui Settings & Telemetry Overlay (Phase 1 Decoupling).
 /// Renders directly onto the DXGI swapchain backbuffer inside HookPresent and writes
-/// changes live to core::SettingsStore (vanillart_settings.json) with zero Arke shader reloads.
+/// changes live to core::SettingsStore (vibrantpt_settings.json) with zero RenderDragon shader reloads.
 class ImGuiOverlay {
 public:
     static ImGuiOverlay& Instance() noexcept;
 
     /// Lazily initializes ImGui D3D12 + Win32 WndProc hook and draws the overlay if visible.
-    /// Must be called inside D3D12ArkeHook's ScopedInternalGuard right before SwapChain::Present.
+    /// Must be called inside D3D12Runtime's ScopedInternalGuard right before SwapChain::Present.
     void RenderOnPresent(
         ID3D12Device*       device,
         ID3D12CommandQueue* cmdQueue,
@@ -73,4 +73,4 @@ private:
     std::atomic<bool>                                 mVisible{ false };
 };
 
-} // namespace vanillart::overlay
+} // namespace vibrantpt::overlay

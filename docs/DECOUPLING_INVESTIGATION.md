@@ -1,39 +1,39 @@
-# VanillaRT Standalone Port: Native RenderDragon & Zero-LeviLamina Architecture
+# VibrantPT Standalone Port: Native RenderDragon & Standalone-Native Architecture
 
 **Status:** **COMPLETE & LIVE** on branch `feat/renderdragon-native` (retail Minecraft Bedrock **`1.26.7003.0`**, PE key `6AFF85C6_149C6000`).
-VanillaRT now runs end-to-end — DXR 1.1 `RayQuery`, 2-bounce SHaRC GI, ReSTIR DI, NVIDIA Streamline DLSS-RR, native-res `C2 Translucent` water/glass, `CSFinalPost` AgX + 16x16 texel snap, and the `F8` Dear ImGui overlay — **directly inside retail `Minecraft.Windows.exe` with zero LeviLamina and zero Arke dependencies**.
+VibrantPT now runs end-to-end — DXR 1.1 `RayQuery`, 2-bounce SHaRC GI, ReSTIR DI, NVIDIA Streamline DLSS-RR, native-res `C2 Translucent` water/glass, `CSFinalPost` AgX + 16x16 texel snap, and the `F8` Dear ImGui overlay — **directly inside retail `Minecraft.Windows.exe` with zero legacy-loader and zero RenderDragon dependencies**.
 
 ---
 
 ## 1. Why We Decoupled
 
-VanillaRT originally relied on two external companions:
-1. **LeviLamina** (mod loader, symbol provider, `<mc/...>` headers, and `ll::memory::hook`) for world voxel streaming, camera/environment hooks, and input capture.
-2. **Arke** (Iris-compatible OpenGL-on-D3D12 shaderpack layer) for rasterizing `colortex1..4` / `colortex6..7` / `depthtex0`, executing `final.fsh`, and hosting shader settings.
+VibrantPT originally relied on two external companions:
+1. **legacy-loader** (mod loader, symbol provider, `<mc/...>` headers, and `ll::memory::hook`) for world voxel streaming, camera/environment hooks, and input capture.
+2. **RenderDragon** (Iris-compatible OpenGL-on-D3D12 shaderpack layer) for rasterizing `colortex1..4` / `colortex6..7` / `depthtex0`, executing `final.fsh`, and hosting shader settings.
 
-When Mojang shipped the **1.26.7003.0** Game Drop, LeviLamina was not yet updated. Because **Phase 1** had already isolated ~80% of VanillaRT (`dxr/`, `dlss/`, `camera/`, `overlay/`, `core/`, vendored MinHook, and HLSL `final_post.hlsl`) behind `core::IBedrockWorldAdapter` and `core::IGBufferFrontend`, we thawed **Phase 2** (zero LeviLamina) and **Phase 3** (native RenderDragon / Vibrant Visuals) together across `w24`–`w35`.
+When Mojang shipped the **1.26.7003.0** Game Drop, legacy-loader was not yet updated. Because **Phase 1** had already isolated ~80% of VibrantPT (`dxr/`, `dlss/`, `camera/`, `overlay/`, `core/`, vendored MinHook, and HLSL `final_post.hlsl`) behind `core::IBedrockWorldAdapter` and `core::IGBufferFrontend`, we thawed **Phase 2** (zero legacy-loader) and **Phase 3** (native RenderDragon / Vibrant Visuals) together across `w24`–`w35`.
 
 ---
 
 ## 2. Phase 1 Foundation (Already In Place Before the Drop)
 
 - **`core::IBedrockWorldAdapter` & `core::IGBufferFrontend`:** Clean interfaces isolating the DXR/SHaRC/ReSTIR/DLSS-RR/Post/Overlay core from Bedrock world hooks and G-buffer providers (`mod/src/core/`).
-- **Vendored MinHook (`third_party/minhook/`):** Replaced `ll::memory::hook` for all DXGI/D3D12 vtable detours inside `D3D12ArkeHook.cpp`.
-- **Native HLSL Stage D (`mod/shaders/final_post.hlsl`, `FinalPostPass.*`):** Replaced Arke's `final.fsh` with an internal compute pass owning bloom, AgX, 16x16 demodulated texel snap, underwater FX, and debug views.
-- **In-Game `F8` D3D12 ImGui Overlay & JSON Stores:** `SettingsStore` (`vanillart_settings.json`), `BiomeArchetypeStore` (`vanillart_biomes.json`), and `CloudShapeStore` (`vanillart_clouds.json`) eliminated all Arke menu/config coupling.
+- **Vendored MinHook (`third_party/minhook/`):** Replaced `ll::memory::hook` for all DXGI/D3D12 vtable detours inside `D3D12Runtime.cpp`.
+- **Native HLSL Stage D (`mod/shaders/final_post.hlsl`, `FinalPostPass.*`):** Replaced RenderDragon's `final.fsh` with an internal compute pass owning bloom, AgX, 16x16 demodulated texel snap, underwater FX, and debug views.
+- **In-Game `F8` D3D12 ImGui Overlay & JSON Stores:** `SettingsStore` (`vibrantpt_settings.json`), `BiomeArchetypeStore` (`vibrantpt_biomes.json`), and `CloudShapeStore` (`vibrantpt_clouds.json`) eliminated all RenderDragon menu/config coupling.
 
 ---
 
-## 3. Phase 2 — Eliminating LeviLamina (Zero-SDK Standalone Runtime)
+## 3. Phase 2 — Eliminating legacy-loader (Zero-SDK Standalone Runtime)
 
 ### A. Standalone DLL & One-Click Retail Launcher (`w25`–`w27`)
-- **`mod/src/standalone/StandaloneEntry.cpp`:** Minimal Win32 `DllMain` (`DisableThreadLibraryCalls` + worker thread, zero Loader-Lock work, `RtlDllShutdownInProgress()` detach safety) + `StandaloneVehHandler` crash logger (`%TEMP%\vanillart_crash.log`).
-- **`mod/xmake.lua` (`target("vanillart-standalone")`):** Compiles the full core with `VANILLART_STANDALONE=1`, zero `levilamina` package dependency, and zero `LeviLamina.dll` / `bedrock_runtime_api.dll` PE imports (verified via `dumpbin /DEPENDENTS`). The legacy `vanillart-mod` target remains intact for `1.26.60.05`.
-- **`tools/vanillart-inject.cpp` (`vanillart-inject.exe`):** Activates retail Minecraft for Windows (`--launch`) via COM `IApplicationActivationManager::ActivateApplication` (`Microsoft.MinecraftUWP_8wekyb3d8bbwe!App`), polls every `5 ms` for `Minecraft.Windows.exe`, and injects `build\standalone\vanillart-standalone.dll` (`LoadLibraryW`) before D3D12 device creation. `icacls` grants `*S-1-15-2-1:(OI)(CI)(RX)` (`ALL APPLICATION PACKAGES`) so AppContainer/GDK loads succeed cleanly.
+- **`mod/src/standalone/StandaloneEntry.cpp`:** Minimal Win32 `DllMain` (`DisableThreadLibraryCalls` + worker thread, zero Loader-Lock work, `RtlDllShutdownInProgress()` detach safety) + `StandaloneVehHandler` crash logger (`%TEMP%\vibrantpt_crash.log`).
+- **`mod/xmake.lua` (`target("VibrantPT")`):** Compiles the full core with `VIBRANTPT_STANDALONE=1`, zero `legacy-loader` package dependency, and zero `third-party-loader.dll` / `third-party-runtime.dll` PE imports (verified via `dumpbin /DEPENDENTS`). The legacy `VibrantPT` target remains intact for `1.26.60.05`.
+- **`tools/BedrockInjector.cpp` (`BedrockInjector.exe`):** Activates retail Minecraft for Windows (`--launch`) via COM `IApplicationActivationManager::ActivateApplication` (`Microsoft.MinecraftUWP_8wekyb3d8bbwe!App`), polls every `5 ms` for `Minecraft.Windows.exe`, and injects `build\standalone\VibrantPT.dll` (`LoadLibraryW`) before D3D12 device creation. `icacls` grants `*S-1-15-2-1:(OI)(CI)(RX)` (`ALL APPLICATION PACKAGES`) so AppContainer/GDK loads succeed cleanly.
 
 ### B. Automated Cross-Version Porting & `.pdata` Body-Anchor Scanning (`w26`–`w30`)
 - **`tools/port_bedrock_offsets.py` + `PatternScanner` + `BedrockOffsets` (`build\standalone\offsets.json`):**
-  - Uses our local `1.26.60.5` binary (`6AD79EE4_13847000`) and LeviLamina `26.60.12` `offsetof` ground truth to generate relocation-masked AOB signatures and verify struct field shifts against `1.26.7003.0` (`6AFF85C6_149C6000`).
+  - Uses our local `1.26.60.5` binary (`6AD79EE4_13847000`) and legacy-loader `26.60.12` `offsetof` ground truth to generate relocation-masked AOB signatures and verify struct field shifts against `1.26.7003.0` (`6AFF85C6_149C6000`).
   - **`PatternScanner::ResolveFunctionStartRva` (`RtlLookupFunctionEntry`):** Snaps unique mid-function body AOB hits back to the exact PE `.pdata` function entry point, making hooks resilient to compiler prologue stack-frame changes across Game Drops.
   - Key `1.26.60.5` -> `1.26.7003.0` shifts caught and verified in disassembly:
     - `LevelRendererCamera`: `mCameraPos` `1612 -> 1620`, `mWorldSpaceCamera` `1848 -> 1856`, `mDimension` `2440 -> 2448` (`+8 B` base shift).
@@ -55,7 +55,7 @@ When Mojang shipped the **1.26.7003.0** Game Drop, LeviLamina was not yet update
 
 ---
 
-## 4. Phase 3 — Eliminating Arke (Native RenderDragon / Vibrant Visuals Frontend)
+## 4. Phase 3 — Eliminating RenderDragon (Native RenderDragon / Vibrant Visuals Frontend)
 
 ### A. Built-In Frame-Graph Discovery & `.material.bin` DXIL Reverse-Engineering (`w23`–`w27`)
 - **`RenderDragonDumper` (`mod/src/hook/RenderDragonDumper.*`):** Hooked `CreateCommittedResource`, `OMSetRenderTargets`, `ResourceBarrier`, `Dispatch`, and `ID3D12CommandQueue::ExecuteCommandLists` (`vtable[10]`) plus zero-stall 4-frame deferred `CopyTextureRegion` pixel probes to map Mojang's entire 88–116 command-list frame graph without RenderDoc friction.
@@ -68,15 +68,15 @@ When Mojang shipped the **1.26.7003.0** Game Drop, LeviLamina was not yet update
 ### B. Fused Unpack Shaders & 3-Point `ExecuteCommandLists` Splice (`w28`–`w35`)
 - **`RenderDragonFrontend` (`mod/src/hook/RenderDragonFrontend.*`):** Passively detects the 3-RT Vibrant Visuals signature, `opaqueDepth`, `translucentDepth`, and `preHudLdr` (`R8G8B8A8_UNORM` pre-HUD target), recording per-frame barrier splice markers (`opaqueGbufDoneCmdList`, `translucentGbufDoneCmdList`, `preHudDoneCmdList`) without mutating Mojang's command lists or resource flags.
 - **`gbuffer_rd_unpack.hlsl` & `gbuffer_rd_translucent_unpack.hlsl` (`RenderDragonUnpackPass.*`):**
-  - Unpacks Mojang's 3 MRTs + `opaqueDepth` straight into VanillaRT's internal-resolution `ScaledColor1..4` + `ScaledDepth`, generating exact analytical static camera + `EntityMotionBox` motion vectors (zero full-res MV RT needed from Mojang) and preserving native Bedrock **MERS** resource-pack metalness, roughness, emissives, and SSS natively!
+  - Unpacks Mojang's 3 MRTs + `opaqueDepth` straight into VibrantPT's internal-resolution `ScaledColor1..4` + `ScaledDepth`, generating exact analytical static camera + `EntityMotionBox` motion vectors (zero full-res MV RT needed from Mojang) and preserving native Bedrock **MERS** resource-pack metalness, roughness, emissives, and SSS natively!
   - Unpacks Mojang's translucent pass (`transD < opqD`) into mod-owned `mRdC6` (`RGBA8`) + `mRdC7` (`RGBA16F`) for Stage `C2 Translucent` (`CSTranslucent`).
-- **3-Point Fenced Command-List Splice (`D3D12ArkeHook::HookExecuteCommandLists`):**
+- **3-Point Fenced Command-List Splice (`D3D12Runtime::HookExecuteCommandLists`):**
   1. **`listA1` (after `opaqueIdx`):** Snapshots `opaqueDepth -> mRdOpaqueDepthCopy` and runs `RenderDragonUnpackPass::Dispatch` (`~0.13 ms`).
   2. **`listA2` (after `transIdx`):** Runs all 13 GPU timestamps contiguously across `PreDXR` (BLAS/TLAS + UAV barrier) -> `DispatchTranslucent` -> `Stage B` (`B0`–`B4b`) -> `Stage C` (Streamline DLSS-RR into `hdrTarget`) -> `Stage C2` (`CSTranslucent` water/glass/portal) -> `Stage D` (`CSFinalPost` into mod-owned `mRdOutputLdr`).
   3. **`listB` (after `preHudIdx`):** `CopyResource(targets.preHudLdr, mRdOutputLdr)` right before Mojang renders the native Bedrock HUD/hotbar cleanly on top.
-- **D3D12 Y-Down Coordinate Parity (`w32`):** Added zero-ABI-cost flag bits `TEXEL_CACHE_FLAG_D3D12_Y_DOWN` (`1 << 11`) and `POST_FLAG_D3D12_Y_DOWN` (`1 << 6`) so native top-down D3D12 coordinates (`ndc.y = 1.0 - uv.y * 2.0`, upright bottom-right badge) work seamlessly alongside Arke's OpenGL bottom-up convention (`flags = 0`).
+- **D3D12 Y-Down Coordinate Parity (`w32`):** Added zero-ABI-cost flag bits `TEXEL_CACHE_FLAG_D3D12_Y_DOWN` (`1 << 11`) and `POST_FLAG_D3D12_Y_DOWN` (`1 << 6`) so native top-down D3D12 coordinates (`ndc.y = 1.0 - uv.y * 2.0`, upright bottom-right badge) work seamlessly alongside RenderDragon's OpenGL bottom-up convention (`flags = 0`).
 - **Native Shadow-Pass Skipping (`w33`–`w34`):** `RenderDragonFrontend` isolates Mojang's pure `2048x2048` `R16_TYPELESS` shadow-map worker command lists (zero barriers, zero dispatches) and omits **21 redundant shadow lists per frame** when `F8 -> Skip Native RenderDragon Shadows` is enabled.
-- **D3D12 DRED Diagnostics (`w34`):** Forced-on auto-breadcrumbs + page-fault reporting dump exact command-list names (`VanillaRT_listA1/A2/B`) on any `DXGI_ERROR_DEVICE_REMOVED`.
+- **D3D12 DRED Diagnostics (`w34`):** Forced-on auto-breadcrumbs + page-fault reporting dump exact command-list names (`VibrantPT_listA1/A2/B`) on any `DXGI_ERROR_DEVICE_REMOVED`.
 
 ---
 
@@ -85,7 +85,7 @@ When Mojang shipped the **1.26.7003.0** Game Drop, LeviLamina was not yet update
 When Mojang ships the next Bedrock Game Drop:
 1. Run `python tools/port_bedrock_offsets.py` against the new `C:\XboxGames\Minecraft for Windows\Content\Minecraft.Windows.exe`.
 2. Verify the 4 hooked `.pdata` RVAs (`$preRenderUpdate`, `$render`, `MouseDevice::feed`, `RenderChunkBuilder::build`) and check struct field displacements (`LevelRendererCamera`, `Dimension`, `LevelChunk`, `Block`, `BlockType`, `ILevel::getTime`).
-3. Add the new `<TimeDateStamp>_<SizeOfImage>` block to `build\standalone\offsets.json`, rebuild `vanillart-standalone`, and launch via `vanillart-inject.exe --launch`.
+3. Add the new `<TimeDateStamp>_<SizeOfImage>` block to `build\standalone\offsets.json`, rebuild `VibrantPT`, and launch via `BedrockInjector.exe --launch`.
 
 ## 6. Remaining Standalone Parity Polish
 - **Dynamic Entity Shadows & `EntityMotionBox` (`Dimension::mActorIDEntityIDMap` + `fetchEntity`):** Offsets prefetched in `w33`–`w34`, ready to wire cleanly once `fetchEntity` (`vtbl[14]`) and `Actor` offsets are verified on `1.26.7003.0`.

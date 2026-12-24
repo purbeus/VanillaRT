@@ -8,11 +8,11 @@
 #include <dxgi1_6.h>
 #include <string>
 
-#ifndef VANILLART_LEGACY_RR
-#define VANILLART_LEGACY_RR 1
+#ifndef VIBRANTPT_LEGACY_RR
+#define VIBRANTPT_LEGACY_RR 1
 #endif
 
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
 #include <sl.h>
 #include <sl_consts.h>
 #include <sl_dlss.h>
@@ -33,7 +33,7 @@ enum class DLSSMode : uint32_t {
 } // namespace sl
 #endif
 
-namespace vanillart::dlss {
+namespace vibrantpt::dlss {
 
 /// Manages NVIDIA Streamline SDK lifecycle and DLSS Ray Reconstruction (sl::kFeatureDLSS_RR).
 /// Loads sl.interposer.dll dynamically so the mod operates cleanly even if Streamline DLLs are absent.
@@ -68,7 +68,7 @@ public:
     /// Sets per-frame constants, DLSSD options, resource tags, and evaluates DLSS-RR.
     bool Evaluate(
         ID3D12GraphicsCommandList*          cmdList,
-        const abi::ArkeFrameResources&      arkeRes,
+        const abi::VibrantPtFrameResources&      frameRes,
         ID3D12Resource*                     roughnessRes,
         ID3D12Resource*                     specHitDistRes,
         ID3D12Resource*                     specAlbedoRes,
@@ -113,7 +113,7 @@ public:
     [[nodiscard]] int LastFreeOffRes() const noexcept { return mLastFreeOffRes; }
     [[nodiscard]] int LastFreeRes2() const noexcept { return mLastFreeRes2; }
     [[nodiscard]] bool HasPresentHooks() const noexcept {
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
         return mFnHookPresent != nullptr && mFnHookAfterPresent != nullptr;
 #else
         return false;
@@ -143,7 +143,7 @@ private:
     bool         mReflexSupported = false;
     bool         mPclSupported    = false;
 
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     HMODULE mInterposerModule = nullptr;
 
     PFun_slInit*               mFnInit               = nullptr;
@@ -176,4 +176,4 @@ private:
 #endif
 };
 
-} // namespace vanillart::dlss
+} // namespace vibrantpt::dlss

@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 inline bool EnsureDirWritableW(const wchar_t* dir) noexcept {
     if (dir == nullptr || dir[0] == static_cast<wchar_t>(0)) return false;
@@ -16,7 +16,27 @@ inline bool EnsureDirWritableW(const wchar_t* dir) noexcept {
         ::CreateDirectoryW(dir, nullptr);
         attr = ::GetFileAttributesW(dir);
     }
-    return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0u);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+        return false;
+    }
+    // Verify write permission (critical under UWP AppContainer where parent dirs are RX-only)
+    wchar_t probe[MAX_PATH]{};
+    const size_t len = std::wcslen(dir);
+    if (len + 20u >= MAX_PATH) return true;
+    std::memcpy(probe, dir, len * sizeof(wchar_t));
+    if (len > 0u && probe[len - 1u] != L'\\' && probe[len - 1u] != L'/') {
+        probe[len] = L'\\';
+        std::memcpy(probe + len + 1u, L".vpt_probe", 11u * sizeof(wchar_t));
+    } else {
+        std::memcpy(probe + len, L".vpt_probe", 11u * sizeof(wchar_t));
+    }
+    HANDLE h = ::CreateFileW(probe, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(h);
+        return true;
+    }
+    return false;
 }
 
 inline DWORD GetLogDirW(DWORD cap, wchar_t* out) noexcept {
@@ -25,7 +45,7 @@ inline DWORD GetLogDirW(DWORD cap, wchar_t* out) noexcept {
     static DWORD   sCachedLen = 0u;
     if (sCachedLen == 0u) {
         wchar_t cand[MAX_PATH]{};
-        DWORD envLen = ::GetEnvironmentVariableW(L"VANILLART_LOG_DIR", cand, MAX_PATH - 2u);
+        DWORD envLen = ::GetEnvironmentVariableW(L"VIBRANTPT_LOG_DIR", cand, MAX_PATH - 2u);
         if (envLen > 0u && envLen < MAX_PATH - 2u) {
             if (cand[envLen - 1u] != static_cast<wchar_t>(92) && cand[envLen - 1u] != static_cast<wchar_t>(47)) {
                 cand[envLen++] = static_cast<wchar_t>(92);
@@ -43,19 +63,41 @@ inline DWORD GetLogDirW(DWORD cap, wchar_t* out) noexcept {
                     reinterpret_cast<LPCWSTR>(&GetLogDirW), &hSelf) && hSelf != nullptr) {
                 wchar_t modPath[MAX_PATH]{};
                 DWORD mLen = ::GetModuleFileNameW(hSelf, modPath, MAX_PATH);
-                if (mLen > 0u && mLen < MAX_PATH - 10u) {
+                if (mLen > 0u && mLen < MAX_PATH - 16u) {
                     wchar_t* slash = nullptr;
                     for (DWORD i = 0u; i < mLen; ++i) {
                         if (modPath[i] == static_cast<wchar_t>(92) || modPath[i] == static_cast<wchar_t>(47)) slash = modPath + i;
                     }
                     if (slash != nullptr) {
                         *(slash + 1) = static_cast<wchar_t>(0);
-                        const size_t baseLen = static_cast<size_t>((slash + 1) - modPath);
-                        if (baseLen + 6u < MAX_PATH) {
-                            std::memcpy(modPath + baseLen, L"logs\\", 6u * sizeof(wchar_t));
-                            if (EnsureDirWritableW(modPath)) {
-                                sCachedLen = static_cast<DWORD>(baseLen + 5u);
-                                std::memcpy(sCached, modPath, (sCachedLen + 1u) * sizeof(wchar_t));
+                        // 1. Prefer ../logs/ when staged inside BedrockRuntime/VibrantPT/
+                        wchar_t* parentSlash = nullptr;
+                        for (wchar_t* p = modPath; p < slash; ++p) {
+                            if (*p == static_cast<wchar_t>(92) || *p == static_cast<wchar_t>(47)) parentSlash = p;
+                        }
+                        if (parentSlash != nullptr) {
+                            wchar_t parentLogs[MAX_PATH]{};
+                            const size_t pLen = static_cast<size_t>((parentSlash + 1) - modPath);
+                            if (pLen + 6u < MAX_PATH) {
+                                std::memcpy(parentLogs, modPath, pLen * sizeof(wchar_t));
+                                std::memcpy(parentLogs + pLen, L"logs\\", 6u * sizeof(wchar_t));
+                                DWORD pattr = ::GetFileAttributesW(parentLogs);
+                                if (pattr != INVALID_FILE_ATTRIBUTES && (pattr & FILE_ATTRIBUTE_DIRECTORY) != 0u &&
+                                    EnsureDirWritableW(parentLogs)) {
+                                    sCachedLen = static_cast<DWORD>(pLen + 5u);
+                                    std::memcpy(sCached, parentLogs, (sCachedLen + 1u) * sizeof(wchar_t));
+                                }
+                            }
+                        }
+                        // 2. Fallback: <dll_dir>/logs/
+                        if (sCachedLen == 0u) {
+                            const size_t baseLen = static_cast<size_t>((slash + 1) - modPath);
+                            if (baseLen + 6u < MAX_PATH) {
+                                std::memcpy(modPath + baseLen, L"logs\\", 6u * sizeof(wchar_t));
+                                if (EnsureDirWritableW(modPath)) {
+                                    sCachedLen = static_cast<DWORD>(baseLen + 5u);
+                                    std::memcpy(sCached, modPath, (sCachedLen + 1u) * sizeof(wchar_t));
+                                }
                             }
                         }
                     }
@@ -103,4 +145,4 @@ inline bool IsReadableUserMemory(const void* p, size_t bytes, uintptr_t alignMas
     return (addr >= base) && ((addr - base) + bytes <= mbi.RegionSize);
 }
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

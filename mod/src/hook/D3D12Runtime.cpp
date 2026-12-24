@@ -1,4 +1,4 @@
-#include "hook/D3D12ArkeHook.h"
+#include "hook/D3D12Runtime.h"
 #include "hook/D3D12Hook.h"
 #include "hook/RenderDragonSplice.h"
 #include "core/AsyncLogger.h"
@@ -14,7 +14,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
 thread_local int g_InternalCallDepth = 0;
 
@@ -29,8 +29,8 @@ dxr::GBufferDownsamplePass      g_DownsamplePass{};
 dxr::RenderDragonUnpackPass     g_RdUnpackPass{};
 std::vector<DeferredOpaqueDepth> g_DeferredOpaqueDepths;
 uint32_t                        g_ReloadCooldownFrames      = 0u;
-uint64_t                        g_LastArkeRgba16fBurstFrame = 0ull;
-bool                            g_HasArkeRgba16fBurst       = false;
+uint64_t                        g_LastHdrRgba16fBurstFrame = 0ull;
+bool                            g_HasHdrRgba16fBurst       = false;
 
 uint64_t        g_LastAppliedSettingsRev = 0ull;
 static bool     g_PrevEnableDlssRr       = true;
@@ -58,14 +58,14 @@ void WriteCalibrationLine(const char* line) noexcept {
     }
 }
 
-void D3D12ArkeHook::ClearAllCmdListShards() noexcept {
+void D3D12Runtime::ClearAllCmdListShards() noexcept {
     for (auto& shard : mCmdListShards) {
         std::lock_guard<std::mutex> slock(shard.mutex);
         shard.map.clear();
     }
 }
 
-void D3D12ArkeHook::PurgeTrackedResourceMapsLocked() noexcept {
+void D3D12Runtime::PurgeTrackedResourceMapsLocked() noexcept {
     mTrackedResourceStates.clear();
     mRtvToResource.clear();
     mDsvToResource.clear();
@@ -106,15 +106,15 @@ void FlushCommandQueueIdle(ID3D12Device* device, ID3D12CommandQueue* queue) noex
 
 const char* GetTempCaptureTriggerPath() noexcept {
     static const std::string p = [] {
-        char tmp[MAX_PATH]{}; vanillart::core::GetLogDirA(MAX_PATH, tmp);
-        return std::string(tmp) + "vanillart_trigger_capture.txt";
+        char tmp[MAX_PATH]{}; vibrantpt::core::GetLogDirA(MAX_PATH, tmp);
+        return std::string(tmp) + "vibrantpt_trigger_capture.txt";
     }();
     return p.c_str();
 }
 const char* GetTempBenchTriggerPath() noexcept {
     static const std::string p = [] {
-        char tmp[MAX_PATH]{}; vanillart::core::GetLogDirA(MAX_PATH, tmp);
-        return std::string(tmp) + "vanillart_trigger_bench.txt";
+        char tmp[MAX_PATH]{}; vibrantpt::core::GetLogDirA(MAX_PATH, tmp);
+        return std::string(tmp) + "vibrantpt_trigger_bench.txt";
     }();
     return p.c_str();
 }
@@ -132,7 +132,7 @@ bool SyncSettingsStoreToStreamline(dlss::StreamlineManager* slMgr) noexcept {
     }
     g_LastAppliedSettingsRev = rev;
 
-    const core::VanillaRTSettings s = store.Snapshot();
+    const core::VibrantPtSettings s = store.Snapshot();
     sl::DLSSMode m = sl::DLSSMode::eDLAA;
     switch (s.dlssMode) {
         case 0: m = sl::DLSSMode::eUltraPerformance; break;
@@ -164,15 +164,15 @@ std::mutex                       g_EntityMotionMutex;
 std::vector<abi::EntityMotionBox> g_EntityMotionBoxes;
 std::atomic<uint64_t>            g_EntityMotionConsumedSeq{ 0ull };
 
-uint64_t D3D12ArkeHook::GetEntityMotionConsumedSeq() noexcept {
+uint64_t D3D12Runtime::GetEntityMotionConsumedSeq() noexcept {
     return g_EntityMotionConsumedSeq.load(std::memory_order_acquire);
 }
 
-void D3D12ArkeHook::NotifyEntityMotionConsumed() noexcept {
+void D3D12Runtime::NotifyEntityMotionConsumed() noexcept {
     g_EntityMotionConsumedSeq.fetch_add(1ull, std::memory_order_release);
 }
 
-void D3D12ArkeHook::SetEntityMotionBoxes(const abi::EntityMotionBox* boxes, uint32_t count) noexcept {
+void D3D12Runtime::SetEntityMotionBoxes(const abi::EntityMotionBox* boxes, uint32_t count) noexcept {
     std::lock_guard<std::mutex> lk(g_EntityMotionMutex);
     const uint32_t clamped = (boxes != nullptr) ? std::min(count, abi::kMaxEntityMotionBoxes) : 0u;
     g_EntityMotionBoxes.resize(clamped);
@@ -204,35 +204,35 @@ float              g_CloudShape[16] = {
     0.0f,  0.18f, 1.00f, 0.00f
 };
 
-void D3D12ArkeHook::SetBiomeAtmosphere(const float params28[28]) noexcept {
+void D3D12Runtime::SetBiomeAtmosphere(const float params28[28]) noexcept {
     if (params28 == nullptr) return;
     std::lock_guard<std::mutex> lock(g_BiomeAtmosMutex);
     std::memcpy(g_BiomeAtmos, params28, sizeof(g_BiomeAtmos));
 }
 
-void D3D12ArkeHook::GetLiveBiomeAtmosphere(float out28[28]) noexcept {
+void D3D12Runtime::GetLiveBiomeAtmosphere(float out28[28]) noexcept {
     if (out28 == nullptr) return;
     std::lock_guard<std::mutex> lock(g_BiomeAtmosMutex);
     std::memcpy(out28, g_BiomeAtmos, sizeof(g_BiomeAtmos));
 }
 
-void D3D12ArkeHook::SetLiveCloudNoiseParams(float scaleXZ, float wispyMix) noexcept {
+void D3D12Runtime::SetLiveCloudNoiseParams(float scaleXZ, float wispyMix) noexcept {
     g_CloudScaleXZ.store(scaleXZ, std::memory_order_relaxed);
     g_CloudWispyMix.store(wispyMix, std::memory_order_relaxed);
 }
 
-void D3D12ArkeHook::GetLiveCloudNoiseParams(float& outScaleXZ, float& outWispyMix) noexcept {
+void D3D12Runtime::GetLiveCloudNoiseParams(float& outScaleXZ, float& outWispyMix) noexcept {
     outScaleXZ  = g_CloudScaleXZ.load(std::memory_order_relaxed);
     outWispyMix = g_CloudWispyMix.load(std::memory_order_relaxed);
 }
 
-void D3D12ArkeHook::SetLiveCloudShape(const float shape16[16]) noexcept {
+void D3D12Runtime::SetLiveCloudShape(const float shape16[16]) noexcept {
     if (shape16 == nullptr) return;
     std::lock_guard<std::mutex> lock(g_CloudShapeMutex);
     std::memcpy(g_CloudShape, shape16, sizeof(g_CloudShape));
 }
 
-void D3D12ArkeHook::GetLiveCloudShape(float out16[16]) noexcept {
+void D3D12Runtime::GetLiveCloudShape(float out16[16]) noexcept {
     if (out16 == nullptr) return;
     std::lock_guard<std::mutex> lock(g_CloudShapeMutex);
     std::memcpy(out16, g_CloudShape, sizeof(g_CloudShape));
@@ -245,13 +245,13 @@ float              g_VvEnv[12] = {
     1.00f, 1.00f, 1.00f, 1.00f
 };
 
-void D3D12ArkeHook::SetLiveVibrantVisualsEnv(const float env12[12]) noexcept {
+void D3D12Runtime::SetLiveVibrantVisualsEnv(const float env12[12]) noexcept {
     if (env12 == nullptr) return;
     std::lock_guard<std::mutex> lock(g_VvEnvMutex);
     std::memcpy(g_VvEnv, env12, sizeof(g_VvEnv));
 }
 
-void D3D12ArkeHook::GetLiveVibrantVisualsEnv(float out12[12]) noexcept {
+void D3D12Runtime::GetLiveVibrantVisualsEnv(float out12[12]) noexcept {
     if (out12 == nullptr) return;
     std::lock_guard<std::mutex> lock(g_VvEnvMutex);
     std::memcpy(out12, g_VvEnv, sizeof(g_VvEnv));
@@ -259,20 +259,20 @@ void D3D12ArkeHook::GetLiveVibrantVisualsEnv(float out12[12]) noexcept {
 
 std::atomic<float> g_MoonPhaseNorm{ 0.0f };
 
-void D3D12ArkeHook::SetLiveMoonPhaseNorm(float moonPhaseNorm) noexcept {
+void D3D12Runtime::SetLiveMoonPhaseNorm(float moonPhaseNorm) noexcept {
     g_MoonPhaseNorm.store(moonPhaseNorm, std::memory_order_relaxed);
 }
 
-float D3D12ArkeHook::GetLiveMoonPhaseNorm() noexcept {
+float D3D12Runtime::GetLiveMoonPhaseNorm() noexcept {
     return g_MoonPhaseNorm.load(std::memory_order_relaxed);
 }
 
-void D3D12ArkeHook::RecordStreamerMs(double ms) noexcept {
+void D3D12Runtime::RecordStreamerMs(double ms) noexcept {
     core::FrameTelemetry::Instance().RecordStreamerMs(ms);
 }
 
-D3D12ArkeHook::LiveTuning D3D12ArkeHook::GetLiveTuning() noexcept {
-    const core::VanillaRTSettings s = core::SettingsStore::Instance().Snapshot();
+D3D12Runtime::LiveTuning D3D12Runtime::GetLiveTuning() noexcept {
+    const core::VibrantPtSettings s = core::SettingsStore::Instance().Snapshot();
     LiveTuning out{};
     out.enableDlssRr        = s.enableDlssRr;
     out.lightingPipeline    = s.lightingPipeline;
@@ -316,26 +316,26 @@ D3D12ArkeHook::LiveTuning D3D12ArkeHook::GetLiveTuning() noexcept {
     return out;
 }
 
-D3D12ArkeHook& D3D12ArkeHook::Instance() noexcept {
+D3D12Runtime& D3D12Runtime::Instance() noexcept {
     // Intentionally immortal singleton so member D3D12 ComPtrs never destruct under Windows Loader Lock on Alt-F4;
     // live mod hot-unload cleans up explicitly via Uninstall().
-    static D3D12ArkeHook* instance = new D3D12ArkeHook();
+    static D3D12Runtime* instance = new D3D12Runtime();
     return *instance;
 }
 
 
-void D3D12ArkeHook::LogCalibrationLine(const char* line) noexcept {
+void D3D12Runtime::LogCalibrationLine(const char* line) noexcept {
     WriteCalibrationLine(line);
 }
 
-void D3D12ArkeHook::LogInfoLine(const char* line) noexcept {
+void D3D12Runtime::LogInfoLine(const char* line) noexcept {
     if (line == nullptr) return;
     if (auto logFn = Instance().mServices.logInfo; logFn != nullptr) {
         logFn(line);
     }
 }
 
-void D3D12ArkeHook::UpdateCamera(
+void D3D12Runtime::UpdateCamera(
     const float rowMajorView[16],
     const float rowMajorProjUnjittered[16],
     const float cameraPosWorld[3],
@@ -422,7 +422,7 @@ void D3D12ArkeHook::UpdateCamera(
     }
 }
 
-void D3D12ArkeHook::SetEnvironment(
+void D3D12Runtime::SetEnvironment(
     const float sunDir[3],
     float       sunAngularRadiusRad,
     const float sunRadiance[3],
@@ -440,7 +440,7 @@ void D3D12ArkeHook::SetEnvironment(
 }
 
 
-bool D3D12ArkeHook::EnsureOpaqueDepthCopy(ID3D12Resource* srcDepth) {
+bool D3D12Runtime::EnsureOpaqueDepthCopy(ID3D12Resource* srcDepth) {
     if (mDevice == nullptr || srcDepth == nullptr) return false;
     const D3D12_RESOURCE_DESC sd = srcDepth->GetDesc();
     if (mOpaqueDepthTex && mOpaqueDepthW == static_cast<uint32_t>(sd.Width) && mOpaqueDepthH == sd.Height && mOpaqueDepthFmt == sd.Format) return true;
@@ -459,4 +459,4 @@ bool D3D12ArkeHook::EnsureOpaqueDepthCopy(ID3D12Resource* srcDepth) {
     return true;
 }
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

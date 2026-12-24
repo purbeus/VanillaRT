@@ -14,7 +14,7 @@
 #include <vector>
 #include <wrl/client.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 struct BlasBudgetConfig {
     uint32_t maxBlasBuildsPerFrame   = 6u;
@@ -205,4 +205,4 @@ private:
     mutable std::atomic<bool>                                                 mUrgentEmissiveChange{ false };
 };
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

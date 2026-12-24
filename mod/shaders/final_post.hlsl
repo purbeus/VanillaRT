@@ -1,5 +1,5 @@
-// VanillaRT Stage D: Native HLSL Post-Processing Compute Shader (Phase 1 Decoupling)
-// Replaces Arke's final.fsh with a live-tunable cs_6_5 compute pass reading colortex5 HDR + native G-buffers
+// VibrantPT Stage D: Native HLSL Post-Processing Compute Shader (Phase 1 Decoupling)
+// Replaces RenderDragon's final.fsh with a live-tunable cs_6_5 compute pass reading colortex5 HDR + native G-buffers
 // and writing the final AgX-graded, bloomed, 8-bit dithered sRGB output back into colortex5.
 
 static const uint MAT_EMISSIVE_TIER_MASK      = 0x0Fu;
@@ -1082,7 +1082,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                             // v1.3 W3b: Never let Mojang dark forward End/Overworld skyboxes overwrite VibrantPT sky (aurora/nebula/stars)
                             hdr = preF;
                         } else if (!isSkyDepth && !isActorFwd && beaconW <= 0.001 && hdrLum > preLum * 0.45 && ((max(preLum, prePeak * 0.72) > 2.0 && hdrLum < preLum) || (prePeak > 2.8 && hdrPeak < prePeak * 0.88))) {
-                            // w89e: Preserve glowing VanillaRT cores under faint 0.20x veils without letting lanterns punch through solid opaque banners
+                            // w89e: Preserve glowing VibrantPT cores under faint 0.20x veils without letting lanterns punch through solid opaque banners
                             hdr = preF;
                         } else {
                             // w89e: Solid opaque forward cloth/entities (banners, signs) use scene-uniform ceiling (zero per-pixel preLum watermark bleed!)

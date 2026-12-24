@@ -11,13 +11,13 @@
 #include <unordered_set>
 #include <vector>
 
-namespace vanillart::standalone {
+namespace vibrantpt::standalone {
 
 /// Phase 2 Stage 2 Standalone Chunk Streamer (w30):
 /// Hooks RenderChunkBuilder::build via MinHook and walks verified 1.26.7003.0
 /// LevelChunk::mSubChunks / SubChunkStorage::getElement / BlockComponentDirectData
 /// under SEH to stream opaque/cutout/water voxel meshes + emissive blocklights
-/// into RuntimeBridge with zero LeviLamina dependency.
+/// into RuntimeBridge with zero legacy-loader dependency.
 class StandaloneChunkStreamer final {
 public:
     static StandaloneChunkStreamer& Instance() noexcept;
@@ -56,4 +56,4 @@ private:
     double               mQpcToMs       = 0.0;
 };
 
-} // namespace vanillart::standalone
+} // namespace vibrantpt::standalone

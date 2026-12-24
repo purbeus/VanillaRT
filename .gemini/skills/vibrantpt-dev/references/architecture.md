@@ -1,16 +1,16 @@
-# VanillaRT Architecture & Development Guide
+# VibrantPT Architecture & Development Guide
 
-> **Purpose:** Self-contained technical handoff for iterating on **VanillaRT** inside the Gemini app (and alongside `CONTRACT.md` and `.agents/milestones.md`).  
+> **Purpose:** Self-contained technical handoff for iterating on **VibrantPT** inside the Gemini app (and alongside `CONTRACT.md` and `.agents/milestones.md`).  
 > **Current State (2026-12-03):** **Milestone 1 (M1)** and **Milestone 2 (M2)** are **complete and verified** in Minecraft Bedrock `1.26.60.05`. Next up: **Milestone 3 (M3)** — Complementary Reimagined Two-Layer Cube Clouds, Sky Atmosphere Upgrades & Cave GI.
 
 ---
 
 ## 1. System Overview & Non-Negotiable Invariants
 
-VanillaRT is a hybrid ray-traced lighting architecture for **Minecraft Bedrock (`1.26.60.05`)** powered by a **LeviLamina (`26.60.12`) C++20 companion mod** and an **Arke/Iris GLSL shaderpack**:
+VibrantPT is a hybrid ray-traced lighting architecture for **Minecraft Bedrock (`1.26.60.05`)** powered by a **legacy-loader (`26.60.12`) C++20 companion mod** and an **RenderDragon/Iris GLSL shaderpack**:
 
-1. **Arke (GLSL Shaderpack)** renders unlit surface G-buffers (`colortex1..4`, `depthtex0`) and runs native-resolution final tone mapping (`final.fsh` on `colortex5`). Shadow mapping, vanilla blocklight bake, and GLSL TAA/denoising are **disabled**.
-2. **VanillaRT Mod (C++20 / D3D12)** passively hooks Bedrock/Arke's DXGI/D3D12 device, command lists, and swapchain, extracts chunk voxel geometry & camera/sun state from Bedrock, builds per-subchunk DXR 1.1 BLASes + a per-frame camera-relative TLAS, dispatches a native **HLSL `cs_6_5` `RayQuery` compute shader**, runs **NVIDIA Streamline DLSS Ray Reconstruction (`sl::kFeatureDLSS_RR`)**, and restores Arke's D3D12 pipeline state seamlessly.
+1. **RenderDragon (GLSL Shaderpack)** renders unlit surface G-buffers (`colortex1..4`, `depthtex0`) and runs native-resolution final tone mapping (`final.fsh` on `colortex5`). Shadow mapping, vanilla blocklight bake, and GLSL TAA/denoising are **disabled**.
+2. **VibrantPT Mod (C++20 / D3D12)** passively hooks Bedrock/RenderDragon's DXGI/D3D12 device, command lists, and swapchain, extracts chunk voxel geometry & camera/sun state from Bedrock, builds per-subchunk DXR 1.1 BLASes + a per-frame camera-relative TLAS, dispatches a native **HLSL `cs_6_5` `RayQuery` compute shader**, runs **NVIDIA Streamline DLSS Ray Reconstruction (`sl::kFeatureDLSS_RR`)**, and restores RenderDragon's D3D12 pipeline state seamlessly.
 
 ### Hard Invariants (Never Break These)
 - **Contract-First (`CONTRACT.md`):** Never change a struct layout, buffer format, channel meaning, root parameter, or D3D12 resource barrier without updating `CONTRACT.md` first and mirroring C++ (`mod/src/ContractABI.h`), HLSL (`mod/shaders/contract_abi.hlsli`), and GLSL (`shaderpack/shaders/lib/common.glsl`) together.
@@ -23,7 +23,7 @@ VanillaRT is a hybrid ray-traced lighting architecture for **Minecraft Bedrock (
 ## 2. Repository Map
 
 ```text
-VanillaRT/
+VibrantPT/
 ├── AGENTS.md                        # Workspace rules & autonomous verification mandate
 ├── ARCHITECTURE.md                  # This handoff guide
 ├── CONTRACT.md                      # Authoritative C++/HLSL/GLSL ABI, barriers, §7 math & §8–§9 gates
@@ -36,11 +36,11 @@ VanillaRT/
 │   └── perf/
 │       └── baselines.json           # Locked performance history ("M1", "M2")
 ├── mod/
-│   ├── xmake.lua                    # C++20 LeviLamina client DLL build (clang-cl, Streamline SDK)
+│   ├── xmake.lua                    # C++20 legacy-loader client DLL build (clang-cl, Streamline SDK)
 │   └── src/
 │       ├── ContractABI.h            # FrameConstants (336B), InstanceMetadata/EmissiveLight/DIReservoir (32B)
 │       ├── EmissivePalette.h        # Ported ../Revox per-block emissive color/brightness/emitter lookup
-│       ├── VanillaRTMod.h/.cpp      # LeviLamina hooks (Camera PreRender/SetupCamera/Render, RenderChunkBuilder::build, reset)
+│       ├── RuntimeBridge.h/.cpp      # legacy-loader hooks (Camera PreRender/SetupCamera/Render, RenderChunkBuilder::build, reset)
 │       ├── RuntimeBridge.h/.cpp     # Bridges Bedrock game/render hooks to D3D12/DXR/Streamline
 │       ├── camera/HaltonJitter.*    # Camera history ring, unjittered VP/InvVP/PrevVP, FrameConstants population
 │       ├── dxr/
@@ -51,7 +51,7 @@ VanillaRT/
 │       ├── dlss/StreamlineManager.* # Streamline sl.interposer init, DLSS-RR options, per-frame tagging & evaluation
 │       └── hook/
 │           ├── ResourceStateTracker.*         # Pre-DXR / Pre-DLSS-RR / Pre-Final barriers + aux UAV/hit-dist textures
-│           └── D3D12ArkeHook.*                # DXGI/D3D12 passive hooks, target discovery, BMP/.f16 capture, QPC+GPU timestamps
+│           └── D3D12Runtime.*                # DXGI/D3D12 passive hooks, target discovery, BMP/.f16 capture, QPC+GPU timestamps
 │   └── shaders/
 │       ├── contract_abi.hlsli       # C++/HLSL ABI mirror + packed normal & triangle fetch helpers
 │       ├── brdf.hlsli               # PCG RNG, Dufresne/Duff ONB, GGX VNDF, Cook-Torrance, algebraic F_Schlick
@@ -67,7 +67,7 @@ VanillaRT/
     ├── lib/
     │   ├── common.glsl              # Bitfield flags (`colortex1.a`), sRGB EOTF/OETF, `emissiveTierFromBlockId`
     │   ├── material.glsl            # LabPBR 1.3 decode + vanilla PBR fallbacks
-    │   └── motion.glsl              # Unjittered D3D12 UV motion vector math (`arkeJitterNdc` compensation)
+    │   └── motion.glsl              # Unjittered D3D12 UV motion vector math (`frameJitterNdc` compensation)
     ├── gbuffers_terrain.vsh/.fsh    # Static world geometry + cutout foliage double-sided normal flip
     ├── gbuffers_entities.vsh/.fsh   # Dynamic entities (writes `colortex3.a = 1.0`, includes `entityVelocity` in motion vectors)
     ├── gbuffers_hand.vsh/.fsh       # First-person viewmodel (`MAT_FLAG_FIRST_PERSON_HAND`, zero motion vectors)
@@ -81,15 +81,15 @@ VanillaRT/
 
 ## 3. Frame Execution Pipeline & Buffer ABI
 
-Every frame executes sequentially on Bedrock/Arke's `DIRECT` command queue:
+Every frame executes sequentially on Bedrock/RenderDragon's `DIRECT` command queue:
 
 ```text
-Stage A (Arke GLSL G-Buffers)
+Stage A (RenderDragon GLSL G-Buffers)
   ├── gbuffers_terrain / entities / hand / water / skybasic
   ├── Writes: colortex1 (linear albedo + flags), colortex2 (F0 + roughness),
   │           colortex3 (world normal + entity flag .a), colortex4 (unjittered D3D12 MV), depthtex0
   ▼
-Barrier Set 1 (D3D12ArkeHook -> ResourceStateTracker::TransitionPreDXR + PreDXRCallback)
+Barrier Set 1 (D3D12Runtime -> ResourceStateTracker::TransitionPreDXR + PreDXRCallback)
   ├── TLAS build & chunk BLAS uploads (camera-relative world coords) + emissive light buffer upload
   ├── colortex0 -> UAV, mod_dlss_* -> UAV, colortex1..4 & depthtex0 -> NON_PIXEL_SHADER_RESOURCE
   ▼
@@ -109,9 +109,9 @@ Stage C (NVIDIA Streamline DLSS-RR: StreamlineManager::Evaluate)
   ├── Output: colortex5 (ScalingOutputColor at native swapchain resolution)
   ▼
 Barrier Set 3 (TransitionPreFinal + RestoreCommandListState)
-  ├── colortex5 -> PIXEL_SHADER_RESOURCE; Arke descriptor heaps, root signature, PSO restored
+  ├── colortex5 -> PIXEL_SHADER_RESOURCE; RenderDragon descriptor heaps, root signature, PSO restored
   ▼
-Stage D (Arke GLSL final.fsh -> Swapchain Backbuffer)
+Stage D (RenderDragon GLSL final.fsh -> Swapchain Backbuffer)
   └── 12-tap Karis bloom + 9-tap log-avg auto-exposure [0.78, 1.32] + AgX Punchy + 8-bit dither
 ```
 
@@ -140,15 +140,15 @@ Stage D (Arke GLSL final.fsh -> Swapchain Backbuffer)
 
 ## 4. Key Implementation Details & Resolved Pitfalls (M1–M2)
 
-1. **Zero-Lag Camera Matching:** Bedrock's game thread (`LevelRendererPlayer::$setupCamera`) runs ahead of the render thread. `VanillaRTMod.cpp` pushes unjittered matrices into a 16-slot ring (`g_CamRing`) and `LevelRendererCamera::$render` matches `ViewRenderObject::mViewData` (`lag=0`) before invoking `UpdateCamera`. `CommitExecutedFrame()` runs once inside `ExecuteLightingAndDLSSRR` so multiple `OMSetRenderTargets` calls per frame never clobber `prevViewProj`/`prevCameraPos`.
-2. **Command-List Splits (`nvoglv64`):** Arke's OpenGL-on-D3D12 interop splits a single frame across multiple command lists. G-buffer detection and `mLastRgba16fToSrv` (`colortex5`) state live at frame scope on `D3D12ArkeHook`, validated by `outputWidth x outputHeight`, `R16G16B16A16_FLOAT`, and `ALLOW_UNORDERED_ACCESS`.
-3. **Arke Interop UV Orientation:** `colortex1..4` and `depthtex0` store row 0 at bottom-left (`ndc.y = unjitteredUv.y * 2.0 - 1.0`), verified in `ReconstructRelPos`.
+1. **Zero-Lag Camera Matching:** Bedrock's game thread (`LevelRendererPlayer::$setupCamera`) runs ahead of the render thread. `StandaloneEntry.cpp` pushes unjittered matrices into a 16-slot ring (`g_CamRing`) and `LevelRendererCamera::$render` matches `ViewRenderObject::mViewData` (`lag=0`) before invoking `UpdateCamera`. `CommitExecutedFrame()` runs once inside `ExecuteLightingAndDLSSRR` so multiple `OMSetRenderTargets` calls per frame never clobber `prevViewProj`/`prevCameraPos`.
+2. **Command-List Splits (`nvoglv64`):** RenderDragon's OpenGL-on-D3D12 interop splits a single frame across multiple command lists. G-buffer detection and `mLastRgba16fToSrv` (`colortex5`) state live at frame scope on `D3D12Runtime`, validated by `outputWidth x outputHeight`, `R16G16B16A16_FLOAT`, and `ALLOW_UNORDERED_ACCESS`.
+3. **RenderDragon Interop UV Orientation:** `colortex1..4` and `depthtex0` store row 0 at bottom-left (`ndc.y = unjitteredUv.y * 2.0 - 1.0`), verified in `ReconstructRelPos`.
 4. **Chunk Streaming Stability:** `RenderChunkGeometryResetHook` deliberately skips `RemoveSubchunk` on pool recycle; subchunks are replaced atomically on rebuild and evicted at `> 300` blocks (`AccelerationStructureManager.cpp`). Render-thread scratch vectors eliminate per-frame heap allocations.
 5. **ReSTIR Temporal Normalization & Solid Emitters:** `restir_di.hlsli` divides by the unclamped `mTotal = r.M + prevM` before clamping stored `M <= 12.0` (preventing runaway light accumulation), and uses analytical unit-cube exit clearance `0.52 * rcp(max(maxAxis, 0.5))` for solid block emitters (`Lava`, `Glowstone`, `Froglight`, etc.).
 6. **Non-Invasive Telemetry & Capture Triggers:**
    - Capture: writing `<out_dir>|<frames>|<dump_hdr>` to `.agents/captures/trigger_capture.txt` dumps sequential 24-bit swapchain BMPs (`frame_XXXX.bmp`) + optional `colortex0`/`colortex5` `.f16` raw HDR dumps and writes `capture.done`.
    - Benchmark: writing `<csv_path>|<frames>` to `.agents/perf/trigger_bench.txt` records 9 columns (`frame_idx,present_ms,tlas_ms,rayquery_ms,dlss_rr_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms`) via ring-buffered D3D12 GPU queries + QPC timers.
-   - Calibration logs write to `$env:TEMP\vanillart_boot.log` and `$env:TEMP\vanillart_calibration.log`.
+   - Calibration logs write to `$env:TEMP\vibrantpt_boot.log` and `$env:TEMP\vibrantpt_calibration.log`.
 
 ---
 
@@ -159,35 +159,35 @@ Stage D (Arke GLSL final.fsh -> Swapchain Backbuffer)
 & "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe" -T cs_6_5 -E CSMain -WX -O3 -Fh mod\src\dxr\RayQueryLightingDXIL.h -Vn kRayQueryLightingDXIL mod\shaders\rayquery_lighting.hlsl
 ```
 
-### Validate GLSL (`36` checks: plain + `-DIS_ARKE=1`)
+### Validate GLSL (`36` checks: plain + `-DIS_RENDERDRAGON=1`)
 ```powershell
 $g = (Get-Command glslangValidator.exe).Source
-foreach ($f in Get-ChildItem shaderpack\shaders\*.vsh) { & $g -l -S vert $f.FullName; & $g -l -S vert -DIS_ARKE=1 $f.FullName }
-foreach ($f in Get-ChildItem shaderpack\shaders\*.fsh) { & $g -l -S frag $f.FullName; & $g -l -S frag -DIS_ARKE=1 $f.FullName }
+foreach ($f in Get-ChildItem shaderpack\shaders\*.vsh) { & $g -l -S vert $f.FullName; & $g -l -S vert -DIS_RENDERDRAGON=1 $f.FullName }
+foreach ($f in Get-ChildItem shaderpack\shaders\*.fsh) { & $g -l -S frag $f.FullName; & $g -l -S frag -DIS_RENDERDRAGON=1 $f.FullName }
 ```
 
 ### Build C++20 Mod DLL & Check Exports
 ```powershell
 $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
 xmake build -P mod -v
-dumpbin /EXPORTS mod\bin\vanillart-mod\vanillart-mod.dll
+dumpbin /EXPORTS mod\bin\VibrantPT\VibrantPT.dll
 ```
 
 ### Deploy to LeviLauncher Bedrock (`1.26.60.05`)
 ```powershell
 $inst = "$env:LOCALAPPDATA\LeviLauncher\Instances\1.26.60.05\mods"
-Copy-Item -Force mod\bin\vanillart-mod\vanillart-mod.dll, mod\bin\vanillart-mod\vanillart-mod.pdb "$inst\vanillart-mod\"
-Copy-Item -Force -Recurse shaderpack\shaders\* "$inst\arke\shaderpacks\shaderpack\shaders\"
-Remove-Item -Force -Recurse "$inst\arke\cache\shaders\*" -ErrorAction SilentlyContinue
+Copy-Item -Force mod\bin\VibrantPT\VibrantPT.dll, mod\bin\VibrantPT\VibrantPT.pdb "$inst\VibrantPT\"
+Copy-Item -Force -Recurse shaderpack\shaders\* "$inst\renderdragon\shaderpacks\shaderpack\shaders\"
+Remove-Item -Force -Recurse "$inst\renderdragon\cache\shaders\*" -ErrorAction SilentlyContinue
 ```
 
 ### Automated Verification (`tools/verify_capture.py`)
 ```powershell
 # Static 32f + HDR + logs
-python tools/verify_capture.py --frames-dir .agents/captures/mX_static --mode static --hdr-dir .agents/captures/mX_static/hdr --log-file "$env:TEMP/vanillart_calibration.log" --heatmap-out .agents/captures/mX_static_heatmap.png --out-json .agents/captures/mX_static_verdict.json
+python tools/verify_capture.py --frames-dir .agents/captures/mX_static --mode static --hdr-dir .agents/captures/mX_static/hdr --log-file "$env:TEMP/vibrantpt_calibration.log" --heatmap-out .agents/captures/mX_static_heatmap.png --out-json .agents/captures/mX_static_verdict.json
 
 # Moving-camera pan 32f
-python tools/verify_capture.py --frames-dir .agents/captures/mX_pan --mode pan --log-file "$env:TEMP/vanillart_calibration.log" --heatmap-out .agents/captures/mX_pan_heatmap.png --out-json .agents/captures/mX_pan_verdict.json
+python tools/verify_capture.py --frames-dir .agents/captures/mX_pan --mode pan --log-file "$env:TEMP/vibrantpt_calibration.log" --heatmap-out .agents/captures/mX_pan_heatmap.png --out-json .agents/captures/mX_pan_verdict.json
 
 # 600-frame benchmark comparison (keep trigger_capture.txt absent!)
 python tools/verify_capture.py --timings-csv .agents/perf/mX_bench.csv --baseline .agents/perf/baselines.json --out-json .agents/perf/mX_perf_verdict.json
@@ -199,12 +199,12 @@ python tools/verify_capture.py --timings-csv .agents/perf/mX_bench.csv --baselin
 
 ### Locked Baselines (`.agents/perf/baselines.json`)
 
-| Version | `present_ms` Med / P99 | `vanillart_gpu_total` Med / Max | `rayquery_ms` Med | `dlss_rr_ms` Med | `cpu_dxr_ms` Med / Max | VanillaRT `>16.67ms` Stalls | Static Flicker (`p99` / ratio) |
+| Version | `present_ms` Med / P99 | `vibrantpt_gpu_total` Med / Max | `rayquery_ms` Med | `dlss_rr_ms` Med | `cpu_dxr_ms` Med / Max | VibrantPT `>16.67ms` Stalls | Static Flicker (`p99` / ratio) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **M1** | `7.5624` / `19.8528` ms | `6.7062` / `8.4951` ms | `1.0711` ms | `5.3914` ms | `1.2001` / `3.3001` ms | `0` | `0.031532` / `0.31%` |
 | **M2** | `7.4109` / `11.6550` ms | `6.5817` / `8.8053` ms | `0.6881` ms (`-35.8%`) | `5.4390` ms | `1.2702` / `2.4558` ms | `0` | `0.026279` / `0.27%` |
 
-*(Note: Both M1 and M2 observed 5–7 periodic ~1.02s host Bedrock/OS `present_ms` spikes outside VanillaRT's hooks; per `CONTRACT.md` §9.1, hard-stall and tail-regression gates evaluate VanillaRT's own GPU/CPU pipeline alongside `p95_ms`/`p99_ms`.)*
+*(Note: Both M1 and M2 observed 5–7 periodic ~1.02s host Bedrock/OS `present_ms` spikes outside VibrantPT's hooks; per `CONTRACT.md` §9.1, hard-stall and tail-regression gates evaluate VibrantPT's own GPU/CPU pipeline alongside `p95_ms`/`p99_ms`.)*
 
 ### Remaining Milestones
 - **Milestone 3 (Next): Complementary Reimagined Two-Layer Cube Clouds, Sky & Cave GI**

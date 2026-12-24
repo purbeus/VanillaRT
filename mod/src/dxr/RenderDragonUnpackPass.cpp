@@ -9,7 +9,7 @@
 #include <deque>
 #include <mutex>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 namespace {
 
@@ -511,4 +511,4 @@ void RenderDragonUnpackPass::DispatchTranslucent(
     cmdList->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
 }
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

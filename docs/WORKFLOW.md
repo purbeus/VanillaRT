@@ -1,6 +1,6 @@
 # VibrantPT Development Workflow (`docs/WORKFLOW.md`)
 
-Defines the operating protocol between the remote **Orchestrator**, the human **Relay**, and the local **Executor** (Antigravity / Neon Low) for `C:\Users\kaize\Documents\Projects\VanillaRT` on branch `feat/renderdragon-native`.
+Defines the operating protocol between the remote **Orchestrator**, the human **Relay**, and the local **Executor** (Antigravity / Neon Low) for `C:\Users\kaize\Documents\Projects\VibrantPT` on branch `feat/renderdragon-native`.
 
 ---
 
@@ -25,16 +25,16 @@ Defines the operating protocol between the remote **Orchestrator**, the human **
 - **Zero Unseen Edits:** Always read target files in full (or exact line ranges) before patching. Never guess Bedrock `1.26.7003.0` offsets or vtable slots (invalid vtable calls trigger Windows CFG `0xC0000409` past SEH).
 - **Contract-First ABI Symmetry:** Mirror every CBV/struct/flag change across `docs/CONTRACT.md`, `mod/src/ContractABI.h`, and `mod/shaders/*.hlsli`, verified by `python tools/check_abi.py`.
 - **Product Boundary:** **VibrantPT** is the pure physically based DXR 1.1 path-tracing engine. **DitherTracer** is a separate built-in **drop-in Style Pack** (`packs/dithertracer/`), establishing the public pack ecosystem.
-- **NVMe Log Isolation:** All runtime logs (`vanillart_standalone.log`, `vanillart_crash.log`, `vanillart_calibration.log`, `vanillart_hitch.log`, `vanillart_bench.csv`, `vanillart_rd_dump.log`) write to `build\standalone\logs\` on C: NVMe. Keep VEH `vanillart_crash.log` strictly synchronous.
+- **NVMe Log Isolation:** All runtime logs (`vibrantpt_standalone.log`, `vibrantpt_crash.log`, `vibrantpt_calibration.log`, `vibrantpt_hitch.log`, `vibrantpt_bench.csv`, `vibrantpt_rd_dump.log`) write to `build\standalone\logs\` on C: NVMe. Keep VEH `vibrantpt_crash.log` strictly synchronous.
 - **HLSL cs_6_5 Rules:** Compile with `-T cs_6_5 -WX -O3 -I mod/shaders` into gitignored `build/generated/dxil/`. Never hold two live `RayQuery` objects simultaneously; keep `WaveActiveAllTrue` sky early-out intact.
 
 ---
 
 ## 4. Mandatory Build, Verify, Stage & GitHub Sync Gate
 1. **ABI Guard:** Run `python tools/check_abi.py` (exit code 0).
-2. **Build Standalone Targets:** Run `xmake build -P mod -v vanillart-standalone vanillart-inject` (outputs to repo-root `build\windows\x64\release\`). Legacy `vanillart-mod` is gated behind `xmake f -P mod --with-legacy=y` and only built when explicitly requested for pre-release comparisons.
-3. **Dependency Check:** Run `dumpbin /DEPENDENTS build\windows\x64\release\vanillart-standalone.dll` and confirm **ZERO** `LeviLamina.dll` or `bedrock_runtime_api.dll` imports.
-4. **Stage & ACLs:** Stop `Minecraft.Windows.exe` and `vanillart-inject.exe` if running; copy `vanillart-standalone.dll`, `vanillart-standalone.pdb`, and `vanillart-inject.exe` to `build\standalone\`; verify SHA-256 parity; grant AppContainer ACLs:
+2. **Build Standalone Targets:** Run `xmake build -P mod -v VibrantPT BedrockInjector` (outputs to repo-root `build\windows\x64\release\`). Legacy `VibrantPT` is gated behind `xmake f -P mod --with-legacy=y` and only built when explicitly requested for pre-release comparisons.
+3. **Dependency Check:** Run `dumpbin /DEPENDENTS build\windows\x64\release\VibrantPT.dll` and confirm **ZERO** `third-party-loader.dll` or `third-party-runtime.dll` imports.
+4. **Stage & ACLs:** Stop `Minecraft.Windows.exe` and `BedrockInjector.exe` if running; copy `VibrantPT.dll`, `VibrantPT.pdb`, and `BedrockInjector.exe` to `build\standalone\`; verify SHA-256 parity; grant AppContainer ACLs:
    - `icacls build\standalone /grant "*S-1-15-2-1:(OI)(CI)(RX)" /T`
    - `icacls build\standalone\logs /grant "*S-1-15-2-1:(OI)(CI)(M)" /T`
 5. **GitHub Sync:** Stage source/doc changes only (exclude `docs/audits/`, `build/`, `*.dll`, `*.pdb`, `*.exe`, `*.log`, `*.csv`, `*.lnk`, and generated `*DXIL.h`), commit as `w<N>: <concise summary>`, and push `git push -u origin feat/renderdragon-native`.

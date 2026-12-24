@@ -1,4 +1,4 @@
-// VanillaRT Native-Res DXR Glass / Ice / Gel Composite (cs_6_5)
+// VibrantPT Native-Res DXR Glass / Ice / Gel Composite (cs_6_5)
 #include "texel_key.hlsli"
 #include "dithertracer.hlsli"
 #include "ray_helpers.hlsli"

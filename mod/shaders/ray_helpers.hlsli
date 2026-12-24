@@ -1,5 +1,5 @@
-#ifndef VANILLART_RAY_HELPERS_HLSLI
-#define VANILLART_RAY_HELPERS_HLSLI
+#ifndef VIBRANTPT_RAY_HELPERS_HLSLI
+#define VIBRANTPT_RAY_HELPERS_HLSLI
 
 #include "contract_abi.hlsli"
 
@@ -571,4 +571,4 @@ float TraceEmitterBlockOpaqueVis(EmissiveLight l, float3 originRel, float3 L, fl
     return TraceOpaqueShadowVisibility(originRel, L, 0.01, tMax, instanceMask);
 }
 
-#endif // VANILLART_RAY_HELPERS_HLSLI
+#endif // VIBRANTPT_RAY_HELPERS_HLSLI

@@ -11,11 +11,11 @@
 #include <vector>
 #include <wrl/client.h>
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
 /// Lightweight, zero-idle-overhead 1-frame D3D12 RenderDragon / Vibrant Visuals pass dumper.
-/// Armed via %TEMP%\vanillart_trigger_rd_dump.txt (polled every 30 frames in Present)
-/// or VANILLART_RD_DUMP=1 (at frame >= 120), flushing to %TEMP%\vanillart_rd_dump.log
+/// Armed via %TEMP%\vibrantpt_trigger_rd_dump.txt (polled every 30 frames in Present)
+/// or VIBRANTPT_RD_DUMP=1 (at frame >= 120), flushing to %TEMP%\vibrantpt_rd_dump.log
 /// 4 frames after capture completion so readback requires zero GPU stalls.
 class RenderDragonDumper {
 public:
@@ -25,8 +25,8 @@ public:
     void RequestDump() noexcept;
     void Shutdown() noexcept;
 
-    [[nodiscard]] bool IsArkeBypassed() const noexcept {
-        return mDisableArkeEnv || mArmedOrRecording.load(std::memory_order_acquire);
+    [[nodiscard]] bool IsLegacyHookBypassed() const noexcept {
+        return mDisableLegacyPathEnv || mArmedOrRecording.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] bool IsRecording() const noexcept {
@@ -158,7 +158,7 @@ private:
     std::atomic<bool> mInitialized{ false };
     std::atomic<bool> mRecording{ false };
     std::atomic<bool> mArmedOrRecording{ false };
-    bool              mDisableArkeEnv = false;
+    bool              mDisableLegacyPathEnv = false;
     bool              mAutoDumpEnv    = false;
     bool              mAutoDumpFired  = false;
 
@@ -189,4 +189,4 @@ private:
     std::unordered_map<ID3D12GraphicsCommandList*, CmdSummary>      mCmdSummaries;
 };
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

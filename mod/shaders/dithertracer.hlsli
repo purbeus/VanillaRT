@@ -1,5 +1,5 @@
-#ifndef VANILLART_DITHERTRACER_HLSLI
-#define VANILLART_DITHERTRACER_HLSLI
+#ifndef VIBRANTPT_DITHERTRACER_HLSLI
+#define VIBRANTPT_DITHERTRACER_HLSLI
 
 // DitherTracer Style Pack Texel-Locked Helpers (w59)
 // Assumes texel_key.hlsli is already included by the caller.
@@ -52,4 +52,4 @@ float3 SnapHitWorldDT(float3 hitWorld, float3 hitN) {
     return IsDitherTracerTexelSnap() ? SnapWorldToFaceTexelTangentDT(hitWorld, hitN) : hitWorld;
 }
 
-#endif // VANILLART_DITHERTRACER_HLSLI
+#endif // VIBRANTPT_DITHERTRACER_HLSLI

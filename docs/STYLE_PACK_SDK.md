@@ -5,7 +5,7 @@
 ## 1. Folder Layout
 ```
 build\standalone\
-  vanillart-standalone.dll
+  VibrantPT.dll
   sdk\
     vibrantpt_style_sdk.hlsli
   packs\

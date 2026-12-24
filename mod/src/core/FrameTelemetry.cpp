@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 namespace {
 
@@ -177,7 +177,7 @@ void FrameTelemetry::StartBenchCaptureDelayed(uint32_t frameCount, float delaySe
     } else {
         char logDir[MAX_PATH]{};
         DWORD n = GetLogDirA(MAX_PATH, logDir);
-        mBenchCsvPath = (n > 0u) ? (std::string(logDir, n) + "vanillart_bench.csv") : "vanillart_bench.csv";
+        mBenchCsvPath = (n > 0u) ? (std::string(logDir, n) + "vibrantpt_bench.csv") : "vibrantpt_bench.csv";
     }
     mBenchRows.clear();
     mBenchRows.reserve(mBenchTargetFrames);
@@ -455,4 +455,4 @@ FrameTelemetry::HistorySnapshot FrameTelemetry::GetHistory() const noexcept {
     return mHistory;
 }
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

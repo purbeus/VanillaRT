@@ -9,7 +9,7 @@
 #include <vector>
 #include <wrl/client.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 /// Owns the M3a world-space texel irradiance cache (2^21 x 32 B = 64 MB),
 /// per-pixel mod_texel_slot (R32_UINT), TexelCacheParams CBV ring (b1),
@@ -29,7 +29,7 @@ public:
 
     void Dispatch(
         ID3D12GraphicsCommandList*          cmdList,
-        const abi::ArkeFrameResources&      arkeRes,
+        const abi::VibrantPtFrameResources&      frameRes,
         const AccelerationStructureManager& asManager,
         ID3D12Resource*                     lightTreeBuffer,
         ID3D12Resource*                     top4GridBuffer,
@@ -50,7 +50,7 @@ public:
 
     void DispatchTranslucent(
         ID3D12GraphicsCommandList*          cmdList,
-        const abi::ArkeFrameResources&      arkeRes,
+        const abi::VibrantPtFrameResources&      frameRes,
         ID3D12Resource*                     opaqueDepth,
         const AccelerationStructureManager& asManager,
         ID3D12Resource*                     lightTreeBuffer,
@@ -63,7 +63,7 @@ public:
 
     void DispatchGlassComposite(
         ID3D12GraphicsCommandList*          cmdList,
-        const abi::ArkeFrameResources&      glassRes,
+        const abi::VibrantPtFrameResources&      glassRes,
         ID3D12Resource*                     deferredHdr,
         ID3D12Resource*                     opaqueDepth,
         ID3D12Resource*                     handDepth,
@@ -127,4 +127,4 @@ private:
     std::atomic<bool> mForceResetNextDispatch{ false };
 };
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

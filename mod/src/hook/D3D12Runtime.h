@@ -19,7 +19,7 @@
 #include <vector>
 #include <wrl/client.h>
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
 struct RenderDragonFrameTargets;
 
@@ -32,7 +32,7 @@ using PreDXRCallback = std::function<void(
 
 using RayQueryCallback = std::function<void(
     ID3D12GraphicsCommandList*          cmdList,
-    const abi::ArkeFrameResources&      arkeRes,
+    const abi::VibrantPtFrameResources&      frameRes,
     const ResourceStateTracker&         stateTracker,
     const camera::CameraHistoryTracker& camera,
     const camera::JitterSample&         jitter,
@@ -41,16 +41,16 @@ using RayQueryCallback = std::function<void(
     uint32_t                            tsBase
 )>;
 
-/// Passively hooks Bedrock/Arke's real D3D12 device, command list, and DXGI swapchain
-/// via vendored MinHook (zero LeviLamina hook dependency, zero dummy windows/devices) to:
+/// Passively hooks Bedrock/RenderDragon's real D3D12 device, command list, and DXGI swapchain
+/// via vendored MinHook (zero legacy-loader hook dependency, zero dummy windows/devices) to:
 ///  1. Discover colortex0..7 and depthtex0 by format & resolution.
 ///  2. Safely request D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS on RGBA16F RTs with fallback.
 ///  3. Intercept the G-buffer -> final.fsh transition boundary to run Stage B (RayQuery),
 ///     Stage C (Streamline DLSS-RR), Stage C2 (Translucent), Stage D (HLSL CSFinalPost),
 ///     and the in-game F8 ImGui overlay on Present.
-class D3D12ArkeHook : public core::IGBufferFrontend {
+class D3D12Runtime : public core::IGBufferFrontend {
 public:
-    static D3D12ArkeHook& Instance() noexcept;
+    static D3D12Runtime& Instance() noexcept;
 
     bool Install(
         dlss::StreamlineManager* streamline,
@@ -62,9 +62,9 @@ public:
 
     void SetDeviceReadyCallback(DeviceReadyCallback cb) { mDeviceReadyCb = std::move(cb); }
     void SetPreDXRCallback(PreDXRCallback cb) { mPreDxrCb = std::move(cb); }
-    using TranslucentCallback = std::function<void(ID3D12GraphicsCommandList*, const abi::ArkeFrameResources&, ID3D12Resource*)>;
+    using TranslucentCallback = std::function<void(ID3D12GraphicsCommandList*, const abi::VibrantPtFrameResources&, ID3D12Resource*)>;
     void SetTranslucentCallback(TranslucentCallback cb) { std::lock_guard<std::mutex> lock(mMutex); mTranslucentCb = std::move(cb); }
-    using GlassCompositeCallback = std::function<void(ID3D12GraphicsCommandList*, const abi::ArkeFrameResources&, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*)>;
+    using GlassCompositeCallback = std::function<void(ID3D12GraphicsCommandList*, const abi::VibrantPtFrameResources&, ID3D12Resource*, ID3D12Resource*, ID3D12Resource*)>;
     void SetGlassCompositeCallback(GlassCompositeCallback cb) { std::lock_guard<std::mutex> lock(mMutex); mGlassCompositeCb = std::move(cb); }
     void SetRayQueryCallback(RayQueryCallback cb) { mRayQueryCb = std::move(cb); }
     using WorldResetCallback = std::function<void()>;
@@ -114,10 +114,10 @@ public:
     [[nodiscard]] static uint32_t ResizeResetFramesRemaining() noexcept;
     static void SetResizeResetFramesRemaining(uint32_t frames) noexcept;
 
-    [[nodiscard]] const char* FrontendName() const noexcept override { return "Arke-D3D12-MinHook"; }
+    [[nodiscard]] const char* FrontendName() const noexcept override { return "VibrantPT-D3D12-MinHook"; }
     [[nodiscard]] bool IsInstalled() const noexcept override { return mInstalled; }
     [[nodiscard]] ID3D12Device* Device() const noexcept override { return mDevice; }
-    [[nodiscard]] const abi::ArkeFrameResources& FrameResources() const noexcept override { return mFrameRes; }
+    [[nodiscard]] const abi::VibrantPtFrameResources& FrameResources() const noexcept override { return mFrameRes; }
     [[nodiscard]] uint32_t FrameIndex() const noexcept override { return mFrameIndex; }
     [[nodiscard]] const camera::JitterSample& CurrentJitter() const noexcept { return mCurrJitter; }
 
@@ -146,8 +146,8 @@ public:
     static void RecordStreamerMs(double ms) noexcept;
 
 private:
-    D3D12ArkeHook() = default;
-    ~D3D12ArkeHook() { Uninstall(); }
+    D3D12Runtime() = default;
+    ~D3D12Runtime() { Uninstall(); }
 
     struct InstalledHook {
         void* target = nullptr;
@@ -460,7 +460,7 @@ private:
     Microsoft::WRL::ComPtr<IDXGISwapChain3> mSwapChain;
     ID3D12Resource*          mTlasResource = nullptr;
 
-    abi::ArkeFrameResources      mFrameRes{};
+    abi::VibrantPtFrameResources      mFrameRes{};
     camera::CameraHistoryTracker mCamera{};
     camera::JitterSample         mCurrJitter{};
 
@@ -479,7 +479,7 @@ private:
     void ClearAllCmdListShards() noexcept;
     void PurgeTrackedResourceMapsLocked() noexcept;
     std::vector<ID3D12Resource*>                                     mSwapchainBackbuffers;
-    std::vector<ID3D12Resource*>                                     mArkeRgba16fTargets;
+    std::vector<ID3D12Resource*>                                     mHdrRgba16fTargets;
     TranslucentCallback                                              mTranslucentCb;
     GlassCompositeCallback mGlassCompositeCb;
     Microsoft::WRL::ComPtr<ID3D12Resource>                           mOpaqueDepthTex;
@@ -641,4 +641,4 @@ private:
     bool     mDeviceRemovedLogged = false;
 };
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

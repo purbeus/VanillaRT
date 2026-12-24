@@ -24,14 +24,14 @@
           "cpu_dxr_ms": 1.2001,
           "cpu_present_ms": 0.2993
         },
-        "vanillart_gpu_total_median_ms": 6.7062,
-        "vanillart_gpu_total_max_ms": 8.4951,
+        "vibrantpt_gpu_total_median_ms": 6.7062,
+        "vibrantpt_gpu_total_max_ms": 8.4951,
         "cpu_dxr_median_ms": 1.2001,
         "cpu_dxr_max_ms": 3.3001,
         "cpu_predxr_median_ms": 0.8567,
         "cpu_predxr_max_ms": 2.4082,
         "cpu_present_median_ms": 0.2993,
-        "vanillart_stall_16ms_count": 0
+        "vibrantpt_stall_16ms_count": 0
       }
     },
     {
@@ -58,22 +58,22 @@
           "cpu_dxr_ms": 1.2702,
           "cpu_present_ms": 0.3185
         },
-        "vanillart_gpu_total_median_ms": 6.5817,
-        "vanillart_gpu_total_p99_ms": 8.5084,
-        "vanillart_gpu_total_low_1pct_ms": 8.6118,
-        "vanillart_gpu_total_max_ms": 8.8053,
+        "vibrantpt_gpu_total_median_ms": 6.5817,
+        "vibrantpt_gpu_total_p99_ms": 8.5084,
+        "vibrantpt_gpu_total_low_1pct_ms": 8.6118,
+        "vibrantpt_gpu_total_max_ms": 8.8053,
         "cpu_dxr_median_ms": 1.2702,
         "cpu_dxr_max_ms": 2.4558,
         "cpu_predxr_median_ms": 0.9185,
         "cpu_predxr_max_ms": 1.7471,
         "cpu_present_median_ms": 0.3185,
-        "vanillart_stall_16ms_count": 0
+        "vibrantpt_stall_16ms_count": 0
       }
     },
     {
       "version": "v5.4-wave6-4k-perf",
       "timestamp_utc": "2026-12-07T10:25:03Z",
-      "notes": "Legacy Arke + LeviLamina 1.26.60.05 4K DLSS-RR Performance baseline",
+      "notes": "Legacy RenderDragon + legacy-loader 1.26.60.05 4K DLSS-RR Performance baseline",
       "config": {
         "output": "3840x2160",
         "render": "1920x1080",
@@ -108,7 +108,7 @@
           "cpu_dxr_ms": 0.53,
           "cpu_present_ms": 0.27
         },
-        "vanillart_gpu_total_median_ms": 12.50
+        "vibrantpt_gpu_total_median_ms": 12.50
       }
     },
     {
@@ -120,7 +120,7 @@
         "dlss_mode": "Performance"
       },
       "stats": {
-        "vanillart_gpu_total_ms": 14.09,
+        "vibrantpt_gpu_total_ms": 14.09,
         "total_gpu_ms": 14.42
       }
     },
@@ -133,7 +133,7 @@
         "dlss_mode": "Performance"
       },
       "stats": {
-        "vanillart_gpu_total_ms": 13.25,
+        "vibrantpt_gpu_total_ms": 13.25,
         "total_gpu_ms": 13.69
       }
     },
@@ -146,7 +146,7 @@
         "dlss_mode": "Performance"
       },
       "stats": {
-        "vanillart_gpu_total_ms": 13.32,
+        "vibrantpt_gpu_total_ms": 13.32,
         "total_gpu_ms": 13.92,
         "dlss_rr_floor_ms": 5.21
       }

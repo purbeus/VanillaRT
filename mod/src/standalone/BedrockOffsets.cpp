@@ -10,13 +10,13 @@
 #include <sstream>
 #include <vector>
 
-namespace vanillart::standalone {
+namespace vibrantpt::standalone {
 
 namespace {
 
 std::string TempPathOf(const char* filename) {
     char tmp[MAX_PATH]{};
-    const DWORD n = vanillart::core::GetLogDirA(MAX_PATH, tmp);
+    const DWORD n = vibrantpt::core::GetLogDirA(MAX_PATH, tmp);
     if (n > 0u && n < MAX_PATH - 64u) {
         return std::string(tmp) + filename;
     }
@@ -309,9 +309,9 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
         }
     }
 
-    std::ofstream sigLog(TempPathOf("vanillart_sigscan.log"), std::ios::out | std::ios::trunc);
+    std::ofstream sigLog(TempPathOf("vibrantpt_sigscan.log"), std::ios::out | std::ios::trunc);
     if (sigLog.is_open()) {
-        sigLog << "=== VanillaRT Standalone SigScan ===\n";
+        sigLog << "=== VibrantPT Standalone SigScan ===\n";
         sigLog << "HostKey=" << mHostPeKey
                << " Base=0x" << std::hex << mModuleBase
                << " TextStart=0x" << textStart
@@ -381,8 +381,8 @@ bool BedrockOffsets::LoadAndScan(const std::filesystem::path& modDir) noexcept {
         }
     }
 
-    // Write logs\vanillart_discovered_offsets.json for Orchestrator lookahead
-    std::ofstream disc(TempPathOf("vanillart_discovered_offsets.json"), std::ios::out | std::ios::trunc);
+    // Write logs\vibrantpt_discovered_offsets.json for Orchestrator lookahead
+    std::ofstream disc(TempPathOf("vibrantpt_discovered_offsets.json"), std::ios::out | std::ios::trunc);
     if (disc.is_open()) {
         disc << "{\n  \"peKey\": \"" << mHostPeKey << "\",\n  \"rvas\": {\n";
         size_t idx = 0u;
@@ -409,4 +409,4 @@ uintptr_t BedrockOffsets::ResolveVA(const char* symbolName) const noexcept {
     return mModuleBase + it->second;
 }
 
-} // namespace vanillart::standalone
+} // namespace vibrantpt::standalone

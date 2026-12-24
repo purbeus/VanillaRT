@@ -6,11 +6,11 @@
 #include <cstring>
 #include <filesystem>
 
-namespace vanillart::dlss {
+namespace vibrantpt::dlss {
 
 namespace {
 
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
 sl::float4x4 ToSlFloat4x4(const float m[16]) noexcept {
     sl::float4x4 out{};
     out.setRow(0, sl::float4(m[0], m[1], m[2], m[3]));
@@ -102,11 +102,11 @@ bool StreamlineManager::Initialize(const std::wstring& pluginDirectory, void (*l
     mInitAttempted = true;
     if (logFn != nullptr) mLogFn = logFn;
 
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     // Only load sl.interposer.dll from our own mod directory so we never accidentally
     // bind to an incompatible sl.interposer.dll shipped in the game directory or PATH.
     if (pluginDirectory.empty()) {
-        if (logFn) logFn("[VanillaRT] Streamline::Initialize empty pluginDirectory");
+        if (logFn) logFn("[VibrantPT] Streamline::Initialize empty pluginDirectory");
         return false;
     }
 
@@ -118,20 +118,20 @@ bool StreamlineManager::Initialize(const std::wstring& pluginDirectory, void (*l
     }
     wcsncat_s(dllPath, L"sl.interposer.dll", _TRUNCATE);
 
-    if (logFn) logFn("[VanillaRT] Streamline::Initialize checking GetFileAttributesW");
+    if (logFn) logFn("[VibrantPT] Streamline::Initialize checking GetFileAttributesW");
     const DWORD attrs = GetFileAttributesW(dllPath);
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
-        if (logFn) logFn("[VanillaRT] Streamline::Initialize sl.interposer.dll absent -> passthrough");
+        if (logFn) logFn("[VibrantPT] Streamline::Initialize sl.interposer.dll absent -> passthrough");
         return false;
     }
 
-    if (logFn) logFn("[VanillaRT] Streamline::Initialize calling LoadLibraryExW(sl.interposer.dll)");
+    if (logFn) logFn("[VibrantPT] Streamline::Initialize calling LoadLibraryExW(sl.interposer.dll)");
     mInterposerModule = LoadLibraryExW(dllPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!mInterposerModule) {
-        if (logFn) logFn("[VanillaRT] Streamline::Initialize LoadLibraryExW failed");
+        if (logFn) logFn("[VibrantPT] Streamline::Initialize LoadLibraryExW failed");
         return false;
     }
-    if (logFn) logFn("[VanillaRT] Streamline::Initialize LoadLibraryExW ok, resolving exports");
+    if (logFn) logFn("[VibrantPT] Streamline::Initialize LoadLibraryExW ok, resolving exports");
 
     const bool coreLoaded =
         LoadProc(mInterposerModule, "slInit", mFnInit) &&
@@ -166,18 +166,18 @@ bool StreamlineManager::Initialize(const std::wstring& pluginDirectory, void (*l
     pref.featuresToLoad    = features;
     pref.numFeaturesToLoad = static_cast<uint32_t>(std::size(features));
     pref.engine            = sl::EngineType::eCustom;
-    pref.engineVersion     = "Bedrock-Arke";
+    pref.engineVersion     = "Bedrock-RenderDragon";
     pref.projectId         = "7e418f62-9f40-4d06-a5f4-9c4f7f161b01";
     pref.renderAPI         = sl::RenderAPI::eD3D12;
 
-    if (logFn) logFn("[VanillaRT] Streamline::Initialize calling slInit");
+    if (logFn) logFn("[VibrantPT] Streamline::Initialize calling slInit");
     if (SL_FAILED(res, mFnInit(pref, sl::kSDKVersion))) {
-        if (logFn) logFn("[VanillaRT] Streamline::Initialize slInit returned failure");
+        if (logFn) logFn("[VibrantPT] Streamline::Initialize slInit returned failure");
         mFnInit = nullptr;
         return false;
     }
 
-    if (logFn) logFn("[VanillaRT] Streamline::Initialize slInit succeeded");
+    if (logFn) logFn("[VibrantPT] Streamline::Initialize slInit succeeded");
     mInitialized = true;
     return true;
 #else
@@ -194,7 +194,7 @@ bool StreamlineManager::AttachD3D12Device(ID3D12Device* device, IDXGIAdapter* ad
         return mDlssRrSupported;
     }
 
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     if (SL_FAILED(res, mFnSetD3DDevice(device))) {
         return false;
     }
@@ -286,7 +286,7 @@ void StreamlineManager::QueryOptimalSettings(
         return;
     }
 
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     if (!mUseSrMode && mDlssRrSupported && mFnDLSSDGetOptimalSettings != nullptr && mMode != sl::DLSSMode::eOff) {
         const sl::DLSSDPreset activePreset =
             (mPresetIdx == 0) ? sl::DLSSDPreset::ePresetD :
@@ -332,7 +332,7 @@ void StreamlineManager::QueryOptimalSettings(
 
 bool StreamlineManager::Evaluate(
     ID3D12GraphicsCommandList*          cmdList,
-    const abi::ArkeFrameResources&      arkeRes,
+    const abi::VibrantPtFrameResources&      frameRes,
     ID3D12Resource*                     roughnessRes,
     ID3D12Resource*                     specHitDistRes,
     ID3D12Resource*                     specAlbedoRes,
@@ -341,7 +341,7 @@ bool StreamlineManager::Evaluate(
     uint32_t                            frameIndex,
     bool                                resetHistory
 ) {
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     mLastErrorStep = "ok";
     mLastSlResult  = 0;
 
@@ -353,7 +353,7 @@ bool StreamlineManager::Evaluate(
         mLastErrorStep = "mode_off";
         return false;
     }
-    if (cmdList == nullptr || !arkeRes.IsComplete()) {
+    if (cmdList == nullptr || !frameRes.IsComplete()) {
         mLastErrorStep = "incomplete_res";
         return false;
     }
@@ -402,10 +402,10 @@ bool StreamlineManager::Evaluate(
     }
 
     // 2. DLSS-RR feature options (unpacked normal/roughness, HDR, world<->view matrices)
-    mLastOutW = arkeRes.outputWidth;
-    mLastOutH = arkeRes.outputHeight;
-    const bool isNativeRes = (arkeRes.renderWidth == arkeRes.outputWidth &&
-                              arkeRes.renderHeight == arkeRes.outputHeight);
+    mLastOutW = frameRes.outputWidth;
+    mLastOutH = frameRes.outputHeight;
+    const bool isNativeRes = (frameRes.renderWidth == frameRes.outputWidth &&
+                              frameRes.renderHeight == frameRes.outputHeight);
     if (!mUseSrMode) {
         const sl::DLSSDPreset activePreset =
             (mPresetIdx == 0) ? sl::DLSSDPreset::ePresetD :
@@ -414,8 +414,8 @@ bool StreamlineManager::Evaluate(
                                 sl::DLSSDPreset::eDefault;
         sl::DLSSDOptions dlssdOpts{};
         dlssdOpts.mode                   = isNativeRes ? sl::DLSSMode::eDLAA : mMode;
-        dlssdOpts.outputWidth            = arkeRes.outputWidth;
-        dlssdOpts.outputHeight           = arkeRes.outputHeight;
+        dlssdOpts.outputWidth            = frameRes.outputWidth;
+        dlssdOpts.outputHeight           = frameRes.outputHeight;
         dlssdOpts.preExposure            = 1.0f;
         dlssdOpts.exposureScale          = 1.0f;
         dlssdOpts.colorBuffersHDR        = sl::Boolean::eTrue;
@@ -434,8 +434,8 @@ bool StreamlineManager::Evaluate(
     } else {
         sl::DLSSOptions dlssOpts{};
         dlssOpts.mode            = isNativeRes ? sl::DLSSMode::eDLAA : mMode;
-        dlssOpts.outputWidth     = arkeRes.outputWidth;
-        dlssOpts.outputHeight    = arkeRes.outputHeight;
+        dlssOpts.outputWidth     = frameRes.outputWidth;
+        dlssOpts.outputHeight    = frameRes.outputHeight;
         dlssOpts.colorBuffersHDR = sl::Boolean::eTrue;
         dlssOpts.useAutoExposure = sl::Boolean::eFalse;
         dlssOpts.preExposure     = 1.0f;
@@ -446,38 +446,38 @@ bool StreamlineManager::Evaluate(
     }
 
     // 3. Tag all buffers with exact Barrier-Set-2 D3D12_RESOURCE_STATES
-    const sl::Extent internalExtent{ 0u, 0u, arkeRes.renderWidth, arkeRes.renderHeight };
-    const sl::Extent nativeExtent{ 0u, 0u, arkeRes.outputWidth, arkeRes.outputHeight };
-    const DXGI_FORMAT depthNativeFormat = arkeRes.depthtex0->GetDesc().Format;
+    const sl::Extent internalExtent{ 0u, 0u, frameRes.renderWidth, frameRes.renderHeight };
+    const sl::Extent nativeExtent{ 0u, 0u, frameRes.outputWidth, frameRes.outputHeight };
+    const DXGI_FORMAT depthNativeFormat = frameRes.depthtex0->GetDesc().Format;
 
     sl::Resource resColorIn = MakeD3D12TextureResource(
-        arkeRes.colortex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        frameRes.colortex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        frameRes.renderWidth, frameRes.renderHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
     sl::Resource resAlbedo = MakeD3D12TextureResource(
-        arkeRes.colortex1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM);
+        frameRes.colortex1, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        frameRes.renderWidth, frameRes.renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM);
     sl::Resource resSpecAlbedo = MakeD3D12TextureResource(
-        (specAlbedoRes != nullptr) ? specAlbedoRes : arkeRes.colortex2,
+        (specAlbedoRes != nullptr) ? specAlbedoRes : frameRes.colortex2,
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM);
+        frameRes.renderWidth, frameRes.renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM);
     sl::Resource resNormals = MakeD3D12TextureResource(
-        arkeRes.colortex3, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        frameRes.colortex3, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        frameRes.renderWidth, frameRes.renderHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
     sl::Resource resMvec = MakeD3D12TextureResource(
-        arkeRes.colortex4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R16G16_FLOAT);
+        frameRes.colortex4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        frameRes.renderWidth, frameRes.renderHeight, DXGI_FORMAT_R16G16_FLOAT);
     sl::Resource resDepth = MakeD3D12TextureResource(
-        arkeRes.depthtex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        arkeRes.renderWidth, arkeRes.renderHeight, depthNativeFormat);
+        frameRes.depthtex0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        frameRes.renderWidth, frameRes.renderHeight, depthNativeFormat);
     sl::Resource resRoughness = MakeD3D12TextureResource(
         roughnessRes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R8_UNORM);
+        frameRes.renderWidth, frameRes.renderHeight, DXGI_FORMAT_R8_UNORM);
     sl::Resource resSpecHitDist = MakeD3D12TextureResource(
         specHitDistRes, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        arkeRes.renderWidth, arkeRes.renderHeight, DXGI_FORMAT_R16_FLOAT);
+        frameRes.renderWidth, frameRes.renderHeight, DXGI_FORMAT_R16_FLOAT);
     sl::Resource resColorOut = MakeD3D12TextureResource(
-        arkeRes.colortex5, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-        arkeRes.outputWidth, arkeRes.outputHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        frameRes.colortex5, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        frameRes.outputWidth, frameRes.outputHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
 
     const sl::Feature evalFeature = mUseSrMode ? sl::kFeatureDLSS : sl::kFeatureDLSS_RR;
     if (!mUseSrMode) {
@@ -518,7 +518,7 @@ bool StreamlineManager::Evaluate(
     return true;
 #else
     (void)cmdList;
-    (void)arkeRes;
+    (void)frameRes;
     (void)roughnessRes;
     (void)specHitDistRes;
     (void)cam;
@@ -530,7 +530,7 @@ bool StreamlineManager::Evaluate(
 }
 
 void StreamlineManager::OnBeforePresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags) {
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     if (mDeviceAttached && mFnHookPresent != nullptr) {
         bool skip = false;
         mFnHookPresent(swapChain, syncInterval, flags, skip);
@@ -541,7 +541,7 @@ void StreamlineManager::OnBeforePresent(IDXGISwapChain* swapChain, UINT syncInte
 }
 
 void StreamlineManager::OnAfterPresent(UINT flags) {
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     if (mDeviceAttached && mFnHookAfterPresent != nullptr) {
         mFnHookAfterPresent(flags);
     }
@@ -551,7 +551,7 @@ void StreamlineManager::OnAfterPresent(UINT flags) {
 }
 
 void StreamlineManager::FreeViewportResources() {
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     mLastFreeRes1   = -999;
     mLastFreeOffRes = -999;
     mLastFreeRes2   = -999;
@@ -584,7 +584,7 @@ void StreamlineManager::FreeViewportResources() {
 
 void StreamlineManager::SetReflexMode(int mode) noexcept {
     mReflexMode = (mode < 0) ? 0 : ((mode > 2) ? 2 : mode);
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     if (mDeviceAttached && mReflexSupported && mFnReflexSetOptions != nullptr) {
         sl::ReflexOptions opts{};
         opts.mode = (mReflexMode == 0) ? sl::ReflexMode::eOff : ((mReflexMode == 1) ? sl::ReflexMode::eLowLatency : sl::ReflexMode::eLowLatencyWithBoost);
@@ -595,7 +595,7 @@ void StreamlineManager::SetReflexMode(int mode) noexcept {
 }
 void StreamlineManager::OnReflexFrameBegin(uint32_t frameIndex) noexcept {
     mLastReflexSleepMs = 0.0;
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     if (!mDeviceAttached || mFnGetNewFrameToken == nullptr) return;
     if ((!mReflexSupported || mReflexMode == 0 || mFnReflexSleep == nullptr) && (!mPclSupported || mFnPCLSetMarker == nullptr)) return;
     sl::FrameToken* tok = nullptr;
@@ -616,7 +616,7 @@ void StreamlineManager::OnReflexFrameBegin(uint32_t frameIndex) noexcept {
 #endif
 }
 void StreamlineManager::MarkPclPresent(bool isStart, uint32_t frameIndex) noexcept {
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     if (!mDeviceAttached || !mPclSupported || mFnPCLSetMarker == nullptr || mFnGetNewFrameToken == nullptr) return;
     sl::FrameToken* tok = nullptr;
     if (SL_FAILED(res, mFnGetNewFrameToken(tok, &frameIndex)) || tok == nullptr) return;
@@ -626,7 +626,7 @@ void StreamlineManager::MarkPclPresent(bool isStart, uint32_t frameIndex) noexce
 #endif
 }
 void StreamlineManager::Shutdown() {
-#ifdef VANILLART_HAS_STREAMLINE
+#ifdef VIBRANTPT_HAS_STREAMLINE
     // During Bedrock process/mod shutdown the D3D12 device may already be destroyed;
     // avoid FreeViewportResources()/slShutdown() dereferencing stale device state in sl.common.dll.
     mDeviceAttached  = false;
@@ -663,4 +663,4 @@ void StreamlineManager::Shutdown() {
 #endif
 }
 
-} // namespace vanillart::dlss
+} // namespace vibrantpt::dlss

@@ -8,9 +8,9 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
-/// Phase 1 Native HLSL Stage D Post-Processing Pass (replaces Arke's final.fsh).
+/// Phase 1 Native HLSL Stage D Post-Processing Pass (replaces RenderDragon's final.fsh).
 /// Owns a frontend-agnostic HDR target (mHdrTarget) that DLSS-RR + CSTranslucent render into
 /// directly (zero CopyResource), runs a 1/4-res R11G11B10_FLOAT Dual-Kawase bloom pyramid,
 /// and executes CSFinalPost (16x16 texel snap, motion-invariant 1/8-texel normal relief,
@@ -37,11 +37,11 @@ public:
 
     void Dispatch(
         ID3D12GraphicsCommandList*          cmdList,
-        const abi::ArkeFrameResources&      nativeRes,
+        const abi::VibrantPtFrameResources&      nativeRes,
         ID3D12Resource*                     rawHdrColor0,
         bool                                hdrAlreadyInInternalTarget,
         const camera::CameraHistoryTracker& camera,
-        const core::VanillaRTSettings&      settings,
+        const core::VibrantPtSettings&      settings,
         int                                 eyeMedium,
         float                               frameTimeSec,
         float                               biomeGradeTemp   = 0.0f,
@@ -103,4 +103,4 @@ private:
     bool                                         mInitialized = false;
 };
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

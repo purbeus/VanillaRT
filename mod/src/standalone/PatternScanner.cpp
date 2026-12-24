@@ -4,7 +4,7 @@
 #include <cctype>
 #include <cstring>
 
-namespace vanillart::standalone {
+namespace vibrantpt::standalone {
 
 namespace {
 
@@ -138,4 +138,4 @@ uintptr_t PatternScanner::ResolveFunctionStartRva(uintptr_t hitAddr, uintptr_t m
     return (hitAddr >= moduleBase) ? (hitAddr - moduleBase) : 0u;
 }
 
-} // namespace vanillart::standalone
+} // namespace vibrantpt::standalone

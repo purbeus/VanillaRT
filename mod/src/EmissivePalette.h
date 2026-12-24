@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace vanillart {
+namespace vibrantpt {
 
 struct RevoxEmitterSpec {
     float srgb[3]{};
@@ -116,4 +116,4 @@ inline RevoxEmitterSpec LookupRevoxEmitter(
     };
 }
 
-} // namespace vanillart
+} // namespace vibrantpt

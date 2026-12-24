@@ -1,6 +1,6 @@
 #include "dxr/RayQueryLightingPass.h"
 #include "core/SettingsStore.h"
-#include "hook/D3D12ArkeHook.h"
+#include "hook/D3D12Runtime.h"
 #include "hook/RenderDragonFrontend.h"
 #include "dxr/EmitterMortonDXIL.h"
 #include "dxr/EmitterSortDXIL.h"
@@ -14,7 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     if (device == nullptr) {
@@ -233,7 +233,7 @@ void RayQueryLightingPass::Shutdown() noexcept {
 
 void RayQueryLightingPass::Dispatch(
     ID3D12GraphicsCommandList*          cmdList,
-    const abi::ArkeFrameResources&      arkeRes,
+    const abi::VibrantPtFrameResources&      frameRes,
     const hook::ResourceStateTracker&   stateTracker,
     const AccelerationStructureManager& asManager,
     const camera::CameraHistoryTracker& camera,
@@ -242,7 +242,7 @@ void RayQueryLightingPass::Dispatch(
     ID3D12QueryHeap*                    tsHeap,
     uint32_t                            tsBase
 ) {
-    if (!mInitialized || cmdList == nullptr || !arkeRes.IsComplete() || !asManager.IsDXRSupported()) {
+    if (!mInitialized || cmdList == nullptr || !frameRes.IsComplete() || !asManager.IsDXRSupported()) {
         return;
     }
 
@@ -258,8 +258,8 @@ void RayQueryLightingPass::Dispatch(
     abi::FrameConstants fc{};
     camera.FillFrameConstants(
         fc, jitter, frameIndex,
-        arkeRes.renderWidth, arkeRes.renderHeight,
-        arkeRes.outputWidth, arkeRes.outputHeight,
+        frameRes.renderWidth, frameRes.renderHeight,
+        frameRes.outputWidth, frameRes.outputHeight,
         asManager.ActiveEmissiveLightCount()
     );
     fc.flags               |= abi::kFeatureFlagLightGrid;
@@ -278,8 +278,8 @@ void RayQueryLightingPass::Dispatch(
     const float cdy = fc.cameraPos[1] - fc.prevCameraPos[1];
     const float cdz = fc.cameraPos[2] - fc.prevCameraPos[2];
     const bool  teleported       = (cdx * cdx + cdy * cdy + cdz * cdz) > 256.0f;
-    const bool  resizeDimChanged = (arkeRes.renderWidth != mPrevRenderWidth || arkeRes.renderHeight != mPrevRenderHeight);
-    const uint32_t resizeFramesLeft = hook::D3D12ArkeHook::ResizeResetFramesRemaining();
+    const bool  resizeDimChanged = (frameRes.renderWidth != mPrevRenderWidth || frameRes.renderHeight != mPrevRenderHeight);
+    const uint32_t resizeFramesLeft = hook::D3D12Runtime::ResizeResetFramesRemaining();
     if (frameIndex == 0u || resizeDimChanged || teleported || (resizeFramesLeft > 0u)) {
         fc.flags |= abi::kFeatureFlagResetReservoirs;
     }
@@ -288,8 +288,8 @@ void RayQueryLightingPass::Dispatch(
         mLastSortedEmissiveGen = 0u;
         mTop4GridValid         = false;
     }
-    mPrevRenderWidth  = arkeRes.renderWidth;
-    mPrevRenderHeight = arkeRes.renderHeight;
+    mPrevRenderWidth  = frameRes.renderWidth;
+    mPrevRenderHeight = frameRes.renderHeight;
 
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kCbSlotBytes;
     std::memcpy(mMappedFrameConstants + cbOffset, &fc, sizeof(fc));
@@ -504,7 +504,7 @@ void RayQueryLightingPass::Dispatch(
 
     // 2.75. Stage B1-B4: World-Space Texel Irradiance Cache + Per-Pixel Path Tracer
     if (mUseTexelCache && mTexelCache.IsReady()) {
-        const auto tuning = hook::D3D12ArkeHook::GetLiveTuning();
+        const auto tuning = hook::D3D12Runtime::GetLiveTuning();
         abi::TexelCacheParams tcParams{};
         tcParams.flags = abi::kTexelCacheFlagLodEnabled |
                          (tuning.bayerCrush    ? abi::kTexelCacheFlagBayerBlend    : 0u) |
@@ -557,7 +557,7 @@ void RayQueryLightingPass::Dispatch(
         tcParams.materialParams[3] = tuning.giBounceStrength;
         {
             float ba[28]{};
-            hook::D3D12ArkeHook::GetLiveBiomeAtmosphere(ba);
+            hook::D3D12Runtime::GetLiveBiomeAtmosphere(ba);
             std::memcpy(tcParams.biomeSkyZenithTint,   ba + 0,  16);
             std::memcpy(tcParams.biomeSkyHorizonTint,  ba + 4,  16);
             std::memcpy(tcParams.biomeCloudParams,     ba + 8,  16);
@@ -565,16 +565,16 @@ void RayQueryLightingPass::Dispatch(
             std::memcpy(tcParams.biomeFogParams,       ba + 16, 16);
             std::memcpy(tcParams.biomeWaterMistParams, ba + 20, 16);
             std::memcpy(tcParams.biomeMistGradeParams, ba + 24, 16);
-            hook::D3D12ArkeHook::GetLiveCloudNoiseParams(tcParams.biomeMistGradeParams[2], tcParams.biomeMistGradeParams[3]);
+            hook::D3D12Runtime::GetLiveCloudNoiseParams(tcParams.biomeMistGradeParams[2], tcParams.biomeMistGradeParams[3]);
 
             float cs[16]{};
-            hook::D3D12ArkeHook::GetLiveCloudShape(cs);
+            hook::D3D12Runtime::GetLiveCloudShape(cs);
             std::memcpy(tcParams.cloudShapeLowerA, cs + 0,  16);
             std::memcpy(tcParams.cloudShapeLowerB, cs + 4,  16);
             std::memcpy(tcParams.cloudShapeUpperA, cs + 8,  16);
             std::memcpy(tcParams.cloudShapeMotion, cs + 12, 16);
 
-            const core::VanillaRTSettings vs = core::SettingsStore::Instance().Snapshot();
+            const core::VibrantPtSettings vs = core::SettingsStore::Instance().Snapshot();
             tcParams.cloudShapeMotion[3] = vs.auroraStrength; // WO-022: auroraStrength
             tcParams.lightingTuningA[0] = vs.foliageSssStrength;
             tcParams.lightingTuningA[1] = vs.emissiveCoreDesat;
@@ -591,10 +591,10 @@ void RayQueryLightingPass::Dispatch(
             tcParams.skyTuningA[0]      = vs.starBrightness;
             tcParams.skyTuningA[1]      = vs.moonGlowScale;
             tcParams.skyTuningA[2]      = vs.sunDiskScale;
-            tcParams.skyTuningA[3]      = hook::D3D12ArkeHook::GetLiveMoonPhaseNorm(); // WO-022: float(moonPhase)/8.0f
+            tcParams.skyTuningA[3]      = hook::D3D12Runtime::GetLiveMoonPhaseNorm(); // WO-022: float(moonPhase)/8.0f
 
             float vvEnv[12]{};
-            hook::D3D12ArkeHook::GetLiveVibrantVisualsEnv(vvEnv);
+            hook::D3D12Runtime::GetLiveVibrantVisualsEnv(vvEnv);
             std::memcpy(tcParams.endFlashDirAndIntensity, vvEnv + 0, 16);
             std::memcpy(tcParams.endFlashColorAndPhase,   vvEnv + 4, 16);
             std::memcpy(tcParams.biomeAmbientParams,      vvEnv + 8, 16);
@@ -681,7 +681,7 @@ void RayQueryLightingPass::Dispatch(
         mLastAsManager           = &asManager;
         mLastFrameConstantsGpuVa = mFrameConstantsUpload->GetGPUVirtualAddress() + cbOffset;
         mTexelCache.Dispatch(
-            cmdList, arkeRes, asManager,
+            cmdList, frameRes, asManager,
             mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(),
             stateTracker.RoughnessResource(), stateTracker.SpecHitDistResource(), stateTracker.SpecAlbedoResource(),
             prevRes, currRes,
@@ -696,7 +696,7 @@ void RayQueryLightingPass::Dispatch(
     }
 }
 
-void RayQueryLightingPass::DispatchTranslucent(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& arkeRes, ID3D12Resource* opaqueDepth) {
+void RayQueryLightingPass::DispatchTranslucent(ID3D12GraphicsCommandList* cmdList, const abi::VibrantPtFrameResources& frameRes, ID3D12Resource* opaqueDepth) {
     if (!mInitialized 
 ||
  !mUseTexelCache 
@@ -707,12 +707,12 @@ void RayQueryLightingPass::DispatchTranslucent(ID3D12GraphicsCommandList* cmdLis
 ||
  mLastFrameConstantsGpuVa == 0ull) return;
     ID3D12Resource* atlas = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
-    mTexelCache.DispatchTranslucent(cmdList, arkeRes, opaqueDepth, *mLastAsManager, mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(), mLastFrameConstantsGpuVa, mLastCurrVolumetric);
+    mTexelCache.DispatchTranslucent(cmdList, frameRes, opaqueDepth, *mLastAsManager, mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(), mLastFrameConstantsGpuVa, mLastCurrVolumetric);
 }
 
-void RayQueryLightingPass::DispatchGlassComposite(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth) {
+void RayQueryLightingPass::DispatchGlassComposite(ID3D12GraphicsCommandList* cmdList, const abi::VibrantPtFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth) {
     if (!mInitialized || !mUseTexelCache || !mTexelCache.IsReady() || mLastAsManager == nullptr || mLastFrameConstantsGpuVa == 0ull) return;
     ID3D12Resource* atlas = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
     mTexelCache.DispatchGlassComposite(cmdList, glassRes, deferredHdr, opaqueDepth, handDepth, *mLastAsManager, mLightTreeBuffer.Get(), mTop4GridValid ? mTop4GridBuffer.Get() : nullptr, atlas, mDummyBuffer.Get(), mLastFrameConstantsGpuVa);
 }
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

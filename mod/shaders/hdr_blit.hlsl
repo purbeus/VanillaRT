@@ -1,4 +1,4 @@
-// Fullscreen-triangle HDR blit: VanillaRT mHdrTarget (RGBA16F) -> RenderDragon deferredHdr (R11G11B10F).
+// Fullscreen-triangle HDR blit: VibrantPT mHdrTarget (RGBA16F) -> RenderDragon deferredHdr (R11G11B10F).
 Texture2D<float4> g_SrcHdr : register(t0);
 
 struct VSOut {

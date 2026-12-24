@@ -8,9 +8,9 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
-/// Point-samples Arke's native G-buffers (colortex1..4, depthtex0) into mod-owned
+/// Point-samples RenderDragon's native G-buffers (colortex1..4, depthtex0) into mod-owned
 /// internal-resolution textures when DLSS-RR upscaling is active, preserving thin
 /// distant entities and patching exact per-frame dynamic entity motion vectors.
 class GBufferDownsamplePass {
@@ -26,7 +26,7 @@ public:
 
     void Dispatch(
         ID3D12GraphicsCommandList*          cmdList,
-        const abi::ArkeFrameResources&      nativeRes,
+        const abi::VibrantPtFrameResources&      nativeRes,
         const hook::ResourceStateTracker&   stateTracker,
         const camera::CameraHistoryTracker& camera,
         const abi::EntityMotionBox*         entityBoxes,
@@ -73,4 +73,4 @@ private:
     bool     mInitialized     = false;
 };
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

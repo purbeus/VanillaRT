@@ -68,7 +68,7 @@ float TraceScreenSpaceSunVis(float3 relPos, float3 sunDir, float distToCam, inou
 }
 
 // Short-range depth-buffer screen-space contact shadow (0.03..0.34m) for alpha-tested ground decals
-// (leaf_litter, pink_petals, wildflowers, rails, grass roots, custom texture cutouts) using Arke's exact depthtex0.
+// (leaf_litter, pink_petals, wildflowers, rails, grass roots, custom texture cutouts) using RenderDragon's exact depthtex0.
 float TraceSunContactShadow(float3 relPos, float3 sunDir, float distToCam, inout uint rng) {
     float fade = 1.0 - smoothstep(10.0, 15.0, distToCam);
     if (fade <= 0.01) return 1.0;

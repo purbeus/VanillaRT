@@ -8,12 +8,12 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 /// Fused cs_6_5 compute pass that unpacks RenderDragon Vibrant Visuals MRTs
 /// (R8G8B8A8_UNORM albedo/metal/sss, R16G16B16A16_UINT emissive/amb/rough,
 /// R16G16B16A16_FLOAT view-space octahedral normal, R24G8_TYPELESS depth)
-/// directly into VanillaRT's internal-resolution DLSS-RR G-buffer layout.
+/// directly into VibrantPT's internal-resolution DLSS-RR G-buffer layout.
 class RenderDragonUnpackPass {
 public:
     RenderDragonUnpackPass() = default;
@@ -105,4 +105,4 @@ private:
     bool     mInitialized     = false;
 };
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

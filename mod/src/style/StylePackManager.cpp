@@ -12,7 +12,7 @@
 #include <fstream>
 #include <sstream>
 
-namespace vanillart::style {
+namespace vibrantpt::style {
 
 namespace {
 
@@ -313,7 +313,7 @@ bool StylePackManager::LoadSlotShader(
     return false;
 }
 
-bool StylePackManager::ActivatePack(const std::string& packId, core::VanillaRTSettings& settings) noexcept {
+bool StylePackManager::ActivatePack(const std::string& packId, core::VibrantPtSettings& settings) noexcept {
     std::lock_guard<std::mutex> lock(mMutex);
     if (mPacks.empty()) {
         // Ensure core pack exists
@@ -405,7 +405,7 @@ bool StylePackManager::ActivatePack(const std::string& packId, core::VanillaRTSe
     return true;
 }
 
-bool StylePackManager::ReloadActivePack(core::VanillaRTSettings& settings) noexcept {
+bool StylePackManager::ReloadActivePack(core::VibrantPtSettings& settings) noexcept {
     const std::string curId = ActivePackId();
     ScanPacks();
     return ActivatePack(curId, settings);
@@ -436,4 +436,4 @@ std::vector<uint8_t> StylePackManager::GetShaderBytecode(StyleShaderSlot slot) c
     return mSlotBytecodes[static_cast<size_t>(slot)];
 }
 
-} // namespace vanillart::style
+} // namespace vibrantpt::style

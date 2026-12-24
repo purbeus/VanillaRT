@@ -13,15 +13,15 @@
 #include <fstream>
 #include <sstream>
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
 namespace {
 
 const char* GetTriggerPath() noexcept {
     static const std::string p = [] {
         char tmp[MAX_PATH]{};
-        vanillart::core::GetLogDirA(MAX_PATH, tmp);
-        return std::string(tmp) + "vanillart_trigger_rd_dump.txt";
+        vibrantpt::core::GetLogDirA(MAX_PATH, tmp);
+        return std::string(tmp) + "vibrantpt_trigger_rd_dump.txt";
     }();
     return p.c_str();
 }
@@ -29,8 +29,8 @@ const char* GetTriggerPath() noexcept {
 const char* GetDumpLogPath() noexcept {
     static const std::string p = [] {
         char tmp[MAX_PATH]{};
-        vanillart::core::GetLogDirA(MAX_PATH, tmp);
-        return std::string(tmp) + "vanillart_rd_dump.log";
+        vibrantpt::core::GetLogDirA(MAX_PATH, tmp);
+        return std::string(tmp) + "vibrantpt_rd_dump.log";
     }();
     return p.c_str();
 }
@@ -378,16 +378,16 @@ void RenderDragonDumper::InitializeOnce() noexcept {
     if (mInitialized.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-#if defined(VANILLART_STANDALONE)
-    mDisableArkeEnv = true;
+#if defined(VIBRANTPT_STANDALONE)
+    mDisableLegacyPathEnv = true;
 #endif
-    if (const char* v = std::getenv("VANILLART_DISABLE_ARKE"); v != nullptr && v[0] == '1') {
-        mDisableArkeEnv = true;
+    if (const char* v = std::getenv("VIBRANTPT_DISABLE_LEGACY_PATH"); v != nullptr && v[0] == '1') {
+        mDisableLegacyPathEnv = true;
     }
-    if (const char* v = std::getenv("VANILLART_FRONTEND"); v != nullptr && std::strcmp(v, "renderdragon") == 0) {
-        mDisableArkeEnv = true;
+    if (const char* v = std::getenv("VIBRANTPT_FRONTEND"); v != nullptr && std::strcmp(v, "renderdragon") == 0) {
+        mDisableLegacyPathEnv = true;
     }
-    if (const char* v = std::getenv("VANILLART_RD_DUMP"); v != nullptr && v[0] == '1') {
+    if (const char* v = std::getenv("VIBRANTPT_RD_DUMP"); v != nullptr && v[0] == '1') {
         mAutoDumpEnv = true;
     }
 }
@@ -956,7 +956,7 @@ void RenderDragonDumper::FlushLog() noexcept {
     std::ofstream out(GetDumpLogPath(), std::ios::out | std::ios::trunc);
     if (!out.is_open()) return;
 
-    out << "=== VanillaRT RenderDragon D3D12 Frame Dump ===\n";
+    out << "=== VibrantPT RenderDragon D3D12 Frame Dump ===\n";
     out << "Swapchain: " << mCaptureSwapW << "x" << mCaptureSwapH << " " << DxgiFormatName(mCaptureSwapFmt)
         << " | FrameIndex: " << mCaptureFrameIdx
         << " | TrackedTex2D(>=320x180): " << totalTracked
@@ -1157,4 +1157,4 @@ void RenderDragonDumper::FlushLog() noexcept {
     out.flush();
 }
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

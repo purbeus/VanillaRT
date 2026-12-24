@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 namespace {
 
@@ -69,7 +69,7 @@ void AsyncLogger::EnqueueOverwrite(const std::string& filePath, std::string payl
 
 void AsyncLogger::LogCalibration(const char* line) noexcept {
     if (line == nullptr) return;
-    static std::string sCalibPath = MakeLogFilePath("vanillart_calibration.log");
+    static std::string sCalibPath = MakeLogFilePath("vibrantpt_calibration.log");
     std::string msg(line);
     if (msg.empty() || msg.back() != '\n') {
         msg.push_back('\n');
@@ -79,7 +79,7 @@ void AsyncLogger::LogCalibration(const char* line) noexcept {
 
 void AsyncLogger::LogHitch(const std::string& line) noexcept {
     if (line.empty()) return;
-    static std::string sHitchPath = MakeLogFilePath("vanillart_hitch.log");
+    static std::string sHitchPath = MakeLogFilePath("vibrantpt_hitch.log");
     std::string msg = line;
     if (msg.back() != '\n') {
         msg.push_back('\n');
@@ -168,4 +168,4 @@ void AsyncLogger::WriteBatch(const std::vector<LogEntry>& batch) noexcept {
     }
 }
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

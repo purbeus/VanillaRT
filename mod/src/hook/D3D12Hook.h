@@ -1,14 +1,14 @@
 #pragma once
 
-#include "hook/D3D12ArkeHook.h"
+#include "hook/D3D12Runtime.h"
 
 #include <d3d12.h>
 #include <deque>
 #include <atomic>
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
-/// Internal shared helpers between D3D12ArkeHook.cpp, D3D12Hook.cpp, and RenderDragonSplice.cpp.
+/// Internal shared helpers between D3D12Runtime.cpp, D3D12Hook.cpp, and RenderDragonSplice.cpp.
 extern thread_local int g_InternalCallDepth;
 
 struct ScopedInternalGuard {
@@ -21,4 +21,4 @@ void FlushCommandQueueIdle(ID3D12Device* device, ID3D12CommandQueue* queue) noex
 void WriteCalibrationLine(const char* line) noexcept;
 bool SyncSettingsStoreToStreamline(dlss::StreamlineManager* slMgr) noexcept;
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

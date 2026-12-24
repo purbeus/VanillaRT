@@ -1,4 +1,4 @@
-// VanillaRT Stage B4b: 1-Bounce Diffuse GI + Glossy GGX Reflections + Fog/Volumetric Combine (cs_6_5)
+// VibrantPT Stage B4b: 1-Bounce Diffuse GI + Glossy GGX Reflections + Fog/Volumetric Combine (cs_6_5)
 #include "composite_shared.hlsli"
 #include "brdf.hlsli"
 

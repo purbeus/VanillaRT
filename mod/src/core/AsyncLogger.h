@@ -8,10 +8,10 @@
 #include <thread>
 #include <vector>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 /// Bounded background log writer for non-crash runtime logs
-/// (vanillart_calibration.log, vanillart_hitch.log, vanillart_bench.csv).
+/// (vibrantpt_calibration.log, vibrantpt_hitch.log, vibrantpt_bench.csv).
 /// Uses a mutex-swapped double buffer capped at kMaxQueuedEntries so render threads
 /// never stall on disk I/O. VEH crash logging remains strictly synchronous.
 class AsyncLogger {
@@ -59,4 +59,4 @@ private:
     bool                    mStop        = false;
 };
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

@@ -11,7 +11,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 namespace {
 
@@ -513,11 +513,11 @@ bool FinalPostPass::BlitHdrToRenderTarget(
 
 void FinalPostPass::Dispatch(
     ID3D12GraphicsCommandList*          cmdList,
-    const abi::ArkeFrameResources&      nativeRes,
+    const abi::VibrantPtFrameResources&      nativeRes,
     ID3D12Resource*                     rawHdrColor0,
     bool                                hdrAlreadyInInternalTarget,
     const camera::CameraHistoryTracker& camera,
-    const core::VanillaRTSettings&      settings,
+    const core::VibrantPtSettings&      settings,
     int                                 eyeMedium,
     float                               frameTimeSec,
     float                               biomeGradeTemp,
@@ -834,4 +834,4 @@ void FinalPostPass::Dispatch(
     }
 }
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

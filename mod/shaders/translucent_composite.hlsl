@@ -1,4 +1,4 @@
-// VanillaRT Native-Res Translucent Composite (cs_6_5): Revox Textured Glass & Context-Aware Water
+// VibrantPT Native-Res Translucent Composite (cs_6_5): Revox Textured Glass & Context-Aware Water
 #include "texel_key.hlsli"
 #include "dithertracer.hlsli"
 #include "ray_helpers.hlsli"

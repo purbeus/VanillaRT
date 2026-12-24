@@ -7,9 +7,9 @@
 #include <vector>
 #include <wrl/client.h>
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
-struct TrackedArkeStates {
+struct TrackedFrameStates {
     D3D12_RESOURCE_STATES colortex0 = D3D12_RESOURCE_STATE_RENDER_TARGET;
     D3D12_RESOURCE_STATES colortex1 = D3D12_RESOURCE_STATE_RENDER_TARGET;
     D3D12_RESOURCE_STATES colortex2 = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -40,8 +40,8 @@ public:
     /// Barrier Set 1: Pre-DXR RayQuery compute pass transitions + optional TLAS UAV barrier.
     void TransitionPreDXR(
         ID3D12GraphicsCommandList*     cmdList,
-        const abi::ArkeFrameResources& arkeRes,
-        const TrackedArkeStates&       trackedStates,
+        const abi::VibrantPtFrameResources& frameRes,
+        const TrackedFrameStates&       trackedStates,
         ID3D12Resource*                tlasResource,
         bool                           useScaledInternal = false
     );
@@ -71,13 +71,13 @@ public:
     /// Barrier Set 2: Pre-DLSS-RR transitions (UAVs -> NON_PIXEL_SHADER_RESOURCE, colortex5 -> UAV).
     void TransitionPreDLSSRR(
         ID3D12GraphicsCommandList*     cmdList,
-        const abi::ArkeFrameResources& arkeRes
+        const abi::VibrantPtFrameResources& frameRes
     );
 
     /// Barrier Set 3: Pre-final.fsh transitions (colortex5 -> PIXEL_SHADER_RESOURCE) and reservoir swap.
     void TransitionPreFinal(
         ID3D12GraphicsCommandList*     cmdList,
-        const abi::ArkeFrameResources& arkeRes
+        const abi::VibrantPtFrameResources& frameRes
     );
 
     /// Defers releasing GPU resources for 4 frames so in-flight command lists don't fault.
@@ -139,7 +139,7 @@ private:
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
     };
 
-    TrackedArkeStates mSavedArkeStates{};
+    TrackedFrameStates mSavedFrameStates{};
 
     struct DeferredAuxResource {
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
@@ -154,4 +154,4 @@ private:
     uint32_t mRenderHeight     = 0u;
 };
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

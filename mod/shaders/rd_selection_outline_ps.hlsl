@@ -1,4 +1,4 @@
-// VanillaRT w89: Companion pixel shader for Mojang BlockSelectionOutline.material.bin
+// VibrantPT w89: Companion pixel shader for Mojang BlockSelectionOutline.material.bin
 // Writes an unmistakable HDR sentinel (> 120.0, outside VibrantPT [0..64] HDR range)
 // into deferredHdr (R11G11B10_FLOAT) so CSFinalPost renders dynamic-contrast/white/black
 // block selection outlines post-tonemapping with zero bloom bleed.

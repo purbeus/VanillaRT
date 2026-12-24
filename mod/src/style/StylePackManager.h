@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace vanillart::style {
+namespace vibrantpt::style {
 
 enum class StylePackTier : uint8_t {
     Core       = 0u,
@@ -68,10 +68,10 @@ public:
 
     /// Activates packId (or falls back to vibrantpt_core if missing) and applies its
     /// stylization + overrides to `settings`, plus loads/compiles any Tier 2 shader hooks.
-    bool ActivatePack(const std::string& packId, core::VanillaRTSettings& settings) noexcept;
+    bool ActivatePack(const std::string& packId, core::VibrantPtSettings& settings) noexcept;
 
     /// Re-reads the active pack's pack.json and reloads/recompiles its shaders live.
-    bool ReloadActivePack(core::VanillaRTSettings& settings) noexcept;
+    bool ReloadActivePack(core::VibrantPtSettings& settings) noexcept;
 
     [[nodiscard]] std::vector<StylePackInfo> Packs() const noexcept;
     [[nodiscard]] std::string ActivePackId() const noexcept;
@@ -108,4 +108,4 @@ private:
     std::atomic<uint64_t>      mShaderGeneration{ 0ull };
 };
 
-} // namespace vanillart::style
+} // namespace vibrantpt::style

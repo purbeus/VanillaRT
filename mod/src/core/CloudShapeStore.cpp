@@ -8,7 +8,7 @@
 #include <iomanip>
 #include <sstream>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 namespace {
 
@@ -141,7 +141,7 @@ CloudShapeStore& CloudShapeStore::Instance() noexcept {
 void CloudShapeStore::Initialize(const std::filesystem::path& configDir) {
     std::lock_guard<std::mutex> lock(mMutex);
     if (mInitialized) return;
-    mJsonPath = configDir / L"vanillart_clouds.json";
+    mJsonPath = configDir / L"vibrantpt_clouds.json";
     std::error_code ec;
     const bool exists = std::filesystem::exists(mJsonPath, ec);
     if (exists) {
@@ -326,7 +326,7 @@ std::string CloudShapeStore::JsonPathUtf8() const {
 
 bool ExportShippingDefaultsInl(
     const std::filesystem::path&                outPath,
-    const VanillaRTSettings&                    s,
+    const VibrantPtSettings&                    s,
     const std::vector<BiomeAtmosphereProfile>&  biomes,
     const std::vector<CloudShapePreset>&        clouds,
     std::string*                                outActualPath
@@ -356,9 +356,9 @@ bool ExportShippingDefaultsInl(
     out << "#include \"core/CloudShapeStore.h\"\n";
     out << "#include \"core/SettingsStore.h\"\n\n";
     out << "#include <vector>\n\n";
-    out << "namespace vanillart::core {\n\n";
-    out << "inline VanillaRTSettings MakeDefaultVanillaRTSettings() {\n";
-    out << "    VanillaRTSettings s{};\n";
+    out << "namespace vibrantpt::core {\n\n";
+    out << "inline VibrantPtSettings MakeDefaultVibrantPtSettings() {\n";
+    out << "    VibrantPtSettings s{};\n";
     out << "    s.enableDlssRr = " << bStr(s.enableDlssRr) << ";\n";
     out << "    s.dlssMode = " << s.dlssMode << ";\n";
     out << "    s.dlssRrPreset = " << s.dlssRrPreset << ";\n";
@@ -574,8 +574,8 @@ bool ExportShippingDefaultsInl(
     }
     out << "    return v;\n";
     out << "}\n\n";
-    out << "} // namespace vanillart::core\n";
+    out << "} // namespace vibrantpt::core\n";
     return out.good();
 }
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

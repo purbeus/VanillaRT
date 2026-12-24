@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-VanillaRT Standalone Visual & Frametime Verification CLI
+VibrantPT Standalone Visual & Frametime Verification CLI
 Supports:
   - Unlit / total lighting dropout detection on captured frame bursts
   - Static-camera shadow flicker detection + temporal std-dev heatmap generation
   - HDR buffer NaN / Inf / negative radiance scanning (.npy or raw f16/f32)
-  - D3D12 / Streamline / Arke log health scanning
+  - D3D12 / Streamline / RenderDragon log health scanning
   - Cross-version frametime, 1% low, hitch, and GPU-timestamp pass regression checks
 """
 
@@ -29,7 +29,7 @@ LOG_ERROR_PATTERNS = [
     ("d3d12_device_removed", re.compile(r"DXGI_ERROR_DEVICE_REMOVED|DEVICE_REMOVED|DEVICE_HUNG", re.I)),
     ("d3d12_validation_error", re.compile(r"D3D12 ERROR:|CORRUPTION:|RESOURCE_BARRIER.*invalid", re.I)),
     ("streamline_error", re.compile(r"slEvaluateFeature.*fail|Streamline.*error|slSetTagForFrame.*fail", re.I)),
-    ("arke_handle_loss", re.compile(r"colortex\d.*(lost|null|missing)|Arke.*handle.*(lost|mismatch)", re.I)),
+    ("gbuffer_handle_loss", re.compile(r"colortex\d.*(lost|null|missing)|RenderDragon.*handle.*(lost|mismatch)", re.I)),
 ]
 
 
@@ -252,14 +252,14 @@ def compute_perf_stats(timings_csv: Path) -> dict[str, Any]:
             dtype=np.float64,
         )
         cpu_dxr_arr = np.array([r.get("cpu_dxr_ms", 0.0) for r in rows], dtype=np.float64)
-        vanillart_stalls = int(np.sum((gpu_totals > 16.67) | (cpu_dxr_arr > 16.67)))
-        hard_stalls = vanillart_stalls
+        vibrantpt_stalls = int(np.sum((gpu_totals > 16.67) | (cpu_dxr_arr > 16.67)))
+        hard_stalls = vibrantpt_stalls
         if has_gpu_breakdown:
             gpu_desc = np.sort(gpu_totals)[::-1]
-            extra_stats["vanillart_gpu_total_median_ms"] = round(float(np.median(gpu_totals)), 4)
-            extra_stats["vanillart_gpu_total_p99_ms"] = round(float(np.percentile(gpu_totals, 99.0)), 4)
-            extra_stats["vanillart_gpu_total_low_1pct_ms"] = round(float(np.mean(gpu_desc[:n_1pct])), 4)
-            extra_stats["vanillart_gpu_total_max_ms"] = round(float(np.max(gpu_totals)), 4)
+            extra_stats["vibrantpt_gpu_total_median_ms"] = round(float(np.median(gpu_totals)), 4)
+            extra_stats["vibrantpt_gpu_total_p99_ms"] = round(float(np.percentile(gpu_totals, 99.0)), 4)
+            extra_stats["vibrantpt_gpu_total_low_1pct_ms"] = round(float(np.mean(gpu_desc[:n_1pct])), 4)
+            extra_stats["vibrantpt_gpu_total_max_ms"] = round(float(np.max(gpu_totals)), 4)
         if has_cpu_dxr:
             extra_stats["cpu_dxr_median_ms"] = round(float(np.median(cpu_dxr_arr)), 4)
             extra_stats["cpu_dxr_max_ms"] = round(float(np.max(cpu_dxr_arr)), 4)
@@ -270,7 +270,7 @@ def compute_perf_stats(timings_csv: Path) -> dict[str, Any]:
         if "cpu_present_ms" in rows[0]:
             cpu_pres_arr = np.array([r["cpu_present_ms"] for r in rows], dtype=np.float64)
             extra_stats["cpu_present_median_ms"] = round(float(np.median(cpu_pres_arr)), 4)
-        extra_stats["vanillart_stall_16ms_count"] = vanillart_stalls
+        extra_stats["vibrantpt_stall_16ms_count"] = vibrantpt_stalls
     else:
         hard_stalls = host_hard_stalls
 
@@ -331,17 +331,17 @@ def compare_perf_baseline(
     if p99_d > tail_tol:
         failures.append(f"perf_p99_regression:+{p99_d*100:.2f}%")
 
-    has_gpu_both = ("vanillart_gpu_total_median_ms" in current and "vanillart_gpu_total_median_ms" in prev_stats)
+    has_gpu_both = ("vibrantpt_gpu_total_median_ms" in current and "vibrantpt_gpu_total_median_ms" in prev_stats)
     if has_gpu_both:
-        gmed_d = rel_delta(current["vanillart_gpu_total_median_ms"], prev_stats["vanillart_gpu_total_median_ms"])
-        gmax_d = rel_delta(current["vanillart_gpu_total_max_ms"], prev_stats["vanillart_gpu_total_max_ms"])
-        deltas["vanillart_gpu_total_median_delta_pct"] = round(gmed_d * 100.0, 2)
-        deltas["vanillart_gpu_total_max_delta_pct"] = round(gmax_d * 100.0, 2)
+        gmed_d = rel_delta(current["vibrantpt_gpu_total_median_ms"], prev_stats["vibrantpt_gpu_total_median_ms"])
+        gmax_d = rel_delta(current["vibrantpt_gpu_total_max_ms"], prev_stats["vibrantpt_gpu_total_max_ms"])
+        deltas["vibrantpt_gpu_total_median_delta_pct"] = round(gmed_d * 100.0, 2)
+        deltas["vibrantpt_gpu_total_max_delta_pct"] = round(gmax_d * 100.0, 2)
         if gmed_d > median_tol:
             failures.append(f"perf_gpu_median_regression:+{gmed_d*100:.2f}%")
-        if "vanillart_gpu_total_low_1pct_ms" in current and "vanillart_gpu_total_low_1pct_ms" in prev_stats:
-            glow_d = rel_delta(current["vanillart_gpu_total_low_1pct_ms"], prev_stats["vanillart_gpu_total_low_1pct_ms"])
-            deltas["vanillart_gpu_total_low_1pct_delta_pct"] = round(glow_d * 100.0, 2)
+        if "vibrantpt_gpu_total_low_1pct_ms" in current and "vibrantpt_gpu_total_low_1pct_ms" in prev_stats:
+            glow_d = rel_delta(current["vibrantpt_gpu_total_low_1pct_ms"], prev_stats["vibrantpt_gpu_total_low_1pct_ms"])
+            deltas["vibrantpt_gpu_total_low_1pct_delta_pct"] = round(glow_d * 100.0, 2)
             if glow_d > tail_tol:
                 failures.append(f"perf_gpu_1pct_low_regression:+{glow_d*100:.2f}%")
         elif gmax_d > tail_tol:
@@ -381,7 +381,7 @@ def append_baseline(baseline_path: Path, version: str, stats: dict[str, Any]) ->
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="VanillaRT Autonomous Visual & Performance Verification CLI")
+    parser = argparse.ArgumentParser(description="VibrantPT Autonomous Visual & Performance Verification CLI")
     parser.add_argument("--frames-dir", type=Path, help="Directory of captured burst PNG/JPG frames")
     parser.add_argument("--mode", choices=["static", "pan"], default="static", help="Camera capture mode")
     parser.add_argument("--hdr-dir", type=Path, help="Optional directory of raw HDR dumps (.npy/.f16/.f32)")

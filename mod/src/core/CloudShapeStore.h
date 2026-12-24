@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 struct CloudShapePreset {
     std::string name{ "Classic Cumulus" };
@@ -71,10 +71,10 @@ private:
 
 bool ExportShippingDefaultsInl(
     const std::filesystem::path&                outPath,
-    const VanillaRTSettings&                    s,
+    const VibrantPtSettings&                    s,
     const std::vector<BiomeAtmosphereProfile>&  biomes,
     const std::vector<CloudShapePreset>&        clouds,
     std::string*                                outActualPath = nullptr
 );
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

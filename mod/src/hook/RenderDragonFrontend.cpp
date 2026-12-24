@@ -4,7 +4,7 @@
 #include "dxr/RdNeutralExposureDXIL.h"
 #include "dxr/RdNeutralVolumeDXIL.h"
 #include "dxr/RdSelectionOutlinePsDXIL.h"
-#include "hook/D3D12ArkeHook.h"
+#include "hook/D3D12Runtime.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
 namespace {
 
@@ -190,7 +190,7 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
         "[RD_PSO_DIGESTS] matDir=\"%s\" actor=%zu sel=%zu vol=%zu exp=%zu",
         matDir.string().c_str(),
         g_ActorPrepassDigests.size(), g_SelOutlineDigests.size(), g_NeutralVolumeDigests.size(), g_NeutralExposureDigests.size());
-    D3D12ArkeHook::LogInfoLine(mdbuf);
+    D3D12Runtime::LogInfoLine(mdbuf);
 }
 bool IsUiKeepShader(const D3D12_SHADER_BYTECODE& vs, const D3D12_SHADER_BYTECODE& ps) noexcept {
     if (g_KeepUiDigests.empty()) return false;
@@ -305,18 +305,18 @@ void RenderDragonFrontend::InitializeOnce() noexcept {
     if (mInitialized.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-#if defined(VANILLART_STANDALONE)
+#if defined(VIBRANTPT_STANDALONE)
     mEnabled     = true;
     mPrimaryMode = true;
 #endif
-    if (const char* v = std::getenv("VANILLART_FRONTEND"); v != nullptr && std::strcmp(v, "renderdragon") == 0) {
+    if (const char* v = std::getenv("VIBRANTPT_FRONTEND"); v != nullptr && std::strcmp(v, "renderdragon") == 0) {
         mEnabled     = true;
         mPrimaryMode = true;
     }
-    if (const char* v = std::getenv("VANILLART_DISABLE_ARKE"); v != nullptr && v[0] == '1') {
+    if (const char* v = std::getenv("VIBRANTPT_DISABLE_LEGACY_PATH"); v != nullptr && v[0] == '1') {
         mEnabled = true;
     }
-    if (const char* v = std::getenv("VANILLART_SKIP_VV_COMPUTE"); v != nullptr && v[0] == '0') {
+    if (const char* v = std::getenv("VIBRANTPT_SKIP_VV_COMPUTE"); v != nullptr && v[0] == '0') {
         mSkipVvComputeEnabled = false;
     }
 }
@@ -379,7 +379,7 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
                 (streamDesc != nullptr) ? "stream" : "gfxDesc", static_cast<unsigned>(desc->NumRenderTargets),
                 (desc->NumRenderTargets > 0u) ? static_cast<unsigned>(desc->RTVFormats[0]) : 0u,
                 static_cast<unsigned>(desc->DSVFormat), vh.c_str(), ph.c_str());
-            D3D12ArkeHook::LogInfoLine(lbuf);
+            D3D12Runtime::LogInfoLine(lbuf);
         }
     }
     const bool isLineWorldPso = (desc->PrimitiveTopologyType == D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE &&
@@ -429,7 +429,7 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
         static std::atomic<uint32_t> sSelSeenCnt{ 0u };
         if (sSelSeenCnt.fetch_add(1u, std::memory_order_relaxed) < 8u) {
             char sb[224]{}; std::snprintf(sb, sizeof(sb), "[RD_SEL_SEEN] via=%s orig=%p nRT=%u rtv0=%u dsv=%u", (streamDesc != nullptr) ? "stream" : "gfxDesc", static_cast<void*>(pso), static_cast<unsigned>(desc->NumRenderTargets), (desc->NumRenderTargets > 0u) ? static_cast<unsigned>(desc->RTVFormats[0]) : 0u, static_cast<unsigned>(desc->DSVFormat));
-            D3D12ArkeHook::LogInfoLine(sb); D3D12ArkeHook::LogCalibrationLine(sb);
+            D3D12Runtime::LogInfoLine(sb); D3D12Runtime::LogCalibrationLine(sb);
         }
     }
     if (cls == PsoClass::SelectionOutline && device != nullptr && desc->NumRenderTargets >= 1u &&
@@ -490,8 +490,8 @@ void RenderDragonFrontend::OnCreateGraphicsPipelineState(ID3D12Device* device, c
             std::snprintf(sbuf, sizeof(sbuf), "[RD_SEL_PSO] via=%s orig=%p comp=%p rtv0=%u dsv=%u hr=0x%08X",
                 (streamDesc != nullptr) ? "stream" : "gfxDesc", static_cast<void*>(pso), static_cast<void*>(selCompPso.Get()),
                 static_cast<unsigned>(desc->RTVFormats[0]), static_cast<unsigned>(desc->DSVFormat), static_cast<unsigned>(hr));
-            D3D12ArkeHook::LogInfoLine(sbuf);
-            D3D12ArkeHook::LogCalibrationLine(sbuf);
+            D3D12Runtime::LogInfoLine(sbuf);
+            D3D12Runtime::LogCalibrationLine(sbuf);
         }
     }
     if (cls != PsoClass::Unknown) {
@@ -541,13 +541,13 @@ void RenderDragonFrontend::OnCreateComputePipelineState(ID3D12Device* device, co
                     passName, static_cast<unsigned>(hr), static_cast<void*>(pso),
                     static_cast<void*>(desc->pRootSignature));
             }
-            D3D12ArkeHook::LogCalibrationLine(lbuf);
+            D3D12Runtime::LogCalibrationLine(lbuf);
         } else {
             char lbuf[192]{};
             std::snprintf(lbuf, sizeof(lbuf),
                 "[RD_NEUTRAL_PSO] WARN: Missing device/rootSig for %s (dev=%p rootSig=%p); falling back cleanly",
                 passName, static_cast<void*>(device), static_cast<void*>(desc->pRootSignature));
-            D3D12ArkeHook::LogCalibrationLine(lbuf);
+            D3D12Runtime::LogCalibrationLine(lbuf);
         }
     }
     std::unique_lock<std::shared_mutex> lk(mPsoMutex);
@@ -922,7 +922,7 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                     (dsv != nullptr && dsv == mTargets.opaqueDepth) ? 1 : 0,
                     (dsv != nullptr && dsv == mTargets.translucentDepth) ? 1 : 0
                 );
-                D3D12ArkeHook::LogCalibrationLine(pbuf);
+                D3D12Runtime::LogCalibrationLine(pbuf);
             }
         }
     }
@@ -1139,7 +1139,7 @@ bool RenderDragonFrontend::ShouldSkipDispatch(ID3D12GraphicsCommandList* cmdList
             mLoggedDispatchShapeCount.fetch_add(1u, std::memory_order_relaxed);
             char dbuf[128]{};
             std::snprintf(dbuf, sizeof(dbuf), "[RD_VV_DISPATCH] gx=%u gy=%u gz=%u skipped=1", gx, gy, gz);
-            D3D12ArkeHook::LogCalibrationLine(dbuf);
+            D3D12Runtime::LogCalibrationLine(dbuf);
         }
     }
     mSkippedVvDispatches.fetch_add(1u, std::memory_order_relaxed);
@@ -1222,7 +1222,7 @@ ID3D12PipelineState* RenderDragonFrontend::ResolveSelectionOutlinePso(ID3D12Pipe
             static_cast<void*>(tl_LastCmd), static_cast<unsigned>(tl_OmSkip), static_cast<unsigned>(tl_PsoSkip),
             static_cast<void*>(tSnap.forwardBeginCmdList), static_cast<void*>(tSnap.forwardEndCmdList),
             static_cast<void*>(tSnap.preHudDoneCmdList), static_cast<void*>(g_HandForwardCmdList));
-        D3D12ArkeHook::LogInfoLine(sdb);
+        D3D12Runtime::LogInfoLine(sdb);
     }
     return comp;
 }
@@ -1317,14 +1317,14 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
         char dsBuf[224]{};
         std::snprintf(dsBuf, sizeof(dsBuf), "[RD_VV_DRAW_SKIP] skippedShadowDraws=%u skippedVvDraws=%u skippedVvDispatches=%u gfxPso=%u csPso=%u actorPso=%u",
             sd, vd, vc, mClassifiedGfxPsos.load(std::memory_order_relaxed), mClassifiedCsPsos.load(std::memory_order_relaxed), mClassifiedActorPsos.load(std::memory_order_relaxed));
-        D3D12ArkeHook::LogCalibrationLine(dsBuf);
+        D3D12Runtime::LogCalibrationLine(dsBuf);
     }
     static bool sLoggedNeutralSwap = false;
     if (!sLoggedNeutralSwap && (nvs > 0u || nes > 0u)) {
         sLoggedNeutralSwap = true;
         char nsBuf[160]{};
         std::snprintf(nsBuf, sizeof(nsBuf), "[RD_NEUTRAL_PSO] Swaps active on frame: volSwaps=%u expSwaps=%u", nvs, nes);
-        D3D12ArkeHook::LogCalibrationLine(nsBuf);
+        D3D12Runtime::LogCalibrationLine(nsBuf);
     }
     if (shouldLog) {
         char buf[320]{};
@@ -1341,7 +1341,7 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
             static_cast<void*>(snap.deferredHdr),
             static_cast<void*>(snap.preHudLdr)
         );
-        D3D12ArkeHook::LogCalibrationLine(buf);
+        D3D12Runtime::LogCalibrationLine(buf);
     }
 }
 
@@ -1380,8 +1380,8 @@ void RenderDragonFrontend::OnBeforeResize() noexcept {
 
 void RenderDragonFrontend::ResetForMenuExit() noexcept {
     // w64/w79: Clear per-frame cmdlist latches and cached frame-target pointers without
-    // wiping D3D12ArkeHook's RTV/DSV descriptor maps (Bedrock reuses MRT heaps on reload).
+    // wiping D3D12Runtime's RTV/DSV descriptor maps (Bedrock reuses MRT heaps on reload).
     OnBeforeResize();
 }
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

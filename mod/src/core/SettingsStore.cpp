@@ -9,7 +9,7 @@
 #include <sstream>
 #include <unordered_map>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 namespace {
 
@@ -21,7 +21,7 @@ std::string TrimStr(const std::string& s) {
     return s.substr(a, b - a);
 }
 
-void ClampSettings(VanillaRTSettings& s) noexcept {
+void ClampSettings(VibrantPtSettings& s) noexcept {
     s.dlssMode             = std::clamp(s.dlssMode, 0, 4);
     s.lightingPipeline     = std::clamp(s.lightingPipeline, 0, 1);
     s.worldTexelRes        = std::clamp(s.worldTexelRes, 0, 2);
@@ -169,7 +169,7 @@ bool ParseFlatJson(const std::string& content, std::unordered_map<std::string, s
 
 } // namespace
 
-void ApplyQualityPreset(VanillaRTSettings& s, int presetIndex) noexcept {
+void ApplyQualityPreset(VibrantPtSettings& s, int presetIndex) noexcept {
     switch (presetIndex) {
     case 0: // RTX 3050 60fps
         s.dlssMode           = 1; // Performance
@@ -210,9 +210,9 @@ void ApplyQualityPreset(VanillaRTSettings& s, int presetIndex) noexcept {
     }
 }
 
-int MatchQualityPreset(const VanillaRTSettings& s) noexcept {
+int MatchQualityPreset(const VibrantPtSettings& s) noexcept {
     for (int p = 0; p < 4; ++p) {
-        VanillaRTSettings ref = s;
+        VibrantPtSettings ref = s;
         ApplyQualityPreset(ref, p);
         if (s.dlssMode == ref.dlssMode &&
             s.dlssRrPreset == ref.dlssRrPreset &&
@@ -242,12 +242,12 @@ void SettingsStore::Initialize(const std::filesystem::path& modDirectory) {
         }
         std::error_code ecLog;
         std::filesystem::create_directories(modDirectory / L"logs", ecLog);
-        mJsonPath = modDirectory / L"logs" / L"vanillart_settings.json";
+        mJsonPath = modDirectory / L"logs" / L"vibrantpt_settings.json";
         if (!std::filesystem::exists(mJsonPath, ecLog) &&
-            std::filesystem::exists(modDirectory / L"vanillart_settings.json", ecLog)) {
-            std::filesystem::copy_file(modDirectory / L"vanillart_settings.json", mJsonPath, ecLog);
+            std::filesystem::exists(modDirectory / L"vibrantpt_settings.json", ecLog)) {
+            std::filesystem::copy_file(modDirectory / L"vibrantpt_settings.json", mJsonPath, ecLog);
         }
-        VanillaRTSettings loaded = MakeDefaultVanillaRTSettings();
+        VibrantPtSettings loaded = MakeDefaultVibrantPtSettings();
 
         std::error_code ec;
         const bool jsonExists = std::filesystem::exists(mJsonPath, ec);
@@ -255,8 +255,8 @@ void SettingsStore::Initialize(const std::filesystem::path& modDirectory) {
         if (jsonExists) {
             LoadFromJsonFile(mJsonPath, loaded);
         } else {
-            // First boot migration: import any existing overrides from Arke's shaderpack.txt once.
-            const std::filesystem::path legacyTxt = modDirectory.parent_path() / L"arke" / L"shaderpacks" / L"shaderpack.txt";
+            // First boot migration: import any existing overrides from RenderDragon's shaderpack.txt once.
+            const std::filesystem::path legacyTxt = modDirectory.parent_path() / L"renderdragon" / L"shaderpacks" / L"shaderpack.txt";
             if (std::filesystem::exists(legacyTxt, ec)) {
                 ImportLegacyShaderpackTxt(legacyTxt, loaded);
             }
@@ -273,13 +273,13 @@ void SettingsStore::Initialize(const std::filesystem::path& modDirectory) {
     }
 }
 
-VanillaRTSettings SettingsStore::Snapshot() const noexcept {
+VibrantPtSettings SettingsStore::Snapshot() const noexcept {
     std::lock_guard<std::mutex> lock(mMutex);
     return mSettings;
 }
 
-void SettingsStore::Update(const VanillaRTSettings& next, bool persistToDisk) {
-    VanillaRTSettings clamped = next;
+void SettingsStore::Update(const VibrantPtSettings& next, bool persistToDisk) {
+    VibrantPtSettings clamped = next;
     ClampSettings(clamped);
     {
         std::lock_guard<std::mutex> lock(mMutex);
@@ -293,11 +293,11 @@ void SettingsStore::Update(const VanillaRTSettings& next, bool persistToDisk) {
 }
 
 void SettingsStore::ResetDefaults(bool persistToDisk) {
-    Update(MakeDefaultVanillaRTSettings(), persistToDisk);
+    Update(MakeDefaultVibrantPtSettings(), persistToDisk);
 }
 
 bool SettingsStore::Save() const {
-    VanillaRTSettings s{};
+    VibrantPtSettings s{};
     std::filesystem::path path;
     {
         std::lock_guard<std::mutex> lock(mMutex);
@@ -514,7 +514,7 @@ TelemetrySnapshot SettingsStore::Telemetry() const noexcept {
     return out;
 }
 
-bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaRTSettings& out) const {
+bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VibrantPtSettings& out) const {
     std::ifstream in(path);
     if (!in.is_open()) {
         return false;
@@ -697,7 +697,7 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VanillaR
     return true;
 }
 
-bool SettingsStore::ImportLegacyShaderpackTxt(const std::filesystem::path& path, VanillaRTSettings& out) const {
+bool SettingsStore::ImportLegacyShaderpackTxt(const std::filesystem::path& path, VibrantPtSettings& out) const {
     std::ifstream in(path);
     if (!in.is_open()) {
         return false;
@@ -771,7 +771,7 @@ void SettingsStore::ApplyLowVramDefaultsIfFirstRun(uint32_t vramBudgetMb) {
     if (!mFirstRun.load(std::memory_order_acquire) || vramBudgetMb > 5120u) {
         return;
     }
-    VanillaRTSettings next{};
+    VibrantPtSettings next{};
     {
         std::lock_guard<std::mutex> lock(mMutex);
         next = mSettings;
@@ -785,4 +785,4 @@ void SettingsStore::ApplyLowVramDefaultsIfFirstRun(uint32_t vramBudgetMb) {
     Save();
 }
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

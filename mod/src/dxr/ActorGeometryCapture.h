@@ -9,7 +9,7 @@
 #include <vector>
 #include <wrl/client.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 struct ActorPsoLayout {
     uint32_t posSlot    = 0u;
@@ -124,4 +124,4 @@ private:
     uint32_t                                                        mDiagLogCount = 0u;
 };
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

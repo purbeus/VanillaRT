@@ -1,4 +1,4 @@
-// VanillaRT Companion Neutral PSO for VolumeScattering.material.bin (cs_6_5)
+// VibrantPT Companion Neutral PSO for VolumeScattering.material.bin (cs_6_5)
 // Writes identity atmospheric scattering + transmittance (0, 0, 0, 1) across all slices of s_ScatteringBufferOutTexture (u1).
 RWTexture2DArray<float4> g_ScatteringOut : register(u1, space0);
 

@@ -5,7 +5,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace vanillart::standalone {
+namespace vibrantpt::standalone {
 
 struct BedrockStructOffsets {
     // LevelRendererPlayer (1.26.7003.0+ defaults)
@@ -87,4 +87,4 @@ private:
     std::unordered_map<std::string, uintptr_t> mResolvedRvas;
 };
 
-} // namespace vanillart::standalone
+} // namespace vibrantpt::standalone

@@ -4,14 +4,14 @@
 #include "dxr/AccelerationStructureManager.h"
 #include "dxr/RayQueryLightingPass.h"
 #include "dxr/RenderDragonUnpackPass.h"
-#include "hook/D3D12ArkeHook.h"
+#include "hook/D3D12Runtime.h"
 #include "hook/ResourceStateTracker.h"
 #include "overlay/ImGuiOverlay.h"
 
 #include <Windows.h>
 #include <cstring>
 
-namespace vanillart {
+namespace vibrantpt {
 
 namespace {
 bool IsProcessTerminatingBridge() noexcept {
@@ -56,10 +56,10 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
     mImpl->streamline.SetQualityMode(sl::DLSSMode::eUltraPerformance);
     mImpl->streamline.SetPluginDirectory(modDirectory);
     diag.streamlineInitialized = false;
-    if (services.logInfo) services.logInfo("[VanillaRT] RuntimeBridge: Streamline deferred until first Present (avoids Loader Lock)");
+    if (services.logInfo) services.logInfo("[VibrantPT] RuntimeBridge: Streamline deferred until first Present (avoids Loader Lock)");
 
     // Install passive D3D12/DXGI entry hooks in load() before Bedrock creates its device/window.
-    auto& hook = hook::D3D12ArkeHook::Instance();
+    auto& hook = hook::D3D12Runtime::Instance();
     hook.SetDeviceReadyCallback([this](ID3D12Device* device) {
         if (mImpl->asManager.Initialize(device)) {
             mImpl->lightingPass.Initialize(device);
@@ -71,20 +71,20 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
             return;
         }
         mImpl->asManager.BuildTLASOnDirectList(cmdList, cam.CameraPos());
-        auto& h = hook::D3D12ArkeHook::Instance();
+        auto& h = hook::D3D12Runtime::Instance();
         h.SetTLASResource(mImpl->asManager.TLASResource());
         h.SetTlasStats(mImpl->asManager.ActiveTlasInstanceCount(), mImpl->asManager.ActiveEmissiveLightCount());
     });
 
-    hook.SetTranslucentCallback([this](ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& arkeRes, ID3D12Resource* opaqueDepth) {
-        mImpl->lightingPass.DispatchTranslucent(cmdList, arkeRes, opaqueDepth);
+    hook.SetTranslucentCallback([this](ID3D12GraphicsCommandList* cmdList, const abi::VibrantPtFrameResources& frameRes, ID3D12Resource* opaqueDepth) {
+        mImpl->lightingPass.DispatchTranslucent(cmdList, frameRes, opaqueDepth);
     });
-    hook.SetGlassCompositeCallback([this](ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth) {
+    hook.SetGlassCompositeCallback([this](ID3D12GraphicsCommandList* cmdList, const abi::VibrantPtFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth) {
         mImpl->lightingPass.DispatchGlassComposite(cmdList, glassRes, deferredHdr, opaqueDepth, handDepth);
     });
     hook.SetRayQueryCallback([this](
         ID3D12GraphicsCommandList*          cmdList,
-        const abi::ArkeFrameResources&      arkeRes,
+        const abi::VibrantPtFrameResources&      frameRes,
         const hook::ResourceStateTracker&   stateTracker,
         const camera::CameraHistoryTracker& camera,
         const camera::JitterSample&         jitter,
@@ -93,7 +93,7 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
         uint32_t                            tsBase
     ) {
         mImpl->lightingPass.Dispatch(
-            cmdList, arkeRes, stateTracker, mImpl->asManager, camera, jitter, frameIndex, tsHeap, tsBase
+            cmdList, frameRes, stateTracker, mImpl->asManager, camera, jitter, frameIndex, tsHeap, tsBase
         );
     });
     hook.SetWorldResetCallback([this]() {
@@ -113,7 +113,7 @@ RuntimeDiagnostics RuntimeBridge::Load(const std::wstring& modDirectory, const P
 }
 
 bool RuntimeBridge::Enable() {
-    mImpl->hooksInstalled = hook::D3D12ArkeHook::Instance().Install(
+    mImpl->hooksInstalled = hook::D3D12Runtime::Instance().Install(
         &mImpl->streamline, &mImpl->stateTracker, mImpl->services, true
     );
     return mImpl->hooksInstalled;
@@ -129,7 +129,7 @@ void RuntimeBridge::Disable() {
         mImpl->streamline.Shutdown();
         return;
     }
-    auto& hook = hook::D3D12ArkeHook::Instance();
+    auto& hook = hook::D3D12Runtime::Instance();
     hook.SetDeviceReadyCallback({});
     hook.SetPreDXRCallback({});
     hook.SetRayQueryCallback({});
@@ -156,7 +156,7 @@ void RuntimeBridge::UpdateCamera(
     float       aspectRatio,
     bool        depthInverted
 ) noexcept {
-    hook::D3D12ArkeHook::Instance().UpdateCamera(
+    hook::D3D12Runtime::Instance().UpdateCamera(
         rowMajorView, rowMajorProjUnjittered, cameraPosWorld,
         nearPlane, farPlane, fovRadians, aspectRatio, depthInverted
     );
@@ -172,30 +172,30 @@ void RuntimeBridge::SetEnvironment(
     const float skyHorizon[3],
     float       timeOfDayNorm
 ) noexcept {
-    hook::D3D12ArkeHook::Instance().SetEnvironment(
+    hook::D3D12Runtime::Instance().SetEnvironment(
         sunDir, sunAngularRadiusRad, sunRadiance, sunElevationSin,
         skyZenith, rainStrength, skyHorizon, timeOfDayNorm
     );
 }
 
 void RuntimeBridge::SetBiomeAtmosphere(const float params28[28]) noexcept {
-    hook::D3D12ArkeHook::Instance().SetBiomeAtmosphere(params28);
+    hook::D3D12Runtime::Instance().SetBiomeAtmosphere(params28);
 }
 
 void RuntimeBridge::SetCloudNoiseParams(float scaleXZ, float wispyMix) noexcept {
-    hook::D3D12ArkeHook::SetLiveCloudNoiseParams(scaleXZ, wispyMix);
+    hook::D3D12Runtime::SetLiveCloudNoiseParams(scaleXZ, wispyMix);
 }
 
 void RuntimeBridge::SetCloudShape(const float shape16[16]) noexcept {
-    hook::D3D12ArkeHook::SetLiveCloudShape(shape16);
+    hook::D3D12Runtime::SetLiveCloudShape(shape16);
 }
 
 void RuntimeBridge::SetVibrantVisualsEnv(const float env12[12]) noexcept {
-    hook::D3D12ArkeHook::SetLiveVibrantVisualsEnv(env12);
+    hook::D3D12Runtime::SetLiveVibrantVisualsEnv(env12);
 }
 
 void RuntimeBridge::SetMoonPhaseNorm(float moonPhaseNorm) noexcept {
-    hook::D3D12ArkeHook::SetLiveMoonPhaseNorm(moonPhaseNorm);
+    hook::D3D12Runtime::SetLiveMoonPhaseNorm(moonPhaseNorm);
 }
 
 bool RuntimeBridge::IsOverlayMenuOpen() const noexcept {
@@ -339,25 +339,25 @@ void RuntimeBridge::SetDynamicEntityEmitters(const BridgeEmissiveLight* lights, 
 
 void RuntimeBridge::UpdateEntityMotionBoxes(const BridgeEntityMotionBox* boxes, uint32_t count) {
     static_assert(sizeof(BridgeEntityMotionBox) == sizeof(abi::EntityMotionBox));
-    hook::D3D12ArkeHook::Instance().SetEntityMotionBoxes(
+    hook::D3D12Runtime::Instance().SetEntityMotionBoxes(
         reinterpret_cast<const abi::EntityMotionBox*>(boxes), count
     );
 }
 
 void RuntimeBridge::LogCalibrationLine(const char* line) noexcept {
-    hook::D3D12ArkeHook::LogCalibrationLine(line);
+    hook::D3D12Runtime::LogCalibrationLine(line);
 }
 
 void RuntimeBridge::RecordStreamerMs(double ms) noexcept {
-    hook::D3D12ArkeHook::RecordStreamerMs(ms);
+    hook::D3D12Runtime::RecordStreamerMs(ms);
 }
 
 void RuntimeBridge::ResetWorldRenderState(const char* reason) noexcept {
-    hook::D3D12ArkeHook::Instance().TriggerWorldReset(reason);
+    hook::D3D12Runtime::Instance().TriggerWorldReset(reason);
 }
 
 uint64_t RuntimeBridge::WorldResetEpoch() const noexcept {
-    return hook::D3D12ArkeHook::WorldResetEpoch();
+    return hook::D3D12Runtime::WorldResetEpoch();
 }
 
-} // namespace vanillart
+} // namespace vibrantpt

@@ -2,7 +2,7 @@
 
 > **Development Notice:** The **v1.2 Art Pass** (Overworld lighting, weather optics, DitherTracer stylization, and DXGI pipelining) is now capped. **v1.3 Dimensions** (Nether and The End) is actively in development and not yet final.
 
-**VibrantPT** is a standalone native **DXR 1.1 (`cs_6_5` inline `RayQuery`) + 2-Bounce SHaRC GI + ReSTIR DI + NVIDIA Streamline DLSS Ray Reconstruction** path-tracing engine for retail **Minecraft Bedrock (`1.26.7003.0`, PE key `6AFF85C6_149C6000`)** with **zero LeviLamina and zero Arke dependencies**.
+**VibrantPT** is a standalone native **DXR 1.1 (`cs_6_5` inline `RayQuery`) + 2-Bounce SHaRC GI + ReSTIR DI + NVIDIA Streamline DLSS Ray Reconstruction** path-tracing engine for retail **Minecraft Bedrock (`1.26.7003.0`, PE key `6AFF85C6_149C6000`)** with **zero legacy-loader and zero RenderDragon dependencies**.
 
 **DitherTracer** ships as a built-in **drop-in Style Pack** (`packs/dithertracer/`), demonstrating the public VibrantPT Style Pack SDK (`sdk/vibrantpt_style_sdk.hlsli`) for retro world-locked 16×16 texel-snapped stylization.
 
@@ -30,7 +30,7 @@
 ## Building & Porting Offsets from Source
 ```powershell
 xmake f -P mod -m release --with_legacy=n
-xmake build -P mod -v vanillart-standalone vanillart-inject vibrantpt-launcher
+xmake build -P mod -v VibrantPT BedrockInjector vibrantpt-launcher
 ```
 - Runs [tools/check_abi.py](tools/check_abi.py) and compiles all **30** HLSL shaders (`-WX -O3`) into gitignored `build/generated/dxil/dxr/`.
 - When a new Bedrock update ships, run `python tools/port_bedrock_offsets.py` (and `python tools/port_bedrock_offsets.py --verify-actor-prepass`) to update `offsets.json` / verify `ActorPrepass.material.bin` bone registers; `BedrockOffsets` also falls back cleanly to Tier-2 runtime AOB caching in `logs/offsets_cache.json`.

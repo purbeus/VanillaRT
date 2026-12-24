@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-port_bedrock_offsets.py - Offline Bedrock RVA, AOB signature & struct offset porter for VanillaRT (w26).
+port_bedrock_offsets.py - Offline Bedrock RVA, AOB signature & struct offset porter for VibrantPT (w26).
 Pure Python 3 stdlib; zero external dependencies.
 """
 
@@ -109,7 +109,7 @@ BINARIES = [
     ("1.26.7101.0", Path(r"C:\Program Files\WindowsApps\Microsoft.MinecraftUWP_1.26.7101.0_x64__8wekyb3d8bbwe\Minecraft.Windows.exe")),
 ]
 
-# Compiler-verified struct field offsets & vtable indices from LeviLamina 26.60.12 headers (dump_offsets.exe).
+# Compiler-verified struct field offsets & vtable indices from legacy-loader 26.60.12 headers (dump_offsets.exe).
 VERIFIED_STRUCTS_26_60 = {
     "LevelRendererPlayer": {
         "mCameraPos": 1612,
@@ -560,7 +560,7 @@ def main() -> int:
             "structs": structs_for_ver,
         }
 
-    out_path = Path(r"C:\Users\kaize\Documents\Projects\VanillaRT\build\standalone\offsets.json")
+    out_path = Path(r"C:\Users\kaize\Documents\Projects\VibrantPT\build\standalone\offsets.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "signatures": signatures,

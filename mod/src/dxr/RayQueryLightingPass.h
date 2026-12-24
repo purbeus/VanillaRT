@@ -10,7 +10,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 /// Owns the D3D12 compute root signature, cs_6_5 RayQuery PSO, shader-visible
 /// descriptor ring, and FrameConstants CBV ring for Stage B lighting dispatch.
@@ -31,7 +31,7 @@ public:
     /// Binds CONTRACT.md §4.1 resources and dispatches rayquery_lighting.hlsl ([numthreads(8,8,1)]).
     void Dispatch(
         ID3D12GraphicsCommandList*          cmdList,
-        const abi::ArkeFrameResources&      arkeRes,
+        const abi::VibrantPtFrameResources&      frameRes,
         const hook::ResourceStateTracker&   stateTracker,
         const AccelerationStructureManager& asManager,
         const camera::CameraHistoryTracker& camera,
@@ -41,8 +41,8 @@ public:
         uint32_t                            tsBase = 0u
     );
 
-    void DispatchTranslucent(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& arkeRes, ID3D12Resource* opaqueDepth);
-    void DispatchGlassComposite(ID3D12GraphicsCommandList* cmdList, const abi::ArkeFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth);
+    void DispatchTranslucent(ID3D12GraphicsCommandList* cmdList, const abi::VibrantPtFrameResources& frameRes, ID3D12Resource* opaqueDepth);
+    void DispatchGlassComposite(ID3D12GraphicsCommandList* cmdList, const abi::VibrantPtFrameResources& glassRes, ID3D12Resource* deferredHdr, ID3D12Resource* opaqueDepth, ID3D12Resource* handDepth);
 
     [[nodiscard]] bool IsReady() const noexcept { return mInitialized; }
     void RequestFullWorldReset() noexcept {
@@ -100,4 +100,4 @@ private:
     bool            mInitialized          = false;
 };
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

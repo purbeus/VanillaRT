@@ -7,13 +7,13 @@
 #include <string>
 #include <string_view>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
-/// Unified live settings owned by VanillaRT (persisted to vanillart_settings.json).
+/// Unified live settings owned by VibrantPT (persisted to vibrantpt_settings.json).
 /// Decouples all DXR, DLSS-RR, lighting, sky/fog, water/glass, and Stage D post-processing
-/// settings from Arke's shaderpack.txt so changes in the in-game F8 overlay apply immediately
+/// settings from RenderDragon's shaderpack.txt so changes in the in-game F8 overlay apply immediately
 /// with zero shader recompilation.
-struct VanillaRTSettings {
+struct VibrantPtSettings {
     // --- Performance & Upscaling ---
     bool  enableDlssRr        = true;
     int   lightingPipeline    = 0; // 0=Path Traced (DLSS-RR), 1=Ray Traced (World-Texel + SR/Native)
@@ -176,7 +176,7 @@ struct VanillaRTSettings {
     float auroraStrength          = 1.00f; // [0.0..2.5] (WO-022: End + Full-Moon Overworld aurora)
 
     // --- w39k-1/w39k-3 IntegratedPBR+ Precedence, Extruded 3D Bevels & Stylized Optics ---
-    float packPbrBlend             = 0.00f; // [0.0..1.0] 0=VanillaRT IntegratedPBR+ precedence, 1=raw pack MERS/normals
+    float packPbrBlend             = 0.00f; // [0.0..1.0] 0=VibrantPT IntegratedPBR+ precedence, 1=raw pack MERS/normals
     float metalReflectivityBoost   = 1.00f; // [0.5..1.5]
     float dielectricGlossBoost     = 1.00f; // [0.5..1.5]
     float generatedNormalSharpness = 0.85f; // [0.0..1.0] 0=soft pillowy, 1=extruded flat-top tiny blocks
@@ -275,21 +275,21 @@ struct TelemetrySnapshot {
 };
 
 /// Applies one of the 4 curated quality presets (0=RTX 3050 60fps, 1=Balanced, 2=Quality, 3=Ultra).
-void ApplyQualityPreset(VanillaRTSettings& s, int presetIndex) noexcept;
+void ApplyQualityPreset(VibrantPtSettings& s, int presetIndex) noexcept;
 
 /// Returns 0..3 if all 7 performance knobs match a preset, or -1 for Custom.
-[[nodiscard]] int MatchQualityPreset(const VanillaRTSettings& s) noexcept;
+[[nodiscard]] int MatchQualityPreset(const VibrantPtSettings& s) noexcept;
 
 class SettingsStore {
 public:
     static SettingsStore& Instance() noexcept;
 
-    /// Initializes persistence paths (vanillart_settings.json next to vanillart-mod.dll),
+    /// Initializes persistence paths (vibrantpt_settings.json next to VibrantPT.dll),
     /// loading existing JSON or migrating legacy shaderpack.txt values once on first boot.
     void Initialize(const std::filesystem::path& modDirectory);
 
-    [[nodiscard]] VanillaRTSettings Snapshot() const noexcept;
-    void Update(const VanillaRTSettings& next, bool persistToDisk = true);
+    [[nodiscard]] VibrantPtSettings Snapshot() const noexcept;
+    void Update(const VibrantPtSettings& next, bool persistToDisk = true);
     void ResetDefaults(bool persistToDisk = true);
 
     /// Incremented on every Update/ResetDefaults so DLSS/renderer consumers detect changes cheaply.
@@ -298,13 +298,13 @@ public:
     [[nodiscard]] bool IsFirstRun() const noexcept { return mFirstRun.load(std::memory_order_acquire); }
     void ApplyLowVramDefaultsIfFirstRun(uint32_t vramBudgetMb);
 
-    /// Saves current settings immediately to vanillart_settings.json.
+    /// Saves current settings immediately to vibrantpt_settings.json.
     bool Save() const;
 
-    /// Returns path of vanillart_settings.json for display in the F8 overlay.
+    /// Returns path of vibrantpt_settings.json for display in the F8 overlay.
     [[nodiscard]] std::string SettingsPathUtf8() const;
 
-    /// Telemetry bridge updated by D3D12ArkeHook and read by ImGuiOverlay.
+    /// Telemetry bridge updated by D3D12Runtime and read by ImGuiOverlay.
     void UpdateTelemetry(const TelemetrySnapshot& snap) noexcept;
     void SetBiomeTelemetry(std::string_view biomeName, int dimId, float rain, float thunder) noexcept;
     [[nodiscard]] TelemetrySnapshot Telemetry() const noexcept;
@@ -339,11 +339,11 @@ public:
 private:
     SettingsStore() = default;
 
-    bool LoadFromJsonFile(const std::filesystem::path& path, VanillaRTSettings& out) const;
-    bool ImportLegacyShaderpackTxt(const std::filesystem::path& path, VanillaRTSettings& out) const;
+    bool LoadFromJsonFile(const std::filesystem::path& path, VibrantPtSettings& out) const;
+    bool ImportLegacyShaderpackTxt(const std::filesystem::path& path, VibrantPtSettings& out) const;
 
     mutable std::mutex    mMutex;
-    VanillaRTSettings     mSettings{};
+    VibrantPtSettings     mSettings{};
     TelemetrySnapshot     mTelemetry{};
     std::filesystem::path mJsonPath;
     bool                  mInitialized = false;
@@ -361,4 +361,4 @@ private:
     float                 mThunderLevel = 0.0f;
 };
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

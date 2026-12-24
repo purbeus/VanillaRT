@@ -1,5 +1,5 @@
-#ifndef VANILLART_EMISSIVE_PALETTE_HLSLI
-#define VANILLART_EMISSIVE_PALETTE_HLSLI
+#ifndef VIBRANTPT_EMISSIVE_PALETTE_HLSLI
+#define VIBRANTPT_EMISSIVE_PALETTE_HLSLI
 
 // Exact 15-tier ../Revox emissive palette in linear Rec.709 (converted from Revox sRGB
 // constants via pow(c, 2.2)) paired with brightness intensities matching
@@ -63,4 +63,4 @@ float3 EvalEmissiveSurfaceRadiance(uint tier, float3 linearAlbedo) {
     return e;
 }
 
-#endif // VANILLART_EMISSIVE_PALETTE_HLSLI
+#endif // VIBRANTPT_EMISSIVE_PALETTE_HLSLI

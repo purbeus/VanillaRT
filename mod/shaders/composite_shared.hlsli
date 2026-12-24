@@ -1,5 +1,5 @@
-#ifndef VANILLART_COMPOSITE_SHARED_HLSLI
-#define VANILLART_COMPOSITE_SHARED_HLSLI
+#ifndef VIBRANTPT_COMPOSITE_SHARED_HLSLI
+#define VIBRANTPT_COMPOSITE_SHARED_HLSLI
 
 #include "texel_key.hlsli"
 #include "brdf.hlsli"
@@ -265,4 +265,4 @@ float3 EvalLocalEmitterContrib(EmissiveLight cl, float3 worldPos, float3 N, floa
     return (cl.radiance * blScale * GetBlocklightGroupScale(cl.blockTypeId)) * (fall * nl);
 }
 
-#endif // VANILLART_COMPOSITE_SHARED_HLSLI
+#endif // VIBRANTPT_COMPOSITE_SHARED_HLSLI

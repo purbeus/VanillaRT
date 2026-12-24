@@ -6,10 +6,10 @@
 
 #include <vector>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
-inline VanillaRTSettings MakeDefaultVanillaRTSettings() {
-    VanillaRTSettings s{};
+inline VibrantPtSettings MakeDefaultVibrantPtSettings() {
+    VibrantPtSettings s{};
     s.enableDlssRr = true;
     s.dlssMode = 0;
     s.dlssRrPreset = 1;
@@ -372,4 +372,4 @@ inline std::vector<CloudShapePreset> MakeDefaultCloudPresets() {
     return v;
 }
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

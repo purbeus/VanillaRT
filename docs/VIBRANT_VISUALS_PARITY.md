@@ -1,4 +1,4 @@
-# VanillaRT vs. Minecraft Vibrant Visuals — Feature Parity & Roadmap (`VIBRANT_VISUALS_PARITY.md`)
+# VibrantPT vs. Minecraft Vibrant Visuals — Feature Parity & Roadmap (`VIBRANT_VISUALS_PARITY.md`)
 
 **Status Legend:**
 - `SURPASSED` — Path-traced / DXR 1.1 hardware implementation exceeds Vibrant Visuals' raster/shadow-map equivalent.
@@ -12,9 +12,9 @@
 
 ---
 
-## 1. Features Where VanillaRT Already Matches or Surpasses Vibrant Visuals
+## 1. Features Where VibrantPT Already Matches or Surpasses Vibrant Visuals
 
-| Feature | Status | VanillaRT Implementation |
+| Feature | Status | VibrantPT Implementation |
 | --- | --- | --- |
 | **Sun / Moon Shadows** | `SURPASSED` | DXR 1.1 hardware `RayQuery` shadows (`TraceShadowVisibility` / `TraceTintedShadowVisibility`) + 16×16 procedural leaf/foliage cutouts & screen-space horizon blend (`112–148 m`), zero shadow-map cascade acne or shimmer. |
 | **Stained-Glass & Water Tinted Shadows** | `SURPASSED` | Two-query sequential tinted shadow traversal (`DecodeTransmissiveTint`) casting colored light through stained glass and aqua sun transmission through water. |
@@ -25,7 +25,7 @@
 | **Unified Wave-Driven Water Caustics & Snell's Window** | `IMPLEMENTED` | Unit-amplitude 16×16 `EvalWaterWaveHeight16` Laplacian caustics (`0` extra rays) + underwater Snell's window & downward TIR seafloor reflections (`CSTranslucent`). |
 | **Dual-Layer Blocky Clouds** | `IMPLEMENTED` | Ray-marched dual-deck 3D blocky clouds with Henyey-Greenstein SSS, world-locked fixed-scale cumulus + stratus density blending (`sky.hlsli`). |
 | **Weather & Rain Wetness** | `IMPLEMENTED` | Dynamic rain puddle/wetness roughness boost on sky-exposed surfaces + translucent `colortex6`-only rain streaks (`gbuffers_weather.fsh`) preserving water underneath. |
-| **Dynamic `F8` Biome Archetype Editor** | `SURPASSED` | Live in-game `Biomes` tab (`BiomeArchetypeStore`, `vanillart_biomes.json`) with 19 archetypes, Add/Delete/Assign-Current-Biome, 5 cloud noise presets, and `Export C++ Defaults`. |
+| **Dynamic `F8` Biome Archetype Editor** | `SURPASSED` | Live in-game `Biomes` tab (`BiomeArchetypeStore`, `vibrantpt_biomes.json`) with 19 archetypes, Add/Delete/Assign-Current-Biome, 5 cloud noise presets, and `Export C++ Defaults`. |
 | **AI Ray Reconstruction & Upscaling** | `SURPASSED` | NVIDIA Streamline DLSS-RR (`nvngx_dlssd.dll 310.9.16.0`) with configurable Presets D/E/F and `EntityMotionBox` dynamic actor motion vectors. |
 
 ---
@@ -34,7 +34,7 @@
 
 | Feature | Status | Path-Traced Implementation Plan | Est. GPU Cost (4K Perf / 1080p Perf) |
 | --- | --- | --- | --- |
-| **End Light Flash** | `IMPLEMENTED` | Periodic directional dimensional flash exclusive to The End (`dimId == 2u`, 14–28 s interval + manual `F8` trigger): CPU 2.4 s asymmetric envelope in `VanillaRTMod.cpp` drives `TexelCacheParams::endFlashDirAndIntensity` / `endFlashColorAndPhase`; `sky.hlsli` renders radial End rift burst & `CSComposite` casts real DXR shadows. |
+| **End Light Flash** | `IMPLEMENTED` | Periodic directional dimensional flash exclusive to The End (`dimId == 2u`, 14–28 s interval + manual `F8` trigger): CPU 2.4 s asymmetric envelope in `StandaloneEntry.cpp` drives `TexelCacheParams::endFlashDirAndIntensity` / `endFlashColorAndPhase`; `sky.hlsli` renders radial End rift burst & `CSComposite` casts real DXR shadows. |
 | **Cloud Shadows on Terrain & Water** | `OMITTED (Design Choice)` | Intentionally removed in w23 per visual direction; analytical cloud shadows disabled across terrain and water. | — |
 | **Time-of-Day Keyframed Lighting, Sky & Fog Curves** | `IMPLEMENTED` | 4-phase Dawn / Noon / Dusk / Midnight `BiomeTodKeyframe` curves in `BiomeAtmosphereProfile` + `ShippingDefaults.inl`, smoothly interpolated on CPU in `PushEnvironmentToRuntime`. |
 | **Expanded MERS-Style Subsurface Scattering** | `SURPASSED` | `isFoliage` rim SSS + `0`-extra-ray `CSComposite` SSS on dynamic entities, snow/ice, and warm wax/honey/coral blocks (`mersSssStrength`). |

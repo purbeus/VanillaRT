@@ -20,7 +20,7 @@ extern "C" std::atomic<int> g_StandaloneSehProbeDepth;
 #include <string>
 #include <string_view>
 
-namespace vanillart::standalone {
+namespace vibrantpt::standalone {
 
 namespace {
 
@@ -456,7 +456,7 @@ bool ReadStdStringRawNoSeh(const uint8_t* base, char* outBuf, size_t outCap, siz
     const size_t res  = *reinterpret_cast<const size_t*>(base + 24u);
     if (size == 0u || size >= outCap || res < size) return false;
     const char* chars = (res >= 16u) ? *reinterpret_cast<const char* const*>(base) : reinterpret_cast<const char*>(base);
-    if (!vanillart::core::IsLikelyUserPtr(chars, 0u)) return false;
+    if (!vibrantpt::core::IsLikelyUserPtr(chars, 0u)) return false;
     std::memcpy(outBuf, chars, size);
     outBuf[size] = '\0';
     outLen = size;
@@ -466,14 +466,14 @@ bool ReadStdStringRawNoSeh(const uint8_t* base, char* outBuf, size_t outCap, siz
 const uint8_t* FindCompoundMapValueNoSeh(const uint8_t* compoundTag, const char* keyName) noexcept {
     if (compoundTag == nullptr || keyName == nullptr) return nullptr;
     // CompoundTag: +0 vptr (8B), +8 std::map._Myhead (8B), +16 std::map._Mysize (8B)
-    if (!vanillart::core::IsLikelyUserPtr(compoundTag, 7u)) return nullptr;
+    if (!vibrantpt::core::IsLikelyUserPtr(compoundTag, 7u)) return nullptr;
     const auto* head   = *reinterpret_cast<const uint8_t* const*>(compoundTag + 8u);
     const size_t mSize = *reinterpret_cast<const size_t*>(compoundTag + 16u);
-    if (!vanillart::core::IsLikelyUserPtr(head, 7u) || mSize == 0u || mSize > 64u) return nullptr;
+    if (!vibrantpt::core::IsLikelyUserPtr(head, 7u) || mSize == 0u || mSize > 64u) return nullptr;
     if (*(head + 25u) != 1u) return nullptr; // MSVC _Tree_node::_Isnil must be 1 on sentinel head
     const uint8_t* node = *reinterpret_cast<const uint8_t* const*>(head + 8u); // _Parent == root
     char kbuf[128]{};
-    for (int step = 0; step < 64 && vanillart::core::IsLikelyUserPtr(node, 7u) && node != head; ++step) {
+    for (int step = 0; step < 64 && vibrantpt::core::IsLikelyUserPtr(node, 7u) && node != head; ++step) {
         if (*(node + 25u) != 0u) break;
         size_t klen = 0u;
         if (!ReadStdStringRawNoSeh(node + 32u, kbuf, sizeof(kbuf), klen)) return nullptr;
@@ -508,10 +508,10 @@ struct DecodedBlockStates {
 
 void DumpCompoundMapStatesNoSeh(const uint8_t* compoundTag, const char* blockName, const DecodedBlockStates& ds) noexcept {
     if (compoundTag == nullptr || g_LogFn == nullptr) return;
-    if (!vanillart::core::IsLikelyUserPtr(compoundTag, 7u)) return;
+    if (!vibrantpt::core::IsLikelyUserPtr(compoundTag, 7u)) return;
     const auto* head   = *reinterpret_cast<const uint8_t* const*>(compoundTag + 8u);
     const size_t mSize = *reinterpret_cast<const size_t*>(compoundTag + 16u);
-    if (!vanillart::core::IsLikelyUserPtr(head, 7u) || mSize == 0u || mSize > 64u || *(head + 25u) != 1u) return;
+    if (!vibrantpt::core::IsLikelyUserPtr(head, 7u) || mSize == 0u || mSize > 64u || *(head + 25u) != 1u) return;
 
     char msg[512]{};
     int pos = std::snprintf(msg, sizeof(msg), "[STANDALONE_NBT_STATE] name=%s dir=%d(%d) card=%u(%d) open=%d hinge=%d upper=%d raw=[",
@@ -523,8 +523,8 @@ void DumpCompoundMapStatesNoSeh(const uint8_t* compoundTag, const char* blockNam
     int sp = 0;
     const uint8_t* cur = *reinterpret_cast<const uint8_t* const*>(head + 8u);
     int visited = 0;
-    while ((vanillart::core::IsLikelyUserPtr(cur, 7u) && cur != head && *(cur + 25u) == 0u) || sp > 0) {
-        while (vanillart::core::IsLikelyUserPtr(cur, 7u) && cur != head && *(cur + 25u) == 0u && sp < 32) {
+    while ((vibrantpt::core::IsLikelyUserPtr(cur, 7u) && cur != head && *(cur + 25u) == 0u) || sp > 0) {
+        while (vibrantpt::core::IsLikelyUserPtr(cur, 7u) && cur != head && *(cur + 25u) == 0u && sp < 32) {
             stack[sp++] = cur;
             cur = *reinterpret_cast<const uint8_t* const*>(cur + 0u);
         }
@@ -1323,7 +1323,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             const float cl = std::clamp(c, 0.0f, 1.0f);
             return std::pow(cl, 2.2f);
         };
-        // w39: Exact VanillaRTMod.cpp Revox radiance, radius, and CONTRACT.md bit-31 solid-emitter packing.
+        // w39: Exact StandaloneEntry.cpp Revox radiance, radius, and CONTRACT.md bit-31 solid-emitter packing.
         const float bNorm = std::clamp(spec.brightness / 22.0f, 0.15f, 1.35f);
         const float scale = 14.5f * bNorm * bNorm;
         info.radiance[0] = srgbToLin(spec.srgb[0]) * scale;
@@ -1784,7 +1784,7 @@ bool BuildSubchunkMesh(
                             EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.4375f, 0.750f, 0.0f, 0.5625f, 0.9375f, 0.375f, c.matIdTop, c.matIdSide, cullMask);
                         }
                     } else if (c.shapeKind == 5u) {
-                        // Open iron/copper bars (slender posts + thin rails matching VanillaRTMod.cpp)
+                        // Open iron/copper bars (slender posts + thin rails matching StandaloneEntry.cpp)
                         auto barConn = [&](int qx, int qy, int qz) noexcept {
                             const CachedBlockInfo ni = sampleNeighborInfo(qx, qy, qz);
                             return (ni.voxelClass == 1u) || (ni.voxelClass == 4u && (ni.shapeKind == 5u || ni.shapeKind == 3u));
@@ -2002,10 +2002,10 @@ bool StandaloneChunkStreamer::Install(
     g_Structs = mStructs;
 
     char envBuf[16]{};
-    const DWORD envN = GetEnvironmentVariableA("VANILLART_STANDALONE_CHUNKS", envBuf, sizeof(envBuf));
+    const DWORD envN = GetEnvironmentVariableA("VIBRANTPT_STANDALONE_CHUNKS", envBuf, sizeof(envBuf));
     if (envN > 0u && envBuf[0] == '0') {
         mDisabledByEnv.store(true, std::memory_order_release);
-        if (logFn) logFn("[STANDALONE_CHUNKS] Disabled via VANILLART_STANDALONE_CHUNKS=0");
+        if (logFn) logFn("[STANDALONE_CHUNKS] Disabled via VIBRANTPT_STANDALONE_CHUNKS=0");
         return false;
     }
 
@@ -2197,7 +2197,7 @@ inline bool MatchesBedrockFnv64(const char* s, size_t n, uint64_t stored) noexce
 
 bool SafeReadHashedStringChecked(const uint8_t* hsBase, char* outBuf, size_t outCap, size_t& outLen) noexcept {
     outLen = 0u;
-    if (!vanillart::core::IsReadableUserMemory(hsBase, 40u, 7u)) return false;
+    if (!vibrantpt::core::IsReadableUserMemory(hsBase, 40u, 7u)) return false;
     const uint64_t storedHash = *reinterpret_cast<const uint64_t*>(hsBase);
     if (storedHash == 0ull) return false;
     const uint8_t* strBase = hsBase + 8u;
@@ -2205,7 +2205,7 @@ bool SafeReadHashedStringChecked(const uint8_t* hsBase, char* outBuf, size_t out
     const size_t res  = *reinterpret_cast<const size_t*>(strBase + 24u);
     if (size < 3u || size >= outCap || size > 48u || res < size || res > 256u) return false;
     const char* chars = (res >= 16u) ? *reinterpret_cast<const char* const*>(strBase) : reinterpret_cast<const char*>(strBase);
-    if (!vanillart::core::IsReadableUserMemory(chars, size, 0u)) return false;
+    if (!vibrantpt::core::IsReadableUserMemory(chars, size, 0u)) return false;
     std::memcpy(outBuf, chars, size);
     outBuf[size] = static_cast<char>(0);
     if (!IsValidBiomeIdent(outBuf, size)) return false;
@@ -2219,7 +2219,7 @@ bool TryReadBiomeNameFromChunk(
     const BedrockStructOffsets& st, char* outBuf, size_t outCap, size_t& outLen
 ) noexcept {
     outLen = 0u;
-    if (!vanillart::core::IsLikelyUserPtr(lcPtr, 7u)) return false;
+    if (!vibrantpt::core::IsLikelyUserPtr(lcPtr, 7u)) return false;
     const int32_t cachedHash = g_BiomeHashOff.load(std::memory_order_acquire);
     __try {
         const auto* lc = static_cast<const uint8_t*>(lcPtr);
@@ -2233,10 +2233,10 @@ bool TryReadBiomeNameFromChunk(
         // Verified on 1.26.7003.0 (0x3D8C6C0): LevelChunk::mBiomes.mBiomeSubchunks is at +0x440,
         // and pruneBiomesAboveHeightmap trims its length to the highest non-air subchunk!
         const int32_t vecOff = static_cast<int32_t>(st.lcBiomeSubchunks);
-        if (!vanillart::core::IsReadableUserMemory(lc + vecOff, 16u, 7u)) return false;
+        if (!vibrantpt::core::IsReadableUserMemory(lc + vecOff, 16u, 7u)) return false;
         const auto* beg = *reinterpret_cast<const void* const* const*>(lc + vecOff);
         const auto* end = *reinterpret_cast<const void* const* const*>(lc + vecOff + 8u);
-        if (!vanillart::core::IsLikelyUserPtr(beg, 7u) || end <= beg) return false;
+        if (!vibrantpt::core::IsLikelyUserPtr(beg, 7u) || end <= beg) return false;
         const size_t cnt = static_cast<size_t>(end - beg);
         if (cnt == 0u || cnt > 48u) return false;
 
@@ -2244,7 +2244,7 @@ bool TryReadBiomeNameFromChunk(
         size_t useSub = (static_cast<size_t>(rawSubIdx) < cnt) ? static_cast<size_t>(rawSubIdx) : (cnt - 1u);
         const void* biomeStor = nullptr;
         for (size_t s = useSub + 1u; s-- > 0u; ) {
-            if (vanillart::core::IsReadableUserMemory(beg + s, 8u, 7u) && vanillart::core::IsLikelyUserPtr(beg[s], 7u)) {
+            if (vibrantpt::core::IsReadableUserMemory(beg + s, 8u, 7u) && vibrantpt::core::IsLikelyUserPtr(beg[s], 7u)) {
                 biomeStor = beg[s];
                 break;
             }
@@ -2252,14 +2252,14 @@ bool TryReadBiomeNameFromChunk(
         if (biomeStor == nullptr) return false;
         const uint16_t idx = static_cast<uint16_t>(((bx & 15) << 8) | ((bz & 15) << 4) | (clampedY & 15));
         const void* elemPtr = SafeGetElement(biomeStor, idx, st.scsGetElementVidx);
-        if (!vanillart::core::IsLikelyUserPtr(elemPtr, 7u)) return false;
+        if (!vibrantpt::core::IsLikelyUserPtr(elemPtr, 7u)) return false;
 
         if (cachedHash >= 0) {
             const uint8_t* bp = static_cast<const uint8_t*>(elemPtr);
             if (g_BiomePtrDeref.load(std::memory_order_acquire) != 0) {
-                if (!vanillart::core::IsReadableUserMemory(elemPtr, 8u, 7u)) return false;
+                if (!vibrantpt::core::IsReadableUserMemory(elemPtr, 8u, 7u)) return false;
                 const void* inner = *reinterpret_cast<const void* const*>(elemPtr);
-                if (!vanillart::core::IsLikelyUserPtr(inner, 7u)) return false;
+                if (!vibrantpt::core::IsLikelyUserPtr(inner, 7u)) return false;
                 bp = static_cast<const uint8_t*>(inner);
             }
             size_t len = 0u;
@@ -2270,18 +2270,18 @@ bool TryReadBiomeNameFromChunk(
             return false;
         }
         const void* candBases[2] = { elemPtr, nullptr };
-        if (vanillart::core::IsReadableUserMemory(elemPtr, 8u, 7u)) {
+        if (vibrantpt::core::IsReadableUserMemory(elemPtr, 8u, 7u)) {
             const void* inner = *reinterpret_cast<const void* const*>(elemPtr);
-            if (vanillart::core::IsLikelyUserPtr(inner, 7u)) candBases[1] = inner;
+            if (vibrantpt::core::IsLikelyUserPtr(inner, 7u)) candBases[1] = inner;
         }
         // w47: Exact Biome name std::string at +0x198 (verified via 1.26.7003.0 Biome dtor RVA 0xC52B40)
-        if (vanillart::core::IsReadableUserMemory(elemPtr, st.biomeNameDirect + 0x28u, 7u)) {
+        if (vibrantpt::core::IsReadableUserMemory(elemPtr, st.biomeNameDirect + 0x28u, 7u)) {
             const auto* bpDirect = static_cast<const uint8_t*>(elemPtr) + st.biomeNameDirect;
             const size_t bSize = *reinterpret_cast<const size_t*>(bpDirect + 16u);
             const size_t bRes  = *reinterpret_cast<const size_t*>(bpDirect + 24u);
             if (bSize >= 3u && bSize <= 48u && bRes >= bSize && bRes <= 256u) {
                 const char* bChars = (bRes >= 16u) ? *reinterpret_cast<const char* const*>(bpDirect) : reinterpret_cast<const char*>(bpDirect);
-                if (vanillart::core::IsReadableUserMemory(bChars, bSize, 0u)) {
+                if (vibrantpt::core::IsReadableUserMemory(bChars, bSize, 0u)) {
                     char rawBio[64]{};
                     std::memcpy(rawBio, bChars, bSize);
                     rawBio[bSize] = 0;
@@ -2338,7 +2338,7 @@ bool TryReadBiomeNameFromChunk(
         static std::atomic<bool> sBioDiagLogged{ false };
         if (!sBioDiagLogged.exchange(true, std::memory_order_acq_rel) && g_LogFn != nullptr) {
             char dbuf[192]{};
-            uint64_t eq[4]{}; if (vanillart::core::IsReadableUserMemory(elemPtr, 32u, 7u)) { std::memcpy(eq, elemPtr, 32u); } std::snprintf(dbuf, sizeof(dbuf), "[STANDALONE_BIOME_DIAG] cnt=%zu stor=%p elem=%p bId2d=%u q0=%llX q1=%llX q2=%llX q3=%llX", cnt, biomeStor, elemPtr, static_cast<unsigned>(bId2d), (unsigned long long)eq[0], (unsigned long long)eq[1], (unsigned long long)eq[2], (unsigned long long)eq[3]);
+            uint64_t eq[4]{}; if (vibrantpt::core::IsReadableUserMemory(elemPtr, 32u, 7u)) { std::memcpy(eq, elemPtr, 32u); } std::snprintf(dbuf, sizeof(dbuf), "[STANDALONE_BIOME_DIAG] cnt=%zu stor=%p elem=%p bId2d=%u q0=%llX q1=%llX q2=%llX q3=%llX", cnt, biomeStor, elemPtr, static_cast<unsigned>(bId2d), (unsigned long long)eq[0], (unsigned long long)eq[1], (unsigned long long)eq[2], (unsigned long long)eq[3]);
             g_LogFn(dbuf);
         }
         const char* mapped = nullptr;
@@ -2421,7 +2421,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     if (!sEvictCbRegistered.exchange(true, std::memory_order_acq_rel)) {
         dxr::AccelerationStructureManager::SetSubchunkEvictedCallback(&OnSubchunkEvictedFromGpu);
     }
-    if (mDisabledByEnv.load(std::memory_order_relaxed) || mBridge == nullptr || camPos == nullptr || vanillart::core::IsBypassToVibrantVisuals()) {
+    if (mDisabledByEnv.load(std::memory_order_relaxed) || mBridge == nullptr || camPos == nullptr || vibrantpt::core::IsBypassToVibrantVisuals()) {
         return;
     }
     // w49: Always prefer Dimension::mChunkSource (full dimension) so distant valley chunks stream lights without placing a block
@@ -2761,4 +2761,4 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     mBridge->RecordStreamerMs(totalMs);
 }
 
-} // namespace vanillart::standalone
+} // namespace vibrantpt::standalone

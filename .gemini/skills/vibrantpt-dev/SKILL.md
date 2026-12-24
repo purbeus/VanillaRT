@@ -1,11 +1,11 @@
 ---
-name: vanillart-dev
-description: Enforces VanillaRT's architecture, C++/HLSL/GLSL ABI contract, D3D12 barriers, 16x16 texel-snapped visual identity, and milestone roadmap (M3 clouds/sky/cave GI and M4 water/tinted shadows) when modifying code or planning shaders in this Minecraft Bedrock DXR 1.1 + DLSS-RR project. Use whenever the user asks to edit mod C++, HLSL cs_6_5 RayQuery shaders, Arke/Iris GLSL shaders, or verify/benchmark VanillaRT builds.
+name: vibrantpt-dev
+description: Enforces VibrantPT's architecture, C++/HLSL/GLSL ABI contract, D3D12 barriers, 16x16 texel-snapped visual identity, and milestone roadmap (M3 clouds/sky/cave GI and M4 water/tinted shadows) when modifying code or planning shaders in this Minecraft Bedrock DXR 1.1 + DLSS-RR project. Use whenever the user asks to edit mod C++, HLSL cs_6_5 RayQuery shaders, RenderDragon/Iris GLSL shaders, or verify/benchmark VibrantPT builds.
 ---
 
-# VanillaRT Developer & Architect Guide
+# VibrantPT Developer & Architect Guide
 
-VanillaRT is a hybrid ray-traced lighting companion for **Minecraft Bedrock (`1.26.60.05`, LeviLamina `26.60.12`)** combining an **Arke/Iris GLSL G-buffer shaderpack** with a **C++20 D3D12 mod**, **HLSL `cs_6_5` `RayQuery` compute lighting**, and **NVIDIA Streamline DLSS Ray Reconstruction (`sl::kFeatureDLSS_RR`)**.
+VibrantPT is a hybrid ray-traced lighting companion for **Minecraft Bedrock (`1.26.60.05`, legacy-loader `26.60.12`)** combining an **RenderDragon/Iris GLSL G-buffer shaderpack** with a **C++20 D3D12 mod**, **HLSL `cs_6_5` `RayQuery` compute lighting**, and **NVIDIA Streamline DLSS Ray Reconstruction (`sl::kFeatureDLSS_RR`)**.
 
 ## Progressive Reference Loading
 
@@ -31,7 +31,7 @@ Read the bundled reference files in `references/` on demand rather than guessing
 
 ## Current Milestone Status & Active Work
 
-- **Milestone 1 (Complete):** Zero-flicker/dropout stability, 9-column GPU/CPU benchmark telemetry (`present_ms` med `7.5624 ms`, `vanillart_stall_16ms_count = 0`).
+- **Milestone 1 (Complete):** Zero-flicker/dropout stability, 9-column GPU/CPU benchmark telemetry (`present_ms` med `7.5624 ms`, `vibrantpt_stall_16ms_count = 0`).
 - **Milestone 2 (Complete):** `../Revox` 15-tier palette, branchless `SnapToTexel`, analytical unit-cube solid-emitter clearance, `final.fsh` sparse auto-exposure & calibrated AgX (`present_ms` med `7.4109 ms`, `rayquery_ms = 0.6881 ms` [`-35.76%` vs M1], static `p99 = 0.026279`, `flicker = 0.27%`, `0` NaNs/dropouts).
 - **Next — Milestone 3 (Clouds, Sky & Cave GI):**
   - Upgrade `mod/shaders/sky.hlsli` (`EvaluateBlockyClouds`) from a single deck (`y=[192,197]`) to **two Complementary Reimagined–style cube cloud layers** (lower cumulus deck + upper thin blocky deck) with beveled sun lighting, subtle self-shadow depth, and clean horizon fade (`shaderpack/shaders/gbuffers_clouds.fsh` currently `discard`s).
@@ -43,7 +43,7 @@ Read the bundled reference files in `references/` on demand rather than guessing
 
 Whenever outputting code patches for the user, also provide the exact PowerShell build/validation commands from `references/architecture.md` §5:
 1. Compile HLSL DXIL header (`dxc.exe -T cs_6_5 -E CSMain -WX -O3 -Fh mod\src\dxr\RayQueryLightingDXIL.h -Vn kRayQueryLightingDXIL mod\shaders\rayquery_lighting.hlsl`).
-2. Validate all 36 GLSL passes (`glslangValidator.exe -l -S vert/-S frag`, plain + `-DIS_ARKE=1`, verify `0` `shadow*` refs).
+2. Validate all 36 GLSL passes (`glslangValidator.exe -l -S vert/-S frag`, plain + `-DIS_RENDERDRAGON=1`, verify `0` `shadow*` refs).
 3. Build C++20 mod (`xmake build -P mod -v`, verify `ll_mod_load` & `ll_memory_operator_overrided` via `dumpbin /EXPORTS`).
-4. Deploy DLL + shaderpack and clear `mods\arke\cache\shaders\*`.
+4. Deploy DLL + shaderpack and clear `mods\renderdragon\cache\shaders\*`.
 5. Run `python tools/verify_capture.py` on static/pan bursts (with HDR `.f16` & calibration log checks) and 600-frame capture-disabled benchmarks against `references/baselines.json`.

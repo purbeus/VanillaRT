@@ -12,7 +12,7 @@
 #include <vector>
 #include <wrl/client.h>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 /// 24-query x 4-slot full-splice GPU timestamp ring, CPU QPC timers, DXGI VRAM
 /// query, DXR scene counters, hitch detection, 600-frame CSV benchmark capture,
@@ -204,4 +204,4 @@ private:
     std::vector<BenchRow>                   mBenchRows;
 };
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

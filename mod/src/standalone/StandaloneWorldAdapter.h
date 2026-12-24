@@ -7,12 +7,12 @@
 #include <atomic>
 #include <cstdint>
 
-namespace vanillart::standalone {
+namespace vibrantpt::standalone {
 
 /// Phase 2 Stage 1 Standalone World Adapter (w26):
 /// Uses MinHook + BedrockOffsets (AOB-scanned RVAs & verified struct offsets)
 /// to feed live camera, environment, and F8 input lock into RuntimeBridge
-/// with zero LeviLamina dependency.
+/// with zero legacy-loader dependency.
 class StandaloneWorldAdapter final : public core::IBedrockWorldAdapter {
 public:
     static StandaloneWorldAdapter& Instance() noexcept;
@@ -45,4 +45,4 @@ private:
     bool              mLoggedBadCam  = false;
 };
 
-} // namespace vanillart::standalone
+} // namespace vibrantpt::standalone

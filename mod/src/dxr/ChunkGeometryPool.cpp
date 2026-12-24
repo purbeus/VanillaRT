@@ -2,11 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include "hook/D3D12ArkeHook.h"
+#include "hook/D3D12Runtime.h"
 #include <cstdio>
 #include <cstring>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 namespace {
 
@@ -642,4 +642,4 @@ void ChunkGeometryPool::FlushEmissiveLights(
     cmdList->ResourceBarrier(1, &toSrv);
     ++mUploadedEmissiveGeneration;
 }
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

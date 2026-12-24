@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 namespace {
 
@@ -603,4 +603,4 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
     return res;
 }
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

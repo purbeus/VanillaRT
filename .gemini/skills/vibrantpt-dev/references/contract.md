@@ -1,16 +1,16 @@
-# VanillaRT Architecture & Interface Contract (`CONTRACT.md`)
+# VibrantPT Architecture & Interface Contract (`CONTRACT.md`)
 
 > **Status:** Authoritative Cross-Component Specification — **Active Implementation & Autonomous Refinement Phase**  
-> **Scope:** `/mod` (C++20 LeviLamina / D3D12 / Streamline), `/mod/shaders` (HLSL `cs_6_5` `RayQuery`), `/shaderpack` (Arke / Iris GLSL), and `/.agents` (Orchestrator & Autonomous Verification/Research/Performance Subagents)
+> **Scope:** `/mod` (C++20 legacy-loader / D3D12 / Streamline), `/mod/shaders` (HLSL `cs_6_5` `RayQuery`), `/shaderpack` (RenderDragon / Iris GLSL), and `/.agents` (Orchestrator & Autonomous Verification/Research/Performance Subagents)
 
-This document locks down every binary interface, resource format, D3D12 barrier transition, root signature binding, mathematical convention, visual target, performance budget, and autonomous agent workflow shared across VanillaRT. Any change to a buffer layout, root parameter, or coordinate convention **must** be updated here first and mirrored simultaneously across C++, HLSL, and GLSL.
+This document locks down every binary interface, resource format, D3D12 barrier transition, root signature binding, mathematical convention, visual target, performance budget, and autonomous agent workflow shared across VibrantPT. Any change to a buffer layout, root parameter, or coordinate convention **must** be updated here first and mirrored simultaneously across C++, HLSL, and GLSL.
 
 ---
 
 ## 1. Monorepo Layout & Ownership Boundaries
 
 ```text
-VanillaRT/
+VibrantPT/
 ├── CONTRACT.md                  # Authoritative ABI, buffer formats, barriers, visual target, and agent rules
 ├── tools/
 │   └── verify_capture.py        # Standalone CLI for dropout/flicker/NaN/log/frametime pass-fail gates
@@ -25,12 +25,12 @@ VanillaRT/
 │       ├── visual-verifier.md
 │       ├── perf-optimizer.md
 │       └── rt-researcher.md
-├── mod/                         # C++20 LeviLamina client companion mod (xmake, clang-cl)
+├── mod/                         # C++20 legacy-loader client companion mod (xmake, clang-cl)
 │   ├── xmake.lua
 │   ├── manifest.json
-│   ├── src/                     # D3D12/Arke hooks, Halton jitter, DXR 1.1 AS manager, Streamline DLSS-RR, capture & GPU timestamps
+│   ├── src/                     # D3D12/RenderDragon hooks, Halton jitter, DXR 1.1 AS manager, Streamline DLSS-RR, capture & GPU timestamps
 │   └── shaders/                 # Native HLSL cs_6_5 RayQuery compute shaders (.hlsl / .hlsli) + emissive_palette.hlsli
-└── shaderpack/                  # Clean-slate Arke/Iris shaderpack (16x16 texel-snapped Rethinking Voxels aesthetic)
+└── shaderpack/                  # Clean-slate RenderDragon/Iris shaderpack (16x16 texel-snapped Rethinking Voxels aesthetic)
     └── shaders/
         ├── shaders.properties   # Buffer formats, resolution decoupling, shadow pass disabled
         ├── lib/                 # Shared GLSL helpers (sRGB EOTF, LabPBR packing, motion vectors)
@@ -47,9 +47,9 @@ VanillaRT/
 
 | Component | Owned Responsibilities | Explicitly Forbidden |
 | :--- | :--- | :--- |
-| **`/mod` (C++20 / D3D12)** | Hook D3D12 device/command list around Arke passes; build/compact per-chunk DXR 1.1 BLAS on async compute + per-frame TLAS; inject Halton `(2,3)` jitter; manage barriers; dispatch `RayQuery` CS; execute `sl::kFeatureDLSS_RR`; restore Arke D3D12 state; expose non-invasive diagnostic capture and GPU timestamp telemetry. | No tone mapping, bloom, or G-buffer shading in C++; no altering `colortex0..5` channel meanings. |
+| **`/mod` (C++20 / D3D12)** | Hook D3D12 device/command list around RenderDragon passes; build/compact per-chunk DXR 1.1 BLAS on async compute + per-frame TLAS; inject Halton `(2,3)` jitter; manage barriers; dispatch `RayQuery` CS; execute `sl::kFeatureDLSS_RR`; restore RenderDragon D3D12 state; expose non-invasive diagnostic capture and GPU timestamp telemetry. | No tone mapping, bloom, or G-buffer shading in C++; no altering `colortex0..5` channel meanings. |
 | **`/mod/shaders` (HLSL `cs_6_5`)** | Evaluate direct sun shadows, 16×16 texel-snapped ReSTIR DI emissive block lights, 1-bounce diffuse GI, tinted shadows, and grid-locked specular/water reflections via `RayQuery`; populate `colortex0`, `mod_dlss_roughness`, `mod_dlss_spec_hit_dist`, and `g_CurrReservoirs`. | No temporal accumulation/denoising on final radiance (`colortex0` must remain noisy 1-spp/low-spp linear HDR for DLSS-RR). |
-| **`/shaderpack` (Arke / Iris GLSL)** | Output clean unlit G-buffer guide textures (`colortex1..4`, `depthtex0`) at internal render resolution; render 16×16 grid-locked water normals and two-layer cube clouds; perform native-resolution post-processing (`final.fsh`) on `colortex5`. | **NO `shadow` pass**, **NO built-in TAA**, **NO spatial or temporal denoiser** in GLSL. |
+| **`/shaderpack` (RenderDragon / Iris GLSL)** | Output clean unlit G-buffer guide textures (`colortex1..4`, `depthtex0`) at internal render resolution; render 16×16 grid-locked water normals and two-layer cube clouds; perform native-resolution post-processing (`final.fsh`) on `colortex5`. | **NO `shadow` pass**, **NO built-in TAA**, **NO spatial or temporal denoiser** in GLSL. |
 | **`/.agents` (Orchestrator & Subagents)** | Execute milestone-driven implementation loops; research Minecraft RT implementations and port `../Revox` colors; compile/validate shaders and C++; autonomously inspect live game output in Creative world `"test"` for visual bugs; monitor cross-version frametime health and audit math/algorithm performance. | No silently bypassing `CONTRACT.md` ABI rules; no declaring a milestone complete without passing build, visual, **and** performance gates. |
 
 ---
@@ -91,24 +91,24 @@ Encoded in GLSL as `float(flags) / 255.0` and decoded in HLSL as `uint flags = (
 
 ## 3. Frame Execution Order & `D3D12_RESOURCE_BARRIER` State Machine
 
-All rendering passes on a frame execute on Bedrock/Arke's Direct Graphics Command Queue (`D3D12_COMMAND_LIST_TYPE_DIRECT`), synchronized via fence against the Mod's Async Compute Queue (`D3D12_COMMAND_LIST_TYPE_COMPUTE`) used for chunk BLAS builds/compactions.
+All rendering passes on a frame execute on Bedrock/RenderDragon's Direct Graphics Command Queue (`D3D12_COMMAND_LIST_TYPE_DIRECT`), synchronized via fence against the Mod's Async Compute Queue (`D3D12_COMMAND_LIST_TYPE_COMPUTE`) used for chunk BLAS builds/compactions.
 
 ### 3.1 Stage-by-Stage Execution & Resource States
 
 | Stage | Description | `colortex0` | `colortex1`, `colortex2`, `colortex4` | `colortex3` | `colortex5` | `depthtex0` | `mod_dlss_*` | `mod_restir[curr / prev]` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Stage A** | Arke G-Buffer Passes (`gbuffers_terrain`, `entities`, `hand`, `water`, `skybasic`, `textured`) | `NON_PIXEL_SHADER_RESOURCE` | `RENDER_TARGET` | `RENDER_TARGET` | `PIXEL_SHADER_RESOURCE` | `DEPTH_WRITE` | `NON_PIXEL_SHADER_RESOURCE` | `prev`: `UNORDERED_ACCESS` (from N-1)<br>`curr`: `NON_PIXEL_SHADER_RESOURCE` |
+| **Stage A** | RenderDragon G-Buffer Passes (`gbuffers_terrain`, `entities`, `hand`, `water`, `skybasic`, `textured`) | `NON_PIXEL_SHADER_RESOURCE` | `RENDER_TARGET` | `RENDER_TARGET` | `PIXEL_SHADER_RESOURCE` | `DEPTH_WRITE` | `NON_PIXEL_SHADER_RESOURCE` | `prev`: `UNORDERED_ACCESS` (from N-1)<br>`curr`: `NON_PIXEL_SHADER_RESOURCE` |
 | **Barrier Set 1** | **Pre-DXR Transitions** + Async BLAS Fence Wait + TLAS Build & `UAV` Barrier | `-> UNORDERED_ACCESS` | `-> NON_PIXEL_SHADER_RESOURCE` | `-> NON_PIXEL_SHADER_RESOURCE` | *(Unchanged)* | `-> NON_PIXEL_SHADER_RESOURCE` | `-> UNORDERED_ACCESS` | `curr -> UNORDERED_ACCESS`<br>`prev -> NON_PIXEL_SHADER_RESOURCE` |
 | **Stage B** | Mod `cs_6_5` `RayQuery` Lighting Dispatch (`[numthreads(8,8,1)]`) | `UNORDERED_ACCESS` (`u0`) | `NON_PIXEL_SHADER_RESOURCE` (`t1,t2,t4`) | `NON_PIXEL_SHADER_RESOURCE` (`t3`) | *(Idle)* | `NON_PIXEL_SHADER_RESOURCE` (`t5`) | `UNORDERED_ACCESS` (`u1,u2`) | `curr`: `UNORDERED_ACCESS` (`u3`)<br>`prev`: `NON_PIXEL_SHADER_RESOURCE` (`t10`) |
 | **Barrier Set 2** | **Pre-DLSS-RR Transitions** (UAVs -> `NON_PIXEL_SHADER_RESOURCE`, `colortex5` -> `UAV`) | `-> NON_PIXEL_SHADER_RESOURCE` | *(Remain `NON_PIXEL_SHADER_RESOURCE`)* | *(Remain `NON_PIXEL_SHADER_RESOURCE`)* | `-> UNORDERED_ACCESS` | *(Remain `NON_PIXEL_SHADER_RESOURCE`)* | `-> NON_PIXEL_SHADER_RESOURCE` | *(Remain in place until next frame)* |
 | **Stage C** | `slSetConstants` + `slDLSSDSetOptions` + `slSetTagForFrame` + `slEvaluateFeature(sl::kFeatureDLSS_RR)` | `kBufferTypeScalingInputColor` | `kBufferTypeAlbedo`, `SpecularAlbedo`, `MotionVectors` | `kBufferTypeNormals` | `kBufferTypeScalingOutputColor` | `kBufferTypeDepth` | `kBufferTypeRoughness`, `SpecularHitDistance` | *(Not tagged)* |
-| **Barrier Set 3** | **Pre-`final.fsh` Transitions** + Restore Arke Descriptor Heaps & Root Signature | *(Restored/Idle)* | *(Restored per Arke tracker)* | *(Restored per Arke tracker)* | `-> PIXEL_SHADER_RESOURCE` | *(Restored per Arke tracker)* | *(Remain `NON_PIXEL_SHADER_RESOURCE`)* | *(Swap `curr`/`prev` indices)* |
-| **Stage D** | Arke `final.fsh` (Native Swapchain Res) -> Swapchain RTV | *(Unused)* | *(Unused)* | *(Unused)* | `PIXEL_SHADER_RESOURCE` | *(Unused)* | *(Unused)* | *(Unused)* |
+| **Barrier Set 3** | **Pre-`final.fsh` Transitions** + Restore RenderDragon Descriptor Heaps & Root Signature | *(Restored/Idle)* | *(Restored per RenderDragon tracker)* | *(Restored per RenderDragon tracker)* | `-> PIXEL_SHADER_RESOURCE` | *(Restored per RenderDragon tracker)* | *(Remain `NON_PIXEL_SHADER_RESOURCE`)* | *(Swap `curr`/`prev` indices)* |
+| **Stage D** | RenderDragon `final.fsh` (Native Swapchain Res) -> Swapchain RTV | *(Unused)* | *(Unused)* | *(Unused)* | `PIXEL_SHADER_RESOURCE` | *(Unused)* | *(Unused)* | *(Unused)* |
 
 ### 3.2 Critical Streamline & D3D12 Rules
 1. **Exact `sl::Resource::state` Reporting:** Every `sl::Resource` passed to `slSetTagForFrame()` (with `sl::PreferenceFlags::eUseFrameBasedResourceTagging`) must carry the **exact** `D3D12_RESOURCE_STATES` value the resource holds at `slEvaluateFeature()` time (from Barrier Set 2 above).
 2. **`colortex3` Read-Only Normals:** `colortex3` stays `NON_PIXEL_SHADER_RESOURCE` (`t3`) across Stage B and Stage C; specular ray hit distance is written solely to `mod_dlss_spec_hit_dist` (`u2`), eliminating any R/W UAV dependency on normals.
-3. **Arke State Preservation:** Before Stage B/C mutates D3D12 command list state (`SetDescriptorHeaps`, `SetComputeRootSignature`, `SetPipelineState`), `/mod` must restore Arke's active SRV/CBV/UAV descriptor heaps and graphics root signature in Barrier Set 3 prior to Stage D (`final.fsh`).
+3. **RenderDragon State Preservation:** Before Stage B/C mutates D3D12 command list state (`SetDescriptorHeaps`, `SetComputeRootSignature`, `SetPipelineState`), `/mod` must restore RenderDragon's active SRV/CBV/UAV descriptor heaps and graphics root signature in Barrier Set 3 prior to Stage D (`final.fsh`).
 4. **Streamline `DLSSDOptions` & `sl::Constants`:**
    - `DLSSDOptions::mode = sl::DLSSMode::eBalanced` (default; configurable to `eMaxPerformance` / `eMaxQuality` / `eDLAA`)
    - `DLSSDOptions::normalRoughnessMode = sl::DLSSDNormalRoughnessMode::eUnpacked`
@@ -262,25 +262,25 @@ Computed analytically in G-buffer shaders using **unjittered** current and previ
 
 ---
 
-## 6. Arke / Iris Shaderpack Interop Rules
+## 6. RenderDragon / Iris Shaderpack Interop Rules
 
 1. **`shaders.properties` Directives:**
    - Declare exact formats: `format.colortex0=RGBA16F`, `format.colortex1=RGBA8`, `format.colortex2=RGBA8`, `format.colortex3=RGBA16F`, `format.colortex4=RG16F`, `format.colortex5=RGBA16F`.
-   - Disable shadow map allocation/passes (`shadowMapResolution=1` or `shadow.enabled=false` per Arke support; **zero** `shadow.*` shader files in `/shaderpack`).
+   - Disable shadow map allocation/passes (`shadowMapResolution=1` or `shadow.enabled=false` per RenderDragon support; **zero** `shadow.*` shader files in `/shaderpack`).
    - Enable `separateHardwareSamplers=true` / `oldLighting=false` so vanilla lightmap/AO shading is not baked into `colortex1.rgb` unlit albedo.
 2. **Resolution Decoupling:**
    - `gbuffers_*` and `colortex0..4` + `depthtex0` run at Internal Render Resolution ($W_{\text{in}} \times H_{\text{in}}$).
    - `colortex5` and `final.fsh` run at Native Swapchain Resolution ($W_{\text{out}} \times H_{\text{out}}$).
    - `final.fsh` samples `colortex5` (already denoised and upscaled by DLSS-RR) and writes directly to swapchain/output color with bloom, auto-exposure, AgX tone mapping preserving `../Revox` color fidelity, and sRGB OETF.
-3. **Arke Interop & `#ifdef IS_ARKE` Guards:**
-   - `LiteLDev/Arke` exposes shader-side preprocessor macros (`IS_ARKE`, `ARKE_VERSION`) without a public C++ SDK for querying `colortex` handles. `/mod` therefore binds `colortex0..5` and `depthtex0` via D3D12 resource creation / render-target signature hooking (`DXGI_FORMAT` + internal vs. native swapchain resolution matching).
-   - Any Arke-specific uniform extensions in `/shaderpack` (e.g., unjittered matrices or entity previous transforms if exposed via Arke) are guarded under `#ifdef IS_ARKE` with standard Iris fallbacks so `glslangValidator` validates cleanly offline.
+3. **RenderDragon Interop & `#ifdef IS_RENDERDRAGON` Guards:**
+   - `LiteLDev/RenderDragon` exposes shader-side preprocessor macros (`IS_RENDERDRAGON`, `RENDERDRAGON_VERSION`) without a public C++ SDK for querying `colortex` handles. `/mod` therefore binds `colortex0..5` and `depthtex0` via D3D12 resource creation / render-target signature hooking (`DXGI_FORMAT` + internal vs. native swapchain resolution matching).
+   - Any legacy-frontend uniform extensions in `/shaderpack` (e.g., unjittered matrices or entity previous transforms if exposed via RenderDragon) are guarded under `#ifdef IS_RENDERDRAGON` with standard Iris fallbacks so `glslangValidator` validates cleanly offline.
 
 ---
 
 ## 7. Target Aesthetic: Universal 16×16 Texel-Snapped Visual Identity
 
-VanillaRT's visual identity is strictly anchored to Minecraft's **16×16 block texel grid** (Rethinking Voxels "Pixelated Blocklight" aesthetic). Every lighting, shadow, and surface shading effect must adhere to this 16×16 texel grid wherever applicable.
+VibrantPT's visual identity is strictly anchored to Minecraft's **16×16 block texel grid** (Rethinking Voxels "Pixelated Blocklight" aesthetic). Every lighting, shadow, and surface shading effect must adhere to this 16×16 texel grid wherever applicable.
 
 ### 7.1 Universal World-Locked Texel Snapping (`RayQuery` CS & Water)
 
@@ -304,16 +304,16 @@ Agents **must not** rely on manual user screenshots or human descriptions to dis
 
 ### 8.1 Active Known Rendering Defects (Priority Baseline — M1)
 1. **Shadow Flickering:** Frame-to-frame temporal instability in direct sun or blocklight shadows (check async BLAS fence waits, jitter-compensation sign in `RayQuery` depth reconstruction, unjittered vs. jittered `colortex4` motion vectors, ReSTIR history rejection/NaN cycling, and `sl::Resource::state`).
-2. **Intermittent Total Lighting Dropouts (Unlit Frames):** Frames or entire viewports abruptly losing all ray-traced lighting and rendering unlit/black (check Arke D3D12 hook handle loss on `colortex0`/`colortex5`, empty/null TLAS on chunk rebuild frames, CBV/descriptor heap clobbering, missing UAV barrier before DLSS-RR, and NaN/Inf poisoning of DLSS-RR history).
+2. **Intermittent Total Lighting Dropouts (Unlit Frames):** Frames or entire viewports abruptly losing all ray-traced lighting and rendering unlit/black (check RenderDragon D3D12 hook handle loss on `colortex0`/`colortex5`, empty/null TLAS on chunk rebuild frames, CBV/descriptor heap clobbering, missing UAV barrier before DLSS-RR, and NaN/Inf poisoning of DLSS-RR history).
 
 ### 8.2 Closed-Loop Game-Output Inspection Pipeline
 The **Visual Verification Subagent** (`visual-verifier`) runs the following automated loop in Creative world `"test"`:
-1. **Launch & Capture:** Attach/launch Bedrock + LeviLamina + VanillaRT, enter world `"test"`, wait for world/shader stabilization, and capture 16–32 consecutive frames (static pose + controlled slow pan) of `final.fsh` output plus optional diagnostic HDR taps (`colortex0`, `colortex5`).
+1. **Launch & Capture:** Attach/launch Bedrock + legacy-loader + VibrantPT, enter world `"test"`, wait for world/shader stabilization, and capture 16–32 consecutive frames (static pose + controlled slow pan) of `final.fsh` output plus optional diagnostic HDR taps (`colortex0`, `colortex5`).
 2. **Automated Quantitative Gates (`python tools/verify_capture.py`):**
    - **Dropout / Unlit Detector:** Fail if any frame drops $> 35\%$ below burst median luminance or spikes in dark pixels ($> 0.25$ over median).
    - **Shadow Flicker Detector:** On static bursts, fail if `temporal_std_p99 > 0.045` or flickering pixel area `> 2.5%`.
    - **NaN / Inf / Negative Guard:** Fail on any `NaN`, `Inf`, or negative radiance pixel in `colortex0` or `colortex5`.
-   - **Log Health Check:** Fail on any `DEVICE_REMOVED`, D3D12 validation error, Streamline error, or Arke handle-loss log entry.
+   - **Log Health Check:** Fail on any `DEVICE_REMOVED`, D3D12 validation error, Streamline error, or RenderDragon handle-loss log entry.
 3. **Direct Visual Inspection:** Inspect captured PNGs and the generated temporal std-dev heatmap PNG directly to classify artifacts (flicker, blackouts, ghosting, texel swim, cloud sorting, water grid drift) and report root-cause findings to the Orchestrator.
 
 ---
@@ -326,8 +326,8 @@ For every milestone candidate or significant commit, `perf-optimizer` captures a
 | Metric | Measurement Source | Regression / Anomaly Fail Gate |
 | :--- | :--- | :--- |
 | **Median & Mean Frametime** | Swapchain present delta (`present_ms`) | **Fail** if $> +5\%$ slower than the previous baseline without approved milestone budget. |
-| **Tail Latency (P95 / P99 / 1% Low / 0.1% Low)** | Sorted frame-delta distribution & VanillaRT GPU pass distribution | **Fail** if `p95_ms`, `p99_ms`, or VanillaRT GPU tail (`vanillart_gpu_total_low_1pct_ms` / `vanillart_gpu_total_max_ms`) degrades by $> +10\%$ (falls back to raw `present_ms` `low_1pct_ms` when per-pass breakdown is absent, isolating genuine GPU/DXR regressions from 1s host OS/Bedrock timer jitter). |
-| **Anomalous Hitch / Stutter Rate** | Frames exceeding $\max(1.5 \times \text{median}, \; \text{median} + 4.0\text{ ms})$ (`present_ms`), plus VanillaRT `> 16.67 ms` stall check | **Fail** if hitch count increases or VanillaRT GPU+CPU work (`tlas_ms + rayquery_ms + dlss_rr_ms + final_ms > 16.67` or `cpu_dxr_ms > 16.67`) stalls $> 16.67\text{ ms}$ (falls back to `present_ms > 16.67` when breakdown columns are absent; `host_present_stall_16ms_count` is always reported). |
+| **Tail Latency (P95 / P99 / 1% Low / 0.1% Low)** | Sorted frame-delta distribution & VibrantPT GPU pass distribution | **Fail** if `p95_ms`, `p99_ms`, or VibrantPT GPU tail (`vibrantpt_gpu_total_low_1pct_ms` / `vibrantpt_gpu_total_max_ms`) degrades by $> +10\%$ (falls back to raw `present_ms` `low_1pct_ms` when per-pass breakdown is absent, isolating genuine GPU/DXR regressions from 1s host OS/Bedrock timer jitter). |
+| **Anomalous Hitch / Stutter Rate** | Frames exceeding $\max(1.5 \times \text{median}, \; \text{median} + 4.0\text{ ms})$ (`present_ms`), plus VibrantPT `> 16.67 ms` stall check | **Fail** if hitch count increases or VibrantPT GPU+CPU work (`tlas_ms + rayquery_ms + dlss_rr_ms + final_ms > 16.67` or `cpu_dxr_ms > 16.67`) stalls $> 16.67\text{ ms}$ (falls back to `present_ms > 16.67` when breakdown columns are absent; `host_present_stall_16ms_count` is always reported). |
 | **Per-Pass GPU & CPU Timings** | `D3D12_QUERY_TYPE_TIMESTAMP` (§3.2.6) + QPC CPU hooks | Tracks `tlas_ms`, `rayquery_ms`, `dlss_rr_ms`, `final_ms`, `cpu_predxr_ms`, `cpu_dxr_ms`, `cpu_present_ms`. **Fail** if `rayquery_ms` regresses $> +7\%$ for equivalent feature scope. |
 | **VRAM & Scratch Budget** | D3D12 memory / AS scratch high-water mark | Flags unbounded BLAS/scratch growth or leaked per-frame upload buffers. |
 

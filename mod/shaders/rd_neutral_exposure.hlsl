@@ -1,4 +1,4 @@
-// VanillaRT Companion Neutral PSO for LuminanceHistogram.material.bin output pass (cs_6_5)
+// VibrantPT Companion Neutral PSO for LuminanceHistogram.material.bin output pass (cs_6_5)
 // Writes calibrated baseline adaptation (0.90 -> 0.2001x pre-exposure) into s_AdaptedFrameAverageLuminanceTexture (u2).
 RWTexture2D<float> g_AdaptedLum : register(u2, space0);
 

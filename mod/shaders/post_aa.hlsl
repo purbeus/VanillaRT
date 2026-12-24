@@ -1,4 +1,4 @@
-// VanillaRT w89: Lightweight Native-Res Post-Tonemap Anti-Aliasing (CSPostAA, cs_6_5)
+// VibrantPT w89: Lightweight Native-Res Post-Tonemap Anti-Aliasing (CSPostAA, cs_6_5)
 // Mode 1 (Silhouette / DitherTracer): Depth/normal-silhouette + strong high-contrast FXAA 3.11
 //   so diagonal block edges, copper grates, glass frames & glints smooth cleanly while flat
 //   interior 16x16 pixel-art textures stay sharp.

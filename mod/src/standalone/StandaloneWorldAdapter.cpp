@@ -3,7 +3,7 @@
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
 #include "core/SettingsStore.h"
-#include "hook/D3D12ArkeHook.h"
+#include "hook/D3D12Runtime.h"
 
 #include <MinHook.h>
 #include <Windows.h>
@@ -20,7 +20,7 @@
 #include "core/LogDir.h"
 #include <vector>
 
-namespace vanillart::standalone {
+namespace vibrantpt::standalone {
 
 namespace {
 
@@ -202,7 +202,7 @@ bool TryExtractCamera(
         if (out.fov > 3.2f) out.fov *= 0.0174532925f;
 
         // mWorldSpaceCamera often leaves scalar mFov/mAspectRatio/mZNear/mZFar zeroed;
-        // derive them directly from the validated perspective projection matrix (matching VanillaRTMod.cpp fallback).
+        // derive them directly from the validated perspective projection matrix (matching StandaloneEntry.cpp fallback).
         if (!std::isfinite(out.fov) || out.fov <= 0.15f || out.fov >= 3.1f) {
             const float derivedFov = 2.0f * std::atan(1.0f / std::max(std::abs(out.proj[5]), 1e-4f));
             out.fov = (std::isfinite(derivedFov) && derivedFov > 0.15f && derivedFov < 3.1f) ? derivedFov : 1.22173048f;
@@ -395,15 +395,15 @@ std::atomic<int32_t>     g_LrcPlayerOff{ -1 };
 std::atomic<uint32_t>    g_LrcPlayerProbeTries{ 0u };
 
 bool CheckActorAtNoSeh(const uint8_t* a, int32_t off, bool validatePages, float outAabb[6], float outPos[3], float& outYaw) noexcept {
-    if (validatePages && !vanillart::core::IsReadableUserMemory(a + off, 24u, 7u)) return false;
+    if (validatePages && !vibrantpt::core::IsReadableUserMemory(a + off, 24u, 7u)) return false;
     const auto* svc  = *reinterpret_cast<const float* const*>(a + off);
     const auto* aabb = *reinterpret_cast<const float* const*>(a + off + 8u);
     const auto* rot  = *reinterpret_cast<const float* const*>(a + off + 16u);
-    if (!vanillart::core::IsLikelyUserPtr(svc, 3u) || !vanillart::core::IsLikelyUserPtr(aabb, 3u) || !vanillart::core::IsLikelyUserPtr(rot, 3u)) return false;
+    if (!vibrantpt::core::IsLikelyUserPtr(svc, 3u) || !vibrantpt::core::IsLikelyUserPtr(aabb, 3u) || !vibrantpt::core::IsLikelyUserPtr(rot, 3u)) return false;
     if (validatePages) {
-        if (!vanillart::core::IsReadableUserMemory(svc, 12u, 3u) ||
-            !vanillart::core::IsReadableUserMemory(aabb, 24u, 3u) ||
-            !vanillart::core::IsReadableUserMemory(rot, 8u, 3u)) return false;
+        if (!vibrantpt::core::IsReadableUserMemory(svc, 12u, 3u) ||
+            !vibrantpt::core::IsReadableUserMemory(aabb, 24u, 3u) ||
+            !vibrantpt::core::IsReadableUserMemory(rot, 8u, 3u)) return false;
     }
     float p[3]{ svc[0], svc[1], svc[2] };
     float b[6]{ aabb[0], aabb[1], aabb[2], aabb[3], aabb[4], aabb[5] };
@@ -421,7 +421,7 @@ bool CheckActorAtNoSeh(const uint8_t* a, int32_t off, bool validatePages, float 
 }
 
 bool TryReadActorGeom(const void* actorPtr, const float camPos[3], float outAabb[6], float outPos[3], float& outYaw) noexcept {
-    if (!vanillart::core::IsLikelyUserPtr(actorPtr, 7u)) return false;
+    if (!vibrantpt::core::IsLikelyUserPtr(actorPtr, 7u)) return false;
     const auto* a = static_cast<const uint8_t*>(actorPtr);
     const int32_t cached = g_ActorCompOff.load(std::memory_order_acquire);
     if (cached >= 0) {
@@ -433,7 +433,7 @@ bool TryReadActorGeom(const void* actorPtr, const float camPos[3], float outAabb
     }
     if (g_ActorProbeAttempts.load(std::memory_order_relaxed) >= 64u) return false;
     g_ActorProbeAttempts.fetch_add(1u, std::memory_order_relaxed);
-    if (!vanillart::core::IsReadableUserMemory(a + 0x100, 0x390u, 7u)) return false;
+    if (!vibrantpt::core::IsReadableUserMemory(a + 0x100, 0x390u, 7u)) return false;
     for (int32_t off = 0x100; off <= 0x480; off += 8) {
         if (CheckActorAtNoSeh(a, off, true, outAabb, outPos, outYaw)) {
             const float rx = outPos[0] - camPos[0], rz = outPos[2] - camPos[2];
@@ -496,7 +496,7 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
 
     // w81: Snapshot actor previous positions ONLY once per rendered GPU frame (when RenderDragonSplice consumes boxes),
     // preventing multi-tick preRenderUpdate calls from overwriting delta to ~0 before the GPU reads g_EntityMotionBoxes.
-    const uint64_t curGpuSeq = hook::D3D12ArkeHook::GetEntityMotionConsumedSeq();
+    const uint64_t curGpuSeq = hook::D3D12Runtime::GetEntityMotionConsumedSeq();
     if (curGpuSeq != sLastConsumedSeq) {
         sGpuPrev         = sLatest;
         sLastConsumedSeq = curGpuSeq;
@@ -650,7 +650,7 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
             int32_t lpOff = g_LrcPlayerOff.load(std::memory_order_acquire);
             const auto* lrcB = static_cast<const uint8_t*>(lrcP);
             auto tryPtrAsLocalPlayer = [&](const void* candPtr) noexcept -> bool {
-                if (!vanillart::core::IsLikelyUserPtr(candPtr, 7u)) return false;
+                if (!vibrantpt::core::IsLikelyUserPtr(candPtr, 7u)) return false;
                 float b[6]{}, p[3]{}, y = 0.0f;
                 if (!CheckActorAtNoSeh(static_cast<const uint8_t*>(candPtr), compOff, true, b, p, y)) return false;
                 const float adx = b[3] - b[0], ady = b[4] - b[1], adz = b[5] - b[2];
@@ -662,11 +662,11 @@ void SyncDynamicEntitiesStandalone(const void* dimPtr, const BedrockStructOffset
                 return true;
             };
             if (lpOff >= 0) {
-                if (vanillart::core::IsReadableUserMemory(lrcB + lpOff, 8u, 7u)) {
+                if (vibrantpt::core::IsReadableUserMemory(lrcB + lpOff, 8u, 7u)) {
                     lpFoundReal = tryPtrAsLocalPlayer(*reinterpret_cast<const void* const*>(lrcB + lpOff));
                 }
             } else if (g_LrcPlayerProbeTries.fetch_add(1u, std::memory_order_relaxed) < 120u) {
-                if (vanillart::core::IsReadableUserMemory(lrcB, 0x400u, 7u)) {
+                if (vibrantpt::core::IsReadableUserMemory(lrcB, 0x400u, 7u)) {
                     for (int32_t off = 0x08; off < 0x3F8; off += 8) {
                         const void* p0 = *reinterpret_cast<const void* const*>(lrcB + off);
                         if (tryPtrAsLocalPlayer(p0)) {
@@ -827,7 +827,7 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
     // Push BiomeAtmosphereStore + CloudShapeStore + todKeyframes + End Light Flash
     auto& biomeStore = core::BiomeArchetypeStore::Instance();
     auto& cloudStore = core::CloudShapeStore::Instance();
-    const core::VanillaRTSettings snapSettings = core::SettingsStore::Instance().Snapshot();
+    const core::VibrantPtSettings snapSettings = core::SettingsStore::Instance().Snapshot();
     const uint32_t effMoonPh = (snapSettings.moonPhaseOverride >= 0)
         ? static_cast<uint32_t>(snapSettings.moonPhaseOverride & 7)
         : (static_cast<uint32_t>(std::lround(std::clamp(moonPhaseNorm, 0.0f, 1.0f) * 8.0f)) & 7u);
@@ -879,7 +879,7 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
     float targetScaleXZ = 1.0f, targetWispy = 0.0f;
     core::GetCloudNoiseScaleAndWispy(usingCloudPreview ? cloudPreviewIdx : target.cloudNoiseType, targetScaleXZ, targetWispy);
 
-    // v1.3 W2b: Smooth exponential temporal biome & cloud transitions (ported from legacy VanillaRTMod.cpp)
+    // v1.3 W2b: Smooth exponential temporal biome & cloud transitions (ported from legacy StandaloneEntry.cpp)
     static core::BiomeAtmosphereProfile sBlended{};
     static core::CloudShapePreset       sBlendedCloud{};
     static float    sCloudScaleXZ    = 1.0f;
@@ -1446,7 +1446,7 @@ bool StandaloneWorldAdapter::Install(
             char buf[256]{};
             std::snprintf(
                 buf, sizeof(buf),
-                "[StandaloneWorldAdapter] Host %s offsetsVerified=false; skipping Stage 1 hooks safely (sigscan logged to %%TEMP%%\\vanillart_sigscan.log)",
+                "[StandaloneWorldAdapter] Host %s offsetsVerified=false; skipping Stage 1 hooks safely (sigscan logged to %%TEMP%%\\vibrantpt_sigscan.log)",
                 offsets.HostPeKey().c_str()
             );
             logFn(buf);
@@ -1510,4 +1510,4 @@ void StandaloneWorldAdapter::Uninstall() noexcept {
     mBridge  = nullptr;
 }
 
-} // namespace vanillart::standalone
+} // namespace vibrantpt::standalone

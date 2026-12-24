@@ -1,6 +1,6 @@
 # VibrantPT / DitherTracer Architecture (`docs/ARCHITECTURE.md`)
 
-**VibrantPT `v1.0.0` (`w85`)** is a standalone native **DXR 1.1 (`cs_6_5` inline `RayQuery`) + 2-Bounce SHaRC GI + ReSTIR DI + NVIDIA Streamline DLSS Ray Reconstruction** path-tracing engine for retail **Minecraft Bedrock `1.26.7003.0`** (PE key `6AFF85C6_149C6000`) on branch `feat/renderdragon-native` with **zero LeviLamina and zero Arke dependencies**.
+**VibrantPT `v1.0.0` (`w85`)** is a standalone native **DXR 1.1 (`cs_6_5` inline `RayQuery`) + 2-Bounce SHaRC GI + ReSTIR DI + NVIDIA Streamline DLSS Ray Reconstruction** path-tracing engine for retail **Minecraft Bedrock `1.26.7003.0`** (PE key `6AFF85C6_149C6000`) on branch `feat/renderdragon-native` with **zero legacy-loader and zero RenderDragon dependencies**.
 
 **DitherTracer** ships as a built-in **drop-in Style Pack** (`packs/dithertracer/`) layered post-DLSS via Style Pack ABI v1 (`sdk/vibrantpt_style_sdk.hlsli`).
 
@@ -26,12 +26,12 @@
 ---
 
 ## 2. Repository & Runtime Layout
-- **`mod/src/hook/`:** `D3D12Hook.cpp`, `D3D12ArkeHook.{h,cpp}`, `RenderDragonSplice.{h,cpp}`, `RenderDragonFrontend.{h,cpp}`, `ResourceStateTracker.{h,cpp}`, `RenderDragonDumper.{h,cpp}`.
+- **`mod/src/hook/`:** `D3D12Hook.cpp`, `D3D12Runtime.{h,cpp}`, `RenderDragonSplice.{h,cpp}`, `RenderDragonFrontend.{h,cpp}`, `ResourceStateTracker.{h,cpp}`, `RenderDragonDumper.{h,cpp}`.
 - **`mod/src/dxr/`:** `RayQueryLightingPass`, `AccelerationStructureManager`, `ChunkGeometryPool`, `TexelCache`, `FinalPostPass`, `ActorGeometryCapture`, `CutoutAlphaAtlas`, `RenderDragonUnpackPass`, `EmissivePalette.h`.
 - **`mod/src/standalone/`:** `StandaloneEntry.cpp`, `BedrockOffsets.{h,cpp}` (`offsets.json` + Tier-2 AOB -> `logs/offsets_cache.json` + graceful fallback), `StandaloneWorldAdapter.cpp`, `StandaloneChunkStreamer.cpp` (`kRad=11`, `sy=-4..-1` near-player bedrock-floor streaming, `543` masks, post-reset deferred near retry).
 - **`mod/src/core/` & `style/` & `overlay/`:** `SettingsStore`, `ShippingDefaults.inl`, `FrameTelemetry` (24-query GPU timer ring), `AsyncLogger` (`build\standalone\logs\`), `StylePackManager`, `ImGuiOverlay`.
 - **`mod/shaders/` (`30` DXIL shaders):** `26 cs_6_5` compute passes, `hdr_blit.hlsl` (`vs_6_0`/`ps_6_0`), `beacon_beam_{opaque,transparent}_ps.hlsl` (`ps_6_3`).
-- **`tools/`:** `VibrantPTLauncher.cpp` (`VibrantPT-Launcher.exe`), `vanillart-inject.cpp`, `check_abi.py`, `port_bedrock_offsets.py`, `plot_bench.py`, `audit_blocks.py`.
+- **`tools/`:** `VibrantPTLauncher.cpp` (`VibrantPT-Launcher.exe`), `BedrockInjector.cpp`, `check_abi.py`, `port_bedrock_offsets.py`, `plot_bench.py`, `audit_blocks.py`.
 - **`packs/` & `sdk/`:** `packs/dithertracer/`, `packs/retro_amber/`, `sdk/vibrantpt_style_sdk.hlsli`.
 - **`docs/`:** [AUDIT_v1.0.0.md](AUDIT_v1.0.0.md), [CONTRACT.md](CONTRACT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [BLOCK_COVERAGE_AUDIT.md](BLOCK_COVERAGE_AUDIT.md), [STYLE_PACK_SDK.md](STYLE_PACK_SDK.md), [WORKFLOW.md](WORKFLOW.md).
-- **`legacy/`:** Archived Arke / LeviLamina `1.26.60.05` integration (gated behind `--with_legacy=y`).
+- **`legacy/`:** Archived RenderDragon / legacy-loader `1.26.60.05` integration (gated behind `--with_legacy=y`).

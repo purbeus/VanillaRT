@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 inline constexpr int kCloudNoiseTypeCount = 5;
 inline constexpr const char* kCloudNoiseTypeLabels[kCloudNoiseTypeCount] = {
@@ -106,4 +106,4 @@ private:
     return BiomeArchetypeStore::Instance().GetProfile(idx);
 }
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

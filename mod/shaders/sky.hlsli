@@ -1,5 +1,5 @@
-#ifndef VANILLART_SKY_HLSLI
-#define VANILLART_SKY_HLSLI
+#ifndef VIBRANTPT_SKY_HLSLI
+#define VIBRANTPT_SKY_HLSLI
 #include "contract_abi.hlsli"
 
 // Fast branchless integer hash (replaces slow SFU sin() in cloud raymarching)
@@ -36,7 +36,7 @@ int2 SkySpherePixelCoords(float3 d, float sphereRes) {
 }
 
 float SkyDitherGridRes() {
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     return clamp(g_SkyCloudParams.z, 64.0, 640.0);
 #else
     return 240.0;
@@ -64,7 +64,7 @@ float ResolveSkyCrushLevels(float skySteps) {
 }
 
 void UnpackSkyArtFlags(out uint moonPhase, out uint skyDithMode, out uint auroraMode, out bool isColdBiome) {
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     uint pk     = uint(round(saturate(g_SkyTuningA.w) * 1024.0));
     moonPhase   = (pk >> 7u) & 7u;
     skyDithMode = pk & 3u;           // 0=Subtle Screen-Space, 1=Crisp Pixel-Art, 2=Off
@@ -76,7 +76,7 @@ void UnpackSkyArtFlags(out uint moonPhase, out uint skyDithMode, out uint aurora
 }
 
 int2 SkyScreenBayerCoords(float3 d, uint skyDithMode) {
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     float4 sClip = mul(float4(d, 0.0), g_ViewProj);
     if (sClip.w > 1e-4) {
         float2 ndc = sClip.xy * rcp(sClip.w);
@@ -246,7 +246,7 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
     float3 underSky = (hitNorm.y < -0.5) ? (lerp((g_SkyZenith.rgb * 0.50 + g_SkyHorizon.rgb * 0.46) * (1.0 - 0.45 * rainStrength) * nightDim, float3(0.0024, 0.0046, 0.0078), nightF)) : float3(0, 0, 0);
     float3 sunLit = (g_SunRadiance.rgb * lerp(0.27, 0.14, nightF)) * (faceShade * lerp(0.45, 1.10, topGrad) * trans + sss * 0.95);
     float3 cloudCol = (cloudSkyAmb * lerp(0.72, 1.05, faceShade) + underSky + sunLit) * creviceAo;
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     if (g_SkyOpticsA.w > 0.01) {
         float stormW = max(saturate(g_BiomeCloudTint.w), saturate(rainStrength * 0.65) * saturate(g_SkyOpticsA.w - 1.0));
         if (stormW > 0.04) {
@@ -276,7 +276,7 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
 }
 
 float3 EvaluateBlockyCloudsEx(float3 rayDir, float3 sunDir, float rainStrength, float sssScale, float crushLevels, out float outAlpha) {
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     if (g_BiomeSkyHorizonTint.w > 0.5) { outAlpha = 0.0; return float3(0.0, 0.0, 0.0); }
     float cov1   = saturate(g_BiomeCloudParams.x);
     float thick1 = clamp(g_BiomeCloudParams.y, 1.0, 14.0);
@@ -516,7 +516,7 @@ float3 EvaluateCelestialAndStars(float3 d, float3 sunDir, float sunEl, float rai
     float3 outC = float3(0, 0, 0);
     float vis = (1.0 - 0.85 * rain) * smoothstep(-0.04, 0.04, d.y);
     if (vis <= 1e-4) return outC;
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     float starScale    = g_SkyTuningA.x;
     float moonScale    = g_SkyTuningA.y;
     float sunDiskScale = g_SkyTuningA.z;
@@ -577,7 +577,7 @@ float3 EvaluateCelestialAndStars(float3 d, float3 sunDir, float sunEl, float rai
 float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) {
     float3 d = normalize(rayDir), sunDir = normalize(g_SunDir.xyz);
     float up = saturate(d.y), sunEl = g_SunRadiance.w, rain = saturate(g_SkyZenith.w);
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     float3 bZenTint = g_BiomeSkyZenithTint.rgb;
     float3 bHorTint = g_BiomeSkyHorizonTint.rgb;
     float  dimId    = g_BiomeSkyHorizonTint.w;
@@ -688,7 +688,7 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     float3 nightSky = lerp(lerp(nightZen, nightMid, nUp1), nightHor, nUp2);
 
     float3 skyCol = lerp(lerp(daySky, nightSky, nightF), twiSky, twilight * 0.92);
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     // 1. Belt of Venus & Earth's Shadow (anti-solar twilight band, 0 extra rays)
     if (g_SkyOpticsA.y > 0.01 && twilight > 0.01 && d.y > -0.05) {
         float antiSun   = saturate((-cosSun) * 0.5 + 0.5);
@@ -762,7 +762,7 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     float glareCos = saturate(cosSunH);
     float glareP   = Pow8(glareCos);
     float glare    = (0.075 * rcp(1.0 - 0.925 * glareP) - 0.075) * (1.0 - 0.55 * rain);
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     float moonMistHalo = pow(glareCos, 5.0) * 0.026 * nightF * (1.0 - 0.45 * rain) * g_SkyTuningA.y;
 #else
     float moonMistHalo = pow(glareCos, 5.0) * 0.026 * nightF * (1.0 - 0.45 * rain);
@@ -804,13 +804,13 @@ float3 EvaluateSkyNoClouds(float3 rayDir) { return EvaluateSkyNoCloudsEx(rayDir,
 float3 EvaluateSkyEx(float3 rayDir, bool includeSunDisk, float skySteps, float sunsetWarmth, float cloudSss) {
     float3 d = normalize(rayDir), sunDir = normalize(g_SunDir.xyz);
     float3 skyCol = EvaluateSkyNoCloudsEx(d, skySteps, sunsetWarmth);
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     // WO-021: Nether (dimId==1) & The End (dimId==2) NEVER evaluate Overworld sun, moon, or clouds.
     if (g_BiomeSkyHorizonTint.w > 0.5) {
         return skyCol;
     }
 #endif
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     // 1.2: Overworld Earth-accurate auroras (Auto: Cold Biomes or Full Moon; Always: every night; Off: disabled)
     uint   moonPhase, sDmE, aurModeE; bool isColdE;
     UnpackSkyArtFlags(moonPhase, sDmE, aurModeE, isColdE);
@@ -835,7 +835,7 @@ float3 EvaluateSkyEx(float3 rayDir, bool includeSunDisk, float skySteps, float s
 float3 EvaluateSkyBaseOnlyEx(float3 rayDir, bool includeSunDisk, float skySteps, float sunsetWarmth) {
     float3 d = normalize(rayDir), sunDir = normalize(g_SunDir.xyz);
     float3 skyCol = EvaluateSkyNoCloudsEx(d, skySteps, sunsetWarmth);
-#ifdef VANILLART_TEXEL_KEY_HLSLI
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     if (g_BiomeSkyHorizonTint.w > 0.5) return skyCol;
     uint moonPhase, sDmB, aurModeB; bool isColdB;
     UnpackSkyArtFlags(moonPhase, sDmB, aurModeB, isColdB);

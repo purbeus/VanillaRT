@@ -1,4 +1,4 @@
-// VanillaRT GPU Light Tree Builder & Visibility-Pruned Concentric Direct-Scatter Local Grid (191 Primary + 63 Secondary, cs_6_5)
+// VibrantPT GPU Light Tree Builder & Visibility-Pruned Concentric Direct-Scatter Local Grid (191 Primary + 63 Secondary, cs_6_5)
 struct EmissiveLight { float3 position; float radius; float3 radiance; uint blockTypeId; };
 struct LightTreeNode { float3 bboxMin; float totalFlux; float3 bboxMax; uint lightIndex; };
 struct EmitterSortKey { uint mortonKey; uint emitterSlot; };

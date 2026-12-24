@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-namespace vanillart::camera {
+namespace vibrantpt::camera {
 
 struct JitterSample {
     float    xPx        = 0.0f; // [-0.5, +0.5) screen pixels (+X right)
@@ -152,4 +152,4 @@ private:
     bool  mHasPrevFrame  = false;
 };
 
-} // namespace vanillart::camera
+} // namespace vibrantpt::camera

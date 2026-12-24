@@ -9,10 +9,10 @@
 #include <cstdint>
 #include <cstring>
 
-namespace vanillart::core {
+namespace vibrantpt::core {
 
 /// Immutable per-frame snapshot of all cross-thread inputs (camera, environment,
-/// biome/cloud/fog params, user VanillaRTSettings, and dynamic EntityMotionBoxes).
+/// biome/cloud/fog params, user VibrantPtSettings, and dynamic EntityMotionBoxes).
 /// Latched ONCE at ExecuteCommandLists splice entry so listA1, listA2, listCPre,
 /// listC, and listB read identical matrices and tuning parameters with zero tearing.
 struct FrameSnapshot {
@@ -70,7 +70,7 @@ struct FrameSnapshot {
     float cloudNoiseWispyMix = 0.0f;
 
     // User settings & active render/style mode
-    VanillaRTSettings settings{};
+    VibrantPtSettings settings{};
 
     // Dynamic entity motion boxes
     std::array<abi::EntityMotionBox, abi::kMaxEntityMotionBoxes> entityMotionBoxes{};
@@ -116,4 +116,4 @@ private:
     std::atomic<uint32_t> mReadIdx{ 2u };
 };
 
-} // namespace vanillart::core
+} // namespace vibrantpt::core

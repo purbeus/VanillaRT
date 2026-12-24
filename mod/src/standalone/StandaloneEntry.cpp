@@ -20,8 +20,8 @@ PVOID                          g_VehHandle  = nullptr;
 std::mutex                     g_LogMutex;
 std::string                    g_LogPath;
 std::string                    g_CrashLogPath;
-char                           g_CrashLogPathBuf[MAX_PATH]{ "vanillart_crash.log" };
-vanillart::RuntimeBridge*      g_RuntimeBridge = nullptr;
+char                           g_CrashLogPathBuf[MAX_PATH]{ "vibrantpt_crash.log" };
+vibrantpt::RuntimeBridge*      g_RuntimeBridge = nullptr;
 
 bool IsProcessTerminatingStandalone() noexcept {
     using RtlDllShutdownInProgressFn = BOOLEAN(NTAPI*)();
@@ -35,13 +35,13 @@ bool IsProcessTerminatingStandalone() noexcept {
 void EnsureLogPath() noexcept {
     if (!g_LogPath.empty()) return;
     char tmp[MAX_PATH]{};
-    const DWORD n = vanillart::core::GetLogDirA(MAX_PATH, tmp);
+    const DWORD n = vibrantpt::core::GetLogDirA(MAX_PATH, tmp);
     if (n > 0u && n < MAX_PATH - 32u) {
-        g_LogPath      = std::string(tmp) + "vanillart_standalone.log";
-        g_CrashLogPath = std::string(tmp) + "vanillart_crash.log";
+        g_LogPath      = std::string(tmp) + "vibrantpt_standalone.log";
+        g_CrashLogPath = std::string(tmp) + "vibrantpt_crash.log";
     } else {
-        g_LogPath      = "vanillart_standalone.log";
-        g_CrashLogPath = "vanillart_crash.log";
+        g_LogPath      = "vibrantpt_standalone.log";
+        g_CrashLogPath = "vibrantpt_crash.log";
     }
     std::snprintf(g_CrashLogPathBuf, sizeof(g_CrashLogPathBuf), "%s", g_CrashLogPath.c_str());
 }
@@ -225,7 +225,7 @@ DWORD WINAPI StandaloneInitThread(LPVOID param) {
         if (hTrunc != INVALID_HANDLE_VALUE) CloseHandle(hTrunc);
     }
 
-    WriteStandaloneLog("INFO", "VanillaRT StandaloneInitThread started");
+    WriteStandaloneLog("INFO", "VibrantPT StandaloneInitThread started");
     LogHostPeMetadata();
 
     wchar_t modPathW[MAX_PATH]{};
@@ -235,18 +235,18 @@ DWORD WINAPI StandaloneInitThread(LPVOID param) {
     char modDirA[MAX_PATH * 2]{};
     WideCharToMultiByte(CP_UTF8, 0, modDir.c_str(), -1, modDirA, sizeof(modDirA), nullptr, nullptr);
 
-    vanillart::PlatformServices services{};
+    vibrantpt::PlatformServices services{};
     services.logInfo  = &LogInfoCb;
     services.logWarn  = &LogWarnCb;
     services.logError = &LogErrorCb;
 
-    g_RuntimeBridge = new vanillart::RuntimeBridge();
-    const vanillart::RuntimeDiagnostics diag = g_RuntimeBridge->Load(modDir.wstring(), services);
+    g_RuntimeBridge = new vibrantpt::RuntimeBridge();
+    const vibrantpt::RuntimeDiagnostics diag = g_RuntimeBridge->Load(modDir.wstring(), services);
     const bool enabled = g_RuntimeBridge->Enable();
 
-    vanillart::standalone::BedrockOffsets offsets;
+    vibrantpt::standalone::BedrockOffsets offsets;
     offsets.LoadAndScan(modDir);
-    const bool worldHooked = vanillart::standalone::StandaloneWorldAdapter::Instance().Install(
+    const bool worldHooked = vibrantpt::standalone::StandaloneWorldAdapter::Instance().Install(
         g_RuntimeBridge, offsets, &LogInfoCb
     );
 
@@ -286,7 +286,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReasonForCall, LPVOID lpReserved)
             g_VehHandle = nullptr;
         }
         if (lpReserved == nullptr && !IsProcessTerminatingStandalone() && g_RuntimeBridge != nullptr) {
-            vanillart::standalone::StandaloneWorldAdapter::Instance().Uninstall();
+            vibrantpt::standalone::StandaloneWorldAdapter::Instance().Uninstall();
             g_RuntimeBridge->Disable();
             delete g_RuntimeBridge;
             g_RuntimeBridge = nullptr;

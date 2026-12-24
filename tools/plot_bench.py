@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 VibrantPT Offline Benchmark Chart Generator (tools/plot_bench.py)
-Generates 3 high-DPI PNG charts from vanillart_bench.csv:
+Generates 3 high-DPI PNG charts from vibrantpt_bench.csv:
   1. frametime_timeline.png
   2. stage_breakdown.png
   3. percentile_cdf.png
@@ -37,13 +37,13 @@ def percentile(sorted_vals: list[float], pct: float) -> float:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate high-DPI VibrantPT benchmark charts from vanillart_bench.csv"
+        description="Generate high-DPI VibrantPT benchmark charts from vibrantpt_bench.csv"
     )
     parser.add_argument(
         "csv_path",
         nargs="?",
-        default=str(Path("build") / "standalone" / "logs" / "vanillart_bench.csv"),
-        help="Path to vanillart_bench.csv (default: build/standalone/logs/vanillart_bench.csv)",
+        default=str(Path("build") / "standalone" / "logs" / "vibrantpt_bench.csv"),
+        help="Path to vibrantpt_bench.csv (default: build/standalone/logs/vibrantpt_bench.csv)",
     )
     parser.add_argument(
         "--compare",
@@ -60,7 +60,7 @@ def main() -> int:
     parser.add_argument(
         "--summary",
         action="store_true",
-        help="Print a Markdown summary table (Median/P95/P99/1%%-low/stages & delta vs 15.19 ms Legacy Arke) without requiring matplotlib",
+        help="Print a Markdown summary table (Median/P95/P99/1%%-low/stages & delta vs 15.19 ms Legacy RenderDragon) without requiring matplotlib",
     )
     args = parser.parse_args()
 
@@ -86,7 +86,7 @@ def main() -> int:
         print(f"### VibrantPT Benchmark Summary ({len(rows)} frames) — `{csv_path.name}`")
         print("| Metric | Value |")
         print("| :--- | ---: |")
-        print(f"| **Median (`present_ms`)** | **{p50:.2f} ms** ({delta:+.2f} ms vs 15.19 ms Legacy Arke) |")
+        print(f"| **Median (`present_ms`)** | **{p50:.2f} ms** ({delta:+.2f} ms vs 15.19 ms Legacy RenderDragon) |")
         print(f"| P95 / P99 (`present_ms`) | {p95:.2f} ms / {p99:.2f} ms |")
         print(f"| 1% Low FPS | {one_pct:.1f} FPS |")
         for col in ("total_vpt_gpu_ms", "actor_skin_ms", "rayquery_ms", "dlss_rr_ms", "c2_trans_ms", "glass_ms", "post_ms", "mojang_pre_ms", "mojang_fwd_ms"):
@@ -120,7 +120,7 @@ def main() -> int:
     ax.plot(frames, present, label="present_ms", linewidth=1.2, color="#e74c3c")
     ax.plot(frames, vpt_gpu, label="total_vpt_gpu_ms", linewidth=1.1, color="#3498db")
     ax.plot(frames, mojang_fwd, label="mojang_fwd_ms", linewidth=1.0, color="#9b59b6")
-    ax.axhline(15.19, color="#2ecc71", linestyle="--", linewidth=1.2, label="Legacy Arke Target (15.19 ms)")
+    ax.axhline(15.19, color="#2ecc71", linestyle="--", linewidth=1.2, label="Legacy RenderDragon Target (15.19 ms)")
     if base_rows:
         ax.plot(
             range(len(base_rows)),

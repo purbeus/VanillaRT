@@ -1,4 +1,4 @@
-# VanillaRT / VibrantPT ABI & Rendering Contract (`docs/CONTRACT.md`)
+# VibrantPT / VibrantPT ABI & Rendering Contract (`docs/CONTRACT.md`)
 
 **Target:** Retail Minecraft Bedrock `1.26.7003.0` (`6AFF85C6_149C6000`) | **Wave:** `w85` (`v1.0.0`)
 Single source of truth across C++ ([ContractABI.h](../mod/src/ContractABI.h), [FinalPostPass.cpp](../mod/src/dxr/FinalPostPass.cpp)) and HLSL ([contract_abi.hlsli](../mod/shaders/contract_abi.hlsli), [texel_key.hlsli](../mod/shaders/texel_key.hlsli)), automatically verified on every build by [check_abi.py](../tools/check_abi.py).

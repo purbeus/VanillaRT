@@ -1,5 +1,5 @@
-#ifndef VANILLART_CONTRACT_ABI_HLSLI
-#define VANILLART_CONTRACT_ABI_HLSLI
+#ifndef VIBRANTPT_CONTRACT_ABI_HLSLI
+#define VIBRANTPT_CONTRACT_ABI_HLSLI
 
 // ============================================================================
 // CONTRACT.md §2.3 Material & Emissive Flags
@@ -268,4 +268,4 @@ uint FetchHitMaterialId(uint instanceId, uint primIndex) {
     return (g_ChunkVertices.Load(v0Off + 20u) >> 24u) & 0xFFu;
 }
 
-#endif // VANILLART_CONTRACT_ABI_HLSLI
+#endif // VIBRANTPT_CONTRACT_ABI_HLSLI

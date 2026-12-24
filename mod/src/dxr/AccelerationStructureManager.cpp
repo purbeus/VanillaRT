@@ -1,12 +1,12 @@
 #include "dxr/AccelerationStructureManager.h"
 
-#include "hook/D3D12ArkeHook.h"
+#include "hook/D3D12Runtime.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
-namespace vanillart::dxr {
+namespace vibrantpt::dxr {
 
 static std::atomic<void (*)(int32_t, int32_t, int32_t) noexcept> g_SubchunkEvictedCb{ nullptr };
 
@@ -735,7 +735,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                             mGeometryPool.IndexUsedBytes() / (1024u * 1024u),
                             mGeometryPool.IndexCapacityBytes() / (1024u * 1024u)
                         );
-                        hook::D3D12ArkeHook::LogCalibrationLine(fBuf);
+                        hook::D3D12Runtime::LogCalibrationLine(fBuf);
                     }
 
                     mPendingSubchunks[pending.key] = std::move(pending);
@@ -1086,4 +1086,4 @@ void AccelerationStructureManager::SetActiveGpuActorBlas(D3D12_GPU_VIRTUAL_ADDRE
     g_ActiveGpuActorTriCount.store(triCount, std::memory_order_release);
 }
 
-} // namespace vanillart::dxr
+} // namespace vibrantpt::dxr

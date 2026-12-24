@@ -18,7 +18,7 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
-namespace vanillart::overlay {
+namespace vibrantpt::overlay {
 
 namespace {
 
@@ -322,7 +322,7 @@ bool ImGuiOverlay::InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue
 
 void ImGuiOverlay::DrawSettingsWindow() {
     auto& store = core::SettingsStore::Instance();
-    core::VanillaRTSettings s = store.Snapshot();
+    core::VibrantPtSettings s = store.Snapshot();
     const core::TelemetrySnapshot t = store.Telemetry();
     bool changed = false;
 
@@ -475,7 +475,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 if (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary()) {
                     changed |= ImGui::Checkbox("Skip Native RenderDragon Shadows (Perf Boost)", &s.skipNativeShadows);
                     if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Omits Mojang's redundant 2048x2048x6 shadow-map worker lists\nto reclaim ~1.5-2.5 ms (VanillaRT traces its own DXR shadows).");
+                        ImGui::SetTooltip("Omits Mojang's redundant 2048x2048x6 shadow-map worker lists\nto reclaim ~1.5-2.5 ms (VibrantPT traces its own DXR shadows).");
                     }
                 }
                 changed |= ImGui::Checkbox("Unlock VSync (Uncapped FPS)", &s.unlockVsync);
@@ -597,9 +597,9 @@ void ImGuiOverlay::DrawSettingsWindow() {
                         } else if (ft.IsBenchCapturing()) {
                             ImGui::Text("Capturing %u / %u...", ft.GetBenchCapturedCount(), ft.GetBenchTargetFrames());
                         } else if (ft.HasBenchCompleted()) {
-                            ImGui::TextDisabled("Saved -> build\\standalone\\logs\\vanillart_bench.csv");
+                            ImGui::TextDisabled("Saved -> build\\standalone\\logs\\vibrantpt_bench.csv");
                         } else {
-                            ImGui::TextDisabled("-> build\\standalone\\logs\\vanillart_bench.csv");
+                            ImGui::TextDisabled("-> build\\standalone\\logs\\vibrantpt_bench.csv");
                         }
                     }
                 }
@@ -698,7 +698,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 if (ImGui::CollapsingHeader("IntegratedPBR+ & Surface Optics")) {
                     {
                         int matMode = (s.packPbrBlend <= 0.05f) ? 0 : ((s.packPbrBlend >= 0.95f) ? 2 : 1);
-                        const char* matModes[] = { "IntegratedPBR+ (Arke)", "Hybrid (IPBR+ + Pack)", "Pack MERS (Actions & Stuff)" };
+                        const char* matModes[] = { "IntegratedPBR+ (RenderDragon)", "Hybrid (IPBR+ + Pack)", "Pack MERS (Actions & Stuff)" };
                         if (ImGui::Combo("Material Source", &matMode, matModes, 3)) { s.packPbrBlend = (matMode == 0) ? 0.0f : ((matMode == 2) ? 1.0f : 0.5f); changed = true; }
                     }
                     changed |= ImGui::SliderFloat("Pack PBR/Normal Blend (0=VRT)", &s.packPbrBlend, 0.00f, 1.00f, "%.2f");
@@ -1070,7 +1070,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 ImGui::SameLine();
                 if (ImGui::Button("Export C++ Defaults")) {
                     std::string actualPath;
-                    if (biomeStore.ExportCppDefaults(std::filesystem::path(L"E:\\TMP\\vanillart_biome_defaults.h"), &actualPath)) {
+                    if (biomeStore.ExportCppDefaults(std::filesystem::path(L"E:\\TMP\\vibrantpt_biome_defaults.h"), &actualPath)) {
                         sExportStatus = "Exported: " + actualPath;
                     } else {
                         sExportStatus = "Export failed!";
@@ -1245,7 +1245,7 @@ void ImGuiOverlay::DrawSettingsWindow() {
             }
         }
         ImGui::SameLine();
-        const std::filesystem::path repoInlPath(L"C:\\Users\\kaize\\Documents\\Projects\\VanillaRT\\mod\\src\\core\\ShippingDefaults.inl");
+        const std::filesystem::path repoInlPath(L"C:\\Users\\kaize\\Documents\\Projects\\VibrantPT\\mod\\src\\core\\ShippingDefaults.inl");
         std::error_code repoEc;
         const bool repoExists = std::filesystem::exists(repoInlPath.parent_path(), repoEc);
         ImGui::BeginDisabled(!repoExists);
@@ -1427,4 +1427,4 @@ void ImGuiOverlay::Shutdown(bool processTerminating) noexcept {
     mInitialized = false;
 }
 
-} // namespace vanillart::overlay
+} // namespace vibrantpt::overlay

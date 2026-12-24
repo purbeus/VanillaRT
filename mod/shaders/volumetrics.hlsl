@@ -1,4 +1,4 @@
-// VanillaRT Stage B4v: Half-Resolution Temporal Volumetric Sun Scattering & Blocklight Mist (cs_6_5)
+// VibrantPT Stage B4v: Half-Resolution Temporal Volumetric Sun Scattering & Blocklight Mist (cs_6_5)
 #include "texel_key.hlsli"
 #include "brdf.hlsli"
 #include "ray_helpers.hlsli"

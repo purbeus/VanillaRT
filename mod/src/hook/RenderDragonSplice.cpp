@@ -16,9 +16,9 @@
 #include <cstdio>
 #include <cstring>
 
-namespace vanillart::hook {
+namespace vibrantpt::hook {
 
-void D3D12ArkeHook::ReleaseRdSpliceResources() noexcept {
+void D3D12Runtime::ReleaseRdSpliceResources() noexcept {
     for (uint32_t i = 0u; i < kRdSpliceSlots; ++i) {
         mRdSpliceRing[i].listA0.Reset();
         mRdSpliceRing[i].listA.Reset();
@@ -50,7 +50,7 @@ void D3D12ArkeHook::ReleaseRdSpliceResources() noexcept {
     mRdOutputH = 0u;
 }
 
-bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexcept {
+bool D3D12Runtime::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexcept {
     if (mDevice == nullptr || outW == 0u || outH == 0u) return false;
 
     if (!mRdSpliceFence) {
@@ -87,42 +87,42 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
             if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocA0.Get(), nullptr, IID_PPV_ARGS(&s.listA0)))) {
                 return false;
             }
-            s.listA0->SetName(L"VanillaRT_listA0");
+            s.listA0->SetName(L"VibrantPT_listA0");
             s.listA0->Close();
         }
         if (!s.listA) {
             if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocA.Get(), nullptr, IID_PPV_ARGS(&s.listA)))) {
                 return false;
             }
-            s.listA->SetName(L"VanillaRT_listA1");
+            s.listA->SetName(L"VibrantPT_listA1");
             s.listA->Close();
         }
         if (!s.listA2) {
             if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocA2.Get(), nullptr, IID_PPV_ARGS(&s.listA2)))) {
                 return false;
             }
-            s.listA2->SetName(L"VanillaRT_listA2");
+            s.listA2->SetName(L"VibrantPT_listA2");
             s.listA2->Close();
         }
         if (!s.listB) {
             if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocB.Get(), nullptr, IID_PPV_ARGS(&s.listB)))) {
                 return false;
             }
-            s.listB->SetName(L"VanillaRT_listB");
+            s.listB->SetName(L"VibrantPT_listB");
             s.listB->Close();
         }
         if (!s.listCPre) {
             if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocCPre.Get(), nullptr, IID_PPV_ARGS(&s.listCPre)))) {
                 return false;
             }
-            s.listCPre->SetName(L"VanillaRT_listCPre");
+            s.listCPre->SetName(L"VibrantPT_listCPre");
             s.listCPre->Close();
         }
         if (!s.listC) {
             if (FAILED(mDevice->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, s.allocC.Get(), nullptr, IID_PPV_ARGS(&s.listC)))) {
                 return false;
             }
-            s.listC->SetName(L"VanillaRT_listC");
+            s.listC->SetName(L"VibrantPT_listC");
             s.listC->Close();
         }
     }
@@ -217,7 +217,7 @@ bool D3D12ArkeHook::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexce
     return true;
 }
 
-bool D3D12ArkeHook::RecordRdSpliceLists(
+bool D3D12Runtime::RecordRdSpliceLists(
     ID3D12GraphicsCommandList4*     listA0,
     ID3D12GraphicsCommandList4*     listA1,
     ID3D12GraphicsCommandList4*     listA2,
@@ -434,7 +434,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     if (liveTuning.entityMotionVectors) {
         std::lock_guard<std::mutex> elk(g_EntityMotionMutex);
         entSnap = g_EntityMotionBoxes;
-        D3D12ArkeHook::NotifyEntityMotionConsumed();
+        D3D12Runtime::NotifyEntityMotionConsumed();
     }
     uint32_t subOx = 0u, subOy = 0u;
     bool useExactSubPx = false;
@@ -564,7 +564,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     if (doTel) tel.WriteTimestamp(mainList, telSlot, core::FrameTelemetry::kQ_PostTransUnp);
 
     // 3. Stage B: RayQuery cs_6_5 compute pass
-    abi::ArkeFrameResources execRes{};
+    abi::VibrantPtFrameResources execRes{};
     execRes.colortex0    = mStateTracker->ScaledColor0();
     execRes.colortex1    = mStateTracker->ScaledColor1();
     execRes.colortex2    = mStateTracker->ScaledColor2();
@@ -632,7 +632,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         uavHdr.UAV.pResource = hdrTarget;
         if (mTranslucentCb) {
             mainList->ResourceBarrier(1u, &uavHdr);
-            abi::ArkeFrameResources transRes = execRes;
+            abi::VibrantPtFrameResources transRes = execRes;
             transRes.colortex6 = mRdC6.Get();
             transRes.colortex7 = mRdC7.Get();
             transRes.depthtex0 = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
@@ -696,11 +696,11 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             g_FinalPostPass.SetStyleOverridePso(sActiveStyleFinalPostPso.Get());
         }
     }
-    abi::ArkeFrameResources postRes = execRes;
+    abi::VibrantPtFrameResources postRes = execRes;
     postRes.colortex5 = mRdOutputLdr.Get();
     if (mRdC6 && mRdC7) { postRes.colortex6 = mRdC6.Get(); postRes.colortex7 = mRdC7.Get(); }
     float frameTimeSec = 0.0f;
-    core::VanillaRTSettings postSettings{};
+    core::VibrantPtSettings postSettings{};
     int eyeMedium = 0;
     float ba[28]{};
     if (finalPostReady) {
@@ -720,7 +720,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
         opqSrv.Transition.pResource = mRdOpaqueDepthCopy.Get(); opqSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         opqSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; opqSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         mainList->ResourceBarrier(1u, &opqSrv);
-        abi::ArkeFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
+        abi::VibrantPtFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
         mGlassCompositeCb(mainList, glassRes, execRes.colortex1, mRdOpaqueDepthCopy.Get(), nullptr);
         D3D12_RESOURCE_BARRIER pG[2]{};
         pG[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; pG[0].UAV.pResource = hdrTarget;
@@ -814,7 +814,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
             opqSrv.Transition.pResource = mRdOpaqueDepthCopy.Get(); opqSrv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             opqSrv.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; opqSrv.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             listC->ResourceBarrier(1u, &opqSrv);
-            abi::ArkeFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
+            abi::VibrantPtFrameResources glassRes = execRes; glassRes.colortex5 = hdrTarget; glassRes.colortex7 = mRdC7.Get(); glassRes.depthtex0 = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
             mGlassCompositeCb(listC, glassRes, targets.deferredHdr, mRdOpaqueDepthCopy.Get(), handDepthRes);
             D3D12_RESOURCE_BARRIER pG[2]{};
             pG[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; pG[0].UAV.pResource = hdrTarget;
@@ -935,7 +935,7 @@ bool D3D12ArkeHook::RecordRdSpliceLists(
     return true;
 }
 
-void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList) {
+void D3D12Runtime::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList) {
     if (cmdList == nullptr || mStateTracker == nullptr || mStreamline == nullptr || mDevice == nullptr) {
         return;
     }
@@ -943,8 +943,8 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
     LARGE_INTEGER dxrQpcStart{};
     QueryPerformanceCounter(&dxrQpcStart);
 
-    abi::ArkeFrameResources      res{};
-    TrackedArkeStates            trackedStates{};
+    abi::VibrantPtFrameResources      res{};
+    TrackedFrameStates            trackedStates{};
     camera::CameraHistoryTracker camSnap{};
     ID3D12Resource*              tlas         = nullptr;
     camera::JitterSample         jitter{};
@@ -1102,9 +1102,9 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         }
     }
 
-    abi::ArkeFrameResources opaqueRes = res;
+    abi::VibrantPtFrameResources opaqueRes = res;
     if (hasOpaqueDepth && keepOpqD) { opaqueRes.depthtex0 = keepOpqD.Get(); }
-    abi::ArkeFrameResources execRes = opaqueRes;
+    abi::VibrantPtFrameResources execRes = opaqueRes;
     if (useScaled) {
         execRes.colortex0    = mStateTracker->ScaledColor0();
         execRes.colortex1    = mStateTracker->ScaledColor1();
@@ -1226,8 +1226,8 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
     // Zero-copy HDR target owned by FinalPostPass (DLSS-RR + CSTranslucent render directly into it)
     ID3D12Resource* hdrTarget = g_FinalPostPass.PrepareHdrTarget(mDevice, res.outputWidth, res.outputHeight);
     const bool      useZeroCopyHdr = (hdrTarget != nullptr);
-    abi::ArkeFrameResources dlssExecRes = execRes;
-    abi::ArkeFrameResources transRes    = res;
+    abi::VibrantPtFrameResources dlssExecRes = execRes;
+    abi::VibrantPtFrameResources transRes    = res;
     if (useZeroCopyHdr) {
         dlssExecRes.colortex5 = hdrTarget;
         transRes.colortex5    = hdrTarget;
@@ -1301,7 +1301,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
             ? static_cast<float>(static_cast<double>(nowQpc.QuadPart - g_PostStartQpc.QuadPart) / static_cast<double>(mQpcFreq.QuadPart))
             : 0.0f;
 
-        const core::VanillaRTSettings postSettings = core::SettingsStore::Instance().Snapshot();
+        const core::VibrantPtSettings postSettings = core::SettingsStore::Instance().Snapshot();
         const int eyeMedium = core::SettingsStore::Instance().EyeMedium();
         float ba[28]{};
         GetLiveBiomeAtmosphere(ba);
@@ -1311,7 +1311,7 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
         );
     }
 
-    // Barrier Set 3: colortex5 -> PIXEL_SHADER_RESOURCE (or saved SRV state) and restore Arke G-buffers
+    // Barrier Set 3: colortex5 -> PIXEL_SHADER_RESOURCE (or saved SRV state) and restore RenderDragon G-buffers
     mStateTracker->TransitionPreFinal(cmdList, res);
 
     if (doTs) {
@@ -1429,4 +1429,4 @@ void D3D12ArkeHook::ExecuteLightingAndDLSSRR(ID3D12GraphicsCommandList* cmdList)
 }
 
 
-} // namespace vanillart::hook
+} // namespace vibrantpt::hook

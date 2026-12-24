@@ -5,7 +5,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
-namespace vanillart::abi {
+namespace vibrantpt::abi {
 
 inline constexpr uint32_t kAbiVersion = 2u;
 
@@ -246,7 +246,7 @@ struct DIReservoir {                // 32 bytes per pixel
 static_assert(sizeof(DIReservoir) == 32, "DIReservoir ABI mismatch with CONTRACT.md §4.2");
 
 // ============================================================================
-// Arke / Iris Render Targets Discovered via D3D12 Hooking
+// RenderDragon / Iris Render Targets Discovered via D3D12 Hooking
 // ============================================================================
 enum class FrameBufferSlot : uint32_t {
     Colortex0 = 0, // RGBA16F internal - Noisy HDR radiance (written by DXR CS)
@@ -259,7 +259,7 @@ enum class FrameBufferSlot : uint32_t {
     Count
 };
 
-struct ArkeFrameResources {
+struct VibrantPtFrameResources {
     ID3D12Resource* colortex0 = nullptr;
     ID3D12Resource* colortex1 = nullptr;
     ID3D12Resource* colortex2 = nullptr;
@@ -289,4 +289,4 @@ struct ArkeFrameResources {
     }
 };
 
-} // namespace vanillart::abi
+} // namespace vibrantpt::abi
