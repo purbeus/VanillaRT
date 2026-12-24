@@ -112,13 +112,17 @@ float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, o
         }
     }
 
-    float3 hitRel = hitWorld - g_CameraPos.xyz + (isFoliage ? float3(0.0, 0.18, 0.0) : (hitNormal * 0.03));
+    float3 hitRel = hitWorld - g_CameraPos.xyz + (isFoliage ? (hitNormal * 0.08 + float3(0.0, 0.04, 0.0)) : (hitNormal * 0.03));
     float3 sunDir = normalize(g_SunDir.xyz);
-    float  ndotl  = isFoliage ? max(abs(dot(hitNormal, sunDir)), 0.38) : saturate(dot(hitNormal, sunDir));
+    float  ndotl  = isFoliage
+        ? (max(dot(hitNormal, sunDir), 0.0) + max(-dot(hitNormal, sunDir), 0.0) * 0.28)
+        : saturate(dot(hitNormal, sunDir));
     float3 irrad  = 0.0;
     float  sunVis = 0.0;
     if (ndotl > 0.001 && (g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-        sunVis = TraceOpaqueShadowVisibility(hitRel, sunDir, 0.01, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+        sunVis = isFoliage
+            ? TraceShadowVisibility(hitRel, sunDir, 0.04, 200.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, HasRealBlockAtlas())
+            : TraceOpaqueShadowVisibility(hitRel, sunDir, 0.01, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
         float cScale = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
         irrad += g_SunRadiance.rgb * (ndotl * sunVis * cScale);
     }
@@ -159,8 +163,12 @@ float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, o
     float hSky = saturate(hitNormal.y * 0.5 + 0.5);
     outSkyVis = sunVis;
     if (isFoliage) {
-        float3 skyAmb = (g_SkyHorizon.rgb * 0.22 + g_SkyZenith.rgb * 0.30) * max(outSkyVis, 0.35);
-        return max(irrad, skyAmb * 0.45) + skyAmb * 0.20 + float3(0.008, 0.008, 0.008);
+        uint fSlot = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hitWorld, float3(0.0, 1.0, 0.0), 2u), g_TableMask, 4u);
+        float fSky = (fSlot != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[fSlot].age16_lastFrame16) > 0u)
+            ? UnpackSkyVis(g_TexelCache[fSlot].age16_lastFrame16) : 0.0;
+        outSkyVis = max(sunVis, fSky);
+        float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.16 + g_SkyHorizon.rgb * 0.10, hSky) * outSkyVis;
+        return irrad + skyAmb + float3(0.006, 0.006, 0.006);
     }
     float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18 + g_SkyHorizon.rgb * 0.10, hSky) * outSkyVis;
     return irrad + skyAmb + float3(0.004, 0.004, 0.004);

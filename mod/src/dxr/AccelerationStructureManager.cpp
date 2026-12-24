@@ -145,8 +145,8 @@ bool AccelerationStructureManager::Initialize(ID3D12Device* device, const BlasBu
     const auto initSettings = core::SettingsStore::Instance().Snapshot();
     const bool isLowVram = initSettings.simulate4GbVram || (vramBudgetMb > 0u && vramBudgetMb <= 5120u);
     interop::InteropHost::Instance().SetVramTier(isLowVram ? 1u : 0u);
-    const uint32_t vertPoolBytes  = isLowVram ? (64u * 1024u * 1024u)  : (160u * 1024u * 1024u);
-    const uint32_t idxPoolBytes   = isLowVram ? (32u * 1024u * 1024u)  : (80u * 1024u * 1024u);
+    const uint32_t vertPoolBytes  = isLowVram ? (64u * 1024u * 1024u)  : (224u * 1024u * 1024u);
+    const uint32_t idxPoolBytes   = isLowVram ? (32u * 1024u * 1024u)  : (96u * 1024u * 1024u);
     const uint32_t stagePoolBytes = isLowVram ? (8u * 1024u * 1024u)   : (16u * 1024u * 1024u);
     mBlasFreePoolMaxCount         = isLowVram ? 96u : 256u;
     mBlasFreePoolMaxBytes         = isLowVram ? (16ull * 1024ull * 1024ull) : (48ull * 1024ull * 1024ull);
@@ -612,6 +612,47 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
                     ent.blas    = mSharedEntityBlas;
                     ent.hasMesh = true;
                     it = mPendingEntities.erase(it);
+                }
+            }
+        }
+
+        // Proactive far-subchunk eviction whenever vpool exceeds 85% so urgent nearby BLAS builds never hit vpool exhaustion
+        const uint32_t vCap = mGeometryPool.VertexCapacityBytes();
+        if (vCap > 0u && mGeometryPool.VertexUsedBytes() > (vCap / 100u) * 85u && mSubchunks.size() > 64u) {
+            std::vector<RankedPending> farList;
+            farList.reserve(mSubchunks.size());
+            for (const auto& [ek, erec] : mSubchunks) {
+                (void)erec;
+                const float edx = static_cast<float>(ek.cx * 16 + 8) - camX;
+                const float edy = static_cast<float>(ek.cy * 16 + 8) - camY;
+                const float edz = static_cast<float>(ek.cz * 16 + 8) - camZ;
+                const float ed2 = edx * edx + edy * edy + edz * edz;
+                if (ed2 > 96.0f * 96.0f) {
+                    farList.push_back(RankedPending{ ek, ed2 });
+                }
+            }
+            const size_t evictCount = std::min<size_t>(farList.size(), 24u);
+            if (evictCount > 0u) {
+                std::partial_sort(
+                    farList.begin(),
+                    farList.begin() + static_cast<ptrdiff_t>(evictCount),
+                    farList.end(),
+                    [](const RankedPending& a, const RankedPending& b) { return a.distSq > b.distSq; }
+                );
+                for (size_t ei = 0; ei < evictCount; ++ei) {
+                    auto eit = mSubchunks.find(farList[ei].key);
+                    if (eit != mSubchunks.end()) {
+                        for (size_t si = 0; si < 3; ++si) {
+                            if (eit->second.hasSlice[si]) {
+                                RetireBlasEntry(eit->second.slices[si]);
+                            }
+                        }
+                        mSubchunks.erase(eit);
+                        mGeometryPool.RemoveSubchunkEmissiveLights(farList[ei].key);
+                        if (auto cb = g_SubchunkEvictedCb.load(std::memory_order_acquire); cb != nullptr) {
+                            cb(farList[ei].key.cx, farList[ei].key.cy, farList[ei].key.cz);
+                        }
+                    }
                 }
             }
         }

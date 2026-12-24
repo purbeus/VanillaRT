@@ -1,5 +1,6 @@
 #include "RuntimeBridge.h"
 #include "core/LogDir.h"
+#include "interop/BedrockHostApiV1.h"
 #include "interop/InteropHost.h"
 #include "standalone/BedrockOffsets.h"
 #include "standalone/StandaloneWorldAdapter.h"
@@ -23,6 +24,22 @@ std::string                    g_LogPath;
 std::string                    g_CrashLogPath;
 char                           g_CrashLogPathBuf[MAX_PATH]{ "vibrantpt_crash.log" };
 vibrantpt::RuntimeBridge*      g_RuntimeBridge = nullptr;
+
+const BedrockHostApiV1* QueryHostApiV1() noexcept {
+    static std::atomic<const BedrockHostApiV1*> sCached{ nullptr };
+    const BedrockHostApiV1* p = sCached.load(std::memory_order_acquire);
+    if (p != nullptr) return p;
+    HMODULE hHost = GetModuleHandleW(L"BedrockInjector.dll");
+    if (hHost == nullptr) return nullptr;
+    auto fn = reinterpret_cast<PFN_BedrockInjector_QueryHostApiV1>(GetProcAddress(hHost, "BedrockInjector_QueryHostApiV1"));
+    if (fn == nullptr) return nullptr;
+    p = fn(BEDROCK_HOST_API_ABI_V1);
+    if (p != nullptr && p->abiVersion == BEDROCK_HOST_API_ABI_V1) {
+        sCached.store(p, std::memory_order_release);
+        return p;
+    }
+    return nullptr;
+}
 
 bool IsProcessTerminatingStandalone() noexcept {
     using RtlDllShutdownInProgressFn = BOOLEAN(NTAPI*)();
@@ -132,6 +149,10 @@ LONG CALLBACK StandaloneVehHandler(PEXCEPTION_POINTERS info) noexcept {
 }
 
 void WriteStandaloneLog(const char* level, const char* msg) noexcept {
+    if (const BedrockHostApiV1* host = QueryHostApiV1(); host != nullptr && host->LogMessage != nullptr) {
+        host->LogMessage("VPT", level ? level : "INFO", msg ? msg : "");
+        return;
+    }
     std::lock_guard<std::mutex> lock(g_LogMutex);
     EnsureLogPath();
     HANDLE hFile = CreateFileA(
@@ -211,7 +232,7 @@ void LogHostPeMetadata() noexcept {
 DWORD WINAPI StandaloneInitThread(LPVOID param) {
     HMODULE hMod = static_cast<HMODULE>(param);
 
-    {
+    if (const BedrockHostApiV1* host = QueryHostApiV1(); host == nullptr || host->LogMessage == nullptr) {
         std::lock_guard<std::mutex> lock(g_LogMutex);
         EnsureLogPath();
         HANDLE hTrunc = CreateFileA(
@@ -269,13 +290,30 @@ DWORD WINAPI StandaloneInitThread(LPVOID param) {
 
 } // namespace
 
+extern "C" void VibrantPtBeginSehProbe() noexcept {
+    g_StandaloneSehProbeDepth.fetch_add(1, std::memory_order_relaxed);
+    if (const BedrockHostApiV1* h = QueryHostApiV1(); h != nullptr && h->BeginSehProbe != nullptr) {
+        h->BeginSehProbe();
+    }
+}
+
+extern "C" void VibrantPtEndSehProbe() noexcept {
+    if (const BedrockHostApiV1* h = QueryHostApiV1(); h != nullptr && h->EndSehProbe != nullptr) {
+        h->EndSehProbe();
+    }
+    g_StandaloneSehProbeDepth.fetch_sub(1, std::memory_order_relaxed);
+}
+
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReasonForCall, LPVOID lpReserved) {
     switch (ulReasonForCall) {
     case DLL_PROCESS_ATTACH: {
         DisableThreadLibraryCalls(hModule);
         g_SelfModule = hModule;
         EnsureLogPath();
-        g_VehHandle  = AddVectoredExceptionHandler(1u, &StandaloneVehHandler);
+        // Skip duplicate VEH when priority-5 BedrockInjector.dll owns the unified VEH crash logger
+        if (GetModuleHandleW(L"BedrockInjector.dll") == nullptr) {
+            g_VehHandle = AddVectoredExceptionHandler(1u, &StandaloneVehHandler);
+        }
         HANDLE hThread = CreateThread(nullptr, 0u, &StandaloneInitThread, hModule, 0u, nullptr);
         if (hThread != nullptr) {
             CloseHandle(hThread);

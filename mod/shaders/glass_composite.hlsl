@@ -49,14 +49,18 @@ float3 ShadeHitG(float3 hitWorld, float3 hitN, float hitDist, out float outSkyVi
         }
         if (shHits > 0u) { float invH = rcp(float(shHits)); outSkyVis = shSky * invH; return shSum * invH + float3(0.012, 0.011, 0.010); }
     }
-    float3 hitRel = (hitWorld - g_CameraPos.xyz) + (isFoliage ? float3(0.0, 0.18, 0.0) : (hitN * max(0.03, hitDist * 0.0012)));
+    float3 hitRel = (hitWorld - g_CameraPos.xyz) + (isFoliage ? (hitN * 0.08 + float3(0.0, 0.04, 0.0)) : (hitN * max(0.03, hitDist * 0.0012)));
     float3 irrad = 0.0; float sunVis = 0.0;
     if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
         float3 sunDir = normalize(g_SunDir.xyz);
-        float  ndl    = isFoliage ? max(abs(dot(hitN, sunDir)), 0.38) : saturate(dot(hitN, sunDir));
+        float  ndl    = isFoliage
+            ? (max(dot(hitN, sunDir), 0.0) + max(-dot(hitN, sunDir), 0.0) * 0.28)
+            : saturate(dot(hitN, sunDir));
         if (ndl > 0.001) {
             float cS = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
-            sunVis = TraceOpaqueShadowVisibility(hitRel, sunDir, 0.02, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
+            sunVis = isFoliage
+                ? TraceShadowVisibility(hitRel, sunDir, 0.04, 200.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, HasRealBlockAtlas())
+                : TraceOpaqueShadowVisibility(hitRel, sunDir, 0.02, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
             irrad += g_SunRadiance.rgb * (ndl * sunVis * cS);
         }
     }
@@ -88,8 +92,9 @@ float3 ShadeHitG(float3 hitWorld, float3 hitN, float hitDist, out float outSkyVi
     float pSky = 0.0; float3 sh = ProbeSharcG(hitWorld, isFoliage ? float3(0.0, 1.0, 0.0) : hitN, pSky);
     outSkyVis = max(pSky, sunVis);
     if (isFoliage) {
-        float3 skyAmb = (g_SkyHorizon.rgb * 0.22 + g_SkyZenith.rgb * 0.30) * max(outSkyVis, 0.35);
-        return max(irrad + sh * 0.55, skyAmb * 0.45) + skyAmb * 0.20 + float3(0.012, 0.011, 0.010);
+        float hSky = saturate(hitN.y * 0.5 + 0.5);
+        float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.16 + g_SkyHorizon.rgb * 0.10, hSky) * outSkyVis;
+        return irrad + max(sh * 0.45, skyAmb) + float3(0.008, 0.008, 0.008);
     }
     return max(irrad + sh * 0.65, float3(0.005, 0.005, 0.006));
 }

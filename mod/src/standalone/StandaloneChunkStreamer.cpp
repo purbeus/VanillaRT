@@ -11,6 +11,8 @@
 #include <atomic>
 
 extern "C" std::atomic<int> g_StandaloneSehProbeDepth;
+extern "C" void VibrantPtBeginSehProbe() noexcept;
+extern "C" void VibrantPtEndSehProbe() noexcept;
 #include "core/LogDir.h"
 #include <algorithm>
 #include <cmath>
@@ -601,13 +603,13 @@ int32_t DiscoverSerIdOffsetSafe(const void* blkPtr, int32_t& outFirstHitOff, uin
     outFirstHitOff  = -1;
     outBestMapCount = 0u;
     if (blkPtr == nullptr) return -1;
-    ::g_StandaloneSehProbeDepth.fetch_add(1, std::memory_order_relaxed);
+    ::VibrantPtBeginSehProbe();
     const auto* blk = static_cast<const uint8_t*>(blkPtr);
     for (uint32_t off = 120u; off <= 448u; off += 8u) {
         __try {
             const uint8_t* sv = nullptr;
             if (ProbeCompoundTagAtNoSeh(blk + off, 8u, sv)) {
-                ::g_StandaloneSehProbeDepth.fetch_sub(1, std::memory_order_relaxed);
+                ::VibrantPtEndSehProbe();
                 return static_cast<int32_t>(off);
             }
             // Track any plausible MSVC std::map header for diagnostics if exact match fails
@@ -622,7 +624,7 @@ int32_t DiscoverSerIdOffsetSafe(const void* blkPtr, int32_t& outFirstHitOff, uin
         } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
     }
-    ::g_StandaloneSehProbeDepth.fetch_sub(1, std::memory_order_relaxed);
+    ::VibrantPtEndSehProbe();
     return -1;
 }
 
@@ -1386,17 +1388,23 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
 
 bool TryCallGetExistingChunkRaw(void* chunkSrc, std::shared_ptr<void>* outPtr, int32_t cx, int32_t cz, uint32_t vidx) noexcept {
     if (chunkSrc == nullptr || outPtr == nullptr) return false;
+    ::VibrantPtBeginSehProbe();
+    bool ok = false;
     __try {
         void* const* vtbl = *reinterpret_cast<void* const* const*>(chunkSrc);
-        if (vtbl == nullptr) return false;
-        auto fn = reinterpret_cast<FnGetExistingChunk>(vtbl[vidx]);
-        if (fn == nullptr) return false;
-        const int32_t cp[2]{ cx, cz };
-        fn(chunkSrc, outPtr, cp);
-        return true;
+        if (vtbl != nullptr) {
+            auto fn = reinterpret_cast<FnGetExistingChunk>(vtbl[vidx]);
+            if (fn != nullptr) {
+                const int32_t cp[2]{ cx, cz };
+                fn(chunkSrc, outPtr, cp);
+                ok = true;
+            }
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        ok = false;
     }
+    ::VibrantPtEndSehProbe();
+    return ok;
 }
 
 std::shared_ptr<void> SafeGetExistingChunk(void* chunkSrc, int32_t cx, int32_t cz, uint32_t vidx) noexcept {
