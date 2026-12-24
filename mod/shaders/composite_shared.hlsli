@@ -238,13 +238,14 @@ float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float 
     float fog = 0.0;
     const bool lodUnifiedFog = (g_ArtStyleC.x > 1.0);
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
-        float fogStart = max(g_FogParams.x, 24.0);
         if (lodUnifiedFog) {
-            // Unified continuous exponential aerial perspective spanning native -> BedrockLOD horizon
+            // Exact unified exponential aerial perspective (shared fogStart + rainFogBoost + biomeFogScale with FinalPostPass!)
+            float fogStart   = max(g_ArtStyleC.z, 48.0);
             float aerialDens = max(g_ArtStyleC.y, 0.0) * clamp(g_BiomeFogParams.w, 0.40, 1.80);
             float df = 1.0 - exp(-max(distToCam - fogStart, 0.0) * aerialDens);
             fog = max(fog, clamp(df, 0.0, 0.90) * outdoor);
         } else {
+            float fogStart = max(g_FogParams.x, 24.0);
             float df = smoothstep(fogStart, fogStart + 185.0, distToCam);
             fog = max(fog, df * df * saturate(g_FogParams.y * g_BiomeFogParams.w) * outdoor);
         }
@@ -252,7 +253,8 @@ float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float 
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_GROUND_FOG) != 0u) {
         float hm = 1.0 - smoothstep(56.0, 56.0 + max(g_BiomeMistGradeParams.y * 2.5, 16.0), worldPos.y);
         float dm = smoothstep(max(g_FogParams.z, 8.0), max(g_FogParams.z, 8.0) + 96.0, distToCam);
-        fog = max(fog, saturate(hm * dm * saturate(g_FogParams.w * max(g_BiomeMistGradeParams.x, 0.0) * 1.45) * outdoor));
+        float gTaper = lodUnifiedFog ? (1.0 - smoothstep(max(g_ArtStyleC.z, 32.0), max(g_ArtStyleC.w, 64.0), distToCam)) : 1.0;
+        fog = max(fog, saturate(hm * dm * gTaper * saturate(g_FogParams.w * max(g_BiomeMistGradeParams.x, 0.0) * 1.45) * outdoor));
     }
     float nightMist = saturate((-g_SunRadiance.w - 0.01) / 0.14) * outdoor;
     if (nightMist > 0.01) {

@@ -731,6 +731,55 @@ bool D3D12Runtime::RecordRdSpliceLists(
         pG[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
         mainList->ResourceBarrier(2u, pG);
     }
+    // Helper: synchronously hand the exact GPU-frame camSnap & environment to BedrockLOD right before RecordLodPasses
+    // so distant LOD terrain renders with 0-frame lag and sub-pixel matrix parity during fast camera pans.
+    auto syncLodCameraAndEnv = [&]() noexcept {
+        abi::FrameConstants lodFc{};
+        camSnap.FillFrameConstants(lodFc, camera::JitterSample{}, frameIdx,
+                                   targets.width, targets.height, targets.width, targets.height, 0u);
+        BedrockLodFrameInputV1 lodIn{};
+        lodIn.structSize = sizeof(BedrockLodFrameInputV1);
+        lodIn.abiVersion = BEDROCK_MOD_INTEROP_ABI_V1;
+        std::memcpy(lodIn.viewMatrix, camSnap.View(), sizeof(lodIn.viewMatrix));
+        std::memcpy(lodIn.projMatrixUnjittered, camSnap.Proj(), sizeof(lodIn.projMatrixUnjittered));
+        std::memcpy(lodIn.cameraPos, camSnap.CameraPos(), sizeof(lodIn.cameraPos));
+        lodIn.nearPlane       = camSnap.NearPlane();
+        lodIn.farPlane        = camSnap.FarPlane();
+        lodIn.fovRadians      = camSnap.FovRadians();
+        lodIn.aspectRatio     = (targets.height > 0u)
+            ? (static_cast<float>(targets.width) / static_cast<float>(targets.height))
+            : camSnap.AspectRatio();
+        lodIn.depthInverted   = camSnap.IsDepthInverted() ? 1u : 0u;
+        const auto curTel     = core::SettingsStore::Instance().Telemetry();
+        lodIn.dimensionId     = curTel.activeDimensionId;
+        lodIn.sunDir[0]       = lodFc.sunDir[0];
+        lodIn.sunDir[1]       = lodFc.sunDir[1];
+        lodIn.sunDir[2]       = lodFc.sunDir[2];
+        lodIn.sunRadiance[0]  = lodFc.sunRadiance[0];
+        lodIn.sunRadiance[1]  = lodFc.sunRadiance[1];
+        lodIn.sunRadiance[2]  = lodFc.sunRadiance[2];
+        lodIn.sunElevationSin = lodFc.sunRadiance[3];
+        lodIn.skyZenith[0]    = lodFc.skyZenith[0];
+        lodIn.skyZenith[1]    = lodFc.skyZenith[1];
+        lodIn.skyZenith[2]    = lodFc.skyZenith[2];
+        lodIn.rainLevel       = lodFc.skyZenith[3];
+        lodIn.skyHorizon[0]   = lodFc.skyHorizon[0];
+        lodIn.skyHorizon[1]   = lodFc.skyHorizon[1];
+        lodIn.skyHorizon[2]   = lodFc.skyHorizon[2];
+        lodIn.fogColor[0]     = lodFc.skyHorizon[0];
+        lodIn.fogColor[1]     = lodFc.skyHorizon[1];
+        lodIn.fogColor[2]     = lodFc.skyHorizon[2];
+        lodIn.timeOfDayNorm   = lodFc.skyHorizon[3];
+        lodIn.thunderLevel    = curTel.activeThunderLevel;
+        lodIn.detectedNativeRenderDistBlocks = std::clamp(interop::InteropHost::Instance().DetectedNativeDistBlocks(), 96.0f, 1024.0f);
+        lodIn.vramTier        = (postSettings.simulate4GbVram || interop::InteropHost::Instance().VramTier() != 0u) ? 1u : 0u;
+        lodIn.preExposure     = 0.31f;
+        lodIn.frameIndex      = frameIdx;
+        lodIn.frameTimeSec    = frameTimeSec;
+        lodIn.bypassToNativeVv = 0u;
+        interop::InteropHost::Instance().NotifyCameraAndEnv(lodIn);
+    };
+
     if (!hasForwardSplice && finalPostReady) {
         if (mRdC6 && mRdC7) {
             D3D12_RESOURCE_BARRIER c67ToSrv[2]{};
@@ -745,6 +794,7 @@ bool D3D12Runtime::RecordRdSpliceLists(
         }
         BedrockLodOutputsV1 lodOutF1{};
         if (interop::InteropHost::Instance().HasProvider()) {
+            syncLodCameraAndEnv();
             BedrockLodRenderContextV1 lodCtx{};
             lodCtx.structSize             = sizeof(BedrockLodRenderContextV1);
             lodCtx.abiVersion             = BEDROCK_MOD_INTEROP_ABI_V1;
@@ -863,6 +913,7 @@ bool D3D12Runtime::RecordRdSpliceLists(
         if (finalPostReady) {
             BedrockLodOutputsV1 lodOutFwd{};
             if (interop::InteropHost::Instance().HasProvider()) {
+                syncLodCameraAndEnv();
                 BedrockLodRenderContextV1 lodCtx{};
                 lodCtx.structSize             = sizeof(BedrockLodRenderContextV1);
                 lodCtx.abiVersion             = BEDROCK_MOD_INTEROP_ABI_V1;

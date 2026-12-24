@@ -1871,6 +1871,30 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
                 WriteCalibrationLine(rsk);
             }
 
+            static std::atomic<uint32_t> sNoGbufWorldFrames{ 0u };
+            static std::atomic<bool>     sLoggedSimpleFancy{ false };
+            static uint64_t              sLastResetEpochSf = 0ull;
+            const uint64_t curEpochSf = D3D12Runtime::WorldResetEpoch();
+            if (curEpochSf != sLastResetEpochSf) {
+                sLastResetEpochSf = curEpochSf;
+                sNoGbufWorldFrames.store(0u, std::memory_order_relaxed);
+                sLoggedSimpleFancy.store(false, std::memory_order_relaxed);
+                core::SettingsStore::Instance().SetSimpleFancyModeDetected(false);
+            }
+            if (camReady && hasGbuf) {
+                if (sNoGbufWorldFrames.exchange(0u, std::memory_order_relaxed) > 0u ||
+                    sLoggedSimpleFancy.exchange(false, std::memory_order_relaxed)) {
+                    core::SettingsStore::Instance().SetSimpleFancyModeDetected(false);
+                }
+            } else if (camReady && !hasGbuf && NumCommandLists >= 16u) {
+                const uint32_t nsf = sNoGbufWorldFrames.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                if (nsf == 60u && !sLoggedSimpleFancy.exchange(true, std::memory_order_acq_rel)) {
+                    const char* sfMsg = "[RD_MODE] Vibrant Visuals MRTs absent — world is running in Simple/Fancy graphics mode; check Video Settings or World Resource Packs";
+                    WriteCalibrationLine(sfMsg);
+                    LogInfoLine(sfMsg);
+                    core::SettingsStore::Instance().SetSimpleFancyModeDetected(true);
+                }
+            }
             if (NumCommandLists >= 16u) {
                 // w49: Any unspliced world-scale batch must disarm skipping so preHudLdr can re-lock after resize
                 RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false);
@@ -3718,6 +3742,7 @@ void D3D12Runtime::TriggerWorldReset(const char* reason) noexcept {
     g_WorldResetEpoch.fetch_add(1ull, std::memory_order_acq_rel);
     dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
     RenderDragonFrontend::Instance().ResetTargets();
+    core::SettingsStore::Instance().SetSimpleFancyModeDetected(false);
     if (cb) {
         cb();
     }

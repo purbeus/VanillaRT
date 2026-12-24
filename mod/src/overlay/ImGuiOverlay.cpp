@@ -406,6 +406,10 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 "Output: %ux%u -> %ux%u (Set Bedrock VV Resolution to 100%% for Native %s)",
                 t.outputW, t.outputH, t.swapW, t.swapH, (t.swapH >= 2160u) ? "4K" : "Resolution");
         }
+        if (core::SettingsStore::Instance().SimpleFancyModeDetected()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.25f, 1.0f),
+                "Vibrant Visuals MRTs absent (Simple/Fancy graphics mode — check Video Settings or World Resource Packs)");
+        }
         char vramLbl[96]{};
         std::snprintf(vramLbl, sizeof(vramLbl), "VRAM: %u / %u MB", t.vramUsageMb, t.vramBudgetMb);
         ImGui::ProgressBar(vramFrac, ImVec2(-1.0f, 0.0f), vramLbl);

@@ -111,6 +111,8 @@ public:
 
     void OnPresent(uint32_t frameIndex) noexcept;
     void OnBeforeResize() noexcept;
+    // Resets ONLY locked target pointers + per-frame latches; intentionally preserves mRtvToResource /
+    // mDsvToResource / mKnownResources across world switches so reused MRT heaps re-lock on frame 1.
     void ResetTargets() noexcept { OnBeforeResize(); }
     void ResetForMenuExit() noexcept;
 

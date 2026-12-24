@@ -250,8 +250,9 @@ struct TelemetrySnapshot {
     double   cpuPreDxrMs    = 0.0;
     double   cpuDxrMs       = 0.0;
     double   cpuPresentMs   = 0.0;
-    float    detectedNativeChunks = 16.0f;
-    bool     lodProviderConnected = false;
+    float    detectedNativeChunks     = 16.0f;
+    bool     lodProviderConnected     = false;
+    bool     simpleFancyModeDetected  = false;
     double   streamerMs     = 0.0;
     double   cpuReflexMs    = 0.0;
     double   cpuHooksMs     = 0.0;
@@ -322,6 +323,10 @@ public:
     void SetEyeMedium(int medium) noexcept { mEyeMedium.store(medium, std::memory_order_relaxed); }
     [[nodiscard]] int EyeMedium() const noexcept { return mEyeMedium.load(std::memory_order_relaxed); }
 
+    /// Set when world camera is active for >=60 frames without Vibrant Visuals MRTs (Simple/Fancy mode).
+    void SetSimpleFancyModeDetected(bool v) noexcept { mSimpleFancyModeDetected.store(v, std::memory_order_relaxed); }
+    [[nodiscard]] bool SimpleFancyModeDetected() const noexcept { return mSimpleFancyModeDetected.load(std::memory_order_relaxed); }
+
     /// One-click CSV benchmark trigger from the F8 overlay.
     void RequestBenchmark(uint32_t frames = 300u, float delaySec = 0.0f) noexcept {
         mBenchRequestDelayMs.store(
@@ -361,6 +366,7 @@ private:
     std::atomic<uint32_t> mBenchRequestDelayMs{ 0u };
     std::atomic<bool>     mStripVanillaVertexAO{ true };
     std::atomic<bool>     mEndFlashRequest{ false };
+    std::atomic<bool>     mSimpleFancyModeDetected{ false };
     char                  mBiomeName[64]{ "unknown" };
     int                   mDimensionId  = 0;
     float                 mRainLevel    = 0.0f;
