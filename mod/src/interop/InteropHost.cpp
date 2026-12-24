@@ -35,6 +35,10 @@ void InteropHost::UnregisterProvider(const BedrockLodProviderV1* provider) noexc
     if (!mHasProvider.load(std::memory_order_acquire)) return;
     if (provider == nullptr || mProvider.userData == provider->userData) {
         mHasProvider.store(false, std::memory_order_release);
+        mLodActive.store(false, std::memory_order_release);
+        mLodMaxDistBlocks.store(0.0f, std::memory_order_relaxed);
+        mLodFogDensity.store(0.0f, std::memory_order_relaxed);
+        mLodFadeStartBlocks.store(0.0f, std::memory_order_relaxed);
         mProvider = {};
     }
 }
@@ -94,6 +98,7 @@ void InteropHost::NotifyBlockChanged(int32_t bx, int32_t by, int32_t bz, void* c
 }
 
 void InteropHost::NotifyWorldReset(int32_t newDimensionId) noexcept {
+    mLodActive.store(false, std::memory_order_release);
     if (!mHasProvider.load(std::memory_order_acquire)) return;
     BedrockLodProviderV1 snap{};
     {
@@ -124,9 +129,19 @@ bool InteropHost::RecordLodPasses(
         if (!mHasProvider.load(std::memory_order_acquire)) return false;
         snap = mProvider;
     }
-    if (snap.RecordLodPasses == nullptr) return false;
+    if (snap.RecordLodPasses == nullptr) {
+        mLodActive.store(false, std::memory_order_release);
+        return false;
+    }
     snap.RecordLodPasses(snap.userData, device, cmdList, &ctx, &out);
-    return (out.hasValidOutput != 0u && out.lodColor != nullptr && out.lodLinearDepth != nullptr);
+    const bool ok = (out.hasValidOutput != 0u && out.lodColor != nullptr && out.lodLinearDepth != nullptr);
+    mLodActive.store(ok, std::memory_order_release);
+    if (ok) {
+        mLodFadeStartBlocks.store(out.fadeStartBlocks, std::memory_order_relaxed);
+        mLodMaxDistBlocks.store(out.maxLodDistBlocks, std::memory_order_relaxed);
+        mLodFogDensity.store(out.fogDensity, std::memory_order_relaxed);
+    }
+    return ok;
 }
 
 void InteropHost::DrawLodImGuiSection(const BedrockLodUiApiV1* ui) noexcept {

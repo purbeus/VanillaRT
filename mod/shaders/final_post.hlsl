@@ -1207,23 +1207,25 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 float lodWeight = 0.0;
                 if (natSky) {
                     // Beyond native chunk disk, LOD terrain replaces sky seamlessly
-                    lodWeight = smoothstep(fadeStart * 0.65, fadeStart, lodDist);
-                } else if (natDist >= fadeStart && lodDist >= fadeStart * 0.75) {
-                    // Radial IGN-dithered crossfade across [fadeStart, fadeEnd] to eliminate chunk-edge seam wall
+                    lodWeight = smoothstep(fadeStart * 0.55, fadeStart * 0.95, lodDist);
+                } else if (natDist >= fadeStart && lodDist >= fadeStart * 0.70) {
+                    // Extended radial IGN-dithered crossfade across [fadeStart, fadeEnd] to eliminate chunk-edge seam wall
                     float ign = frac(52.9829189 * frac(dot(float2(px), float2(0.06711056, 0.00583715))));
                     float bandT = saturate((natDist - fadeStart) * rcp(max(fadeEnd - fadeStart, 1.0)));
-                    lodWeight = smoothstep(0.0, 1.0, saturate(bandT + (ign - 0.5) * 0.35));
+                    lodWeight = smoothstep(0.0, 1.0, saturate(bandT + (ign - 0.5) * 0.40));
                     if (natDist < lodDist - 12.0 && bandT < 0.85) {
                         lodWeight *= bandT;
                     }
                 }
 
                 if (lodWeight > 0.001) {
-                    float3 lodHdr = max(g_LodColor.Load(int3(px, 0)).rgb, 0.0);
-                    float  fogT   = 1.0 - exp(-max(lodDist - fadeStart, 0.0) * max(g_LodParams.w, 0.0001));
-                    float  horT   = smoothstep(maxDist * 0.72, maxDist, lodDist);
-                    float3 fogCol = (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : hdr;
-                    lodHdr = lerp(lodHdr, fogCol, saturate(max(fogT * 0.82, horT)));
+                    // Exact unified exponential aerial-perspective fog parity with ApplyOutdoorFog
+                    float3 lodHdr   = max(g_LodColor.Load(int3(px, 0)).rgb, 0.0);
+                    float  fogStart = max(g_LodFogColor.a, 16.0);
+                    float  fogT     = clamp(1.0 - exp(-max(lodDist - fogStart, 0.0) * max(g_LodParams.w, 0.0)), 0.0, 0.90);
+                    float  horT     = smoothstep(maxDist * 0.76, maxDist, lodDist);
+                    float3 fogCol   = (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : hdr;
+                    lodHdr = lerp(lodHdr, fogCol, saturate(max(fogT, horT)));
                     hdr    = lerp(hdr, lodHdr, lodWeight);
                 }
             }

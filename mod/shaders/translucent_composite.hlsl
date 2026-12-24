@@ -147,9 +147,17 @@ float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
     float3 bFogTint = g_BiomeFogParams.rgb * rcp(bFogLuma);
     fogCol = lerp(fogCol, fogCol * bFogTint, 0.22 * dayMidW);
     float fogF = 0.0;
+    const bool lodUnifiedFog = (g_ArtStyleC.x > 1.0);
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
-        float df = smoothstep(max(g_FogParams.x, 24.0), max(g_FogParams.x, 24.0) + 185.0, dist);
-        fogF = max(fogF, df * df * saturate(g_FogParams.y * g_BiomeFogParams.w) * outdoor);
+        float fogStart = max(g_FogParams.x, 24.0);
+        if (lodUnifiedFog) {
+            float aerialDens = max(g_ArtStyleC.y, 0.0) * clamp(g_BiomeFogParams.w, 0.40, 1.80);
+            float df = 1.0 - exp(-max(dist - fogStart, 0.0) * aerialDens);
+            fogF = max(fogF, clamp(df, 0.0, 0.90) * outdoor);
+        } else {
+            float df = smoothstep(fogStart, fogStart + 185.0, dist);
+            fogF = max(fogF, df * df * saturate(g_FogParams.y * g_BiomeFogParams.w) * outdoor);
+        }
     }
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_GROUND_FOG) != 0u) {
         float hm = 1.0 - smoothstep(56.0, 56.0 + max(g_BiomeMistGradeParams.y * 2.5, 16.0), wPos.y);
@@ -160,8 +168,11 @@ float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
     if (nightMist > 0.01) {
         float altFrac = 1.0 - saturate((wPos.y - 63.0) / 60.0);
         float altW    = 0.24 + 0.76 * (altFrac * altFrac);
-        float expFog  = 1.0 - exp(-max(dist - 24.0, 0.0) * 0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y * g_BiomeFogParams.w)));
-        fogF = max(fogF, saturate(expFog * altW * 0.70) * nightMist);
+        float nmDens  = lodUnifiedFog
+            ? max(max(g_ArtStyleC.y, 0.0) * clamp(g_BiomeFogParams.w, 0.40, 1.80) * 2.0, 0.0018)
+            : (0.0105 * (0.65 + 0.45 * saturate(g_FogParams.y * g_BiomeFogParams.w)));
+        float expFog  = 1.0 - exp(-max(dist - 24.0, 0.0) * nmDens);
+        fogF = max(fogF, saturate(expFog * altW * (lodUnifiedFog ? 0.55 : 0.70)) * nightMist);
         fogCol = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.35 * nightMist);
     }
     return lerp(col, fogCol, saturate(fogF));

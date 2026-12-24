@@ -1,4 +1,5 @@
 #include "dxr/RayQueryLightingPass.h"
+#include "interop/InteropHost.h"
 #include "core/SettingsStore.h"
 #include "hook/D3D12Runtime.h"
 #include "hook/RenderDragonFrontend.h"
@@ -636,9 +637,10 @@ void RayQueryLightingPass::Dispatch(
             tcParams.artColorB[1]       = (artOn && vs.enableDualToneSpec)   ? vs.dualToneSpecStr     : 0.00f;
             tcParams.artColorB[2]       = 0.00f;
             tcParams.artColorB[3]       = (artOn && vs.enableAerialPersp)    ? vs.aerialColorPerspStr : 0.00f;
-            tcParams.artStyleC[0]       = 0.00f;
-            tcParams.artStyleC[1]       = 0.00f;
-            tcParams.artStyleC[2]       = 0.00f;
+            const bool lodActive = interop::InteropHost::Instance().HasActiveLod();
+            tcParams.artStyleC[0]       = lodActive ? std::max(interop::InteropHost::Instance().ActiveLodMaxDistBlocks(), 256.0f) : 0.00f;
+            tcParams.artStyleC[1]       = lodActive ? std::max(interop::InteropHost::Instance().ActiveLodFogDensity(), 0.0f) : 0.00f;
+            tcParams.artStyleC[2]       = lodActive ? std::max(interop::InteropHost::Instance().ActiveLodFadeStartBlocks(), 32.0f) : 0.00f;
             tcParams.artStyleC[3]       = 0.00f;
             tcParams.artStyleD[0]       = (artOn && vs.enableRainDripSheen)  ? vs.rainDripSheenStr    : 0.00f;
             tcParams.artStyleD[1]       = (artOn && vs.enableFlipbookRipples)? vs.flipbookRippleStr   : 0.00f;

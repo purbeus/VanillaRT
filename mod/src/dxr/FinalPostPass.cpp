@@ -1,4 +1,5 @@
 #include "dxr/FinalPostPass.h"
+#include "hook/D3D12Runtime.h"
 #include "hook/RenderDragonFrontend.h"
 #include "dxr/FinalPostDXIL.h"
 #include "dxr/BloomPrefilterDXIL.h"
@@ -9,6 +10,7 @@
 #include "dxr/HdrBlitPSDXIL.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace vibrantpt::dxr {
@@ -680,14 +682,101 @@ void FinalPostPass::Dispatch(
     cb.postArtC[2] = (!smoothPt && settings.enableHybridBloom)      ? settings.hybridBloomCoreStr  : 0.0f;
     cb.postArtC[3] = static_cast<float>(core::SettingsStore::Instance().Telemetry().activeDimensionId);
     if (hasLod) {
+        float baLive[28]{};
+        hook::D3D12Runtime::GetLiveBiomeAtmosphere(baLive);
+        const int dimId = core::SettingsStore::Instance().Telemetry().activeDimensionId;
+        const float bFogDens = std::clamp(baLive[19], 0.40f, 1.80f);
+        auto smoothF = [](float e0, float e1, float x) noexcept {
+            const float u = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+            return u * u * (3.0f - 2.0f * u);
+        };
+
+        float fogCol[3]{ lodOutputs->fogColor[0], lodOutputs->fogColor[1], lodOutputs->fogColor[2] };
+        float fogStart      = std::max(settings.distFogStart, 24.0f);
+        float effAerialDens = settings.distanceFog ? (std::max(lodOutputs->fogDensity, 0.0f) * bFogDens) : 0.0f;
+
+        if (dimId == 1) {
+            // Exact Nether dome haze parity with ApplyOutdoorFog (composite_shared.hlsli)
+            fogCol[0] = baLive[16] * 0.145f * 1.08f;
+            fogCol[1] = baLive[17] * 0.145f * 1.08f;
+            fogCol[2] = baLive[18] * 0.145f * 1.08f;
+            fogStart  = 16.0f;
+            const float nBFogD = std::clamp(0.66f + (baLive[19] - 1.0f) * 0.40f, 0.35f, 1.32f);
+            const float nDistS = nBFogD * std::clamp(0.62f + settings.distFogDensity * 0.36f, 0.30f, 1.45f);
+            effAerialDens      = 0.0080f * nDistS;
+        } else if (dimId == 2) {
+            // Exact End horizon haze parity with ApplyOutdoorFog (composite_shared.hlsli)
+            fogCol[0] = 0.0095f;
+            fogCol[1] = 0.0035f;
+            fogCol[2] = 0.0210f;
+            fogStart  = 24.0f;
+            const float eDistS = std::clamp(baLive[19], 0.40f, 1.50f) * std::clamp(0.65f + settings.distFogDensity * 0.32f, 0.35f, 1.35f);
+            effAerialDens      = 0.0062f * eDistS;
+        } else {
+            // Exact Overworld EvaluateSkyNoCloudsEx(horizon, d.y=0.02) parity with ApplyOutdoorFog!
+            const float sunEl  = fc.sunRadiance[3];
+            const float rain   = std::clamp(fc.skyZenith[3], 0.0f, 1.0f);
+            const float noonT  = smoothF(0.14f, 0.62f, sunEl);
+            const float invNoon = 1.0f - noonT;
+            const float nightF = std::clamp((-sunEl - 0.02f) / 0.14f, 0.0f, 1.0f);
+            const float twilight = std::clamp(1.0f - std::fabs(sunEl - 0.03f) / 0.20f, 0.0f, 1.0f) *
+                                   smoothF(-0.15f, -0.02f, sunEl) * (1.0f - 0.60f * rain);
+            const float dayFactor = std::clamp(sunEl * 2.5f + 0.35f, 0.0f, 1.0f);
+            const float sw = settings.sunsetWarmth;
+
+            float zenCol[3] = { fc.skyZenith[0] * 0.92f, fc.skyZenith[1] * 1.02f, fc.skyZenith[2] * 1.18f };
+            const float twiW = invNoon * 0.45f * (1.0f - 0.70f * rain);
+            float horCol[3] = {
+                lerpF(fc.skyHorizon[0] * 1.08f, 1.38f * sw, twiW),
+                lerpF(fc.skyHorizon[1] * 1.04f, 0.86f * sw, twiW),
+                lerpF(fc.skyHorizon[2] * 1.06f, 0.50f * sw, twiW)
+            };
+            const float zLuma = zenCol[0] * 0.2126f + zenCol[1] * 0.7152f + zenCol[2] * 0.0722f;
+            const float hLuma = horCol[0] * 0.2126f + horCol[1] * 0.7152f + horCol[2] * 0.0722f;
+            constexpr float kBlueTinge[3]{ 0.32f, 0.54f, 1.00f };
+            for (int i = 0; i < 3; ++i) {
+                const float bZen = lerpF(baLive[0 + i], kBlueTinge[i], 0.15f) * std::max(zLuma * 1.45f, 0.18f);
+                const float bHor = baLive[4 + i] * std::max(hLuma * 1.15f, 0.12f);
+                zenCol[i] = lerpF(zenCol[i], bZen, 0.85f * dayFactor);
+                horCol[i] = lerpF(horCol[i], bHor, 0.85f * dayFactor);
+            }
+            // Horizon elevation d.y = 0.02 -> vGrad = 0.98^1.85 ≈ 0.963, hGrad = 0.98^3.4 ≈ 0.934
+            constexpr float kTwiZen[3]{ 0.030f, 0.032f, 0.340f };
+            constexpr float kTwiMid[3]{ 0.420f, 0.145f, 0.460f };
+            const float kTwiHor[3]{ 1.420f * sw, 0.460f * sw, 0.165f * sw };
+            constexpr float kNightZen[3]{ 0.0009f, 0.0030f, 0.0076f };
+            constexpr float kNightMid[3]{ 0.0042f, 0.0105f, 0.0198f };
+            constexpr float kNightHor[3]{ 0.0150f, 0.0275f, 0.0425f };
+            const float dayMidW = smoothF(0.06f, 0.35f, sunEl);
+            const float bFogLuma = std::max(baLive[16] * 0.2126f + baLive[17] * 0.7152f + baLive[18] * 0.0722f, 0.05f);
+            const float nightMist = std::clamp((-sunEl - 0.01f) / 0.14f, 0.0f, 1.0f);
+            for (int i = 0; i < 3; ++i) {
+                const float dayMid = lerpF(zenCol[i] * 1.18f, horCol[i] * 0.98f, 0.52f);
+                const float daySky = lerpF(lerpF(zenCol[i], dayMid, 0.963f), horCol[i], 0.934f);
+                const float twiSky = lerpF(lerpF(kTwiZen[i], kTwiMid[i], 0.969f), kTwiHor[i], 0.937f);
+                const float nitSky = lerpF(lerpF(kNightZen[i], kNightMid[i], 0.965f), kNightHor[i], 0.930f);
+                float c = lerpF(lerpF(daySky, nitSky, nightF), twiSky, twilight * 0.92f);
+                const float bFogTint = baLive[16 + i] / bFogLuma;
+                c = lerpF(c, c * bFogTint, 0.22f * dayMidW);
+                if (nightMist > 0.01f) {
+                    c = lerpF(c, kNightHor[i] * baLive[16 + i], 0.35f * nightMist);
+                }
+                fogCol[i] = std::max(c, 0.0f);
+            }
+            if (nightMist > 0.01f) {
+                const float nmDens = std::max(effAerialDens * 2.0f, 0.0018f);
+                effAerialDens = lerpF(effAerialDens, std::max(effAerialDens, nmDens * 0.55f), nightMist);
+            }
+        }
+
         cb.lodParams[0]   = lodOutputs->fadeStartBlocks;
         cb.lodParams[1]   = lodOutputs->fadeEndBlocks;
         cb.lodParams[2]   = lodOutputs->maxLodDistBlocks;
-        cb.lodParams[3]   = lodOutputs->fogDensity;
-        cb.lodFogColor[0] = lodOutputs->fogColor[0];
-        cb.lodFogColor[1] = lodOutputs->fogColor[1];
-        cb.lodFogColor[2] = lodOutputs->fogColor[2];
-        cb.lodFogColor[3] = 1.0f;
+        cb.lodParams[3]   = effAerialDens;
+        cb.lodFogColor[0] = fogCol[0];
+        cb.lodFogColor[1] = fogCol[1];
+        cb.lodFogColor[2] = fogCol[2];
+        cb.lodFogColor[3] = fogStart; // >= 16.0f (active > 0.5 AND exact shared fogStart!)
     }
 
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kCbSlotBytes;

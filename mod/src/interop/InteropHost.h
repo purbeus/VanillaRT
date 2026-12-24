@@ -25,6 +25,11 @@ public:
     void UnregisterProvider(const BedrockLodProviderV1* provider) noexcept;
     [[nodiscard]] bool HasProvider() const noexcept { return mHasProvider.load(std::memory_order_acquire); }
 
+    [[nodiscard]] bool  HasActiveLod() const noexcept { return mLodActive.load(std::memory_order_acquire); }
+    [[nodiscard]] float ActiveLodMaxDistBlocks() const noexcept { return mLodMaxDistBlocks.load(std::memory_order_relaxed); }
+    [[nodiscard]] float ActiveLodFogDensity() const noexcept { return mLodFogDensity.load(std::memory_order_relaxed); }
+    [[nodiscard]] float ActiveLodFadeStartBlocks() const noexcept { return mLodFadeStartBlocks.load(std::memory_order_relaxed); }
+
     void NotifyDeviceReady(ID3D12Device* device, ID3D12CommandQueue* queue) noexcept;
     void NotifyCameraAndEnv(const BedrockLodFrameInputV1& input) noexcept;
     void NotifyChunkBuilt(int32_t cx, int32_t cy, int32_t cz, void* chunkSource) noexcept;
@@ -52,8 +57,12 @@ private:
     ID3D12CommandQueue*   mQueue  = nullptr;
     std::atomic<bool>     mHostReady{ false };
     std::atomic<bool>     mHasProvider{ false };
+    std::atomic<bool>     mLodActive{ false };
     std::atomic<uint32_t> mVramTier{ 0u };
     std::atomic<float>    mDetectedNativeDistBlocks{ 256.0f };
+    std::atomic<float>    mLodMaxDistBlocks{ 0.0f };
+    std::atomic<float>    mLodFogDensity{ 0.0f };
+    std::atomic<float>    mLodFadeStartBlocks{ 0.0f };
 };
 
 } // namespace vibrantpt::interop
