@@ -724,56 +724,7 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
             }
         }
     }
-    // w45B: Quantize sun/moon halo and glare onto the sky pixel grid in DitherTracer mode; smooth in VibrantPT mode
-    float crushHalo = ResolveSkyCrushLevels(skySteps);
-    float cosSunH   = cosSun;
-    float dyH       = d.y;
-    if (crushHalo >= 3.0) {
-        float3 refUpH = (abs(sunDir.y) < 0.95) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-        float3 sRH    = normalize(cross(refUpH, sunDir));
-        float3 sUH    = cross(sunDir, sRH);
-        float2 angH   = float2(dot(d, sRH), dot(d, sUH));
-        float  qStep  = 0.0085;
-        float2 qAng   = (floor(angH * rcp(qStep)) + 0.5) * qStep;
-        float3 dQ     = normalize(sunDir * max(cosSun, 0.05) + sRH * qAng.x + sUH * qAng.y);
-        cosSunH       = (cosSun > 0.25) ? dot(dQ, sunDir) : cosSun;
-        dyH           = (cosSun > 0.25) ? dQ.y : d.y;
-    }
-    // 3. 22-Degree Ice Halos, Sun Dogs (Parhelia) and Lunar Coronas
-    if (g_SkyOpticsA.z > 0.01 && dyH > 0.0) {
-        float haloFade = (1.0 - 0.65 * rain) * smoothstep(0.0, 0.06, dyH) * g_SkyOpticsA.z;
-        if (sunEl > 0.01) {
-            float r22    = (cosSunH - 0.9272) * 58.0;
-            float ring22 = exp(-(r22 * r22));
-            float py     = (dyH - sunDir.y) * 14.0;
-            float parhel = ring22 * exp(-(py * py)) * 1.45;
-            float3 haloC = lerp(float3(1.00, 0.88, 0.74), float3(0.84, 0.94, 1.05), saturate((cosSunH - 0.915) * 45.0));
-            skyCol += haloC * ((ring22 * 0.11 + parhel * 0.14) * haloFade * smoothstep(0.01, 0.12, sunEl));
-        } else if (nightF > 0.05) {
-            float c1     = (cosSunH - 0.982) * 62.0;
-            float c2     = (cosSunH - 0.955) * 44.0;
-            float corona = exp(-(c1 * c1)) * 0.10 + exp(-(c2 * c2)) * 0.045;
-            skyCol += float3(0.68, 0.82, 1.05) * (corona * haloFade * nightF * g_SkyTuningA.y);
-        }
-    }
 #endif
-
-    // Solar/lunar atmospheric glare + humid night moon mist halo (pixelated in DitherTracer mode, smooth in VibrantPT)
-    float glareCos = saturate(cosSunH);
-    float glareP   = Pow8(glareCos);
-    float glare    = (0.075 * rcp(1.0 - 0.925 * glareP) - 0.075) * (1.0 - 0.55 * rain);
-#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
-    float moonMistHalo = pow(glareCos, 5.0) * 0.026 * nightF * (1.0 - 0.45 * rain) * g_SkyTuningA.y;
-#else
-    float moonMistHalo = pow(glareCos, 5.0) * 0.026 * nightF * (1.0 - 0.45 * rain);
-#endif
-    if (crushHalo >= 3.0) {
-        glare        = floor(glare * 18.0 + 0.5) * (1.0 / 18.0);
-        moonMistHalo = floor(moonMistHalo * 24.0 + 0.5) * (1.0 / 24.0);
-    }
-    float3 glareCol = lerp(float3(0.38, 0.50, 0.66), float3(1.15, 0.88, 0.62) * sunsetWarmth, dayT);
-    skyCol += glareCol * (glare * lerp(0.28, 0.55, dayT) * (0.55 + 0.45 * hGrad) + moonMistHalo);
-
     // Smooth lower-hemisphere blend below horizon (eliminates stretched flat horizon bands below d.y = 0)
     if (d.y < 0.0) {
         float underT = smoothstep(0.0, -0.35, d.y);
@@ -783,7 +734,8 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         skyCol = lerp(skyCol, underCol, underT * 0.85);
     }
 
-    // 1.2 FOV-safe screen-space Bayer sky dither (0=Subtle Screen-Space, 1=Crisp Pixel-Art, 2=Off)
+    // 1.2 FOV-safe screen-space Bayer sky dither ONLY on base horizon-to-zenith sky gradient
+    // (NEVER quantize the radial Mie sun/moon halo — prevents concentric bullseye rings around the sun!)
     uint mPhD, skyDithMode, aurD; bool cBioD;
     UnpackSkyArtFlags(mPhD, skyDithMode, aurD, cBioD);
     float crushLv = ResolveSkyCrushLevels(skySteps);
@@ -796,6 +748,36 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         float  darkBlend = smoothstep(0.018, 0.055, skyLuma) * dithAmt;
         skyCol = lerp(skyCol, crushed, darkBlend);
     }
+
+    // Smooth radial 22-degree ice halo + Mie solar/lunar glow added AFTER skySteps quantization (zero bullseye rings!)
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
+    if (g_SkyOpticsA.z > 0.01 && d.y > 0.0) {
+        float haloFade = (1.0 - 0.65 * rain) * smoothstep(0.0, 0.06, d.y) * g_SkyOpticsA.z;
+        if (sunEl > 0.01) {
+            float r22    = (cosSun - 0.9272) * 58.0;
+            float ring22 = exp(-(r22 * r22));
+            float py     = (d.y - sunDir.y) * 14.0;
+            float parhel = ring22 * exp(-(py * py)) * 1.45;
+            float3 haloC = lerp(float3(1.00, 0.88, 0.74), float3(0.84, 0.94, 1.05), saturate((cosSun - 0.915) * 45.0));
+            skyCol += haloC * ((ring22 * 0.11 + parhel * 0.14) * haloFade * smoothstep(0.01, 0.12, sunEl));
+        } else if (nightF > 0.05) {
+            float c1     = (cosSun - 0.982) * 62.0;
+            float c2     = (cosSun - 0.955) * 44.0;
+            float corona = exp(-(c1 * c1)) * 0.10 + exp(-(c2 * c2)) * 0.045;
+            skyCol += float3(0.68, 0.82, 1.05) * (corona * haloFade * nightF * g_SkyTuningA.y);
+        }
+    }
+#endif
+    float glareCos = saturate(cosSun);
+    float glareP   = Pow8(glareCos);
+    float glare    = (0.075 * rcp(1.0 - 0.925 * glareP) - 0.075) * (1.0 - 0.55 * rain);
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
+    float moonMistHalo = pow(glareCos, 5.0) * 0.026 * nightF * (1.0 - 0.45 * rain) * g_SkyTuningA.y;
+#else
+    float moonMistHalo = pow(glareCos, 5.0) * 0.026 * nightF * (1.0 - 0.45 * rain);
+#endif
+    float3 glareCol = lerp(float3(0.38, 0.50, 0.66), float3(1.15, 0.88, 0.62) * sunsetWarmth, dayT);
+    skyCol += glareCol * (glare * lerp(0.28, 0.55, dayT) * (0.55 + 0.45 * hGrad) + moonMistHalo);
     return max(skyCol, 0.0);
 }
 
