@@ -60,8 +60,11 @@ void CSVisibility(uint3 dtid : SV_DispatchThreadID) {
         g_OutTexelSlot[px] = packedF;
         if (fSlot == TEXEL_SLOT_INVALID) return;
         uint fAge = UnpackAge(g_TexelCache[fSlot].age16_lastFrame16);
-        if (fAge == 0u && pSlot != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[pSlot].age16_lastFrame16) > 0u) {
-            g_TexelCache[fSlot].historyRGB9E5 = g_TexelCache[pSlot].historyRGB9E5;
+        if (fAge == 0u && pSlot != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[pSlot].age16_lastFrame16) >= 2u) {
+            uint pMeta = g_TexelCache[pSlot].age16_lastFrame16;
+            g_TexelCache[fSlot].historyRGB9E5     = g_TexelCache[pSlot].historyRGB9E5;
+            g_TexelCache[fSlot].age16_lastFrame16 = PackAgeSkyLastFrame(2u, (pMeta >> 8u) & 0xFFu, g_FrameIndex);
+            fAge = 2u;
         }
         if (fAge >= 6u) {
             uint shRate = GetSharcUpdateRate();

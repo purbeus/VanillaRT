@@ -25,10 +25,11 @@ void CSResolve(uint3 dtid : SV_DispatchThreadID) {
         if (inv) oldAge = 0u;
         float3 oldH = UnpackRGB9E5(e.historyRGB9E5);
         float lO = dot(oldH, float3(0.2126, 0.7152, 0.0722)), lN = dot(mean, float3(0.2126, 0.7152, 0.0722));
-        if (oldAge >= 8u && used == 1u) { float hi = max(lO * 4.5 + 1.50, 3.0); if (lN > hi) { mean *= hi * rcp(max(lN, 1e-4)); lN = hi; } }
+        bool isRtRes = IsWorldTexelRTMode();
+        if ((isRtRes ? (oldAge >= 3u) : (oldAge >= 8u)) && used == 1u) { float hi = isRtRes ? max(lO * 2.4 + 0.75, 2.0) : max(lO * 4.5 + 1.50, 3.0); if (lN > hi) { mean *= hi * rcp(max(lN, 1e-4)); lN = hi; } }
         float sampleScale = (used <= 4u && oldAge >= 6u) ? clamp(float(used) * 0.30, 0.60, 1.0) : 1.0;
-        float aFloor = IsWorldTexelRTMode() ? ((oldAge >= 12u) ? 0.025 : 0.08) : (min(max(g_AlphaMin, 0.08), 0.11) * sampleScale);
-        bool darkToLit = (lO < 0.08 && lN > 0.30);
+        float aFloor = isRtRes ? ((oldAge >= 12u) ? 0.025 : 0.075) : (min(max(g_AlphaMin, 0.08), 0.11) * sampleScale);
+        bool darkToLit = !isRtRes && (lO < 0.08 && lN > 0.30);
         if (oldAge > 0u && (used >= 2u || darkToLit) && abs(lN - lO) > max(0.55 * lO, 0.22)) {
             aFloor = max(aFloor, (used >= 3u) ? 0.40 : 0.28);
             oldAge = min(oldAge, (used >= 3u) ? 3u : 4u);

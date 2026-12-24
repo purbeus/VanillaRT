@@ -437,7 +437,7 @@ bool StreamlineManager::Evaluate(
         dlssOpts.outputWidth     = arkeRes.outputWidth;
         dlssOpts.outputHeight    = arkeRes.outputHeight;
         dlssOpts.colorBuffersHDR = sl::Boolean::eTrue;
-        dlssOpts.useAutoExposure = sl::Boolean::eTrue;
+        dlssOpts.useAutoExposure = sl::Boolean::eFalse;
         dlssOpts.preExposure     = 1.0f;
         dlssOpts.exposureScale   = 1.0f;
         if (SL_FAILED(res, mFnDLSSSetOptions(viewport, dlssOpts))) {

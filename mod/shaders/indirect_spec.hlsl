@@ -302,11 +302,13 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float  reflFadeW    = 0.14;
     float  reflActive   = 0.0;
     float3 specReflRad  = 0.0;
-    if (reflMaxDist > 0.0 && roughness < reflRoughMax && distToCam <= reflMaxDist) {
-        float  effReflR = rtMode ? (roughness * 0.22) : roughness;
+    bool skipRtEmRefl = rtMode && ((matFlags & MAT_EMISSIVE_TIER_MASK) > 0u);
+    if (!skipRtEmRefl && reflMaxDist > 0.0 && roughness < reflRoughMax && distToCam <= reflMaxDist) {
+        float  effReflR = rtMode ? (roughness * 0.48) : roughness;
         float3 H        = (effReflR <= 0.04) ? N : SampleGGXVNDF(V_spec, N, effReflR, NextFloat2(rng));
         float3 L     = reflect(-V_spec, H);
-        float  fadeR = saturate((reflRoughMax - roughness) * rcp(reflFadeW));
+        float  rtReflGain = rtMode ? lerp(1.0, 0.38, smoothstep(0.08, 0.34, roughness)) : 1.0;
+        float  fadeR = saturate((reflRoughMax - roughness) * rcp(reflFadeW)) * rtReflGain;
         reflActive   = fadeR;
         if (dot(N, L) > 0.001 && dot(geoN, L) > 0.01) {
             float3 F = F_Schlick(max(dot(V_spec, H), 0.0), max(F0, float3(0.06, 0.06, 0.06)));
@@ -341,6 +343,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         float3 envSat = lerp(g_SkyHorizon.rgb * 0.24, g_SkyZenith.rgb * 0.36 + g_SkyHorizon.rgb * 0.18, saturate(N.y * 0.5 + 0.5));
         specReflRad += Fsat * envSat * (satW * 0.65);
     }
+    if (rtMode) { specReflRad = ClampHueSafeGI(specReflRad, 5.5); }
     float  f0Peak = max(F0.r, max(F0.g, F0.b));
     float  metalW = smoothstep(0.18, 0.30, f0Peak);
     float3 kD     = lerp(float3(1.0, 1.0, 1.0) - F0 * (0.45 * reflActive),

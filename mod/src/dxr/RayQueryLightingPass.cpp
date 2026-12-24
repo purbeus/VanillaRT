@@ -524,6 +524,7 @@ void RayQueryLightingPass::Dispatch(
             sPrevRtPipe = tuning.lightingPipeline; sPrevRtRes = tuning.worldTexelRes;
             tcParams.flags |= abi::kTexelCacheFlagForceReset;
         }
+        tcParams.evictFrames = (tuning.lightingPipeline == 1) ? 24u : 120u;
         tcParams.perfFlags =
             ((static_cast<uint32_t>(std::clamp(tuning.directLightSamples, 0, 2)) & 3u) << 0u) |
             ((static_cast<uint32_t>(std::clamp(tuning.volumetricQuality,  0, 2)) & 3u) << 2u) |

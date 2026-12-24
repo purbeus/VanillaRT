@@ -1070,10 +1070,11 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
             } else if (t < 0.42f) {
                 const float u = t - 0.10f;
                 flashIntensity = skyBurstGlow = 1.0f - 0.18f * std::sin(u * 28.0f) * std::exp(-u * 4.0f);
-            } else if (t < 2.40f) {
-                const float u = t - 0.42f;
-                flashIntensity = std::exp(-u * 2.4f);
-                skyBurstGlow   = std::exp(-u * 1.5f);
+            } else if (t < 3.00f) {
+                const float u     = t - 0.42f;
+                const float taper = 1.0f - smoothstepf(1.50f, 3.00f, t);
+                flashIntensity = std::exp(-u * 1.95f) * taper;
+                skyBurstGlow   = std::exp(-u * 1.25f) * (taper * taper);
             } else {
                 sFlashActive = false;
             }

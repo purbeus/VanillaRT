@@ -416,7 +416,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             float3 sunVis       = 0.0;
             float3 sunDir       = normalize(g_SunDir.xyz);
             float3 dirRad       = g_SunRadiance.rgb;
-            bool   useWorldTexelRt = IsWorldTexelRTMode() && !isDynEntity && !isFoliage;
+            bool   useWorldTexelRt = IsWorldTexelRTMode() && !isDynEntity;
             if (useWorldTexelRt) {
                 uint  pkSlot  = g_InTexelSlot.Load(int3(px, 0));
                 uint  fSlot   = UnpackSlotIndex(pkSlot);
@@ -448,7 +448,17 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                         cIrr += lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18, saturate(N.y * 0.5 + 0.5)) * max(cSkyV, 0.12);
                     }
                 }
-                if (fSlot != TEXEL_SLOT_INVALID && (cAge < 8u || IsWorldTexelSmoothFilter())) {
+                if (isFoliage) {
+                    // Smooth 4x4 world-cached foliage + direct sun SSS (zero 1-spp ReSTIR leaf fireflies)
+                    if (hasDirLight && !isEndFlash) {
+                        float fSv = TraceShadowVisibility(directOrigin, sunDir, 0.24, 256.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY, hasAtlas);
+                        if (fSv > 0.05) { skyExposed = true; sunVis = fSv.xxx; }
+                        float fNdl = dot(N, sunDir);
+                        float fSc  = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
+                        float fRim = (saturate(-fNdl * 0.55 + 0.45) * 0.32 + pow(saturate(dot(-V, sunDir)), 3.0) * 0.45) * g_LightingTuningA.x;
+                        cIrr = max(cIrr, dirRad * (fSv * fSc * (saturate(fNdl) + fRim)));
+                    }
+                } else if (fSlot != TEXEL_SLOT_INVALID && (cAge < 8u || IsWorldTexelSmoothFilter())) {
                     uint   faceR = DominantFaceIndex(geoN);
                     float  stepW = rcp(float(RtResFromLod(rtLod)));
                     float3 tU    = (faceR <= 1u) ? float3(0, 0, 1) : ((faceR <= 3u) ? float3(1, 0, 0) : float3(1, 0, 0));
@@ -477,7 +487,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 if (geoN.y > 0.5 && skyExposed && distToCam < 12.0 && hasDirLight && !isEndFlash) {
                     cIrr *= TraceSunContactShadow(relPos, sunDir, distToCam, rng);
                 }
-                if (!IsWorldTexelSmoothFilter()) {
+                if (!isFoliage && !IsWorldTexelSmoothFilter()) {
                     uint bayLod = (rtLod > 0u) ? (rtLod - 1u) : 0u;
                     cIrr = ApplyTexelLockedBayerLightingCrush(cIrr, worldPos, geoN, bayLod, px, distToCam);
                 }

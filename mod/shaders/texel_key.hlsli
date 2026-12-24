@@ -333,15 +333,12 @@ TexelKey BuildTexelKeyFromWorld(float3 worldPos, float3 geomNormal, uint lod) {
 }
 uint RtResFromLod(uint rtLod) { return max(32u >> min(rtLod, 5u), 1u); }
 uint SelectRtTexelLod(float distToCam, uint tier, uint2 px) {
-    // SS-32x32 into 16x16: tier 2 stores in 16x16 (baseLod=1) and supersamples 4 quadrants in texel_trace
+    // Distance-stable RT LOD bands (zero 17m walking resets; tier 2 supersamples 32x32 inside 16x16)
     (void)px;
-    uint  baseLod = (tier >= 1u) ? 1u : 2u;
-    float baseRes = float(RtResFromLod(baseLod));
-    float focalPx = float(g_RenderSize.y) * 0.5 * max(abs(g_ViewProj[1][1]), 0.5);
-    float effDist = max(distToCam, 0.25);
-    float texPx   = (focalPx / effDist) / baseRes;
-    uint  stepDn  = (texPx >= 1.85) ? 0u : uint(clamp(ceil(log2(1.85 / max(texPx, 1e-4))), 0.0, 4.0));
-    return min(baseLod + stepDn, 5u);
+    uint baseLod = (tier >= 1u) ? 1u : 2u;
+    if (distToCam < 28.0) return baseLod;
+    if (distToCam < 56.0) return min(baseLod + 1u, 3u);
+    return 3u;
 }
 float3 SnapToRtTexelCenter(float3 worldPos, uint face, uint rtLod) {
     int3 blockPos; float2 faceUv;
@@ -388,7 +385,7 @@ uint TexelCacheInsert(RWStructuredBuffer<TexelCacheEntry> table, TexelKey k, uin
     }
     if (staleSlot != TEXEL_SLOT_INVALID) {
         uint prev = 0u; InterlockedCompareExchange(table[staleSlot].keyLo, staleTag, k.tag, prev);
-        if (prev == staleTag || prev == k.tag) { table[staleSlot].keyHi = k.posKey; table[staleSlot].historyRGB9E5 = 0u; table[staleSlot].age16_lastFrame16 = PackAgeLastFrame(0u, frameIndex); return staleSlot; }
+        if (prev == staleTag || prev == k.tag) { table[staleSlot].keyHi = k.posKey; table[staleSlot].accumR = 0u; table[staleSlot].accumG = 0u; table[staleSlot].accumB = 0u; table[staleSlot].sampleCount = 0u; table[staleSlot].historyRGB9E5 = 0u; table[staleSlot].age16_lastFrame16 = PackAgeLastFrame(0u, frameIndex); return staleSlot; }
     }
     return TEXEL_SLOT_INVALID;
 }

@@ -292,8 +292,9 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         }
     } else if (entityMask >= 0.5 && maxRelAxis < 122.0) {
         // w82: Ender Chest / Beacon block-entity pixels (entityMask == 0.75); recover voxel block class.
-        uint3 vcEnt = uint3(int3(floor(worldPos - origWorldN * 0.08))) & 255u;
-        uint  eCls  = g_VoxelBlockIdTex.Load(int4(int3(vcEnt), 0));
+        float3 inDirE = (dot(relP, relP) > 1e-8) ? normalize(relP) : -origWorldN;
+        uint   eCls   = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos - origWorldN * 0.08))) & 255u), 0));
+        if (eCls == 0u) eCls = g_VoxelBlockIdTex.Load(int4(int3(uint3(int3(floor(worldPos + inDirE * 0.08))) & 255u), 0));
         if (eCls == 12u || eCls == 13u || eCls == 25u || eCls == 56u || eCls == 59u) {
             blkClass = eCls;
         }
@@ -355,6 +356,19 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         ipbrF0       = float3(0.04, 0.04, 0.04);
         ipbrR        = 0.12;
         ipbrEmT      = 12u;
+    } else if (blkClass == 59u) {
+        // Dragon Egg v1.3 W3d (above metalness>0.45 so pack MERS never hijacks it; emTier>=1 protects tint from W6b natAlb)
+        if (sPeak > 0.105 || sChrom > 0.045) {
+            linearAlbedo = float3(0.66, 0.11, 1.00) * clamp(sPeak * 1.45, 0.55, 1.00);
+            ipbrF0       = float3(0.04, 0.04, 0.04);
+            ipbrR        = 0.38;
+            ipbrEmT      = 12u;
+        } else {
+            linearAlbedo = float3(0.036, 0.008, 0.068);
+            ipbrF0       = float3(0.085, 0.055, 0.125);
+            ipbrR        = 0.26;
+            ipbrEmT      = 1u;
+        }
     } else if (blkClass == 3u) {
         // 3. Glass / Ice: smooth dielectric
         ipbrF0 = float3(0.035, 0.035, 0.035);
@@ -406,17 +420,6 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
             ipbrF0  = float3(0.032, 0.032, 0.032);
             ipbrR   = 0.62;
             ipbrEmT = (blkClass == 55u) ? 14u : 11u;
-        }
-    } else if (blkClass == 59u) {
-        if (sPeak > 0.14) {
-            linearAlbedo = lerp(linearAlbedo, float3(0.56, 0.10, 0.98) * max(sPeak, 0.52), 0.88);
-            ipbrF0       = float3(0.04, 0.04, 0.04);
-            ipbrR        = 0.42;
-            ipbrEmT      = 12u;
-        } else {
-            linearAlbedo = lerp(linearAlbedo, float3(0.028, 0.010, 0.055), 0.70);
-            ipbrF0       = float3(0.075, 0.055, 0.110);
-            ipbrR        = 0.28;
         }
     } else if (blkClass >= 11u && blkClass <= 25u) {
         // Emitter blocks: trust native MERS emissive from gbuf0Uint16.x; only suppress lower wooden torch sticks

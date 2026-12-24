@@ -10,7 +10,7 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
     if (!isSkyRay && maxDist < 6.0 && skyVis < 0.02) return float3(0.0, 0.0, 0.0);
     uint dimIdS = uint(round(g_BiomeSkyHorizonTint.w));
     if (dimIdS == 2u) {
-        if (g_EndFlashDirAndIntensity.w <= 0.02) return float3(0.0, 0.0, 0.0);
+        if (g_EndFlashDirAndIntensity.w <= 0.002) return float3(0.0, 0.0, 0.0);
         float3 fDir = normalize(g_EndFlashDirAndIntensity.xyz);
         float  cosF = dot(viewDir, fDir);
         if (cosF < -0.20) return float3(0.0, 0.0, 0.0);
@@ -27,7 +27,8 @@ float3 EvalVolumetricSunScattering(float3 viewDir, float maxDist, float skyVis, 
             float vE = TraceOpaqueShadowVisibility(viewDir * tE, fDir, 0.08, 128.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
             eAcc += vE * exp(-tE * 0.022) * dtE;
         }
-        float3 eShaft = g_EndFlashColorAndPhase.rgb * (eAcc * phaseE * 0.0075 * g_EndFlashDirAndIntensity.w * max(g_LightingTuningA.z, 0.25));
+        float  eFade  = smoothstep(0.002, 0.08, g_EndFlashDirAndIntensity.w);
+        float3 eShaft = g_EndFlashColorAndPhase.rgb * (eAcc * phaseE * 0.0075 * g_EndFlashDirAndIntensity.w * eFade * max(g_LightingTuningA.z, 0.25));
         return min(eShaft, float3(0.65, 0.24, 0.85));
     }
     float sunLuma = dot(g_SunRadiance.rgb, float3(0.2126, 0.7152, 0.0722));
