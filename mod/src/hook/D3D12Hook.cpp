@@ -260,6 +260,8 @@ void D3D12Runtime::Uninstall() {
         g_LastAppliedSettingsRev = 0ull;
         g_LoggedDlssMode  = sl::DLSSMode::eCount;
         mRtvDescriptorSize      = 0u;
+        mLastSwapW              = 0u;
+        mLastSwapH              = 0u;
         mFramesSinceCamera      = 0u;
         mFramesSinceCamPush     = 0u;
         mCalibTextureCount      = 0u;
@@ -2746,10 +2748,15 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookPresent(
         if (hook.mSwapChain != nullptr) {
             DXGI_SWAP_CHAIN_DESC1 scDesc{};
             if (SUCCEEDED(hook.mSwapChain->GetDesc1(&scDesc))) {
-                const bool sizeChanged = (hook.mFrameRes.outputWidth != scDesc.Width ||
-                                          hook.mFrameRes.outputHeight != scDesc.Height);
-                hook.mFrameRes.outputWidth  = scDesc.Width;
-                hook.mFrameRes.outputHeight = scDesc.Height;
+                const bool sizeChanged = (hook.mLastSwapW != scDesc.Width ||
+                                          hook.mLastSwapH != scDesc.Height);
+                hook.mLastSwapW = scDesc.Width;
+                hook.mLastSwapH = scDesc.Height;
+                if (!RenderDragonFrontend::Instance().IsRenderDragonPrimary() ||
+                    hook.mFrameRes.outputWidth == 0u || hook.mFrameRes.outputHeight == 0u || sizeChanged) {
+                    hook.mFrameRes.outputWidth  = scDesc.Width;
+                    hook.mFrameRes.outputHeight = scDesc.Height;
+                }
                 swapFmt                     = scDesc.Format;
 
                 if (sizeChanged || hook.mSwapchainBackbuffers.empty()) {
@@ -3535,6 +3542,8 @@ void D3D12Runtime::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT 
                 }
             }
         }
+        mLastSwapW             = outW;
+        mLastSwapH             = outH;
         mFrameRes.outputWidth  = outW;
         mFrameRes.outputHeight = outH;
         mResetDlssHistory      = true;

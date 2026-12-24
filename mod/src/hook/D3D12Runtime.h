@@ -560,6 +560,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> mPreActorDepth;
     uint32_t                               mRdOutputW          = 0u;
     uint32_t                               mRdOutputH          = 0u;
+    uint32_t                               mLastSwapW          = 0u;
+    uint32_t                               mLastSwapH          = 0u;
     bool                                   mRdSpliceLogged     = false;
 
     // Ring-buffered GPU timestamp profiler (CONTRACT.md §3.2.6)
