@@ -312,15 +312,15 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         if (dot(N, L) > 0.001 && dot(geoN, L) > 0.01) {
             float3 F = F_Schlick(max(dot(V_spec, H), 0.0), max(F0, float3(0.06, 0.06, 0.06)));
             HitInfo hit;
-            bool gotRefl = (roughness <= 0.15 && distToCam <= 24.0)
+            bool gotRefl = (roughness <= 0.25 && distToCam <= 32.0)
                 ? TraceClosestHit(directOrigin, L, 0.01, reflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, hit)
-                : TraceClosestHitOpaque(directOrigin, L, 0.01, reflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | entMask, hasAtlas, hit);
+                : TraceClosestHitOpaque(directOrigin, L, 0.01, reflMaxDist, RAY_MASK_OPAQUE | entMask, hasAtlas, hit);
             if (gotRefl) {
                 if ((hit.instanceFlags & 4u) != 0u) {
                     hit.worldNormal = normalize(float3(-L.x, max(-L.y, 0.35), -L.z));
                 }
                 float hSky;
-                specReflRad += F * (hit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + hit.worldPos, hit.worldNormal, length(hit.worldPos), hSky) + DecodeHitEmissive(hit.instanceFlags)) * fadeR;
+                specReflRad += F * (hit.albedo * LookupCacheAtWorldHit(g_CameraPos.xyz + hit.worldPos, hit.worldNormal, length(hit.worldPos), hSky, IsFoliageMaterial(hit.instanceFlags)) + DecodeHitEmissive(hit.instanceFlags)) * fadeR;
                 g_OutSpecHitDist[px] = hit.t;
             } else {
                 float3 missSkyRad = EvaluateSkyEx(L, true, skySteps, sunsetW, cloudSss);

@@ -1,4 +1,5 @@
 #include "standalone/StandaloneWorldAdapter.h"
+#include "interop/BedrockHostApiV1.h"
 #include "standalone/StandaloneChunkStreamer.h"
 #include "interop/InteropHost.h"
 #include "core/BiomeAtmosphere.h"
@@ -306,6 +307,32 @@ bool TryReadEnvironment(
         // Verified 1.26.7003.0 Dimension::mLevel (+0xC0) & ILevel::vtbl[133] (+0x428): int64_t(__fastcall*)(const void* level)
         const auto* level = *reinterpret_cast<const uint8_t* const*>(dim + st.dimLevel);
         if (level != nullptr) {
+            // Forward client Dimension*/ILevel* to priority-5 BedrockInjector.dll host runtime (zero competing hooks)
+            static const BedrockHostApiV1* sHostApi = nullptr;
+            static bool sHostQueried = false;
+            if (!sHostQueried) {
+                sHostQueried = true;
+                if (HMODULE hHost = ::GetModuleHandleW(L"BedrockInjector.dll")) {
+                    if (auto fn = reinterpret_cast<PFN_BedrockInjector_QueryHostApiV1>(::GetProcAddress(hHost, "BedrockInjector_QueryHostApiV1"))) {
+                        sHostApi = fn(BEDROCK_HOST_API_ABI_V1);
+                    }
+                }
+            }
+            if (sHostApi != nullptr && sHostApi->NotifyActiveDimension != nullptr) {
+                static const void* sLastHostDim = nullptr;
+                static const void* sLastHostLvl = nullptr;
+                static int32_t     sLastHostDimId = -999;
+                if (dim != sLastHostDim || level != sLastHostLvl || outDimId != sLastHostDimId) {
+                    sLastHostDim   = dim;
+                    sLastHostLvl   = level;
+                    sLastHostDimId = outDimId;
+                    sHostApi->NotifyActiveDimension(
+                        const_cast<void*>(static_cast<const void*>(dim)),
+                        const_cast<void*>(static_cast<const void*>(level)),
+                        outDimId
+                    );
+                }
+            }
             using FnGetTime = int64_t(__fastcall*)(const void* level);
             void* const* lvlVtbl = *reinterpret_cast<void* const* const*>(level);
             if (lvlVtbl != nullptr && lvlVtbl[st.ilevelGetTimeVidx] != nullptr) {

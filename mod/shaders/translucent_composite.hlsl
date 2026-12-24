@@ -52,33 +52,37 @@ float3 ProbeSharcT(float3 wPos, float3 N, out float outSkyVis) {
     float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18 + g_SkyHorizon.rgb * 0.10, hSky) * outSkyVis;
     return (w > 0.0) ? max(sum * rcp(w), skyAmb) : max(skyAmb, float3(0.004, 0.004, 0.004));
 }
-float3 ShadeReflHitT(float3 hitWorld, float3 hitN, float hitDist, bool hasAtlas, out float outSkyVis) {
+float3 ShadeReflHitT(float3 hitWorld, float3 hitN, float hitDist, bool hasAtlas, out float outSkyVis, uint instFlags = 0u) {
     // Fast SHaRC-first reflection/translucent shading: when SHaRC already holds converged sun+blocklight+GI,
     // skip the 254-light scan and 3 emitter rays (cuts native-res CSTranslucent cost by ~4x!).
+    const bool isFoliage = IsFoliageMaterial(instFlags);
     float pSky;
     uint  shHits = 0u;
     float3 T = normalize(cross((abs(hitN.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hitN));
     float3 B = cross(hitN, T);
     static const float2 kJ[2] = { float2(-0.12, -0.12), float2(0.12, 0.12) };
     float3 shSum = 0.0; float shSky = 0.0;
-    [unroll] for (uint j = 0u; j < 2u; ++j) {
-        uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hitWorld + T * kJ[j].x + B * kJ[j].y, hitN, 2u), g_TableMask, 6u);
-        if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) >= 2u) {
-            shSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), float3(6.0, 6.0, 6.0));
-            shSky += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
-            ++shHits;
+    if (!isFoliage) {
+        [unroll] for (uint j = 0u; j < 2u; ++j) {
+            uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hitWorld + T * kJ[j].x + B * kJ[j].y, hitN, 2u), g_TableMask, 6u);
+            if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) >= 2u) {
+                shSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), float3(6.0, 6.0, 6.0));
+                shSky += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
+                ++shHits;
+            }
+        }
+        if (shHits > 0u) {
+            float invH = rcp(float(shHits));
+            outSkyVis = shSky * invH;
+            return shSum * invH + float3(0.014, 0.013, 0.012);
         }
     }
-    if (shHits > 0u) {
-        float invH = rcp(float(shHits));
-        outSkyVis = shSky * invH;
-        return shSum * invH + float3(0.014, 0.013, 0.012);
-    }
 
-    float3 hitRel = (hitWorld - g_CameraPos.xyz) + hitN * max(0.03, hitDist * 0.0012);
+    float3 hitRel = (hitWorld - g_CameraPos.xyz) + (isFoliage ? float3(0.0, 0.18, 0.0) : (hitN * max(0.03, hitDist * 0.0012)));
     float3 irrad = 0.0; float sunVis = 0.0;
     if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-        float3 sunDir = normalize(g_SunDir.xyz); float ndl = saturate(dot(hitN, sunDir));
+        float3 sunDir = normalize(g_SunDir.xyz);
+        float  ndl    = isFoliage ? max(abs(dot(hitN, sunDir)), 0.38) : saturate(dot(hitN, sunDir));
         if (ndl > 0.001) {
             float cS = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
             sunVis = TraceOpaqueShadowVisibility(hitRel, sunDir, 0.02, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
@@ -116,8 +120,12 @@ float3 ShadeReflHitT(float3 hitWorld, float3 hitN, float hitDist, bool hasAtlas,
             }
         }
     }
-    float3 sharc = ProbeSharcT(hitWorld, hitN, pSky);
+    float3 sharc = ProbeSharcT(hitWorld, isFoliage ? float3(0.0, 1.0, 0.0) : hitN, pSky);
     outSkyVis = max(sunVis, pSky);
+    if (isFoliage) {
+        float3 skyAmb = (g_SkyHorizon.rgb * 0.22 + g_SkyZenith.rgb * 0.30) * max(outSkyVis, 0.35);
+        return max(irrad + sharc * 0.45, skyAmb * 0.45) + skyAmb * 0.20 + float3(0.020, 0.018, 0.016);
+    }
     return irrad + sharc * 0.45 + float3(0.020, 0.018, 0.016);
 }
 float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
@@ -429,7 +437,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             }
             float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
-            reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
+            reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky, rHit.instanceFlags) + DecodeHitEmitT(rHit.instanceFlags);
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
         float pSky; float3 pIrr = ShadeReflHitT(SnapHitWorldDT(worldPos, gN), gN, distToCam, hasAtlas, pSky);
         transSkyVis = max(rSky, pSky);
@@ -455,7 +463,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             }
             float3 rw = g_CameraPos.xyz + rHit.worldPos;
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
-            reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
+            reflCol = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky, rHit.instanceFlags) + DecodeHitEmitT(rHit.instanceFlags);
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
         float pSky; float3 surfIrr = ShadeReflHitT(worldPos, gN, distToCam, hasAtlas, pSky);
         transSkyVis = max(rSky, pSky);
@@ -493,7 +501,7 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
                 }
                 float3 rw   = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
                 float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
-                reflCol     = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
+                reflCol     = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky, rHit.instanceFlags) + DecodeHitEmitT(rHit.instanceFlags);
             } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
         }
         float pSky; float3 surfIrr = ShadeReflHitT(SnapHitWorldDT(worldPos + gN * 0.04, gN), gN, distToCam, hasAtlas, pSky);
@@ -553,10 +561,13 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         }
         if (doTrace) {
             HitInfo rHit;
-            if (waterReflMaxDist > 0.0 && TraceClosestHitOpaque(snapRelPos + wN * 0.03, R, 0.01, waterReflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            if (waterReflMaxDist > 0.0 && TraceClosestHit(snapRelPos + wN * 0.03, R, 0.01, waterReflMaxDist, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+                if ((rHit.instanceFlags & 4u) != 0u) {
+                    rHit.worldNormal = normalize(float3(-R.x, max(-R.y, 0.35), -R.z));
+                }
                 float3 rw   = g_CameraPos.xyz + rHit.worldPos;
                 float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
-                reflCol     = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky) + DecodeHitEmitT(rHit.instanceFlags);
+                reflCol     = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky, rHit.instanceFlags) + DecodeHitEmitT(rHit.instanceFlags);
             } else {
                 reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss);
                 rSky    = 0.95;
@@ -641,11 +652,11 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             float3 tirDir = reflect(-V, surfN);
             float3 tirCol = float3(0.014, 0.068, 0.105) * waterTint * (0.35 + 0.65 * daySun);
             HitInfo tirHit;
-            if (TraceClosestHitOpaque(relPos + surfN * 0.03, tirDir, 0.02, 32.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, tirHit)) {
+            if (TraceClosestHit(relPos + surfN * 0.03, tirDir, 0.02, 32.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, tirHit)) {
                 float3 hw = g_CameraPos.xyz + tirHit.worldPos;
                 float  hSky;
                 float3 hAlb = hasAtlas ? tirHit.albedo : (tirHit.albedo * EvalProcTexelT(hw, tirHit.worldNormal));
-                float3 hLit = hAlb * ProbeSharcT(hw, tirHit.worldNormal, hSky) + DecodeHitEmitT(tirHit.instanceFlags);
+                float3 hLit = hAlb * ShadeReflHitT(hw, tirHit.worldNormal, length(tirHit.worldPos), hasAtlas, hSky, tirHit.instanceFlags) + DecodeHitEmitT(tirHit.instanceFlags);
                 float3 tirAbs = exp(-tirHit.t * (float3(0.26, 0.09, 0.055) / max(clarity, 0.35)));
                 tirCol = lerp(tirCol, hLit * tirAbs, 0.88);
             }

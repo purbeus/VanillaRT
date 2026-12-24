@@ -2549,17 +2549,36 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             }
             return furthest;
         };
-        const int rayMax = std::max(
-            std::max(probeRay(1, 0), probeRay(-1, 0)),
-            std::max(probeRay(0, 1), probeRay(0, -1))
-        );
+        int rays[4] = {
+            probeRay(1, 0), probeRay(-1, 0),
+            probeRay(0, 1), probeRay(0, -1)
+        };
+        int validRays[4]{};
+        int validCount = 0;
+        for (int ri = 0; ri < 4; ++ri) {
+            if (rays[ri] >= 5) validRays[validCount++] = rays[ri];
+        }
+        int baseRay = 0;
+        if (validCount > 0) {
+            std::sort(validRays, validRays + validCount);
+            // Use minimum (or 2nd-smallest if 1 cardinal ray hits an unexplored void/border)
+            // so lazily unloaded trailing chunks behind the player during flight never inflate rNat!
+            int picked = (validCount >= 3 && validRays[0] < 6) ? validRays[1] : validRays[0];
+            // Subtract 1 chunk for Bedrock's unmeshed ChunkSource border ring
+            baseRay = std::max(6, picked - 1);
+        }
         const float buildPeak = g_BuildWindowMaxChunks.exchange(0.0f, std::memory_order_relaxed);
-        const float obs = std::max(static_cast<float>(rayMax), buildPeak);
+        float obs = static_cast<float>(baseRay);
+        if (obs < 6.0f && buildPeak >= 6.0f) {
+            obs = buildPeak;
+        } else if (obs >= 6.0f && buildPeak >= 6.0f) {
+            obs = std::min(std::max(obs, buildPeak), static_cast<float>(baseRay) + 1.0f);
+        }
         if (obs >= 6.0f && obs <= 64.0f) {
             const float prev = g_DetectedNativeChunks.load(std::memory_order_relaxed);
             const float next = (obs > prev)
-                ? (prev * 0.65f + obs * 0.35f)   // Fast-up on render distance increase / world load
-                : (prev * 0.88f + obs * 0.12f);  // Smooth hysteresis down when slider decreases
+                ? (prev * 0.72f + obs * 0.28f)
+                : (prev * 0.80f + obs * 0.20f);
             const float clamped = std::clamp(next, 6.0f, 64.0f);
             g_DetectedNativeChunks.store(clamped, std::memory_order_relaxed);
             interop::InteropHost::Instance().SetDetectedNativeDistBlocks(clamped * 16.0f);

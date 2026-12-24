@@ -91,28 +91,30 @@ float3 ProbeFoliageBackIrradianceCacheOnly(float3 hWorld, float3 hN) {
     return backIrr;
 }
 
-float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, out float outSkyVis) {
+float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, out float outSkyVis, bool isFoliage = false) {
     float3 T = normalize(cross((abs(hitNormal.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hitNormal));
     float3 B = cross(hitNormal, T);
     float3 giSum = 0.0; float giW = 0.0; float skyAcc = 0.0;
     static const float2 kJit[2] = { float2(-0.12, -0.12), float2(0.12, 0.12) };
-    [unroll] for (uint j = 0u; j < 2u; ++j) {
-        float3 jw = hitWorld + T * kJit[j].x + B * kJit[j].y;
-        uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jw, hitNormal, 2u), g_TableMask, 6u);
-        if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) >= 2u) {
-            giSum += ClampHueSafeGI(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), 6.0);
-            skyAcc += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
-            giW += 1.0;
+    if (!isFoliage) {
+        [unroll] for (uint j = 0u; j < 2u; ++j) {
+            float3 jw = hitWorld + T * kJit[j].x + B * kJit[j].y;
+            uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(jw, hitNormal, 2u), g_TableMask, 6u);
+            if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) >= 2u) {
+                giSum += ClampHueSafeGI(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), 6.0);
+                skyAcc += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16);
+                giW += 1.0;
+            }
+        }
+        if (giW > 0.0) {
+            outSkyVis = skyAcc * rcp(giW);
+            return giSum * rcp(giW) + float3(0.008, 0.008, 0.008);
         }
     }
-    if (giW > 0.0) {
-        outSkyVis = skyAcc * rcp(giW);
-        return giSum * rcp(giW) + float3(0.008, 0.008, 0.008);
-    }
 
-    float3 hitRel = hitWorld - g_CameraPos.xyz + hitNormal * 0.03;
+    float3 hitRel = hitWorld - g_CameraPos.xyz + (isFoliage ? float3(0.0, 0.18, 0.0) : (hitNormal * 0.03));
     float3 sunDir = normalize(g_SunDir.xyz);
-    float  ndotl  = saturate(dot(hitNormal, sunDir));
+    float  ndotl  = isFoliage ? max(abs(dot(hitNormal, sunDir)), 0.38) : saturate(dot(hitNormal, sunDir));
     float3 irrad  = 0.0;
     float  sunVis = 0.0;
     if (ndotl > 0.001 && (g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
@@ -156,6 +158,10 @@ float3 LookupCacheAtWorldHit(float3 hitWorld, float3 hitNormal, float hitDist, o
     }
     float hSky = saturate(hitNormal.y * 0.5 + 0.5);
     outSkyVis = sunVis;
+    if (isFoliage) {
+        float3 skyAmb = (g_SkyHorizon.rgb * 0.22 + g_SkyZenith.rgb * 0.30) * max(outSkyVis, 0.35);
+        return max(irrad, skyAmb * 0.45) + skyAmb * 0.20 + float3(0.008, 0.008, 0.008);
+    }
     float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18 + g_SkyHorizon.rgb * 0.10, hSky) * outSkyVis;
     return irrad + skyAmb + float3(0.004, 0.004, 0.004);
 }

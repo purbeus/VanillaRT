@@ -210,7 +210,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         if (TraceClosestHit(relPos + wN * 0.03, R, 0.01, 96.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
             float3 rw = g_CameraPos.xyz + rHit.worldPos; float rSky;
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProceduralTexelDetail(rw, rHit.worldNormal));
-            reflCol = rAlb * LookupCacheAtWorldHit(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmissive(rHit.instanceFlags);
+            reflCol = rAlb * LookupCacheAtWorldHit(rw, rHit.worldNormal, length(rHit.worldPos), rSky, IsFoliageMaterial(rHit.instanceFlags)) + DecodeHitEmissive(rHit.instanceFlags);
             rDist = rHit.t; skyVis = max(skyVis, rSky);
         } else {
             reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); skyVis = 0.90;
@@ -274,12 +274,12 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         if (TraceClosestHit(reflOriginRel, R, 0.01, 64.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
             float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal); float rSky;
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProceduralTexelDetail(rw, rHit.worldNormal));
-            reflCol = rAlb * LookupCacheAtWorldHit(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmissive(rHit.instanceFlags); rDist = rHit.t;
+            reflCol = rAlb * LookupCacheAtWorldHit(rw, rHit.worldNormal, length(rHit.worldPos), rSky, IsFoliageMaterial(rHit.instanceFlags)) + DecodeHitEmissive(rHit.instanceFlags); rDist = rHit.t;
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); }
         if (TraceClosestHit(relPos - gN * 0.04, -V, 0.01, 96.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, tHit)) {
             float3 tw = g_CameraPos.xyz + tHit.worldPos; float tSky;
             float3 tAlb = hasAtlas ? tHit.albedo : (tHit.albedo * EvalProceduralTexelDetail(tw, tHit.worldNormal));
-            transCol = tAlb * LookupCacheAtWorldHit(tw, tHit.worldNormal, length(tHit.worldPos), tSky) + DecodeHitEmissive(tHit.instanceFlags); skyVis = tSky; tDist = tHit.t;
+            transCol = tAlb * LookupCacheAtWorldHit(tw, tHit.worldNormal, length(tHit.worldPos), tSky, IsFoliageMaterial(tHit.instanceFlags)) + DecodeHitEmissive(tHit.instanceFlags); skyVis = tSky; tDist = tHit.t;
         } else { transCol = EvaluateSkyEx(-V, true, skySteps, sunsetW, cloudSss); skyVis = 1.0; }
         float pSky; float3 pIrr = max(SampleWorldCacheProbe(worldPos, gN, pSky), float3(0.06, 0.055, 0.05)); skyVis = max(skyVis, pSky);
         float frameW = saturate((glassAlpha - 0.52) * 1.65);

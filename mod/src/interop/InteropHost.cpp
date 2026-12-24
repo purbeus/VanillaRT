@@ -1,4 +1,10 @@
 #include "interop/InteropHost.h"
+#include "interop/BedrockHostApiV1.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
 
 #include <cstring>
 
@@ -99,6 +105,13 @@ void InteropHost::NotifyBlockChanged(int32_t bx, int32_t by, int32_t bz, void* c
 
 void InteropHost::NotifyWorldReset(int32_t newDimensionId) noexcept {
     mLodActive.store(false, std::memory_order_release);
+    if (HMODULE hHost = ::GetModuleHandleW(L"BedrockInjector.dll")) {
+        if (auto fn = reinterpret_cast<PFN_BedrockInjector_QueryHostApiV1>(::GetProcAddress(hHost, "BedrockInjector_QueryHostApiV1"))) {
+            if (const BedrockHostApiV1* hostApi = fn(BEDROCK_HOST_API_ABI_V1); hostApi && hostApi->NotifyWorldReset) {
+                hostApi->NotifyWorldReset(newDimensionId);
+            }
+        }
+    }
     if (!mHasProvider.load(std::memory_order_acquire)) return;
     BedrockLodProviderV1 snap{};
     {

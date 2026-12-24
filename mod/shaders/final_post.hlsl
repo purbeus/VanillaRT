@@ -1206,9 +1206,9 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
 
                 float lodWeight = 0.0;
                 if (natSky) {
-                    // Beyond native chunk disk, LOD terrain replaces sky seamlessly
-                    lodWeight = smoothstep(fadeStart * 0.55, fadeStart * 0.95, lodDist);
-                } else if (natDist >= fadeStart && lodDist >= fadeStart * 0.70) {
+                    // Beyond native chunk disk, LOD terrain replaces sky seamlessly (zero forward-flight moat)
+                    lodWeight = smoothstep(fadeStart * 0.45, fadeStart * 0.90, lodDist);
+                } else if (natDist >= fadeStart && lodDist >= fadeStart * 0.65) {
                     // Extended radial IGN-dithered crossfade across [fadeStart, fadeEnd] to eliminate chunk-edge seam wall
                     float ign = frac(52.9829189 * frac(dot(float2(px), float2(0.06711056, 0.00583715))));
                     float bandT = saturate((natDist - fadeStart) * rcp(max(fadeEnd - fadeStart, 1.0)));

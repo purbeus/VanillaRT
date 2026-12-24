@@ -35,21 +35,25 @@ float3 ProbeSharcG(float3 wPos, float3 N, out float outSkyVis) {
     float3 skyAmb = lerp(g_SkyHorizon.rgb * 0.10, g_SkyZenith.rgb * 0.18 + g_SkyHorizon.rgb * 0.10, saturate(N.y * 0.5 + 0.5)) * outSkyVis;
     return (w > 0.0) ? max(sum * rcp(w), skyAmb) : max(skyAmb, 0.004);
 }
-float3 ShadeHitG(float3 hitWorld, float3 hitN, float hitDist, out float outSkyVis) {
+float3 ShadeHitG(float3 hitWorld, float3 hitN, float hitDist, out float outSkyVis, uint instFlags = 0u) {
+    const bool isFoliage = IsFoliageMaterial(instFlags);
     uint shHits = 0u; float3 shSum = 0.0; float shSky = 0.0;
     float3 T = normalize(cross((abs(hitN.y) < 0.99) ? float3(0, 1, 0) : float3(1, 0, 0), hitN)); float3 B = cross(hitN, T);
     static const float2 kJ[2] = { float2(-0.12, -0.12), float2(0.12, 0.12) };
-    [unroll] for (uint j = 0u; j < 2u; ++j) {
-        uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hitWorld + T * kJ[j].x + B * kJ[j].y, hitN, 2u), g_TableMask, 6u);
-        if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) >= 2u) {
-            shSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), 6.0); shSky += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16); ++shHits;
+    if (!isFoliage) {
+        [unroll] for (uint j = 0u; j < 2u; ++j) {
+            uint s = TexelCacheLookup(g_TexelCache, BuildTexelKeyFromWorld(hitWorld + T * kJ[j].x + B * kJ[j].y, hitN, 2u), g_TableMask, 6u);
+            if (s != TEXEL_SLOT_INVALID && UnpackAge(g_TexelCache[s].age16_lastFrame16) >= 2u) {
+                shSum += min(UnpackRGB9E5(g_TexelCache[s].historyRGB9E5), 6.0); shSky += UnpackSkyVis(g_TexelCache[s].age16_lastFrame16); ++shHits;
+            }
         }
+        if (shHits > 0u) { float invH = rcp(float(shHits)); outSkyVis = shSky * invH; return shSum * invH + float3(0.012, 0.011, 0.010); }
     }
-    if (shHits > 0u) { float invH = rcp(float(shHits)); outSkyVis = shSky * invH; return shSum * invH + float3(0.012, 0.011, 0.010); }
-    float3 hitRel = (hitWorld - g_CameraPos.xyz) + hitN * max(0.03, hitDist * 0.0012);
+    float3 hitRel = (hitWorld - g_CameraPos.xyz) + (isFoliage ? float3(0.0, 0.18, 0.0) : (hitN * max(0.03, hitDist * 0.0012)));
     float3 irrad = 0.0; float sunVis = 0.0;
     if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {
-        float3 sunDir = normalize(g_SunDir.xyz); float ndl = saturate(dot(hitN, sunDir));
+        float3 sunDir = normalize(g_SunDir.xyz);
+        float  ndl    = isFoliage ? max(abs(dot(hitN, sunDir)), 0.38) : saturate(dot(hitN, sunDir));
         if (ndl > 0.001) {
             float cS = (g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z;
             sunVis = TraceOpaqueShadowVisibility(hitRel, sunDir, 0.02, 200.0, RAY_MASK_OPAQUE | RAY_MASK_ENTITY);
@@ -81,8 +85,12 @@ float3 ShadeHitG(float3 hitWorld, float3 hitN, float hitDist, out float outSkyVi
             }
         }
     }
-    float pSky = 0.0; float3 sh = ProbeSharcG(hitWorld, hitN, pSky);
+    float pSky = 0.0; float3 sh = ProbeSharcG(hitWorld, isFoliage ? float3(0.0, 1.0, 0.0) : hitN, pSky);
     outSkyVis = max(pSky, sunVis);
+    if (isFoliage) {
+        float3 skyAmb = (g_SkyHorizon.rgb * 0.22 + g_SkyZenith.rgb * 0.30) * max(outSkyVis, 0.35);
+        return max(irrad + sh * 0.55, skyAmb * 0.45) + skyAmb * 0.20 + float3(0.012, 0.011, 0.010);
+    }
     return max(irrad + sh * 0.65, float3(0.005, 0.005, 0.006));
 }
 float3 ApplyFogG(float3 col, float3 worldPos, float dist, float skyVis) {
@@ -231,13 +239,13 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
         float3 reflCol     = 0.0; float rSky = 0.0;
         if (reflQ > 0u && grHit.t < 48.0) {
             HitInfo rHit;
-            if (TraceClosestHitOpaque(reflOriginRel, R, 0.01, 40.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+            if (TraceClosestHit(reflOriginRel, R, 0.01, 40.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
                 if ((rHit.instanceFlags & 4u) != 0u) {
                     rHit.worldNormal = normalize(float3(-R.x, max(-R.y, 0.35), -R.z));
                 }
                 float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
                 float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelG(rw, rHit.worldNormal));
-                reflCol = rAlb * ShadeHitG(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmitG(rHit.instanceFlags);
+                reflCol = rAlb * ShadeHitG(rw, rHit.worldNormal, length(rHit.worldPos), rSky, rHit.instanceFlags) + DecodeHitEmitG(rHit.instanceFlags);
             } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
         }
         float pSky = 0.0; float3 surfIrr = ShadeHitG(SnapHitWorldDT(worldPos + gN * 0.04, gN), gN, grHit.t, pSky);
@@ -263,13 +271,13 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     float3 reflCol = 0.0; float rSky = 0.0;
     if (glassReflMax > 0.0 && hitT <= glassReflMax) {
         HitInfo rHit;
-        if (TraceClosestHitOpaque(reflOriginRel, R, 0.005, glassReflMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
+        if (TraceClosestHit(reflOriginRel, R, 0.005, glassReflMax, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasAtlas, rHit)) {
             if ((rHit.instanceFlags & 4u) != 0u) {
                 rHit.worldNormal = normalize(float3(-R.x, max(-R.y, 0.35), -R.z));
             }
             float3 rw = SnapHitWorldDT(g_CameraPos.xyz + rHit.worldPos, rHit.worldNormal);
             float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelG(rw, rHit.worldNormal));
-            reflCol = rAlb * ShadeHitG(rw, rHit.worldNormal, length(rHit.worldPos), rSky) + DecodeHitEmitG(rHit.instanceFlags);
+            reflCol = rAlb * ShadeHitG(rw, rHit.worldNormal, length(rHit.worldPos), rSky, rHit.instanceFlags) + DecodeHitEmitG(rHit.instanceFlags);
         } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
     } else { reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss); rSky = 0.90; }
 
