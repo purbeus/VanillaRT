@@ -851,9 +851,18 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                     mOpaqueDsvLockedThisFrame = true;
                 } else if (dsv != mTargets.opaqueDepth) {
                     mTargets.translucentDepth = dsv; mAtomTranslucentDepth.store(dsv, std::memory_order_relaxed);
+                    mTargets.translucentSeenThisFrame = true;
                 }
-            } else if (mTargets.translucentDepth == nullptr && dsvMatchesGbuf && dsv != mTargets.opaqueDepth) {
-                mTargets.translucentDepth = dsv; mAtomTranslucentDepth.store(dsv, std::memory_order_relaxed);
+            } else if (dsvMatchesGbuf && dsv != mTargets.opaqueDepth) {
+                if (mTargets.translucentDepth == nullptr) {
+                    mTargets.translucentDepth = dsv; mAtomTranslucentDepth.store(dsv, std::memory_order_relaxed);
+                }
+                if (dsv == mTargets.translucentDepth) {
+                    mTargets.translucentSeenThisFrame = true;
+                }
+            }
+            if (dsvMatchesGbuf && mTargets.opaqueDepth != nullptr && dsv == mTargets.opaqueDepth) {
+                mTargets.gbufSeenThisFrame = true;
             }
             if (mTargets.HasOpaqueGBuffer()) {
                 mLocked = true;
@@ -884,9 +893,11 @@ void RenderDragonFrontend::OnOMSetRenderTargets(
                 mTargets.linearDepthR32 = rtvs[0];
             } else if (d0.Format == DXGI_FORMAT_R11G11B10_FLOAT && dsv != nullptr && (dsv == mTargets.opaqueDepth || dsv == mTargets.translucentDepth)) {
                 mTargets.deferredHdr = rtvs[0];
+                mTargets.deferredHdrSeenThisFrame = true;
                 mAtomDeferredHdr.store(rtvs[0], std::memory_order_relaxed);
             } else if (d0.Format == DXGI_FORMAT_R8G8B8A8_UNORM && dsv == nullptr && !firstRtvIsBackbuffer) {
                 mTargets.preHudLdr = rtvs[0];
+                mTargets.preHudSeenThisFrame = true;
                 mAtomPreHudLdr.store(rtvs[0], std::memory_order_relaxed);
             } else if (mLocked && rtvs[0] == mTargets.deferredHdr && dsv == nullptr && cmdList != nullptr) {
                 mSsrCompositeCmdLists.insert(cmdList);
@@ -1272,6 +1283,10 @@ void RenderDragonFrontend::OnPresent(uint32_t frameIndex) noexcept {
             }
         }
         mOpaqueDsvLockedThisFrame           = false;
+        mTargets.gbufSeenThisFrame          = false;
+        mTargets.translucentSeenThisFrame   = false;
+        mTargets.deferredHdrSeenThisFrame   = false;
+        mTargets.preHudSeenThisFrame        = false;
         mTargets.firstActorPrepassCmdList   = nullptr;
         mTargets.selectionOutlineCmdList    = nullptr;
         mTargets.selectionOutlineEndAfterState = 0u;

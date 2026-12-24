@@ -235,11 +235,11 @@ bool D3D12Runtime::RecordRdSpliceLists(
     uint32_t                        opaqueDoneIdx
 ) {
     if ((hasPreActorCopy && listA0 == nullptr) ||
-        listA1 == nullptr || (hasTranslucentSplice && listA2 == nullptr) ||
-        (hasForwardSplice && (listCPre == nullptr || listC == nullptr || targets.deferredHdr == nullptr)) ||
+        listA1 == nullptr || (hasTranslucentSplice && (listA2 == nullptr || !targets.translucentSeenThisFrame)) ||
+        (hasForwardSplice && (listCPre == nullptr || listC == nullptr || targets.deferredHdr == nullptr || !targets.deferredHdrSeenThisFrame)) ||
         listB == nullptr ||
         mDevice == nullptr || mStateTracker == nullptr || mStreamline == nullptr ||
-        !targets.HasOpaqueGBuffer() || targets.preHudLdr == nullptr) {
+        !targets.HasOpaqueGBuffer() || targets.preHudLdr == nullptr || !targets.preHudSeenThisFrame) {
         return false;
     }
     // w65: Hard round-trip resize guard — verify all locked targets match targets.width x targets.height

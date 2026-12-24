@@ -39,19 +39,19 @@ struct RenderDragonFrameTargets {
     uint32_t        width              = 0u;
     uint32_t        height             = 0u;
     uint32_t        opaquePrepassDraws = 0u;
+    bool            gbufSeenThisFrame        = false;
+    bool            translucentSeenThisFrame = false;
+    bool            deferredHdrSeenThisFrame = false;
+    bool            preHudSeenThisFrame      = false;
 
+    // Same-frame liveness invariant: NEVER call ->GetDesc() on a cached ID3D12Resource* from a
+    // previous frame (Mojang frees MRTs on world switch / menu exit, causing DEP faults).
+    // Dimensions are already validated live during the current frame's OMSetRenderTargets.
     [[nodiscard]] bool HasOpaqueGBuffer() const noexcept {
-        if (!gbuf0Uint16 || !gbuf1Unorm8 || !gbuf2Fp16 || !opaqueDepth || width == 0u || height == 0u) {
-            return false;
-        }
-        const auto d0 = gbuf0Uint16->GetDesc();
-        const auto d1 = gbuf1Unorm8->GetDesc();
-        const auto d2 = gbuf2Fp16->GetDesc();
-        const auto dd = opaqueDepth->GetDesc();
-        return d0.Width == width && d0.Height == height &&
-               d1.Width == width && d1.Height == height &&
-               d2.Width == width && d2.Height == height &&
-               dd.Width == width && dd.Height == height;
+        return gbufSeenThisFrame &&
+               gbuf0Uint16 != nullptr && gbuf1Unorm8 != nullptr &&
+               gbuf2Fp16 != nullptr && opaqueDepth != nullptr &&
+               width > 0u && height > 0u;
     }
 };
 
@@ -111,6 +111,7 @@ public:
 
     void OnPresent(uint32_t frameIndex) noexcept;
     void OnBeforeResize() noexcept;
+    void ResetTargets() noexcept { OnBeforeResize(); }
     void ResetForMenuExit() noexcept;
 
     [[nodiscard]] RenderDragonFrameTargets Targets() const noexcept {

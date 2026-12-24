@@ -1580,7 +1580,7 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
         if (!sRdSpliceDisabled && !bypassVv) {
             RenderDragonFrameTargets targets = RenderDragonFrontend::Instance().Targets();
             const bool hasGbuf   = targets.HasOpaqueGBuffer();
-            const bool hasPreHud = (targets.preHudLdr != nullptr);
+            const bool hasPreHud = (targets.preHudLdr != nullptr) && targets.preHudSeenThisFrame;
             int opaqueIdx  = -1;
             int transIdx   = -1;
             int fwdBegIdx  = -1;
@@ -1615,7 +1615,8 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
                     return (n > 0u && b[0] == '0');
                 }();
                 const bool hasTranslucentSplice =
-                    !sRdTransDisabled && (opaqueIdx >= 0) && (transIdx > opaqueIdx) && (transIdx < preHudIdx) &&
+                    !sRdTransDisabled && targets.translucentSeenThisFrame &&
+                    (opaqueIdx >= 0) && (transIdx > opaqueIdx) && (transIdx < preHudIdx) &&
                     (targets.translucentDepth != nullptr) && (targets.opaqueDepth != nullptr) &&
                     (targets.translucentDepth != targets.opaqueDepth);
                 if (hasTranslucentSplice) {
@@ -1722,7 +1723,8 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
                                 ? kFwdPreBarrierState
                                 : static_cast<uint32_t>(D3D12_RESOURCE_STATE_RENDER_TARGET);
                         }
-                        const bool deferredHdrSizeOk = (targets.deferredHdr != nullptr) &&
+                        const bool deferredHdrSizeOk = targets.deferredHdrSeenThisFrame &&
+                            (targets.deferredHdr != nullptr) &&
                             (targets.deferredHdr->GetDesc().Width == targets.width) &&
                             (targets.deferredHdr->GetDesc().Height == targets.height);
                         const bool hasForwardSplice =
@@ -3678,6 +3680,14 @@ uint64_t D3D12Runtime::WorldResetEpoch() noexcept {
 }
 
 void D3D12Runtime::TriggerWorldReset(const char* reason) noexcept {
+    // Drain in-flight spliced command lists BEFORE invalidating MRTs or captures (prevents GPU/CPU UAF on world switch!)
+    if (mRdSpliceFence != nullptr && mRdSpliceFenceEvent != nullptr) {
+        const uint64_t waitVal = mRdSpliceFenceVal;
+        if (waitVal > mRdSpliceFence->GetCompletedValue()) {
+            mRdSpliceFence->SetEventOnCompletion(waitVal, mRdSpliceFenceEvent);
+            WaitForSingleObject(mRdSpliceFenceEvent, 1000u);
+        }
+    }
     WorldResetCallback cb;
     void (*logFn)(const char*) = nullptr;
     {
@@ -3690,12 +3700,24 @@ void D3D12Runtime::TriggerWorldReset(const char* reason) noexcept {
         g_PendingCamQueue.clear();
         g_RdNeedsCamDrain.store(true, std::memory_order_release);
         g_HasLatchedGbufferCamera = false;
+        mLastRgba16fToSrv         = nullptr;
+        g_DeferredOpaqueDepths.clear();
+        mFrameRes.colortex0       = nullptr;
+        mFrameRes.colortex1       = nullptr;
+        mFrameRes.colortex2       = nullptr;
+        mFrameRes.colortex3       = nullptr;
+        mFrameRes.colortex4       = nullptr;
+        mFrameRes.colortex5       = nullptr;
+        mFrameRes.colortex6       = nullptr;
+        mFrameRes.colortex7       = nullptr;
+        mFrameRes.depthtex0       = nullptr;
+        mPreActorDepth.Reset();
         cb                        = mWorldResetCb;
         logFn                     = mServices.logInfo;
     }
     g_WorldResetEpoch.fetch_add(1ull, std::memory_order_acq_rel);
     dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
-    if (RenderDragonFrontend::Instance().IsRenderDragonPrimary()) { RenderDragonFrontend::Instance().ResetForMenuExit(); }
+    RenderDragonFrontend::Instance().ResetTargets();
     if (cb) {
         cb();
     }
