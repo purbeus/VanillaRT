@@ -1,5 +1,6 @@
 #include "overlay/ImGuiOverlay.h"
 #include "core/FrameTelemetry.h"
+#include "interop/InteropHost.h"
 #include "style/StylePackManager.h"
 
 #include "core/BiomeAtmosphere.h"
@@ -60,6 +61,37 @@ void ApplyDarkGlassStyle(float scale) {
     st.ScaleAllSizes(scale);
 }
 
+void UiText(const char* text) { if (text) ImGui::TextUnformatted(text); }
+void UiTextColored(float r, float g, float b, float a, const char* text) { if (text) ImGui::TextColored(ImVec4(r, g, b, a), "%s", text); }
+void UiTextDisabled(const char* text) { if (text) ImGui::TextDisabled("%s", text); }
+void UiSeparator() { ImGui::Separator(); }
+void UiSameLine() { ImGui::SameLine(); }
+void UiProgressBar(float frac, const char* overlay) { ImGui::ProgressBar(frac, ImVec2(-1.0f, 0.0f), overlay); }
+int  UiCheckbox(const char* label, int* v) {
+    if (!label || !v) return 0;
+    bool b = (*v != 0);
+    const bool ch = ImGui::Checkbox(label, &b);
+    *v = b ? 1 : 0;
+    return ch ? 1 : 0;
+}
+int UiSliderInt(const char* label, int* v, int vMin, int vMax) {
+    return (label && v && ImGui::SliderInt(label, v, vMin, vMax)) ? 1 : 0;
+}
+int UiSliderFloat(const char* label, float* v, float vMin, float vMax, const char* fmt) {
+    return (label && v && ImGui::SliderFloat(label, v, vMin, vMax, fmt ? fmt : "%.2f")) ? 1 : 0;
+}
+int UiCombo(const char* label, int* cur, const char* const* items, int count) {
+    return (label && cur && items && count > 0 && ImGui::Combo(label, cur, items, count)) ? 1 : 0;
+}
+int UiButton(const char* label) { return (label && ImGui::Button(label)) ? 1 : 0; }
+
+const BedrockLodUiApiV1 kLodUiApi{
+    sizeof(BedrockLodUiApiV1),
+    BEDROCK_MOD_INTEROP_ABI_V1,
+    &UiText, &UiTextColored, &UiTextDisabled, &UiSeparator, &UiSameLine, &UiProgressBar,
+    &UiCheckbox, &UiSliderInt, &UiSliderFloat, &UiCombo, &UiButton
+};
+
 } // namespace
 
 ImGuiOverlay& ImGuiOverlay::Instance() noexcept {
@@ -69,11 +101,13 @@ ImGuiOverlay& ImGuiOverlay::Instance() noexcept {
 }
 
 void ImGuiOverlay::SetVisible(bool visible) noexcept {
-    const bool prev = mVisible.exchange(visible, std::memory_order_acq_rel);
-    if (visible == prev) {
+    const bool wasAny = IsVisible();
+    mVisible.store(visible, std::memory_order_release);
+    const bool nowAny = IsVisible();
+    if (nowAny == wasAny) {
         return;
     }
-    if (visible) {
+    if (nowAny) {
         ClipCursor(nullptr);
         while (mAddedCursorShows < 8) {
             const int cnt = ShowCursor(TRUE);
@@ -91,10 +125,33 @@ void ImGuiOverlay::SetVisible(bool visible) noexcept {
     }
 }
 
+void ImGuiOverlay::SetLodVisible(bool visible) noexcept {
+    const bool wasAny = IsVisible();
+    mLodVisible.store(visible, std::memory_order_release);
+    const bool nowAny = IsVisible();
+    if (nowAny == wasAny) {
+        return;
+    }
+    if (nowAny) {
+        ClipCursor(nullptr);
+        while (mAddedCursorShows < 8) {
+            const int cnt = ShowCursor(TRUE);
+            ++mAddedCursorShows;
+            if (cnt >= 0) break;
+        }
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    } else {
+        while (mAddedCursorShows > 0) {
+            ShowCursor(FALSE);
+            --mAddedCursorShows;
+        }
+    }
+}
+
 LRESULT CALLBACK ImGuiOverlay::HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto& self = Instance();
 
-    if (!self.mVisible.load(std::memory_order_acquire) && self.mAddedCursorShows > 0) {
+    if (!self.IsVisible() && self.mAddedCursorShows > 0) {
         while (self.mAddedCursorShows > 0) {
             ShowCursor(FALSE);
             --self.mAddedCursorShows;
@@ -105,11 +162,17 @@ LRESULT CALLBACK ImGuiOverlay::HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
         self.SetVisible(!self.mVisible.load(std::memory_order_acquire));
         return 0;
     }
+    if (msg == WM_KEYDOWN && wParam == VK_F9 && ((lParam & (1LL << 30)) == 0) &&
+        interop::InteropHost::Instance().HasProvider()) {
+        self.SetLodVisible(!self.mLodVisible.load(std::memory_order_acquire));
+        return 0;
+    }
 
-    const bool open = self.mVisible.load(std::memory_order_acquire);
+    const bool open = self.IsVisible();
     if (open) {
         if (msg == WM_KEYDOWN && wParam == VK_ESCAPE && ((lParam & (1LL << 30)) == 0)) {
             self.SetVisible(false);
+            self.SetLodVisible(false);
             return 0;
         }
         if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) {
@@ -445,6 +508,25 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 changed |= ImGui::Checkbox("Half-Rate GI (DLSS-RR)", &s.halfRateGi);
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("Checkerboard 0.5 spp 1-bounce GI reconstructed by DLSS-RR + SHaRC fallback (near-identical quality, big 4K speedup).");
+                }
+
+                static constexpr int kRtDistVals[] = { 0, 8, 12, 16, 20, 26, 32 };
+                const char* rtDistLabels[] = { "Auto (VRAM Tier)", "8 Chunks (4GB Laptop)", "12 Chunks", "16 Chunks", "20 Chunks", "26 Chunks", "32 Chunks" };
+                int rtDistIdx = 0;
+                for (int ri = 0; ri < 7; ++ri) { if (kRtDistVals[ri] == s.rtChunkDistance) { rtDistIdx = ri; break; } }
+                if (ImGui::Combo("RT Chunk Distance", &rtDistIdx, rtDistLabels, 7)) {
+                    s.rtChunkDistance = kRtDistVals[rtDistIdx];
+                    changed = true;
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Controls VibrantPT DXR BLAS/TLAS chunk streaming radius. Combine 8-12 chunks RT with BedrockLOD for huge horizons on 4 GB GPUs.");
+                }
+                if (ImGui::Checkbox("4 GB Laptop Simulation Mode (LowVram4GB Tier)", &s.simulate4GbVram)) {
+                    interop::InteropHost::Instance().SetVramTier(s.simulate4GbVram ? 1u : 0u);
+                    changed = true;
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Forces LowVram4GB limits (and notifies BedrockLOD) for testing RTX 3050 4 GB budgets on desktop GPUs.");
                 }
 
                 const char* dlQual[] = { "Low (2+2 Lights)", "Balanced (4+2 Lights)", "High (8+4 Lights)" };
@@ -1219,6 +1301,12 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 if (ImGui::Button("Dump 1:1 Frame Graph")) { hook::RenderDragonDumper::Instance().RequestDump(); }
                 ImGui::EndTabItem();
             }
+            if (interop::InteropHost::Instance().HasProvider()) {
+                if (ImGui::BeginTabItem("BedrockLOD")) {
+                    interop::InteropHost::Instance().DrawLodImGuiSection(&kLodUiApi);
+                    ImGui::EndTabItem();
+                }
+            }
             ImGui::EndTabBar();
         }
 
@@ -1297,7 +1385,7 @@ void ImGuiOverlay::RenderOnPresent(
         return;
     }
 
-    if (!mVisible.load(std::memory_order_relaxed)) {
+    if (!IsVisible()) {
         return;
     }
 
@@ -1349,7 +1437,22 @@ void ImGuiOverlay::RenderOnPresent(
     ImGui_ImplDX12_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
-    DrawSettingsWindow();
+    if (mVisible.load(std::memory_order_relaxed)) {
+        DrawSettingsWindow();
+    }
+    if (mLodVisible.load(std::memory_order_relaxed) && interop::InteropHost::Instance().HasProvider()) {
+        const float scale = (mAppliedScale > 0.1f) ? mAppliedScale : 1.0f;
+        ImGui::SetNextWindowSize(ImVec2(480.0f * scale, 480.0f * scale), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowPos(ImVec2(600.0f * scale, 24.0f * scale), ImGuiCond_FirstUseEver);
+        bool lodOpen = true;
+        if (ImGui::Begin("BedrockLOD  |  Far-Horizon LOD & Telemetry  [F9]", &lodOpen, ImGuiWindowFlags_NoCollapse)) {
+            interop::InteropHost::Instance().DrawLodImGuiSection(&kLodUiApi);
+        }
+        ImGui::End();
+        if (!lodOpen) {
+            SetLodVisible(false);
+        }
+    }
     ImGui::Render();
 
     if (FAILED(f.allocator->Reset()) || FAILED(mCmdList->Reset(f.allocator.Get(), nullptr))) {
@@ -1396,10 +1499,12 @@ void ImGuiOverlay::OnBeforeResize() noexcept {
 void ImGuiOverlay::Shutdown(bool processTerminating) noexcept {
     if (processTerminating) {
         mVisible.store(false, std::memory_order_relaxed);
+        mLodVisible.store(false, std::memory_order_relaxed);
         mInitialized = false;
         return;
     }
     mVisible.store(false, std::memory_order_relaxed);
+    mLodVisible.store(false, std::memory_order_relaxed);
     if (mHwnd != nullptr && mOrigWndProc != nullptr) {
         SetWindowLongPtrW(mHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(mOrigWndProc));
         mOrigWndProc = nullptr;

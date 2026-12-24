@@ -1,5 +1,6 @@
 #include "RuntimeBridge.h"
 #include "core/LogDir.h"
+#include "interop/InteropHost.h"
 #include "standalone/BedrockOffsets.h"
 #include "standalone/StandaloneWorldAdapter.h"
 
@@ -249,6 +250,7 @@ DWORD WINAPI StandaloneInitThread(LPVOID param) {
     const bool worldHooked = vibrantpt::standalone::StandaloneWorldAdapter::Instance().Install(
         g_RuntimeBridge, offsets, &LogInfoCb
     );
+    vibrantpt::interop::InteropHost::Instance().SetHostReady(true);
 
     char resBuf[768]{};
     std::snprintf(
@@ -281,6 +283,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReasonForCall, LPVOID lpReserved)
         break;
     }
     case DLL_PROCESS_DETACH: {
+        vibrantpt::interop::InteropHost::Instance().NotifyShutdown(lpReserved != nullptr || IsProcessTerminatingStandalone());
         if (g_VehHandle != nullptr) {
             RemoveVectoredExceptionHandler(g_VehHandle);
             g_VehHandle = nullptr;

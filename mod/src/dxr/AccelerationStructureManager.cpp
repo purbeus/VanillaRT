@@ -1,4 +1,6 @@
 #include "dxr/AccelerationStructureManager.h"
+#include "core/SettingsStore.h"
+#include "interop/InteropHost.h"
 
 #include "hook/D3D12Runtime.h"
 #include <algorithm>
@@ -140,12 +142,14 @@ bool AccelerationStructureManager::Initialize(ID3D12Device* device, const BlasBu
             }
         }
     }
-    const bool isLowVram = (vramBudgetMb > 0u && vramBudgetMb <= 5120u);
-    const uint32_t vertPoolBytes  = isLowVram ? (96u * 1024u * 1024u)  : (256u * 1024u * 1024u);
-    const uint32_t idxPoolBytes   = isLowVram ? (48u * 1024u * 1024u)  : (128u * 1024u * 1024u);
-    const uint32_t stagePoolBytes = isLowVram ? (12u * 1024u * 1024u)  : (16u * 1024u * 1024u);
-    mBlasFreePoolMaxCount         = isLowVram ? 128u : 256u;
-    mBlasFreePoolMaxBytes         = isLowVram ? (24ull * 1024ull * 1024ull) : (48ull * 1024ull * 1024ull);
+    const auto initSettings = core::SettingsStore::Instance().Snapshot();
+    const bool isLowVram = initSettings.simulate4GbVram || (vramBudgetMb > 0u && vramBudgetMb <= 5120u);
+    interop::InteropHost::Instance().SetVramTier(isLowVram ? 1u : 0u);
+    const uint32_t vertPoolBytes  = isLowVram ? (64u * 1024u * 1024u)  : (160u * 1024u * 1024u);
+    const uint32_t idxPoolBytes   = isLowVram ? (32u * 1024u * 1024u)  : (80u * 1024u * 1024u);
+    const uint32_t stagePoolBytes = isLowVram ? (8u * 1024u * 1024u)   : (16u * 1024u * 1024u);
+    mBlasFreePoolMaxCount         = isLowVram ? 96u : 256u;
+    mBlasFreePoolMaxBytes         = isLowVram ? (16ull * 1024ull * 1024ull) : (48ull * 1024ull * 1024ull);
     if (isLowVram) {
         mConfig.maxTlasInstances        = std::min(mConfig.maxTlasInstances, 4096u);
         mConfig.maxScratchBytesPerFrame = std::min<uint64_t>(mConfig.maxScratchBytesPerFrame, 8ull * 1024ull * 1024ull);
@@ -423,9 +427,13 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
         std::lock_guard<std::mutex> lock(mDataMutex);
         ReclaimDirectRetired();
 
-        // Distance-based eviction (> 256 blocks) every 8 frames
+        // Variable RT Chunk Distance eviction every 8 frames
         if ((mDirectFrameCounter & 7ull) == 0ull) {
-            constexpr float kEvictDistSq = 384.0f * 384.0f;
+            const auto stSnap = core::SettingsStore::Instance().Snapshot();
+            const bool lowTier = stSnap.simulate4GbVram || (interop::InteropHost::Instance().VramTier() != 0u);
+            const int effChunks = (stSnap.rtChunkDistance > 0) ? std::clamp(stSnap.rtChunkDistance, 8, 32) : (lowTier ? 10 : 12);
+            const float evictBlocks = std::clamp(static_cast<float>(effChunks + 4) * 16.0f, 176.0f, 576.0f);
+            const float kEvictDistSq = evictBlocks * evictBlocks;
             mEvictKeysScratch.clear();
             for (const auto& [k, rec] : mSubchunks) {
                 (void)rec;

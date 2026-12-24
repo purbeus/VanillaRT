@@ -3,6 +3,7 @@
 #include "ContractABI.h"
 #include "camera/HaltonJitter.h"
 #include "core/SettingsStore.h"
+#include "interop/BedrockModInteropV1.h"
 
 #include <cstdint>
 #include <d3d12.h>
@@ -51,7 +52,8 @@ public:
         ID3D12Resource*                     handDepthInput   = nullptr,
         const camera::JitterSample&         gbufJitter       = camera::JitterSample{},
         ID3D12Resource*                     nativeAlbedoInput = nullptr,
-        ID3D12Resource*                     nativeDepthInput  = nullptr
+        ID3D12Resource*                     nativeDepthInput  = nullptr,
+        const BedrockLodOutputsV1*          lodOutputs        = nullptr
     );
 
     [[nodiscard]] bool IsInitialized() const noexcept { return mInitialized; }
@@ -62,7 +64,7 @@ public:
 private:
     static constexpr uint32_t kFrameSlots         = 4u;
     static constexpr uint32_t kSubTablesPerSlot   = 5u;  // Prefilter, Downsample, Upsample, FinalPost, PostAA
-    static constexpr uint32_t kDescriptorsPerSub  = 16u; // 15 SRVs (t0..t14) + 1 UAV (u0)
+    static constexpr uint32_t kDescriptorsPerSub  = 18u; // 17 SRVs (t0..t16) + 1 UAV (u0)
     static constexpr uint32_t kDescriptorsPerSlot = kSubTablesPerSlot * kDescriptorsPerSub;
     static constexpr uint64_t kCbSlotBytes        = 512ull;
 

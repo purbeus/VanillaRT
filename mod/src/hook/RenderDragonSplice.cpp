@@ -1,4 +1,5 @@
 #include "hook/RenderDragonSplice.h"
+#include "interop/InteropHost.h"
 #include "dxr/AccelerationStructureManager.h"
 #include "dxr/ActorGeometryCapture.h"
 #include "style/StylePackManager.h"
@@ -133,6 +134,7 @@ bool D3D12Runtime::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexcep
         const bool prevMismatch = (mRdOutputW != 0u && (mRdOutputW != outW || mRdOutputH != outH)) || (sLastCommittedSpliceW != 0u && (sLastCommittedSpliceW != outW || sLastCommittedSpliceH != outH));
         if (prevMismatch) {
             FlushCommandQueueIdle(mDevice, mCommandQueue);
+            interop::InteropHost::Instance().NotifyBeforeResize();
             dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
             g_FinalPostPass.DeferReleaseSizedResources();
             if (mStateTracker != nullptr) {
@@ -741,10 +743,26 @@ bool D3D12Runtime::RecordRdSpliceLists(
             f1Opq.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; f1Opq.Transition.pResource = mRdOpaqueDepthCopy.Get(); f1Opq.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; f1Opq.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; f1Opq.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             mainList->ResourceBarrier(1u, &f1Opq);
         }
+        BedrockLodOutputsV1 lodOutF1{};
+        if (interop::InteropHost::Instance().HasProvider()) {
+            BedrockLodRenderContextV1 lodCtx{};
+            lodCtx.structSize             = sizeof(BedrockLodRenderContextV1);
+            lodCtx.abiVersion             = BEDROCK_MOD_INTEROP_ABI_V1;
+            lodCtx.outputWidth            = targets.width;
+            lodCtx.outputHeight           = targets.height;
+            lodCtx.frameIndex             = frameIdx;
+            lodCtx.d3d12YDown             = 1u;
+            lodCtx.inNativeVvBypass       = 0u;
+            lodCtx.nativeOpaqueDepth      = mRdOpaqueDepthCopy.Get();
+            lodCtx.nativeTranslucentDepth = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
+            lodCtx.nativeHandDepth        = nullptr;
+            interop::InteropHost::Instance().RecordLodPasses(mDevice, mainList, lodCtx, lodOutF1);
+        }
         g_FinalPostPass.Dispatch(
             mainList, postRes, execRes.colortex0, true, camSnap, postSettings, eyeMedium, frameTimeSec,
             ba[26], ba[27], mStateTracker->SpecAlbedoResource(), nullptr, nullptr, jitter,
-            targets.gbuf1Unorm8, mRdOpaqueDepthCopy.Get()
+            targets.gbuf1Unorm8, mRdOpaqueDepthCopy.Get(),
+            lodOutF1.hasValidOutput ? &lodOutF1 : nullptr
         );
         if (mRdOpaqueDepthCopy) {
             std::swap(f1Opq.Transition.StateBefore, f1Opq.Transition.StateAfter);
@@ -843,10 +861,26 @@ bool D3D12Runtime::RecordRdSpliceLists(
         listC->ResourceBarrier(prePostCount - c67Beg, prePost + c67Beg);
 
         if (finalPostReady) {
+            BedrockLodOutputsV1 lodOutFwd{};
+            if (interop::InteropHost::Instance().HasProvider()) {
+                BedrockLodRenderContextV1 lodCtx{};
+                lodCtx.structSize             = sizeof(BedrockLodRenderContextV1);
+                lodCtx.abiVersion             = BEDROCK_MOD_INTEROP_ABI_V1;
+                lodCtx.outputWidth            = targets.width;
+                lodCtx.outputHeight           = targets.height;
+                lodCtx.frameIndex             = frameIdx;
+                lodCtx.d3d12YDown             = 1u;
+                lodCtx.inNativeVvBypass       = 0u;
+                lodCtx.nativeOpaqueDepth      = mRdOpaqueDepthCopy.Get();
+                lodCtx.nativeTranslucentDepth = hasTranslucentSplice ? targets.translucentDepth : mRdOpaqueDepthCopy.Get();
+                lodCtx.nativeHandDepth        = handDepthRes;
+                interop::InteropHost::Instance().RecordLodPasses(mDevice, listC, lodCtx, lodOutFwd);
+            }
             g_FinalPostPass.Dispatch(
                 listC, postRes, execRes.colortex0, true, camSnap, postSettings, eyeMedium, frameTimeSec,
                 ba[26], ba[27], mStateTracker->SpecAlbedoResource(), targets.deferredHdr, handDepthRes, jitter,
-                targets.gbuf1Unorm8, mRdOpaqueDepthCopy.Get()
+                targets.gbuf1Unorm8, mRdOpaqueDepthCopy.Get(),
+                lodOutFwd.hasValidOutput ? &lodOutFwd : nullptr
             );
         }
 

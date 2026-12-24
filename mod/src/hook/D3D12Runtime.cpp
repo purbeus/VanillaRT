@@ -1,6 +1,7 @@
 #include "hook/D3D12Runtime.h"
 #include "hook/D3D12Hook.h"
 #include "hook/RenderDragonSplice.h"
+#include "interop/InteropHost.h"
 #include "core/AsyncLogger.h"
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
@@ -398,6 +399,63 @@ void D3D12Runtime::UpdateCamera(
         GetLiveVibrantVisualsEnv(snap.vvEnv);
         GetLiveCloudNoiseParams(snap.cloudNoiseScaleXZ, snap.cloudNoiseWispyMix);
         core::FrameSnapshotBus::Instance().Publish(snap);
+
+        // Forward live unjittered camera & environment snapshot to BedrockLOD interop provider
+        if (interop::InteropHost::Instance().HasProvider()) {
+            abi::FrameConstants fc{};
+            {
+                std::lock_guard<std::mutex> lock(mMutex);
+                mCamera.FillFrameConstants(fc, camera::JitterSample{}, mFrameIndex,
+                                           mFrameRes.outputWidth, mFrameRes.outputHeight,
+                                           mFrameRes.outputWidth, mFrameRes.outputHeight, 0u);
+            }
+            BedrockLodFrameInputV1 lodIn{};
+            lodIn.structSize = sizeof(BedrockLodFrameInputV1);
+            lodIn.abiVersion = BEDROCK_MOD_INTEROP_ABI_V1;
+            std::memcpy(lodIn.viewMatrix, rowMajorView, sizeof(lodIn.viewMatrix));
+            std::memcpy(lodIn.projMatrixUnjittered, rowMajorProjUnjittered, sizeof(lodIn.projMatrixUnjittered));
+            std::memcpy(lodIn.cameraPos, cameraPosWorld, sizeof(lodIn.cameraPos));
+            lodIn.nearPlane       = nearPlane;
+            lodIn.farPlane        = farPlane;
+            lodIn.fovRadians      = fovRadians;
+            lodIn.aspectRatio     = aspectRatio;
+            lodIn.depthInverted   = depthInverted ? 1u : 0u;
+            lodIn.dimensionId     = core::SettingsStore::Instance().Telemetry().activeDimensionId;
+            lodIn.sunDir[0]       = fc.sunDir[0];
+            lodIn.sunDir[1]       = fc.sunDir[1];
+            lodIn.sunDir[2]       = fc.sunDir[2];
+            lodIn.sunRadiance[0]  = fc.sunRadiance[0];
+            lodIn.sunRadiance[1]  = fc.sunRadiance[1];
+            lodIn.sunRadiance[2]  = fc.sunRadiance[2];
+            lodIn.sunElevationSin = fc.sunRadiance[3];
+            lodIn.skyZenith[0]    = fc.skyZenith[0];
+            lodIn.skyZenith[1]    = fc.skyZenith[1];
+            lodIn.skyZenith[2]    = fc.skyZenith[2];
+            lodIn.rainLevel       = fc.skyZenith[3];
+            lodIn.skyHorizon[0]   = fc.skyHorizon[0];
+            lodIn.skyHorizon[1]   = fc.skyHorizon[1];
+            lodIn.skyHorizon[2]   = fc.skyHorizon[2];
+            lodIn.fogColor[0]     = fc.skyHorizon[0];
+            lodIn.fogColor[1]     = fc.skyHorizon[1];
+            lodIn.fogColor[2]     = fc.skyHorizon[2];
+            lodIn.timeOfDayNorm   = fc.skyHorizon[3];
+            lodIn.thunderLevel    = 0.0f;
+            float detDist = interop::InteropHost::Instance().DetectedNativeDistBlocks();
+            if (farPlane > 64.0f && farPlane < 1600.0f) {
+                detDist = std::clamp(detDist, 96.0f, farPlane);
+            }
+            lodIn.detectedNativeRenderDistBlocks = detDist;
+            lodIn.vramTier        = (snap.settings.simulate4GbVram || interop::InteropHost::Instance().VramTier() != 0u) ? 1u : 0u;
+            lodIn.preExposure     = 0.20f;
+            lodIn.frameIndex      = mFrameIndex;
+            LARGE_INTEGER nowQpc{};
+            QueryPerformanceCounter(&nowQpc);
+            lodIn.frameTimeSec    = (mQpcFreq.QuadPart > 0)
+                ? static_cast<float>(static_cast<double>(nowQpc.QuadPart - g_PostStartQpc.QuadPart) / static_cast<double>(mQpcFreq.QuadPart))
+                : 0.0f;
+            lodIn.bypassToNativeVv = core::IsBypassToVibrantVisuals() ? 1u : 0u;
+            interop::InteropHost::Instance().NotifyCameraAndEnv(lodIn);
+        }
     }
 
     if (shouldLogCam) {

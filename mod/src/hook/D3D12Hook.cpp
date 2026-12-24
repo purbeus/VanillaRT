@@ -1,5 +1,6 @@
 #include "hook/D3D12Hook.h"
 #include "hook/RenderDragonSplice.h"
+#include "interop/InteropHost.h"
 #include "dxr/ActorGeometryCapture.h"
 #include "core/AsyncLogger.h"
 #include "core/BiomeAtmosphere.h"
@@ -212,11 +213,13 @@ bool D3D12Runtime::Install(
 void D3D12Runtime::Uninstall() {
     if (IsProcessTerminating()) {
         // Alt-F4 / ExitProcess: skip D3D12 COM Release() and MinHook teardown under the Loader Lock.
+        interop::InteropHost::Instance().NotifyShutdown(true);
         overlay::ImGuiOverlay::Instance().Shutdown(true);
         mInstalled = false;
         return;
     }
 
+    interop::InteropHost::Instance().NotifyShutdown(false);
     overlay::ImGuiOverlay::Instance().Shutdown(false);
     g_FinalPostPass.Shutdown();
     ReleaseCachedVramAdapter();
@@ -3283,6 +3286,7 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookPresent(
     if (readyCbToInvoke && deviceForReadyCb != nullptr) {
         ScopedInternalGuard guard;
         readyCbToInvoke(deviceForReadyCb);
+        interop::InteropHost::Instance().NotifyDeviceReady(deviceForReadyCb, hook.mCommandQueue);
     }
 
     if (hook.mStateTracker != nullptr) {
@@ -3441,6 +3445,7 @@ void D3D12Runtime::PrepareForSwapChainResize() noexcept {
     }
     if (!IsProcessTerminating()) {
         overlay::ImGuiOverlay::Instance().OnBeforeResize();
+        interop::InteropHost::Instance().NotifyBeforeResize();
         RenderDragonFrontend::Instance().OnBeforeResize();
         dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
     }
@@ -3679,6 +3684,7 @@ void D3D12Runtime::TriggerWorldReset(const char* reason) noexcept {
     if (cb) {
         cb();
     }
+    interop::InteropHost::Instance().NotifyWorldReset(core::SettingsStore::Instance().Telemetry().activeDimensionId);
     if (logFn != nullptr) {
         char wbuf[160]{};
         std::snprintf(wbuf, sizeof(wbuf), "[WORLD_RESET] Cleared TLAS/SHaRC/voxel/actor state (%s)", reason ? reason : "unknown");

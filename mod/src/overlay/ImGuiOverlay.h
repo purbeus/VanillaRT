@@ -31,9 +31,10 @@ public:
     /// Clean teardown on live mod unload (no-op when process is terminating under Alt-F4 Loader Lock).
     void Shutdown(bool processTerminating) noexcept;
 
-    [[nodiscard]] bool IsVisible() const noexcept { return mVisible.load(std::memory_order_relaxed); }
-    [[nodiscard]] bool IsMenuOpen() const noexcept { return mVisible.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool IsVisible() const noexcept { return mVisible.load(std::memory_order_relaxed) || mLodVisible.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool IsMenuOpen() const noexcept { return IsVisible(); }
     void SetVisible(bool visible) noexcept;
+    void SetLodVisible(bool visible) noexcept;
 
 private:
     ImGuiOverlay() = default;
@@ -71,6 +72,7 @@ private:
     bool                                              mInitialized = false;
     int                                               mAddedCursorShows = 0;
     std::atomic<bool>                                 mVisible{ false };
+    std::atomic<bool>                                 mLodVisible{ false };
 };
 
 } // namespace vibrantpt::overlay

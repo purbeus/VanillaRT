@@ -19,6 +19,7 @@ static const uint POST_FLAG_HAS_FORWARD_HDR     = 1u << 7;
 static const uint POST_FLAG_HAS_HAND_DEPTH      = 1u << 8;
 static const uint POST_FLAG_HUE_SHIFT           = 1u << 13;
 static const uint POST_FLAG_HAS_NATIVE_GBUF     = 1u << 22;
+static const uint POST_FLAG_HAS_BEDROCK_LOD     = 1u << 23;
 
 cbuffer FinalPostCB : register(b0) {
     row_major float4x4 g_ViewProj;
@@ -52,6 +53,8 @@ cbuffer FinalPostCB : register(b0) {
     float4             g_PostArtA;         // x=hueShiftStr, y=biomeSplitToneStr, z=shadowHueRampStr, w=biomeTempSign
     float4             g_PostArtB;         // xyz=biomeShadowTint, w=ditherPenumbraStr
     float4             g_PostArtC;         // x=matAwareBevelStr, y=pixelHeatShimmerStr, z=hybridBloomCoreStr, w=reserved
+    float4             g_LodParams;        // x=fadeStart, y=fadeEnd, z=maxLodDist, w=fogDensity
+    float4             g_LodFogColor;      // rgb=fogColor, a=active
 };
 
 Texture2D<float4> g_SrcColor5      : register(t0);
@@ -69,6 +72,8 @@ Texture2D<float>  g_HandDepth      : register(t11);
 Texture2D<float4> g_SelOutlineSnap : register(t12);
 Texture2D<float4> g_NativeAlbedo   : register(t13);
 Texture2D<float>  g_NativeDepth    : register(t14);
+Texture2D<float4> g_LodColor       : register(t15);
+Texture2D<float>  g_LodDepth       : register(t16);
 
 RWTexture2D<float4> g_OutColor5 : register(u0);
 
@@ -1176,6 +1181,50 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 // WO-020: Stage D Bayer lighting crush
                 if (g_DebugView == 0u && (g_Flags & FINAL_POST_FLAG_BAYER_CRUSH) != 0u) {
                     hdr = ApplyStageDBayerCrush(sampleUv, hdr);
+                }
+            }
+        }
+
+        // BedrockLOD Post-DLSS Native-Resolution Compositing (zero DLSS-RR marbling)
+        if ((g_Flags & POST_FLAG_HAS_BEDROCK_LOD) != 0u && g_DebugView == 0u && !isFwdOverlayHand && !isSelOutlinePx && beaconW <= 0.25) {
+            float lodDist = g_LodDepth.Load(int3(px, 0));
+            if (lodDist > 1.0) {
+                float fadeStart = max(g_LodParams.x, 24.0);
+                float fadeEnd   = max(g_LodParams.y, fadeStart + 8.0);
+                float maxDist   = max(g_LodParams.z, fadeEnd + 64.0);
+                float rawNatD   = ((g_Flags & POST_FLAG_HAS_NATIVE_GBUF) != 0u)
+                    ? g_NativeDepth.Load(int3(px, 0))
+                    : g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
+                bool  natSky    = IsFarSkyDepth(rawNatD);
+                float natDist   = natSky ? 1e6 : length(ReconstructRelPos(sampleUv, rawNatD));
+                // Check translucent depth so water/glass in front of LODs wins
+                float transD    = g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
+                if (!IsFarSkyDepth(transD)) {
+                    natDist = min(natDist, length(ReconstructRelPos(sampleUv, transD)));
+                    natSky  = false;
+                }
+
+                float lodWeight = 0.0;
+                if (natSky) {
+                    // Beyond native chunk disk, LOD terrain replaces sky seamlessly
+                    lodWeight = smoothstep(fadeStart * 0.65, fadeStart, lodDist);
+                } else if (natDist >= fadeStart && lodDist >= fadeStart * 0.75) {
+                    // Radial IGN-dithered crossfade across [fadeStart, fadeEnd] to eliminate chunk-edge seam wall
+                    float ign = frac(52.9829189 * frac(dot(float2(px), float2(0.06711056, 0.00583715))));
+                    float bandT = saturate((natDist - fadeStart) * rcp(max(fadeEnd - fadeStart, 1.0)));
+                    lodWeight = smoothstep(0.0, 1.0, saturate(bandT + (ign - 0.5) * 0.35));
+                    if (natDist < lodDist - 12.0 && bandT < 0.85) {
+                        lodWeight *= bandT;
+                    }
+                }
+
+                if (lodWeight > 0.001) {
+                    float3 lodHdr = max(g_LodColor.Load(int3(px, 0)).rgb, 0.0);
+                    float  fogT   = 1.0 - exp(-max(lodDist - fadeStart, 0.0) * max(g_LodParams.w, 0.0001));
+                    float  horT   = smoothstep(maxDist * 0.72, maxDist, lodDist);
+                    float3 fogCol = (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : hdr;
+                    lodHdr = lerp(lodHdr, fogCol, saturate(max(fogT * 0.82, horT)));
+                    hdr    = lerp(hdr, lodHdr, lodWeight);
                 }
             }
         }

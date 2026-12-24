@@ -1,5 +1,6 @@
 #include "standalone/StandaloneWorldAdapter.h"
 #include "standalone/StandaloneChunkStreamer.h"
+#include "interop/InteropHost.h"
 #include "core/BiomeAtmosphere.h"
 #include "core/CloudShapeStore.h"
 #include "core/SettingsStore.h"
@@ -381,6 +382,7 @@ void __fastcall DetourDimOnBlockChanged(
     int32_t bx = 0, by = 0, bz = 0;
     if (TryReadBlockPosSafe(pos, bx, by, bz)) {
         StandaloneChunkStreamer::Instance().NotifyBlockChanged(bx, by, bz);
+        interop::InteropHost::Instance().NotifyBlockChanged(bx, by, bz, src);
     }
 }
 

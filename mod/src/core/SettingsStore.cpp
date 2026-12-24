@@ -23,6 +23,7 @@ std::string TrimStr(const std::string& s) {
 
 void ClampSettings(VibrantPtSettings& s) noexcept {
     s.dlssMode             = std::clamp(s.dlssMode, 0, 4);
+    s.rtChunkDistance      = (s.rtChunkDistance == 0) ? 0 : std::clamp(s.rtChunkDistance, 8, 32);
     s.lightingPipeline     = std::clamp(s.lightingPipeline, 0, 1);
     s.worldTexelRes        = std::clamp(s.worldTexelRes, 0, 2);
     s.dlssRrPreset         = std::clamp(s.dlssRrPreset, 0, 3);
@@ -373,6 +374,8 @@ bool SettingsStore::Save() const {
     out << "  \"stripVanillaVertexAO\": " << bStr(s.stripVanillaVertexAO) << ",\n";
     out << "  \"skipNativeShadows\": " << bStr(s.skipNativeShadows) << ",\n";
     out << "  \"unlockVsync\": " << bStr(s.unlockVsync) << ",\n";
+    out << "  \"rtChunkDistance\": " << s.rtChunkDistance << ",\n";
+    out << "  \"simulate4GbVram\": " << bStr(s.simulate4GbVram) << ",\n";
     out << "  \"sunBrightness\": " << s.sunBrightness << ",\n";
     out << "  \"moonBrightness\": " << s.moonBrightness << ",\n";
     out << "  \"giBounceStrength\": " << s.giBounceStrength << ",\n";
@@ -584,6 +587,8 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VibrantP
     getBool("skipNativeShadows", out.skipNativeShadows);
     getBool("unlockVsync", out.unlockVsync);
     getInt("maxFrameLatency", out.maxFrameLatency); out.maxFrameLatency = std::clamp(out.maxFrameLatency, 1, 3);
+    getInt("rtChunkDistance", out.rtChunkDistance);
+    getBool("simulate4GbVram", out.simulate4GbVram);
     getFloat("sunBrightness", out.sunBrightness);
     getFloat("moonBrightness", out.moonBrightness);
     getFloat("giBounceStrength", out.giBounceStrength);

@@ -1,5 +1,6 @@
 #include "standalone/StandaloneChunkStreamer.h"
 #include "core/SettingsStore.h"
+#include "interop/InteropHost.h"
 #include "dxr/CutoutAlphaAtlas.h"
 #include "EmissivePalette.h"
 #include "dxr/RenderDragonUnpackPass.h"
@@ -179,6 +180,17 @@ void TryCaptureBuildInfo(void* self, void* renderChunkGeometry) noexcept {
             const int32_t cy = pos[1] >> 4;
             const int32_t cz = pos[2] >> 4;
             EnqueueSubchunk(cx, cy, cz, true);
+            const int32_t dx = std::abs(cx - g_CamSubX.load(std::memory_order_relaxed));
+            const int32_t dz = std::abs(cz - g_CamSubZ.load(std::memory_order_relaxed));
+            const float obsChunks = static_cast<float>(std::max(dx, dz) + 1);
+            if (obsChunks >= 5.0f && obsChunks <= 72.0f) {
+                static std::atomic<float> sSmoothedNativeCh{ 16.0f };
+                float prev = sSmoothedNativeCh.load(std::memory_order_relaxed);
+                float next = (obsChunks > prev) ? (prev * 0.85f + obsChunks * 0.15f) : (prev * 0.995f + obsChunks * 0.005f);
+                sSmoothedNativeCh.store(next, std::memory_order_relaxed);
+                interop::InteropHost::Instance().SetDetectedNativeDistBlocks(next * 16.0f);
+            }
+            interop::InteropHost::Instance().NotifyChunkBuilt(cx, cy, cz, g_LatestChunkSource.load(std::memory_order_acquire));
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
@@ -2517,10 +2529,16 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         }
     }
 
-    // w39g: Seed spiral neighborhood (kRad=8, +/-128m XZ, +/-64m Y) + periodic retry sweep for chunks
-    // that were not resident yet on initial world load; prune faraway subchunks (>16 chunks).
+    const auto rtCfg = core::SettingsStore::Instance().Snapshot();
+    const bool isLowVramTier = rtCfg.simulate4GbVram || (interop::InteropHost::Instance().VramTier() != 0u);
+    const int kRad = (rtCfg.rtChunkDistance > 0) ? std::clamp(rtCfg.rtChunkDistance, 8, 32) : (isLowVramTier ? 9 : 11);
+    const int kEvictRad = kRad + 2;
+    const int kSwapRad  = std::min(kRad, 10);
+    static int sPrevRtRad = -1;
+    const bool radChanged = (sPrevRtRad != kRad);
+    if (radChanged) sPrevRtRad = kRad;
     static uint32_t sReseedTickCounter = 0u;
-    const bool movedChunk = (!g_HasSeededOnce || camCx != mLastSeedCx || camCy != g_LastSeedCy || camCz != mLastSeedCz);
+    const bool movedChunk = (radChanged || !g_HasSeededOnce || camCx != mLastSeedCx || camCy != g_LastSeedCy || camCz != mLastSeedCz);
     bool periodicRetry = false;
     if (!movedChunk && (++sReseedTickCounter >= 90u)) {
         sReseedTickCounter = 0u;
@@ -2538,8 +2556,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             {
                 std::lock_guard<std::mutex> lk(g_QueueMutex);
                 for (auto it = g_BuiltSet.begin(); it != g_BuiltSet.end(); ) {
-                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 13 ||
-                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 13) {
+                    if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > kEvictRad ||
+                        std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > kEvictRad) {
                         farEvict.push_back(*it); g_EmptyBuildCounts.erase(*it); g_EmptyRetryFrame.erase(*it);
                         it = g_BuiltSet.erase(it);
                     } else {
@@ -2577,9 +2595,9 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             static uint32_t sSwapStripe = 0u;
             const uint32_t stripe = (sSwapStripe++) & 7u;
             int32_t dummyMinY = -64;
-            for (int dx = -10; dx <= 10; ++dx) {
+            for (int dx = -kSwapRad; dx <= kSwapRad; ++dx) {
                 if ((static_cast<uint32_t>(dx + 16) & 7u) != stripe) continue;
-                for (int dz = -10; dz <= 10; ++dz) {
+                for (int dz = -kSwapRad; dz <= kSwapRad; ++dz) {
                     std::shared_ptr<void> lcChk = SafeGetExistingChunk(chunkSrc, camCx + dx, camCz + dz, mStructs.csGetExistingChunkVidx);
                     if (!lcChk) continue;
                     for (int dy = -3; dy <= 2; ++dy) {
@@ -2596,8 +2614,6 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 }
             }
         }
-        // w56: Balanced kRad=11 (176m) keeps distant villages lit while cutting subchunk work by ~28%.
-        constexpr int kRad = 11;
         const int32_t minSy = std::max(-4, std::min(camCy - 6, 2));
         const int32_t maxSy = std::min(19, camCy + 4);
         std::lock_guard<std::mutex> lk(g_QueueMutex);

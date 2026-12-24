@@ -77,6 +77,8 @@ struct VibrantPtSettings {
     bool  stripVanillaVertexAO = true; // w66-ao: Strip Bedrock Vibrant Visuals Smooth Lighting vertex AO (preserves biome tint)
     bool  unlockVsync          = false; // w76: Override Present SyncInterval=1 -> 0 for uncapped FPS & benchmarking
     int   maxFrameLatency      = 2;     // 1.2 W3f: DXGI waitable swapchain frame latency (1=Serial, 2=Pipelined, 3=Max)
+    int   rtChunkDistance      = 0;     // 0=Auto (VRAM Tier), or 8/12/16/20/26/32 chunks
+    bool  simulate4GbVram      = false; // Forces LowVram4GB tier limits on desktop GPUs for budget testing
     // --- Direct & Indirect Lighting ---
     float sunBrightness       = 1.00f;
     float moonBrightness      = 0.35f;
@@ -248,6 +250,8 @@ struct TelemetrySnapshot {
     double   cpuPreDxrMs    = 0.0;
     double   cpuDxrMs       = 0.0;
     double   cpuPresentMs   = 0.0;
+    float    detectedNativeChunks = 16.0f;
+    bool     lodProviderConnected = false;
     double   streamerMs     = 0.0;
     double   cpuReflexMs    = 0.0;
     double   cpuHooksMs     = 0.0;
