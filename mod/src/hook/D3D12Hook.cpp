@@ -3078,14 +3078,16 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookPresent(
         static uint32_t sTeleCounter = 0u;
         if ((++sTeleCounter & 3u) == 0u || overlay::ImGuiOverlay::Instance().IsVisible()) {
             ID3D12Device* tDev = nullptr;
-            uint32_t tTlas = 0u, tEmit = 0u, tOutW = 0u, tOutH = 0u;
+            uint32_t tTlas = 0u, tEmit = 0u, tOutW = 0u, tOutH = 0u, tSwapW = 0u, tSwapH = 0u;
             {
                 std::lock_guard<std::mutex> lock(hook.mMutex);
-                tDev  = hook.mDevice;
-                tTlas = hook.mActiveTlasInstances;
-                tEmit = hook.mActiveEmissiveCount;
-                tOutW = hook.mFrameRes.outputWidth;
-                tOutH = hook.mFrameRes.outputHeight;
+                tDev   = hook.mDevice;
+                tTlas  = hook.mActiveTlasInstances;
+                tEmit  = hook.mActiveEmissiveCount;
+                tOutW  = hook.mFrameRes.outputWidth;
+                tOutH  = hook.mFrameRes.outputHeight;
+                tSwapW = hook.mLastSwapW;
+                tSwapH = hook.mLastSwapH;
             }
             uint32_t tVramUsed = 0u, tVramBudget = 0u;
             QueryLocalVramMb(tDev, tVramUsed, tVramBudget);
@@ -3115,6 +3117,10 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookPresent(
             ts.renderH       = g_LoggedRenderH;
             ts.outputW       = tOutW;
             ts.outputH       = tOutH;
+            ts.swapW         = tSwapW;
+            ts.swapH         = tSwapH;
+            ts.detectedNativeChunks = interop::InteropHost::Instance().DetectedNativeDistBlocks() / 16.0f;
+            ts.lodProviderConnected = interop::InteropHost::Instance().HasProvider();
             ts.activeTlas    = tTlas;
             ts.activeEmit    = tEmit;
             ts.eyeMedium     = core::SettingsStore::Instance().EyeMedium();
@@ -3693,7 +3699,10 @@ void D3D12Runtime::TriggerWorldReset(const char* reason) noexcept {
     if (cb) {
         cb();
     }
-    interop::InteropHost::Instance().NotifyWorldReset(core::SettingsStore::Instance().Telemetry().activeDimensionId);
+    const bool isMenuExit = (reason != nullptr && std::strcmp(reason, "menu_exit") == 0);
+    interop::InteropHost::Instance().NotifyWorldReset(
+        isMenuExit ? -1 : core::SettingsStore::Instance().Telemetry().activeDimensionId
+    );
     if (logFn != nullptr) {
         char wbuf[160]{};
         std::snprintf(wbuf, sizeof(wbuf), "[WORLD_RESET] Cleared TLAS/SHaRC/voxel/actor state (%s)", reason ? reason : "unknown");

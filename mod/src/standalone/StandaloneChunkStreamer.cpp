@@ -107,6 +107,9 @@ std::unordered_map<SubchunkKey, VoxelSlice4K, SubchunkKeyHash> g_VoxelSliceCache
 VoxelSlotOwner                                                  g_VoxelSlotOwners[16][16][16]{};
 std::unordered_map<SubchunkKey, const void*, SubchunkKeyHash>   g_BuiltStorPtr;
 std::atomic<int32_t> g_CamSubX{ 0 }, g_CamSubY{ 4 }, g_CamSubZ{ 0 };
+std::atomic<float>   g_DetectedNativeChunks{ 16.0f };
+std::atomic<float>   g_BuildWindowMaxChunks{ 0.0f };
+uint32_t             g_NatDistProbeTicks = 0u;
 std::atomic<int32_t> g_CamBlkX{ 0 }, g_CamBlkZ{ 0 };
 
 void TrySubmitLocalVoxelSlice(const SubchunkKey& k, const uint8_t ids4096[4096], bool forceUpload = false) noexcept {
@@ -183,12 +186,15 @@ void TryCaptureBuildInfo(void* self, void* renderChunkGeometry) noexcept {
             const int32_t dx = std::abs(cx - g_CamSubX.load(std::memory_order_relaxed));
             const int32_t dz = std::abs(cz - g_CamSubZ.load(std::memory_order_relaxed));
             const float obsChunks = static_cast<float>(std::max(dx, dz) + 1);
-            if (obsChunks >= 5.0f && obsChunks <= 72.0f) {
-                static std::atomic<float> sSmoothedNativeCh{ 16.0f };
-                float prev = sSmoothedNativeCh.load(std::memory_order_relaxed);
-                float next = (obsChunks > prev) ? (prev * 0.85f + obsChunks * 0.15f) : (prev * 0.995f + obsChunks * 0.005f);
-                sSmoothedNativeCh.store(next, std::memory_order_relaxed);
-                interop::InteropHost::Instance().SetDetectedNativeDistBlocks(next * 16.0f);
+            if (obsChunks >= 6.0f && obsChunks <= 64.0f) {
+                float curMax = g_BuildWindowMaxChunks.load(std::memory_order_relaxed);
+                while (obsChunks > curMax && !g_BuildWindowMaxChunks.compare_exchange_weak(curMax, obsChunks, std::memory_order_relaxed)) {}
+                float curDet = g_DetectedNativeChunks.load(std::memory_order_relaxed);
+                if (obsChunks > curDet) {
+                    const float fastUp = std::clamp(curDet * 0.70f + obsChunks * 0.30f, 6.0f, 64.0f);
+                    g_DetectedNativeChunks.store(fastUp, std::memory_order_relaxed);
+                    interop::InteropHost::Instance().SetDetectedNativeDistBlocks(fastUp * 16.0f);
+                }
             }
             interop::InteropHost::Instance().NotifyChunkBuilt(cx, cy, cz, g_LatestChunkSource.load(std::memory_order_acquire));
         }
@@ -2491,6 +2497,10 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             g_NearResetRetriedSet.clear();
             g_NearResetRetryQueue.clear();
             g_TicksSinceWorldReset = 0u;
+            g_DetectedNativeChunks.store(16.0f, std::memory_order_relaxed);
+            g_BuildWindowMaxChunks.store(0.0f, std::memory_order_relaxed);
+            g_NatDistProbeTicks = 0u;
+            interop::InteropHost::Instance().SetDetectedNativeDistBlocks(256.0f);
         }
         g_BlockCacheEpoch.fetch_add(1ull, std::memory_order_acq_rel);
         g_VoxelSliceCache.clear();
@@ -2516,6 +2526,45 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     }
 
     ++g_TicksSinceWorldReset;
+    // Live R_native tracking: probe 4 cardinal ChunkSource rays every ~0.5s + combine with build peak window
+    if (chunkSrc != nullptr && (++g_NatDistProbeTicks >= 30u || g_TicksSinceWorldReset == 5u)) {
+        g_NatDistProbeTicks = 0u;
+        auto probeRay = [&](int ddx, int ddz) noexcept -> int {
+            int furthest = 0;
+            for (int r = 6; r <= 64; r += 4) {
+                if (SafeGetExistingChunk(chunkSrc, camCx + ddx * r, camCz + ddz * r, mStructs.csGetExistingChunkVidx)) {
+                    furthest = r;
+                } else if (furthest > 0) {
+                    break;
+                }
+            }
+            if (furthest > 0) {
+                for (int r = furthest + 1; r <= std::min(furthest + 3, 64); ++r) {
+                    if (SafeGetExistingChunk(chunkSrc, camCx + ddx * r, camCz + ddz * r, mStructs.csGetExistingChunkVidx)) {
+                        furthest = r;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            return furthest;
+        };
+        const int rayMax = std::max(
+            std::max(probeRay(1, 0), probeRay(-1, 0)),
+            std::max(probeRay(0, 1), probeRay(0, -1))
+        );
+        const float buildPeak = g_BuildWindowMaxChunks.exchange(0.0f, std::memory_order_relaxed);
+        const float obs = std::max(static_cast<float>(rayMax), buildPeak);
+        if (obs >= 6.0f && obs <= 64.0f) {
+            const float prev = g_DetectedNativeChunks.load(std::memory_order_relaxed);
+            const float next = (obs > prev)
+                ? (prev * 0.65f + obs * 0.35f)   // Fast-up on render distance increase / world load
+                : (prev * 0.88f + obs * 0.12f);  // Smooth hysteresis down when slider decreases
+            const float clamped = std::clamp(next, 6.0f, 64.0f);
+            g_DetectedNativeChunks.store(clamped, std::memory_order_relaxed);
+            interop::InteropHost::Instance().SetDetectedNativeDistBlocks(clamped * 16.0f);
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(g_QueueMutex);
         while (!g_NearResetRetryQueue.empty() && g_NearResetRetryQueue.front().dueTick <= g_TicksSinceWorldReset) {

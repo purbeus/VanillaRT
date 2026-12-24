@@ -401,6 +401,11 @@ void ImGuiOverlay::DrawSettingsWindow() {
             : 0.0f;
         ImGui::Text("FPS: %.1f (%.2f ms)  |  Internal: %ux%u -> %ux%u  |  TLAS: %u  Emit: %u",
             t.fps, t.presentMs, t.renderW, t.renderH, t.outputW, t.outputH, t.activeTlas, t.activeEmit);
+        if (t.swapW > 0u && t.outputW > 0u && (t.outputW < t.swapW || t.outputH < t.swapH)) {
+            ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.25f, 1.0f),
+                "Output: %ux%u -> %ux%u (Set Bedrock VV Resolution to 100%% for Native %s)",
+                t.outputW, t.outputH, t.swapW, t.swapH, (t.swapH >= 2160u) ? "4K" : "Resolution");
+        }
         char vramLbl[96]{};
         std::snprintf(vramLbl, sizeof(vramLbl), "VRAM: %u / %u MB", t.vramUsageMb, t.vramBudgetMb);
         ImGui::ProgressBar(vramFrac, ImVec2(-1.0f, 0.0f), vramLbl);
@@ -1303,6 +1308,11 @@ void ImGuiOverlay::DrawSettingsWindow() {
             }
             if (interop::InteropHost::Instance().HasProvider()) {
                 if (ImGui::BeginTabItem("BedrockLOD")) {
+                    if (t.swapW > 0u && t.outputW > 0u && (t.outputW < t.swapW || t.outputH < t.swapH)) {
+                        ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.25f, 1.0f),
+                            "Output: %ux%u -> %ux%u (Set Bedrock VV Resolution to 100%% for Native %s)",
+                            t.outputW, t.outputH, t.swapW, t.swapH, (t.swapH >= 2160u) ? "4K" : "Resolution");
+                    }
                     interop::InteropHost::Instance().DrawLodImGuiSection(&kLodUiApi);
                     ImGui::EndTabItem();
                 }
@@ -1446,6 +1456,12 @@ void ImGuiOverlay::RenderOnPresent(
         ImGui::SetNextWindowPos(ImVec2(600.0f * scale, 24.0f * scale), ImGuiCond_FirstUseEver);
         bool lodOpen = true;
         if (ImGui::Begin("BedrockLOD  |  Far-Horizon LOD & Telemetry  [F9]", &lodOpen, ImGuiWindowFlags_NoCollapse)) {
+            const auto tLod = core::SettingsStore::Instance().Telemetry();
+            if (tLod.swapW > 0u && tLod.outputW > 0u && (tLod.outputW < tLod.swapW || tLod.outputH < tLod.swapH)) {
+                ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.25f, 1.0f),
+                    "Output: %ux%u -> %ux%u (Set Bedrock VV Resolution to 100%% for Native %s)",
+                    tLod.outputW, tLod.outputH, tLod.swapW, tLod.swapH, (tLod.swapH >= 2160u) ? "4K" : "Resolution");
+            }
             interop::InteropHost::Instance().DrawLodImGuiSection(&kLodUiApi);
         }
         ImGui::End();

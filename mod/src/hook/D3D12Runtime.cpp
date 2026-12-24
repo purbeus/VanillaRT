@@ -440,10 +440,7 @@ void D3D12Runtime::UpdateCamera(
             lodIn.fogColor[2]     = fc.skyHorizon[2];
             lodIn.timeOfDayNorm   = fc.skyHorizon[3];
             lodIn.thunderLevel    = 0.0f;
-            float detDist = interop::InteropHost::Instance().DetectedNativeDistBlocks();
-            if (farPlane > 64.0f && farPlane < 1600.0f) {
-                detDist = std::clamp(detDist, 96.0f, farPlane);
-            }
+            const float detDist = std::clamp(interop::InteropHost::Instance().DetectedNativeDistBlocks(), 96.0f, 1024.0f);
             lodIn.detectedNativeRenderDistBlocks = detDist;
             lodIn.vramTier        = (snap.settings.simulate4GbVram || interop::InteropHost::Instance().VramTier() != 0u) ? 1u : 0u;
             lodIn.preExposure     = 0.20f;

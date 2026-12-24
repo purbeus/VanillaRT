@@ -266,6 +266,8 @@ struct TelemetrySnapshot {
     uint32_t renderH       = 0u;
     uint32_t outputW       = 0u;
     uint32_t outputH       = 0u;
+    uint32_t swapW         = 0u;
+    uint32_t swapH         = 0u;
     uint32_t activeTlas    = 0u;
     uint32_t activeEmit    = 0u;
     uint32_t actorDraws    = 0u;
