@@ -270,6 +270,8 @@ float D3D12Runtime::GetLiveMoonPhaseNorm() noexcept {
 
 void D3D12Runtime::RecordStreamerMs(double ms) noexcept {
     core::FrameTelemetry::Instance().RecordStreamerMs(ms);
+    double prev = g_LastCpuStreamerMs.load(std::memory_order_relaxed);
+    while (ms > prev && !g_LastCpuStreamerMs.compare_exchange_weak(prev, ms, std::memory_order_relaxed)) {}
 }
 
 D3D12Runtime::LiveTuning D3D12Runtime::GetLiveTuning() noexcept {

@@ -1233,16 +1233,17 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
 
                 float lodWeight = 0.0;
                 if (natSky) {
-                    // Beyond native chunk disk, LOD terrain replaces sky seamlessly (zero forward-flight moat)
-                    lodWeight = smoothstep(fadeStart * 0.45, fadeStart * 0.90, lodDist);
-                } else if (natDist >= fadeStart && lodDist >= fadeStart * 0.65) {
-                    // Extended radial IGN-dithered crossfade across [fadeStart, fadeEnd] to eliminate chunk-edge seam wall
-                    float ign = frac(52.9829189 * frac(dot(float2(px), float2(0.06711056, 0.00583715))));
+                    // Distant-Horizons-style crisp opaque sky replacement beyond tight near-clip (ZERO translucent wall!)
+                    float nearClip = max(24.0, fadeStart * 0.48);
+                    lodWeight = smoothstep(nearClip, nearClip + 8.0, lodDist);
+                } else if (natDist >= fadeStart && lodDist >= fadeStart * 0.70) {
+                    // Crisp IGN stipple dissolve across [fadeStart, fadeEnd] without translucent double-vision ghosting:
+                    // Delay dissolve when a distant LOD ridge sits far behind a closer native hill.
+                    float ign   = frac(52.9829189 * frac(dot(float2(px), float2(0.06711056, 0.00583715))));
                     float bandT = saturate((natDist - fadeStart) * rcp(max(fadeEnd - fadeStart, 1.0)));
-                    lodWeight = smoothstep(0.0, 1.0, saturate(bandT + (ign - 0.5) * 0.40));
-                    if (natDist < lodDist - 12.0 && bandT < 0.85) {
-                        lodWeight *= bandT;
-                    }
+                    float depthGap = lodDist - natDist;
+                    float effT  = (depthGap > 18.0) ? smoothstep(0.76, 1.0, bandT) : bandT;
+                    lodWeight   = smoothstep(ign - 0.07, ign + 0.07, effT);
                 }
 
                 if (lodWeight > 0.001) {
