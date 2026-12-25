@@ -6,9 +6,13 @@
 #endif
 #include <Windows.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstring>
 
 namespace vibrantpt::interop {
+
+static_assert(sizeof(BedrockLodLiveColV1) == 16u, "BedrockLodLiveColV1 must be exactly 16 bytes");
 
 InteropHost& InteropHost::Instance() noexcept {
     static InteropHost* sInst = new InteropHost();
@@ -16,16 +20,22 @@ InteropHost& InteropHost::Instance() noexcept {
 }
 
 bool InteropHost::RegisterProvider(const BedrockLodProviderV1* provider) noexcept {
+    constexpr size_t kMinProviderSize = offsetof(BedrockLodProviderV1, OnLiveChunkSnapshot);
     if (provider == nullptr ||
         provider->abiVersion != BEDROCK_MOD_INTEROP_ABI_V1 ||
-        provider->structSize < sizeof(BedrockLodProviderV1)) {
+        provider->structSize < kMinProviderSize) {
         return false;
     }
     ID3D12Device* dev = nullptr;
     ID3D12CommandQueue* q = nullptr;
     {
         std::lock_guard<std::mutex> lock(mMutex);
-        mProvider = *provider;
+        mProvider = {};
+        const size_t copyBytes = std::min<size_t>(provider->structSize, sizeof(BedrockLodProviderV1));
+        std::memcpy(&mProvider, provider, copyBytes);
+        const bool hasLiveCb = (provider->structSize >= sizeof(BedrockLodProviderV1)) &&
+                               (mProvider.OnLiveChunkSnapshot != nullptr);
+        mHasLiveChunkCb.store(hasLiveCb, std::memory_order_release);
         mHasProvider.store(true, std::memory_order_release);
         dev = mDevice;
         q   = mQueue;
@@ -41,6 +51,7 @@ void InteropHost::UnregisterProvider(const BedrockLodProviderV1* provider) noexc
     if (!mHasProvider.load(std::memory_order_acquire)) return;
     if (provider == nullptr || mProvider.userData == provider->userData) {
         mHasProvider.store(false, std::memory_order_release);
+        mHasLiveChunkCb.store(false, std::memory_order_release);
         mLodActive.store(false, std::memory_order_release);
         mLodMaxDistBlocks.store(0.0f, std::memory_order_relaxed);
         mLodFogDensity.store(0.0f, std::memory_order_relaxed);
@@ -100,6 +111,21 @@ void InteropHost::NotifyBlockChanged(int32_t bx, int32_t by, int32_t bz, void* c
     }
     if (snap.OnBlockChanged != nullptr) {
         snap.OnBlockChanged(snap.userData, bx, by, bz, chunkSource);
+    }
+}
+
+void InteropHost::NotifyLiveChunkSnapshot(const BedrockLodLiveChunkV1& snapshot) noexcept {
+    if (!mHasLiveChunkCb.load(std::memory_order_acquire)) return;
+    void (*fn)(const BedrockLodLiveChunkV1*) = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!mHasProvider.load(std::memory_order_acquire)) return;
+        if (mProvider.structSize >= sizeof(BedrockLodProviderV1)) {
+            fn = mProvider.OnLiveChunkSnapshot;
+        }
+    }
+    if (fn != nullptr) {
+        fn(&snapshot);
     }
 }
 

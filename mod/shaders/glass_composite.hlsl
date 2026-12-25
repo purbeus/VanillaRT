@@ -164,7 +164,8 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
         }
     }
     // w76: Remove jitter/noise-sensitive fwdDelta > 0.004 heuristic completely (zero blotches & flicker on clear glass & copper grates).
-    float3 behindCol   = inBounds ? max(g_OutColor0[px].rgb, 0.0) : 0.0;
+    float3 rawBehind   = inBounds ? g_OutColor0[px].rgb : 0.0;
+    float3 behindCol   = (any(isnan(rawBehind)) || any(isinf(rawBehind))) ? 0.0 : clamp(rawBehind, 0.0, 64.0);
     float3 fwdCol      = inBounds ? max(g_Colortex1.Load(int3(px, 0)).rgb, 0.0) : 0.0;
     bool   canTraceGlass = inBounds && !isHand && (stopDist > 0.08);
     if (WaveActiveAllTrue(!canTraceGlass)) return;
@@ -178,7 +179,9 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
             ray.TMax = isWaterOrMetal ? max(stopDist - 0.015, 0.01) : min(stopDist + 0.06, 96.0);
             RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
             q.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, ray);
-            while (q.Proceed()) {
+            uint qSteps = 0u;
+            while (qSteps < 64u && q.Proceed()) {
+                ++qSteps;
                 if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
                     float2 candUv = FetchHitUV(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
                     if (candUv.x <= -0.5) q.CommitNonOpaqueTriangleHit();
@@ -195,7 +198,9 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
             RayDesc grRay; grRay.Origin = 0.0; grRay.Direction = rayDir; grRay.TMin = 0.02; grRay.TMax = min(stopDist - 0.005, 64.0);
             RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> grQ;
             grQ.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_CUTOUT, grRay);
-            while (grQ.Proceed()) {
+            uint grSteps = 0u;
+            while (grSteps < 64u && grQ.Proceed()) {
+                ++grSteps;
                 if (grQ.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
                     float  cT  = grQ.CandidateTriangleRayT();
                     float2 cUv = FetchHitUV(grQ.CandidateInstanceID(), grQ.CandidatePrimitiveIndex(), grQ.CandidateTriangleBarycentrics());
@@ -297,7 +302,9 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
         RayDesc tRay; tRay.Origin = relPos + refrDir * 0.03; tRay.Direction = refrDir; tRay.TMin = 0.01; tRay.TMax = min(max(behindGap - 0.02, 0.02), 3.5);
         RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> tQ;
         tQ.TraceRayInline(g_SceneTLAS, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, RAY_MASK_WATER, tRay);
-        while (tQ.Proceed()) {
+        uint tSteps = 0u;
+        while (tSteps < 16u && tQ.Proceed()) {
+            ++tSteps;
             if (tQ.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
                 float2 cUv2 = FetchHitUV(tQ.CandidateInstanceID(), tQ.CandidatePrimitiveIndex(), tQ.CandidateTriangleBarycentrics());
                 if (cUv2.x <= -0.5) tQ.CommitNonOpaqueTriangleHit();

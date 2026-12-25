@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <d3d12.h>
 #include <mutex>
@@ -52,7 +53,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource>  mGpuBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource>  mUploadBuffer;
     uint32_t                                mUploadedWordCount = 0u;
-    bool                                    mGpuUploaded       = false;
+    std::atomic<bool>                       mGpuUploaded{ false };
 };
 
 } // namespace vibrantpt::dxr

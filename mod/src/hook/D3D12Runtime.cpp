@@ -346,6 +346,20 @@ void D3D12Runtime::UpdateCamera(
     float       aspectRatio,
     bool        depthInverted
 ) noexcept {
+    if (rowMajorView == nullptr || rowMajorProjUnjittered == nullptr || cameraPosWorld == nullptr) {
+        return;
+    }
+    auto allFinite = [](const float* p, size_t n) noexcept -> bool {
+        for (size_t i = 0; i < n; ++i) {
+            if (!std::isfinite(p[i])) return false;
+        }
+        return true;
+    };
+    if (!allFinite(rowMajorView, 16u) || !allFinite(rowMajorProjUnjittered, 16u) ||
+        !allFinite(cameraPosWorld, 3u) || !std::isfinite(nearPlane) || !std::isfinite(farPlane) ||
+        !std::isfinite(fovRadians) || !std::isfinite(aspectRatio)) {
+        return;
+    }
     bool shouldLogCam = false;
     {
         std::lock_guard<std::mutex> lock(mMutex);
@@ -436,6 +450,17 @@ void D3D12Runtime::SetEnvironment(
     const float skyHorizon[3],
     float       timeOfDayNorm
 ) noexcept {
+    if (sunDir == nullptr || sunRadiance == nullptr || skyZenith == nullptr || skyHorizon == nullptr) {
+        return;
+    }
+    auto fin3 = [](const float v[3]) noexcept -> bool {
+        return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+    };
+    if (!fin3(sunDir) || !fin3(sunRadiance) || !fin3(skyZenith) || !fin3(skyHorizon) ||
+        !std::isfinite(sunAngularRadiusRad) || !std::isfinite(sunElevationSin) ||
+        !std::isfinite(rainStrength) || !std::isfinite(timeOfDayNorm)) {
+        return;
+    }
     std::lock_guard<std::mutex> lock(mMutex);
     mCamera.SetEnvironment(
         sunDir, sunAngularRadiusRad, sunRadiance, sunElevationSin,

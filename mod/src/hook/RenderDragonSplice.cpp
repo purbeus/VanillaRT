@@ -47,6 +47,9 @@ void D3D12Runtime::ReleaseRdSpliceResources() noexcept {
     mRdC7.Reset();
     mRdOpaqueDepthCopy.Reset();
     mPreActorDepth.Reset();
+    mActiveStyleFinalPostPso.Reset();
+    mRetiredStylePsos.clear();
+    mAppliedStyleShaderGen = 0ull;
     mRdOutputW = 0u;
     mRdOutputH = 0u;
 }
@@ -131,9 +134,13 @@ bool D3D12Runtime::EnsureRdSpliceResources(uint32_t outW, uint32_t outH) noexcep
     static uint32_t sLastCommittedSpliceW = 0u;
     static uint32_t sLastCommittedSpliceH = 0u;
     if (!mRdOutputLdr || !mRdC6 || !mRdC7 || !mRdOpaqueDepthCopy || !mPreActorDepth || mRdOutputW != outW || mRdOutputH != outH) {
+        const bool anyExisting = (mRdOutputLdr != nullptr || mRdC6 != nullptr || mRdC7 != nullptr ||
+                                  mRdOpaqueDepthCopy != nullptr || mPreActorDepth != nullptr);
         const bool prevMismatch = (mRdOutputW != 0u && (mRdOutputW != outW || mRdOutputH != outH)) || (sLastCommittedSpliceW != 0u && (sLastCommittedSpliceW != outW || sLastCommittedSpliceH != outH));
-        if (prevMismatch) {
+        if (prevMismatch || anyExisting) {
             FlushCommandQueueIdle(mDevice, mCommandQueue);
+        }
+        if (prevMismatch) {
             interop::InteropHost::Instance().NotifyBeforeResize();
             dxr::ActorGeometryCapture::Instance().ResetAllCaptures();
             g_FinalPostPass.DeferReleaseSizedResources();
@@ -671,31 +678,28 @@ bool D3D12Runtime::RecordRdSpliceLists(
     const bool finalPostReady = g_FinalPostPass.Initialize(mDevice);
     // w61: Live Tier 2 Style Pack PSO hot-swap with 4-frame deferred release
     if (finalPostReady) {
-        static uint64_t sAppliedShaderGen = 0ull;
-        static Microsoft::WRL::ComPtr<ID3D12PipelineState> sActiveStyleFinalPostPso;
-        static std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12PipelineState>, uint32_t>> sRetiredStylePsos;
-        for (auto it = sRetiredStylePsos.begin(); it != sRetiredStylePsos.end(); ) {
-            if (it->second <= 1u) it = sRetiredStylePsos.erase(it);
+        for (auto it = mRetiredStylePsos.begin(); it != mRetiredStylePsos.end(); ) {
+            if (it->second <= 1u) it = mRetiredStylePsos.erase(it);
             else { --it->second; ++it; }
         }
         auto& spm = style::StylePackManager::Instance();
         const uint64_t curGen = spm.ShaderGeneration();
-        if (curGen != sAppliedShaderGen) {
-            sAppliedShaderGen = curGen;
-            if (sActiveStyleFinalPostPso) {
-                sRetiredStylePsos.emplace_back(std::move(sActiveStyleFinalPostPso), 4u);
+        if (curGen != mAppliedStyleShaderGen) {
+            mAppliedStyleShaderGen = curGen;
+            if (mActiveStyleFinalPostPso) {
+                mRetiredStylePsos.emplace_back(std::move(mActiveStyleFinalPostPso), 4u);
             }
             const auto bc = spm.GetShaderBytecode(style::StyleShaderSlot::FinalPost);
             if (!bc.empty() && g_FinalPostPass.RootSignature() != nullptr) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
                 pd.pRootSignature = g_FinalPostPass.RootSignature();
                 pd.CS             = { bc.data(), bc.size() };
-                if (FAILED(mDevice->CreateComputePipelineState(&pd, IID_PPV_ARGS(&sActiveStyleFinalPostPso)))) {
-                    sActiveStyleFinalPostPso.Reset();
+                if (FAILED(mDevice->CreateComputePipelineState(&pd, IID_PPV_ARGS(&mActiveStyleFinalPostPso)))) {
+                    mActiveStyleFinalPostPso.Reset();
                     spm.SetSlotError("FinalPost custom PSO failed CreateComputePipelineState (root signature mismatch); reverted to core.");
                 }
             }
-            g_FinalPostPass.SetStyleOverridePso(sActiveStyleFinalPostPso.Get());
+            g_FinalPostPass.SetStyleOverridePso(mActiveStyleFinalPostPso.Get());
         }
     }
     abi::VibrantPtFrameResources postRes = execRes;
@@ -826,7 +830,6 @@ bool D3D12Runtime::RecordRdSpliceLists(
         }
     }
 
-    mStateTracker->AdvanceRenderDragonPingPong();
     if (FAILED(mainList->Close())) {
         WriteCalibrationLine("[RD_SPLICE] ERROR: mainList->Close() failed");
         return false;
@@ -983,6 +986,9 @@ bool D3D12Runtime::RecordRdSpliceLists(
         WriteCalibrationLine("[RD_SPLICE] ERROR: listB->Close() failed");
         return false;
     }
+
+    // Advance ping-pong only after every splice command list closed cleanly and is about to be submitted!
+    mStateTracker->AdvanceRenderDragonPingPong();
 
     {
         std::lock_guard<std::mutex> lock(mMutex);

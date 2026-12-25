@@ -66,7 +66,7 @@ public:
     }
 
     /// Defers releasing scaled internal G-buffer resources safely.
-    void DeferReleaseScaledResources() noexcept;
+    void DeferReleaseScaledResources(uint64_t retireFence = 0ull) noexcept;
 
     /// Barrier Set 2: Pre-DLSS-RR transitions (UAVs -> NON_PIXEL_SHADER_RESOURCE, colortex5 -> UAV).
     void TransitionPreDLSSRR(
@@ -80,11 +80,11 @@ public:
         const abi::VibrantPtFrameResources& frameRes
     );
 
-    /// Defers releasing GPU resources for 4 frames so in-flight command lists don't fault.
-    void DeferReleaseResources() noexcept;
+    /// Defers releasing GPU resources until retireFence completes (or 4 frames fallback) so in-flight command lists don't fault.
+    void DeferReleaseResources(uint64_t retireFence = 0ull) noexcept;
 
-    /// Steps deferred release lifetimes once per SwapChain::Present.
-    void TickDeferredReleases() noexcept;
+    /// Steps deferred release lifetimes once per SwapChain::Present (retires by GPU fence when completedFence > 0).
+    void TickDeferredReleases(uint64_t completedFence = 0ull) noexcept;
 
     /// Releases all D3D12 auxiliary buffers cleanly (device shutdown only).
     void ReleaseResources() noexcept;
@@ -143,7 +143,8 @@ private:
 
     struct DeferredAuxResource {
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-        uint32_t                               framesLeft = 0u;
+        uint32_t                               framesLeft  = 0u;
+        uint64_t                               retireFence = 0ull;
     };
     std::vector<DeferredAuxResource> mDeferredReleases;
 

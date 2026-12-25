@@ -75,6 +75,17 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
         return false;
     }
 
+    // G-05: 4-slot compacted near-emitter slot index upload buffer (4 * 16384 * 4B = 256 KB)
+    D3D12_RESOURCE_DESC nearSlotDesc = cbDesc;
+    nearSlotDesc.Width               = static_cast<uint64_t>(kFrameSlots) * kNearEmitterSlotBytes;
+    if (FAILED(mDevice->CreateCommittedResource(
+            &uploadHeap, D3D12_HEAP_FLAG_NONE, &nearSlotDesc,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&mNearEmitterSlotsUpload))) ||
+        FAILED(mNearEmitterSlotsUpload->Map(0, &emptyRead, reinterpret_cast<void**>(&mMappedNearEmitterSlots)))) {
+        Shutdown();
+        return false;
+    }
+
     mSlotCursor  = 0u;
     // GPU Light Tree buffer: 32,768 nodes x 32 bytes = 1 MB
     D3D12_RESOURCE_DESC treeDesc{};
@@ -93,6 +104,7 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
             &treeHeap, D3D12_HEAP_FLAG_NONE, &treeDesc,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
             IID_PPV_ARGS(&mLightTreeBuffer)))) {
+        Shutdown();
         return false;
     }
 
@@ -123,6 +135,7 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     Microsoft::WRL::ComPtr<ID3DBlob> treeSigBlob, treeErrBlob;
     if (FAILED(D3D12SerializeRootSignature(&treeRsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &treeSigBlob, &treeErrBlob)) ||
         FAILED(mDevice->CreateRootSignature(0, treeSigBlob->GetBufferPointer(), treeSigBlob->GetBufferSize(), IID_PPV_ARGS(&mTreeBuildRootSig)))) {
+        Shutdown();
         return false;
     }
 
@@ -130,18 +143,21 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     initPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
     initPsoDesc.CS             = { kLightTreeInitDXIL, sizeof(kLightTreeInitDXIL) };
     if (FAILED(mDevice->CreateComputePipelineState(&initPsoDesc, IID_PPV_ARGS(&mTreeInitPSO)))) {
+        Shutdown();
         return false;
     }
     D3D12_COMPUTE_PIPELINE_STATE_DESC redPsoDesc{};
     redPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
     redPsoDesc.CS             = { kLightTreeReduceDXIL, sizeof(kLightTreeReduceDXIL) };
     if (FAILED(mDevice->CreateComputePipelineState(&redPsoDesc, IID_PPV_ARGS(&mTreeReducePSO)))) {
+        Shutdown();
         return false;
     }
     D3D12_COMPUTE_PIPELINE_STATE_DESC top4PsoDesc{};
     top4PsoDesc.pRootSignature = mTreeBuildRootSig.Get();
     top4PsoDesc.CS             = { kLightTreeTop4DXIL, sizeof(kLightTreeTop4DXIL) };
     if (FAILED(mDevice->CreateComputePipelineState(&top4PsoDesc, IID_PPV_ARGS(&mTop4GridPSO)))) {
+        Shutdown();
         return false;
     }
 
@@ -151,6 +167,7 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
             &treeHeap, D3D12_HEAP_FLAG_NONE, &top4Desc,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
             IID_PPV_ARGS(&mTop4GridBuffer)))) {
+        Shutdown();
         return false;
     }
     mTop4GridValid = false;
@@ -170,6 +187,7 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
             &treeHeap, D3D12_HEAP_FLAG_NONE, &sortDesc,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
             IID_PPV_ARGS(&mEmitterSortKeysBuffer)))) {
+        Shutdown();
         return false;
     }
 
@@ -177,6 +195,7 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     mortonPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
     mortonPsoDesc.CS             = { kEmitterMortonDXIL, sizeof(kEmitterMortonDXIL) };
     if (FAILED(mDevice->CreateComputePipelineState(&mortonPsoDesc, IID_PPV_ARGS(&mEmitterMortonPSO)))) {
+        Shutdown();
         return false;
     }
 
@@ -184,6 +203,7 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     sortPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
     sortPsoDesc.CS             = { kEmitterSortDXIL, sizeof(kEmitterSortDXIL) };
     if (FAILED(mDevice->CreateComputePipelineState(&sortPsoDesc, IID_PPV_ARGS(&mEmitterSortPSO)))) {
+        Shutdown();
         return false;
     }
 
@@ -191,12 +211,20 @@ bool RayQueryLightingPass::Initialize(ID3D12Device* device) {
     sortLocalPsoDesc.pRootSignature = mTreeBuildRootSig.Get();
     sortLocalPsoDesc.CS             = { kEmitterSortLocalDXIL, sizeof(kEmitterSortLocalDXIL) };
     if (FAILED(mDevice->CreateComputePipelineState(&sortLocalPsoDesc, IID_PPV_ARGS(&mEmitterSortLocalPSO)))) {
+        Shutdown();
         return false;
     }
 
-    mTexelCache.Initialize(mDevice.Get());
+    if (!mTexelCache.Initialize(mDevice.Get())) {
+        Shutdown();
+        return false;
+    }
     mLastSortedEmissiveGen = UINT64_MAX;
     mLastSortedLightCount  = 0u;
+    mLastGridEmissiveGen   = UINT64_MAX;
+    mLastGridTlasGeoGen    = UINT64_MAX;
+    mLastGridFrame         = 0u;
+    mLastTreeFrame         = 0u;
     mLastSortCamCell[0] = mLastSortCamCell[1] = mLastSortCamCell[2] = INT32_MIN;
 
     mInitialized = true;
@@ -208,10 +236,35 @@ void RayQueryLightingPass::Shutdown() noexcept {
         mFrameConstantsUpload->Unmap(0, nullptr);
         mMappedFrameConstants = nullptr;
     }
+    if (mNearEmitterSlotsUpload && mMappedNearEmitterSlots != nullptr) {
+        mNearEmitterSlotsUpload->Unmap(0, nullptr);
+        mMappedNearEmitterSlots = nullptr;
+    }
     mFallbackAtlas.Reset();
     mTexelCache.Shutdown();
-    mLastSortedLightCount  = 0u;
-    mLastSortedEmissiveGen = UINT64_MAX;
+    mLastSortedLightCount   = 0u;
+    mLastSortedEmissiveGen  = UINT64_MAX;
+    mLastGridEmissiveGen    = UINT64_MAX;
+    mLastGridTlasGeoGen     = UINT64_MAX;
+    mLastGridFrame          = 0u;
+    mLastTreeFrame          = 0u;
+    mLastSortCamCell[0]     = INT32_MIN;
+    mLastSortCamCell[1]     = INT32_MIN;
+    mLastSortCamCell[2]     = INT32_MIN;
+    mTop4GridOrigin[0]      = 0;
+    mTop4GridOrigin[1]      = 0;
+    mTop4GridOrigin[2]      = 0;
+    mHasPrevSunDir          = false;
+    mPrevSunLum             = -1.0f;
+    mPrevSunEl              = 0.0f;
+    mPrevRtPipe             = -1;
+    mPrevRtRes              = -1;
+    mCachedSettingsRev      = 0ull;
+    mCachedTcSettingsBase   = {};
+    mCachedTcBaseFlags      = 0u;
+    mCachedLightingPipeline = 0;
+    mCachedWorldTexelRes    = 1;
+    mCachedAuroraStrength   = 1.0f;
     mEmitterSortLocalPSO.Reset();
     mEmitterSortPSO.Reset();
     mEmitterMortonPSO.Reset();
@@ -224,12 +277,18 @@ void RayQueryLightingPass::Shutdown() noexcept {
     mTop4GridValid = false;
     mLightTreeBuffer.Reset();
     mDummyBuffer.Reset();
+    mNearEmitterSlotsUpload.Reset();
     mFrameConstantsUpload.Reset();
     mDevice.Reset();
-    mBlockAtlasOverride = nullptr;
-    mDescriptorSize     = 0u;
-    mSlotCursor         = 0u;
-    mInitialized        = false;
+    mBlockAtlasOverride      = nullptr;
+    mLastAsManager           = nullptr;
+    mLastFrameConstantsGpuVa = 0ull;
+    mLastCurrVolumetric      = nullptr;
+    mDescriptorSize          = 0u;
+    mSlotCursor              = 0u;
+    mPrevRenderWidth         = 0u;
+    mPrevRenderHeight        = 0u;
+    mInitialized             = false;
 }
 
 void RayQueryLightingPass::Dispatch(
@@ -300,25 +359,22 @@ void RayQueryLightingPass::Dispatch(
     ID3D12Resource* currRes  = stateTracker.CurrReservoirBuffer() ? stateTracker.CurrReservoirBuffer() : mDummyBuffer.Get();
     ID3D12Resource* atlas    = mBlockAtlasOverride ? mBlockAtlasOverride : mFallbackAtlas.Get();
 
-    // 2.5. Stage B0: GPU Emitter Morton Codes + Bitonic Sort (2^14) + Implicit Binary Light Tree
+    // 2.5. Stage B0: GPU Emitter Morton Codes + Bitonic Sort (2^8..2^14) + Implicit Binary Light Tree
     // Runs ONLY when the emitter set or 32-block camera cell changed.
-    if (mLightTreeBuffer && mEmitterSortKeysBuffer && mEmitterMortonPSO && mEmitterSortPSO &&
+    if (mLightTreeBuffer && mEmitterSortKeysBuffer && mNearEmitterSlotsUpload && mMappedNearEmitterSlots != nullptr &&
+        mEmitterMortonPSO && mEmitterSortPSO && mEmitterSortLocalPSO &&
         mTreeInitPSO && mTreeReducePSO && emitters != mDummyBuffer.Get()) {
         const float*   camPos    = camera.CameraPos();
         const int32_t  camCell[3] = {
-            static_cast<int32_t>(std::floor(camPos[0] / 32.0f)),
-            static_cast<int32_t>(std::floor(camPos[1] / 32.0f)),
-            static_cast<int32_t>(std::floor(camPos[2] / 32.0f))
+            std::isfinite(camPos[0]) ? static_cast<int32_t>(std::floor(camPos[0] / 32.0f)) : 0,
+            std::isfinite(camPos[1]) ? static_cast<int32_t>(std::floor(camPos[1] / 32.0f)) : 0,
+            std::isfinite(camPos[2]) ? static_cast<int32_t>(std::floor(camPos[2] / 32.0f)) : 0
         };
-        static uint64_t sLastGridEmissiveGen = UINT64_MAX;
-        static uint64_t sLastGridTlasGeoGen  = UINT64_MAX;
-        static uint32_t sLastGridFrame       = 0u;
-        static uint32_t sLastTreeFrame       = 0u;
         if (mLastSortedEmissiveGen == UINT64_MAX) {
-            sLastGridEmissiveGen = UINT64_MAX;
-            sLastGridTlasGeoGen  = UINT64_MAX;
-            sLastGridFrame       = frameIndex;
-            sLastTreeFrame       = frameIndex;
+            mLastGridEmissiveGen = UINT64_MAX;
+            mLastGridTlasGeoGen  = UINT64_MAX;
+            mLastGridFrame       = frameIndex;
+            mLastTreeFrame       = frameIndex;
         }
         const uint64_t emGen      = asManager.EmissiveGeneration();
         const uint64_t tlasGeoGen = asManager.TlasGeometryGeneration();
@@ -332,34 +388,50 @@ void RayQueryLightingPass::Dispatch(
             mTop4GridOrigin[1]  = camCell[1] * 32 - 128;
             mTop4GridOrigin[2]  = camCell[2] * 32 - 128;
         }
-        const bool gridGeoCooldownOk = (sLastGridTlasGeoGen == UINT64_MAX) || (frameIndex < sLastGridFrame) || ((frameIndex - sLastGridFrame) >= 15u);
+        const bool gridGeoCooldownOk = (mLastGridTlasGeoGen == UINT64_MAX) || (frameIndex < mLastGridFrame) || ((frameIndex - mLastGridFrame) >= 15u);
         const uint32_t maxLights    = asManager.ActiveEmissiveLightCount();
         const int64_t  lightDelta   = std::abs(static_cast<int64_t>(maxLights) - static_cast<int64_t>(mLastSortedLightCount));
         const bool     urgentEdit   = asManager.ConsumeUrgentEmissiveChange();
-        const uint32_t treeAge      = (frameIndex >= sLastTreeFrame) ? (frameIndex - sLastTreeFrame) : 30u;
+        const uint32_t treeAge      = (frameIndex >= mLastTreeFrame) ? (frameIndex - mLastTreeFrame) : 30u;
         const bool     initialSort  = (mLastSortedEmissiveGen == UINT64_MAX) || (mLastSortedEmissiveGen == 0u);
-        const bool     needGrid     = (emGen != sLastGridEmissiveGen) || camCellMoved || !mTop4GridValid || (tlasGeoGen != sLastGridTlasGeoGen && gridGeoCooldownOk);
+        const bool     needGrid     = (emGen != mLastGridEmissiveGen) || camCellMoved || !mTop4GridValid || (tlasGeoGen != mLastGridTlasGeoGen && gridGeoCooldownOk);
         const bool     needTree     = initialSort || camCellMoved || urgentEdit ||
                                       (lightDelta >= 96) ||
                                       ((emGen != mLastSortedEmissiveGen) && (treeAge >= 30u));
-        const uint32_t sortedCount  = abi::kEmitterSortCapacity;
+        uint32_t sortedCount        = abi::kEmitterSortCapacity;
 
         if (needTree) {
             mLastSortedEmissiveGen = emGen;
             mLastSortedLightCount  = maxLights;
-            sLastTreeFrame         = frameIndex;
+            mLastTreeFrame         = frameIndex;
             auto floatBits = [](float f) noexcept -> uint32_t {
                 uint32_t u = 0u;
                 std::memcpy(&u, &f, sizeof(u));
                 return u;
             };
 
+            // G-05: Compact nearest <=16,384 active emitters from all 65,536 slots around camera.
+            uint32_t* const nearSlotDst = mMappedNearEmitterSlots + static_cast<size_t>(slot) * abi::kEmitterSortCapacity;
+            const uint32_t selectedCount = asManager.SelectNearestActiveEmitters(camPos, nearSlotDst, abi::kEmitterSortCapacity);
+            // P-02: Size bitonic sort to smallest power-of-two covering selectedCount in [256..16384].
+            uint32_t sortN = 256u;
+            while (sortN < selectedCount && sortN < abi::kEmitterSortCapacity) {
+                sortN <<= 1u;
+            }
+            sortedCount = sortN;
+            const uint32_t mortonGroups = (sortN + 255u) / 256u;
+            const uint32_t sortGroups   = std::max(1u, sortN / 512u);
+
+            const D3D12_GPU_VIRTUAL_ADDRESS nearSlotVa =
+                mNearEmitterSlotsUpload->GetGPUVirtualAddress() + static_cast<uint64_t>(slot) * kNearEmitterSlotBytes;
+
             cmdList->SetComputeRootSignature(mTreeBuildRootSig.Get());
             cmdList->SetComputeRootShaderResourceView(1, emitters->GetGPUVirtualAddress());
+            cmdList->SetComputeRootShaderResourceView(2, nearSlotVa);
             cmdList->SetComputeRootUnorderedAccessView(3, mEmitterSortKeysBuffer->GetGPUVirtualAddress());
 
             uint32_t sortCB[8] = {
-                maxLights, 0u, 0u, 0u,
+                selectedCount, 0u, 0u, sortN,
                 floatBits(static_cast<float>(mLastSortCamCell[0] * 32)),
                 floatBits(static_cast<float>(mLastSortCamCell[1] * 32)),
                 floatBits(static_cast<float>(mLastSortCamCell[2] * 32)),
@@ -367,35 +439,35 @@ void RayQueryLightingPass::Dispatch(
             };
             cmdList->SetPipelineState(mEmitterMortonPSO.Get());
             cmdList->SetComputeRoot32BitConstants(0, 8, sortCB, 0);
-            cmdList->Dispatch(64u, 1u, 1u);
+            cmdList->Dispatch(mortonGroups, 1u, 1u);
 
             D3D12_RESOURCE_BARRIER uavSort{};
             uavSort.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
             uavSort.UAV.pResource = mEmitterSortKeysBuffer.Get();
             cmdList->ResourceBarrier(1, &uavSort);
 
-            // Groupshared local bitonic sort collapses 105 dispatches + barriers into 21
+            // Groupshared local bitonic sort collapses k = 2..512 into 1 dispatch
             cmdList->SetPipelineState(mEmitterSortLocalPSO.Get());
             sortCB[1] = 0u;
             sortCB[2] = 0u;
             cmdList->SetComputeRoot32BitConstants(0, 8, sortCB, 0);
-            cmdList->Dispatch(32u, 1u, 1u);
+            cmdList->Dispatch(sortGroups, 1u, 1u);
             cmdList->ResourceBarrier(1, &uavSort);
 
-            for (uint32_t k = 1024u; k <= abi::kEmitterSortCapacity; k <<= 1u) {
+            for (uint32_t k = 1024u; k <= sortN; k <<= 1u) {
                 cmdList->SetPipelineState(mEmitterSortPSO.Get());
                 for (uint32_t j = k >> 1u; j >= 512u; j >>= 1u) {
                     sortCB[1] = k;
                     sortCB[2] = j;
                     cmdList->SetComputeRoot32BitConstants(0, 8, sortCB, 0);
-                    cmdList->Dispatch(32u, 1u, 1u);
+                    cmdList->Dispatch(sortGroups, 1u, 1u);
                     cmdList->ResourceBarrier(1, &uavSort);
                 }
                 cmdList->SetPipelineState(mEmitterSortLocalPSO.Get());
                 sortCB[1] = k;
                 sortCB[2] = 256u;
                 cmdList->SetComputeRoot32BitConstants(0, 8, sortCB, 0);
-                cmdList->Dispatch(32u, 1u, 1u);
+                cmdList->Dispatch(sortGroups, 1u, 1u);
                 cmdList->ResourceBarrier(1, &uavSort);
             }
 
@@ -439,9 +511,9 @@ void RayQueryLightingPass::Dispatch(
         }
 
         if (needGrid && mTop4GridBuffer && mTop4GridPSO) {
-            sLastGridEmissiveGen = emGen;
-            sLastGridTlasGeoGen  = tlasGeoGen;
-            sLastGridFrame       = frameIndex;
+            mLastGridEmissiveGen = emGen;
+            mLastGridTlasGeoGen  = tlasGeoGen;
+            mLastGridFrame       = frameIndex;
             auto floatBitsGrid = [](float f) noexcept -> uint32_t {
                 uint32_t u = 0u;
                 std::memcpy(&u, &f, sizeof(u));
@@ -505,57 +577,130 @@ void RayQueryLightingPass::Dispatch(
 
     // 2.75. Stage B1-B4: World-Space Texel Irradiance Cache + Per-Pixel Path Tracer
     if (mUseTexelCache && mTexelCache.IsReady()) {
-        const auto tuning = hook::D3D12Runtime::GetLiveTuning();
-        abi::TexelCacheParams tcParams{};
-        tcParams.flags = abi::kTexelCacheFlagLodEnabled |
-                         (tuning.bayerCrush    ? abi::kTexelCacheFlagBayerBlend    : 0u) |
-                         (tuning.distanceFog   ? abi::kTexelCacheFlagDistFog       : 0u) |
-                         (tuning.groundFog     ? abi::kTexelCacheFlagGroundFog     : 0u) |
-                         (tuning.tintedShadows ? abi::kTexelCacheFlagTintedShadows : 0u) |
-                         ((tuning.skySteps >= 2.0f) ? abi::kTexelCacheFlagSteppedSky : 0u) |
-                         (((fc.flags & abi::kFeatureFlagResetReservoirs) != 0u || stateTracker.ConsumeVolumetricReset()) ? abi::kTexelCacheFlagResetVolumetric : 0u) |
-                         ((core::SettingsStore::Instance().EyeMedium() == 1) ? abi::kTexelCacheFlagEyeInWater : 0u) |
-                         ((tuning.preDlssShadowSnap && tuning.debugView != 2) ? abi::kTexelCacheFlagPreDlssShadowSnap : 0u) |
-                         (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kTexelCacheFlagD3D12YDown : 0u) |
-                         ((tuning.halfRateGi && tuning.enableDlssRr) ? abi::kTexelCacheFlagHalfRateGi : 0u) |
-                         (hook::RenderDragonFrontend::Instance().CurrentFrameHasForwardSplice() ? abi::kTexelCacheFlagHasForwardHdr : 0u) |
-                         ((resizeFramesLeft >= 3u) ? abi::kTexelCacheFlagFreezeSharcWrites : 0u);
-        static int sPrevRtPipe = -1, sPrevRtRes = -1;
-        if (sPrevRtPipe != tuning.lightingPipeline || sPrevRtRes != tuning.worldTexelRes) {
-            sPrevRtPipe = tuning.lightingPipeline; sPrevRtRes = tuning.worldTexelRes;
+        // P-01: Cache settings-derived portion of TexelCacheParams by SettingsStore::Revision()
+        const uint64_t curSettingsRev = core::SettingsStore::Instance().Revision();
+        if (curSettingsRev != mCachedSettingsRev) {
+            const core::VibrantPtSettings vs = core::SettingsStore::Instance().Snapshot();
+            abi::TexelCacheParams base{};
+            const bool preDlssSnap = vs.preDlssShadowSnap && (vs.debugView != 2);
+            uint32_t baseFlags =
+                abi::kTexelCacheFlagLodEnabled |
+                (vs.bayerCrush             ? abi::kTexelCacheFlagBayerBlend        : 0u) |
+                (vs.distanceFog            ? abi::kTexelCacheFlagDistFog           : 0u) |
+                (vs.groundFog              ? abi::kTexelCacheFlagGroundFog         : 0u) |
+                (vs.tintedShadows          ? abi::kTexelCacheFlagTintedShadows     : 0u) |
+                ((vs.skySteps >= 2.0f)     ? abi::kTexelCacheFlagSteppedSky        : 0u) |
+                (preDlssSnap               ? abi::kTexelCacheFlagPreDlssShadowSnap : 0u) |
+                ((vs.halfRateGi && vs.enableDlssRr) ? abi::kTexelCacheFlagHalfRateGi : 0u) |
+                (vs.entitySelfShadow       ? abi::kTexelCacheFlagEntitySelfShadow  : 0u);
+            if (vs.renderType == 1) {
+                baseFlags |= abi::kTexelCacheFlagSmoothPt;
+                baseFlags &= ~abi::kTexelCacheFlagBayerBlend;
+                baseFlags &= ~abi::kTexelCacheFlagSteppedSky;
+                baseFlags &= ~abi::kTexelCacheFlagPreDlssShadowSnap;
+            }
+            base.evictFrames = (vs.lightingPipeline == 1) ? 75u : 120u;
+            base.perfFlags =
+                ((static_cast<uint32_t>(std::clamp(vs.directLightSamples, 0, 2)) & 3u) << 0u) |
+                ((static_cast<uint32_t>(std::clamp(vs.volumetricQuality,  0, 2)) & 3u) << 2u) |
+                ((static_cast<uint32_t>(std::clamp(vs.reflectionQuality,  0, 2)) & 3u) << 4u) |
+                ((static_cast<uint32_t>(std::clamp(vs.sharcUpdateRate,    0, 2)) & 3u) << 6u) |
+                (vs.entityMotionVectors ? (1u << 8u) : 0u) |
+                ((vs.lightingPipeline == 1) ? (1u << 9u) : 0u) |
+                ((static_cast<uint32_t>(std::clamp(vs.worldTexelRes, 0, 2)) & 3u) << 10u) |
+                (vs.worldTexelSmooth ? (1u << 12u) : 0u);
+            base.bayerLevels       = vs.bayerLevels;
+            base.shadowSoftness    = vs.shadowSoftness;
+            base.blocklightTint[0] = vs.blocklightR;
+            base.blocklightTint[1] = vs.blocklightG;
+            base.blocklightTint[2] = vs.blocklightB;
+            base.blocklightTint[3] = vs.blocklightBrightness;
+            for (uint32_t g = 0u; g < 6u; ++g) base.blocklightGroupScale[g] = vs.groupScale[g];
+            base.blocklightGroupScale[6] = vs.sunBrightness;
+            base.blocklightGroupScale[7] = vs.moonBrightness;
+            base.skyCloudParams[0] = vs.skySteps;
+            base.skyCloudParams[1] = vs.sunsetWarmth;
+            base.skyCloudParams[2] = vs.skyDitherSize;
+            base.skyCloudParams[3] = vs.cloudSss;
+            base.fogParams[0]      = vs.distFogStart;
+            base.fogParams[1]      = vs.distFogDensity;
+            base.fogParams[2]      = vs.groundFogStart;
+            base.fogParams[3]      = vs.groundFogDensity;
+            base.materialParams[0] = vs.waterClarity;
+            base.materialParams[1] = vs.waterReflectivity;
+            base.materialParams[2] = vs.glassOpacity;
+            base.materialParams[3] = vs.giBounceStrength;
+            base.lightingTuningA[0] = vs.foliageSssStrength;
+            base.lightingTuningA[1] = vs.emissiveCoreDesat;
+            base.lightingTuningA[2] = vs.volumetricSunStrength;
+            base.lightingTuningA[3] = vs.volumetricBlockMist;
+            base.waterTuningA[0]    = vs.causticIntensity;
+            base.waterTuningA[1]    = vs.waveSpeed;
+            base.waterTuningA[2]    = vs.waveHeight;
+            base.waterTuningA[3]    = vs.snellsWindowStrength;
+            base.waterTuningB[0]    = vs.waterScatterStrength;
+            base.waterTuningB[1]    = vs.underwaterCausticGain;
+            base.waterTuningB[2]    = vs.rainWetnessStrength;
+            base.waterTuningB[3]    = vs.ambientFloorScale;
+            base.skyTuningA[0]      = vs.starBrightness;
+            base.skyTuningA[1]      = vs.moonGlowScale;
+            base.skyTuningA[2]      = vs.sunDiskScale;
+            base.vvParityParamsA[0] = 0.0f;
+            base.vvParityParamsA[1] = vs.mersSssStrength;
+            base.vvParityParamsA[2] = vs.underwaterShaftStrength;
+            base.vvParityParamsA[3] = vs.aboveWaterCausticBounce;
+            base.skyOpticsA[0]      = vs.rainbowStrength;
+            base.skyOpticsA[1]      = vs.beltOfVenusStrength;
+            base.skyOpticsA[2]      = vs.iceHaloStrength;
+            base.skyOpticsA[3]      = vs.cloudLightningStrength;
+            base.weatherOpticsA[0]  = vs.rainPuddleCoverage;
+            base.weatherOpticsA[1]  = vs.rainRippleStrength;
+            base.weatherOpticsA[2]  = vs.rainRippleSpeed;
+            base.weatherOpticsA[3]  = vs.snowSandSparkleStrength;
+            base.waterOpticsA[0]    = vs.shorelineFoamStrength;
+            base.waterOpticsA[1]    = vs.shorelineFoamWidth;
+            base.waterOpticsA[2]    = vs.waterDispersionStrength;
+            base.waterOpticsA[3]    = vs.iridescenceStrength;
+            base.pbrOpticsA[0]      = vs.packPbrBlend;
+            base.pbrOpticsA[1]      = vs.metalReflectivityBoost;
+            base.pbrOpticsA[2]      = vs.dielectricGlossBoost;
+            base.pbrOpticsA[3]      = vs.sparkleDensity;
+            const bool artOn = (vs.renderType == 0);
+            base.artColorA[0]       = (artOn && vs.enableHyperChromaGi)  ? vs.giBounceChroma      : 1.00f;
+            base.artColorA[1]       = (artOn && vs.enableCompShadowTint) ? vs.compShadowTintStr   : 0.00f;
+            base.artColorA[2]       = (artOn && vs.enableShadowTerm)     ? vs.shadowTermChroma    : 0.00f;
+            base.artColorA[3]       = 0.00f;
+            base.artColorB[0]       = 0.00f;
+            base.artColorB[1]       = (artOn && vs.enableDualToneSpec)   ? vs.dualToneSpecStr     : 0.00f;
+            base.artColorB[2]       = 0.00f;
+            base.artColorB[3]       = (artOn && vs.enableAerialPersp)    ? vs.aerialColorPerspStr : 0.00f;
+            base.artStyleD[0]       = (artOn && vs.enableRainDripSheen)  ? vs.rainDripSheenStr    : 0.00f;
+            base.artStyleD[1]       = (artOn && vs.enableFlipbookRipples)? vs.flipbookRippleStr   : 0.00f;
+            base.artStyleD[2]       = (artOn && vs.enableCausticLattice) ? vs.causticLatticeStr   : 0.00f;
+            base.artStyleD[3]       = (artOn && vs.enableCrystalArtStyle)? vs.crystalArtStyleStr  : 0.00f;
+            base.srMode             = static_cast<uint32_t>(abi::SrMode::Dlaa);
+
+            mCachedTcSettingsBase   = base;
+            mCachedTcBaseFlags      = baseFlags;
+            mCachedLightingPipeline = vs.lightingPipeline;
+            mCachedWorldTexelRes    = vs.worldTexelRes;
+            mCachedAuroraStrength   = vs.auroraStrength;
+            mCachedSettingsRev      = curSettingsRev;
+        }
+
+        abi::TexelCacheParams tcParams = mCachedTcSettingsBase;
+        tcParams.flags =
+            mCachedTcBaseFlags |
+            (((fc.flags & abi::kFeatureFlagResetReservoirs) != 0u || stateTracker.ConsumeVolumetricReset()) ? abi::kTexelCacheFlagResetVolumetric : 0u) |
+            ((core::SettingsStore::Instance().EyeMedium() == 1) ? abi::kTexelCacheFlagEyeInWater : 0u) |
+            (hook::RenderDragonFrontend::Instance().IsRenderDragonPrimary() ? abi::kTexelCacheFlagD3D12YDown : 0u) |
+            (hook::RenderDragonFrontend::Instance().CurrentFrameHasForwardSplice() ? abi::kTexelCacheFlagHasForwardHdr : 0u) |
+            ((resizeFramesLeft >= 3u) ? abi::kTexelCacheFlagFreezeSharcWrites : 0u);
+        if (mPrevRtPipe != mCachedLightingPipeline || mPrevRtRes != mCachedWorldTexelRes) {
+            mPrevRtPipe = mCachedLightingPipeline;
+            mPrevRtRes  = mCachedWorldTexelRes;
             tcParams.flags |= abi::kTexelCacheFlagForceReset;
         }
-        tcParams.evictFrames = (tuning.lightingPipeline == 1) ? 75u : 120u;
-        tcParams.perfFlags =
-            ((static_cast<uint32_t>(std::clamp(tuning.directLightSamples, 0, 2)) & 3u) << 0u) |
-            ((static_cast<uint32_t>(std::clamp(tuning.volumetricQuality,  0, 2)) & 3u) << 2u) |
-            ((static_cast<uint32_t>(std::clamp(tuning.reflectionQuality,  0, 2)) & 3u) << 4u) |
-            ((static_cast<uint32_t>(std::clamp(tuning.sharcUpdateRate,    0, 2)) & 3u) << 6u) |
-            (tuning.entityMotionVectors ? (1u << 8u) : 0u) |
-            ((tuning.lightingPipeline == 1) ? (1u << 9u) : 0u) |
-            ((static_cast<uint32_t>(std::clamp(tuning.worldTexelRes, 0, 2)) & 3u) << 10u) |
-            (tuning.worldTexelSmooth ? (1u << 12u) : 0u);
-        tcParams.bayerLevels       = tuning.bayerLevels;
-        tcParams.shadowSoftness    = tuning.shadowSoftness;
-        tcParams.blocklightTint[0] = tuning.blocklightR;
-        tcParams.blocklightTint[1] = tuning.blocklightG;
-        tcParams.blocklightTint[2] = tuning.blocklightB;
-        tcParams.blocklightTint[3] = tuning.blocklightBrightness;
-        for (uint32_t g = 0u; g < 6u; ++g) tcParams.blocklightGroupScale[g] = tuning.groupScale[g];
-        tcParams.blocklightGroupScale[6] = tuning.sunBrightness;
-        tcParams.blocklightGroupScale[7] = tuning.moonBrightness;
-        tcParams.skyCloudParams[0] = tuning.skySteps;
-        tcParams.skyCloudParams[1] = tuning.sunsetWarmth;
-        tcParams.skyCloudParams[2] = tuning.skyDitherSize;
-        tcParams.skyCloudParams[3] = tuning.cloudSss;
-        tcParams.fogParams[0]      = tuning.distFogStart;
-        tcParams.fogParams[1]      = tuning.distFogDensity;
-        tcParams.fogParams[2]      = tuning.groundFogStart;
-        tcParams.fogParams[3]      = tuning.groundFogDensity;
-        tcParams.materialParams[0] = tuning.waterClarity;
-        tcParams.materialParams[1] = tuning.waterReflectivity;
-        tcParams.materialParams[2] = tuning.glassOpacity;
-        tcParams.materialParams[3] = tuning.giBounceStrength;
         {
             float ba[28]{};
             hook::D3D12Runtime::GetLiveBiomeAtmosphere(ba);
@@ -574,69 +719,15 @@ void RayQueryLightingPass::Dispatch(
             std::memcpy(tcParams.cloudShapeLowerB, cs + 4,  16);
             std::memcpy(tcParams.cloudShapeUpperA, cs + 8,  16);
             std::memcpy(tcParams.cloudShapeMotion, cs + 12, 16);
-
-            const core::VibrantPtSettings vs = core::SettingsStore::Instance().Snapshot();
-            tcParams.cloudShapeMotion[3] = vs.auroraStrength; // WO-022: auroraStrength
-            tcParams.lightingTuningA[0] = vs.foliageSssStrength;
-            tcParams.lightingTuningA[1] = vs.emissiveCoreDesat;
-            tcParams.lightingTuningA[2] = vs.volumetricSunStrength;
-            tcParams.lightingTuningA[3] = vs.volumetricBlockMist;
-            tcParams.waterTuningA[0]    = vs.causticIntensity;
-            tcParams.waterTuningA[1]    = vs.waveSpeed;
-            tcParams.waterTuningA[2]    = vs.waveHeight;
-            tcParams.waterTuningA[3]    = vs.snellsWindowStrength;
-            tcParams.waterTuningB[0]    = vs.waterScatterStrength;
-            tcParams.waterTuningB[1]    = vs.underwaterCausticGain;
-            tcParams.waterTuningB[2]    = vs.rainWetnessStrength;
-            tcParams.waterTuningB[3]    = vs.ambientFloorScale;
-            tcParams.skyTuningA[0]      = vs.starBrightness;
-            tcParams.skyTuningA[1]      = vs.moonGlowScale;
-            tcParams.skyTuningA[2]      = vs.sunDiskScale;
-            tcParams.skyTuningA[3]      = hook::D3D12Runtime::GetLiveMoonPhaseNorm(); // WO-022: float(moonPhase)/8.0f
+            tcParams.cloudShapeMotion[3] = mCachedAuroraStrength;
+            tcParams.skyTuningA[3]       = hook::D3D12Runtime::GetLiveMoonPhaseNorm();
 
             float vvEnv[12]{};
             hook::D3D12Runtime::GetLiveVibrantVisualsEnv(vvEnv);
             std::memcpy(tcParams.endFlashDirAndIntensity, vvEnv + 0, 16);
             std::memcpy(tcParams.endFlashColorAndPhase,   vvEnv + 4, 16);
             std::memcpy(tcParams.biomeAmbientParams,      vvEnv + 8, 16);
-            tcParams.vvParityParamsA[0] = 0.0f; // reserved (cloud shadows removed in w23)
-            tcParams.vvParityParamsA[1] = vs.mersSssStrength;
-            tcParams.vvParityParamsA[2] = vs.underwaterShaftStrength;
-            tcParams.vvParityParamsA[3] = vs.aboveWaterCausticBounce;
-            tcParams.skyOpticsA[0]      = vs.rainbowStrength;
-            tcParams.skyOpticsA[1]      = vs.beltOfVenusStrength;
-            tcParams.skyOpticsA[2]      = vs.iceHaloStrength;
-            tcParams.skyOpticsA[3]      = vs.cloudLightningStrength;
-            tcParams.weatherOpticsA[0]  = vs.rainPuddleCoverage;
-            tcParams.weatherOpticsA[1]  = vs.rainRippleStrength;
-            tcParams.weatherOpticsA[2]  = vs.rainRippleSpeed;
-            tcParams.weatherOpticsA[3]  = vs.snowSandSparkleStrength;
-            if (vs.entitySelfShadow) {
-                tcParams.flags |= abi::kTexelCacheFlagEntitySelfShadow;
-            }
-            if (vs.renderType == 1) {
-        tcParams.flags |= abi::kTexelCacheFlagSmoothPt;
-        tcParams.flags &= ~abi::kTexelCacheFlagBayerBlend;
-        tcParams.flags &= ~abi::kTexelCacheFlagSteppedSky;
-        tcParams.flags &= ~abi::kTexelCacheFlagPreDlssShadowSnap;
-    }
-    tcParams.waterOpticsA[0]    = vs.shorelineFoamStrength;
-            tcParams.waterOpticsA[1]    = vs.shorelineFoamWidth;
-            tcParams.waterOpticsA[2]    = vs.waterDispersionStrength;
-            tcParams.waterOpticsA[3]    = vs.iridescenceStrength;
-            tcParams.pbrOpticsA[0]      = vs.packPbrBlend;
-            tcParams.pbrOpticsA[1]      = vs.metalReflectivityBoost;
-            tcParams.pbrOpticsA[2]      = vs.dielectricGlossBoost;
-            tcParams.pbrOpticsA[3]      = vs.sparkleDensity;
-            const bool artOn = (vs.renderType == 0);
-            tcParams.artColorA[0]       = (artOn && vs.enableHyperChromaGi)  ? vs.giBounceChroma      : 1.00f;
-            tcParams.artColorA[1]       = (artOn && vs.enableCompShadowTint) ? vs.compShadowTintStr   : 0.00f;
-            tcParams.artColorA[2]       = (artOn && vs.enableShadowTerm)     ? vs.shadowTermChroma    : 0.00f;
-            tcParams.artColorA[3]       = 0.00f;
-            tcParams.artColorB[0]       = 0.00f;
-            tcParams.artColorB[1]       = (artOn && vs.enableDualToneSpec)   ? vs.dualToneSpecStr     : 0.00f;
-            tcParams.artColorB[2]       = 0.00f;
-            tcParams.artColorB[3]       = (artOn && vs.enableAerialPersp)    ? vs.aerialColorPerspStr : 0.00f;
+
             const bool  lodActive       = interop::InteropHost::Instance().HasActiveLod();
             const float lodRain         = std::clamp(fc.skyZenith[3], 0.0f, 1.0f);
             const float lodRainFogBoost = 1.0f + lodRain * 0.85f;
@@ -646,28 +737,21 @@ void RayQueryLightingPass::Dispatch(
             tcParams.artStyleC[1]       = lodActive ? (std::max(interop::InteropHost::Instance().ActiveLodFogDensity(), 0.0f) * lodRainFogBoost) : 0.00f;
             tcParams.artStyleC[2]       = lodActive ? lodUnifiedStart : 0.00f;
             tcParams.artStyleC[3]       = lodActive ? std::max(interop::InteropHost::Instance().ActiveLodFadeStartBlocks(), 32.0f) : 0.00f;
-            tcParams.artStyleD[0]       = (artOn && vs.enableRainDripSheen)  ? vs.rainDripSheenStr    : 0.00f;
-            tcParams.artStyleD[1]       = (artOn && vs.enableFlipbookRipples)? vs.flipbookRippleStr   : 0.00f;
-            tcParams.artStyleD[2]       = (artOn && vs.enableCausticLattice) ? vs.causticLatticeStr   : 0.00f;
-            tcParams.artStyleD[3]       = (artOn && vs.enableCrystalArtStyle)? vs.crystalArtStyleStr  : 0.00f;
         }
-        tcParams.srMode            = static_cast<uint32_t>(abi::SrMode::Dlaa);
 
         const float* curSun = fc.sunDir;
         const float curSunLum = fc.sunRadiance[0] * 0.2126f + fc.sunRadiance[1] * 0.7152f + fc.sunRadiance[2] * 0.0722f;
         const float curSunEl  = fc.sunRadiance[3];
-        static float sPrevSunLum = -1.0f;
-        static float sPrevSunEl  = 0.0f;
         if (mHasPrevSunDir) {
             const float d = mPrevSunDir[0] * curSun[0] + mPrevSunDir[1] * curSun[1] + mPrevSunDir[2] * curSun[2];
-            const float lumDiff = (curSunLum > sPrevSunLum) ? (curSunLum - sPrevSunLum) : (sPrevSunLum - curSunLum);
-            const float lumThr  = (0.10f * sPrevSunLum > 0.08f) ? (0.10f * sPrevSunLum) : 0.08f;
-            const bool  elFlip  = (sPrevSunLum >= 0.0f) && ((sPrevSunEl < 0.0f) != (curSunEl < 0.0f));
-            const bool  lumJump = (sPrevSunLum >= 0.0f) && (lumDiff > lumThr);
+            const float lumDiff = (curSunLum > mPrevSunLum) ? (curSunLum - mPrevSunLum) : (mPrevSunLum - curSunLum);
+            const float lumThr  = (0.10f * mPrevSunLum > 0.08f) ? (0.10f * mPrevSunLum) : 0.08f;
+            const bool  elFlip  = (mPrevSunLum >= 0.0f) && ((mPrevSunEl < 0.0f) != (curSunEl < 0.0f));
+            const bool  lumJump = (mPrevSunLum >= 0.0f) && (lumDiff > lumThr);
             if (d < 0.9996f || elFlip || lumJump) tcParams.flags |= abi::kTexelCacheFlagSunChanged;
         }
         mPrevSunDir[0] = curSun[0]; mPrevSunDir[1] = curSun[1]; mPrevSunDir[2] = curSun[2]; mHasPrevSunDir = true;
-        sPrevSunLum = curSunLum; sPrevSunEl = curSunEl;
+        mPrevSunLum = curSunLum; mPrevSunEl = curSunEl;
         tcParams.dirtyAabbCount = const_cast<AccelerationStructureManager&>(asManager).DrainDirtyAabbs(tcParams.dirtyAabbs, 16u);
 
         if (mTop4GridValid && mTop4GridBuffer) {

@@ -300,6 +300,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
         float3 irrad = 0.0;
         float3 specRad = 0.0;
         bool skyExposed = false;
+        bool rainExposed = false;
         if (isHand) {
             // w39g: Shade first-person held/offhand items with direct sun visibility (clearing player body),
             // sky hemisphere, nearby cell emitters, and SHaRC so items never crush black in mid-air or caves.
@@ -1166,49 +1167,65 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             }
             }
             float puddleW = 0.0;
-            if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed) {
+            // A3: Strict outdoor rain gate:
+            //   1. g_BiomeSkyZenithTint.w > 0.02 (already zeroed in Desert/Badlands/Savanna/Frozen/Nether/End)
+            //   2. Strict native skylight==15 (rawSkyLight >= 0.96, >=245/255 encoded in c3.a) — blocks doorway bleed!
+            //   3. Single upward DXR roof ray ONLY when rain > 0.02 && hasFullSkyLight && geoN.y > 0.85 (0 indoor ray cost)
+            bool hasFullSkyLight = (c3.a > 0.04 && c3.a < 0.14) || (c3.a > 0.29 && c3.a < 0.38);
+            if (g_BiomeSkyZenithTint.w > 0.02 && !isFoliage && hasFullSkyLight) {
                 float rainWet = saturate(g_BiomeSkyZenithTint.w * g_WaterTuningB.z);
-                if (N.y > 0.4) {
-                    float2 pwSnap      = floor(directWorld.xz * 16.0) * (1.0 / 16.0);
-                    float2 pGrid       = (g_ArtStyleD.y > 0.005) ? (floor(directWorld.xz * 4.0) * 0.25) : pwSnap;
-                    float  pNoise      = CloudValueNoise(pGrid * 0.24) * 0.65 + CloudValueNoise(pGrid * 0.62 + float2(11.3, -7.1)) * 0.35;
-                    float  pCov        = saturate(g_WeatherOpticsA.x);
-                    float  pThr        = 1.0 - pCov * 0.82;
-                    float  upMask      = step(0.55, N.y);
-                    float  inPuddleGeo = step(pThr, pNoise);
-                    float  softP       = smoothstep(pThr - 0.08, pThr + 0.08, pNoise) * rainWet * upMask;
-                    float  hardP       = inPuddleGeo * rainWet * upMask;
-                    puddleW            = (g_ArtStyleD.y > 0.005) ? lerp(softP, hardP, saturate(g_ArtStyleD.y)) : softP;
-                    float  dampRing    = (g_ArtStyleD.y > 0.005)
-                        ? (step(pThr - 0.11, pNoise) * (1.0 - inPuddleGeo) * rainWet * upMask * saturate(g_ArtStyleD.y))
-                        : 0.0;
-                    roughness     = lerp(roughness, min(roughness, 0.22), rainWet * 0.65);
-                    roughness     = lerp(roughness, 0.03, puddleW);
-                    outRough      = roughness;
-                    albedo       *= (1.0 - (0.10 * rainWet + 0.10 * puddleW + 0.18 * dampRing));
-                    if (puddleW > 0.05 && g_WeatherOpticsA.y > 0.01 && distToCam < 36.0) {
-                        float  rt    = float(g_FrameIndex & 0xFFFFu) * (0.045 * max(g_WeatherOpticsA.z, 0.05));
-                        float2 rc    = floor(pwSnap * 0.5);
-                        float  rh    = CloudHash2(rc);
-                        float  phRaw = frac(rt + rh);
-                        float  ph    = (g_ArtStyleD.y > 0.005) ? lerp(phRaw, floor(phRaw * 5.0) * 0.20, saturate(g_ArtStyleD.y)) : phRaw;
-                        float2 dp    = (pwSnap * 0.5 - (rc + float2(0.25 + 0.5 * rh, 0.25 + 0.5 * frac(rh * 7.3))));
-                        float  rdEuc = length(dp);
-                        float  rdOct = max(max(abs(dp.x), abs(dp.y)), (abs(dp.x) + abs(dp.y)) * 0.72);
-                        float  rd    = (g_ArtStyleD.y > 0.005) ? lerp(rdEuc, rdOct, saturate(g_ArtStyleD.y)) : rdEuc;
-                        float  rDiff = (rd - ph * 0.48) * 26.0;
-                        float  ringS = exp(-(rDiff * rDiff));
-                        float  ringQ = step(abs(rd - (0.06 + ph * 0.40)), 0.046);
-                        float  ring  = lerp(ringS, ringQ, saturate(g_ArtStyleD.y)) * (1.0 - ph * 0.82) * g_WeatherOpticsA.y * puddleW;
-                        float2 rDir  = (rdEuc > 1e-4) ? (dp * rcp(rdEuc)) : float2(0.0, 0.0);
-                        N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.34));
-                        if (g_ArtStyleD.y > 0.005) {
-                            specRad += max(g_SkyHorizon.rgb, float3(0.05, 0.07, 0.10)) * (ring * 0.14 * saturate(g_ArtStyleD.y));
+                if (geoN.y > 0.85) {
+                    float roofVis = TraceOpaqueShadowVisibility(
+                        relPos + float3(0.0, 0.08, 0.0),
+                        float3(0.0, 1.0, 0.0),
+                        0.05,
+                        160.0,
+                        RAY_MASK_OPAQUE | RAY_MASK_CUTOUT
+                    );
+                    if (roofVis > 0.5) {
+                        rainExposed = true;
+                        float2 pwSnap      = floor(directWorld.xz * 16.0) * (1.0 / 16.0);
+                        float2 pGrid       = (g_ArtStyleD.y > 0.005) ? (floor(directWorld.xz * 4.0) * 0.25) : pwSnap;
+                        float  pNoise      = CloudValueNoise(pGrid * 0.24) * 0.65 + CloudValueNoise(pGrid * 0.62 + float2(11.3, -7.1)) * 0.35;
+                        float  pCov        = saturate(g_WeatherOpticsA.x);
+                        float  pThr        = 1.0 - pCov * 0.82;
+                        float  upMask      = step(0.85, geoN.y);
+                        float  inPuddleGeo = step(pThr, pNoise);
+                        float  softP       = smoothstep(pThr - 0.08, pThr + 0.08, pNoise) * rainWet * upMask;
+                        float  hardP       = inPuddleGeo * rainWet * upMask;
+                        puddleW            = (g_ArtStyleD.y > 0.005) ? lerp(softP, hardP, saturate(g_ArtStyleD.y)) : softP;
+                        float  dampRing    = (g_ArtStyleD.y > 0.005)
+                            ? (step(pThr - 0.11, pNoise) * (1.0 - inPuddleGeo) * rainWet * upMask * saturate(g_ArtStyleD.y))
+                            : 0.0;
+                        roughness     = lerp(roughness, min(roughness, 0.22), rainWet * 0.65);
+                        roughness     = lerp(roughness, 0.03, puddleW);
+                        outRough      = roughness;
+                        albedo       *= (1.0 - (0.10 * rainWet + 0.10 * puddleW + 0.18 * dampRing));
+                        if (puddleW > 0.05 && g_WeatherOpticsA.y > 0.01 && distToCam < 36.0) {
+                            float  rt    = float(g_FrameIndex & 0xFFFFu) * (0.045 * max(g_WeatherOpticsA.z, 0.05));
+                            float2 rc    = floor(pwSnap * 0.5);
+                            float  rh    = CloudHash2(rc);
+                            float  phRaw = frac(rt + rh);
+                            float  ph    = (g_ArtStyleD.y > 0.005) ? lerp(phRaw, floor(phRaw * 5.0) * 0.20, saturate(g_ArtStyleD.y)) : phRaw;
+                            float2 dp    = (pwSnap * 0.5 - (rc + float2(0.25 + 0.5 * rh, 0.25 + 0.5 * frac(rh * 7.3))));
+                            float  rdEuc = length(dp);
+                            float  rdOct = max(max(abs(dp.x), abs(dp.y)), (abs(dp.x) + abs(dp.y)) * 0.72);
+                            float  rd    = (g_ArtStyleD.y > 0.005) ? lerp(rdEuc, rdOct, saturate(g_ArtStyleD.y)) : rdEuc;
+                            float  rDiff = (rd - ph * 0.48) * 26.0;
+                            float  ringS = exp(-(rDiff * rDiff));
+                            float  ringQ = step(abs(rd - (0.06 + ph * 0.40)), 0.046);
+                            float  ring  = lerp(ringS, ringQ, saturate(g_ArtStyleD.y)) * (1.0 - ph * 0.82) * g_WeatherOpticsA.y * puddleW;
+                            float2 rDir  = (rdEuc > 1e-4) ? (dp * rcp(rdEuc)) : float2(0.0, 0.0);
+                            N = normalize(N + float3(rDir.x, 0.0, rDir.y) * (ring * 0.34));
+                            if (g_ArtStyleD.y > 0.005) {
+                                specRad += max(g_SkyHorizon.rgb, float3(0.05, 0.07, 0.10)) * (ring * 0.14 * saturate(g_ArtStyleD.y));
+                            }
                         }
                     }
                 } else if (abs(geoN.y) < 0.45 && g_ArtStyleD.x > 0.005 && distToCam < 36.0 && frac(directWorld.y) < 0.095) {
-                    // 1.2 W3d: True exterior overhang test + balanced middle-ground wet-lip drip sheen
-                    float airInFront = TraceOpaqueShadowVisibility(directOrigin, float3(0.0, -1.0, 0.0), 0.01, 0.24, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
+                    // 1.2 W3d: True exterior overhang test + upward roof check + wet-lip drip sheen
+                    float wallRoofVis = TraceOpaqueShadowVisibility(relPos + geoN * 0.15 + float3(0.0, 0.08, 0.0), float3(0.0, 1.0, 0.0), 0.05, 160.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
+                    float airInFront = (wallRoofVis > 0.5) ? TraceOpaqueShadowVisibility(directOrigin, float3(0.0, -1.0, 0.0), 0.01, 0.24, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT) : 0.0;
                     if (airInFront > 0.5) {
                         float airUnderWall = TraceOpaqueShadowVisibility(directOrigin + float3(0.0, -0.20, 0.0), -geoN, 0.01, 0.28, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT);
                         if (airUnderWall > 0.5) {
@@ -1306,7 +1323,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
             }
         }
         radiance = albedo * irrad + specRad + emissive;
-        g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), skyExposed ? 1.0 : 0.0);
+        g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), rainExposed ? 2.0 : (skyExposed ? 1.0 : 0.0));
         g_OutRoughness[px] = outRough; g_OutSpecHitDist[px] = 0.0;
         float matteSpecW = 1.0 - smoothstep(0.42, 0.74, outRough);
         g_OutSpecAlbedo[px] = float4(EnvBRDFApproxDLSS(F0, outRough, saturate(dot(N, V))) * matteSpecW, 1.0);

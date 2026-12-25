@@ -11,7 +11,11 @@ namespace vibrantpt::dxr {
 namespace {
 
 uint32_t AlignUp(uint32_t value, uint32_t alignment) noexcept {
-    return (value + alignment - 1u) & ~(alignment - 1u);
+    if (alignment <= 1u) return value;
+    const uint64_t mask = static_cast<uint64_t>(alignment) - 1ull;
+    if ((alignment & (alignment - 1u)) != 0u) return 0u;
+    const uint64_t aligned = (static_cast<uint64_t>(value) + mask) & ~mask;
+    return (aligned <= static_cast<uint64_t>(UINT32_MAX)) ? static_cast<uint32_t>(aligned) : 0u;
 }
 
 bool CreatePoolBuffer(
@@ -61,35 +65,46 @@ void FreeListAllocator::Reset(uint32_t totalBytes) {
 }
 
 PoolAllocation FreeListAllocator::Allocate(uint32_t requestedBytes, uint32_t alignment) {
-    if (requestedBytes == 0u) {
+    if (requestedBytes == 0u || alignment == 0u || (alignment & (alignment - 1u)) != 0u) {
         return {};
     }
-    const uint32_t alignedSize = AlignUp(requestedBytes, std::max(alignment, 16u));
+    const uint32_t effAlign    = std::max(alignment, 16u);
+    const uint32_t alignedSize = AlignUp(requestedBytes, effAlign);
+    if (alignedSize == 0u || alignedSize > mCapacity) {
+        return {};
+    }
 
     for (size_t i = 0; i < mFreeBlocks.size(); ++i) {
-        Block& blk           = mFreeBlocks[i];
-        const uint32_t start = AlignUp(blk.offset, alignment);
-        const uint32_t pad   = start - blk.offset;
-        if (blk.size < pad || (blk.size - pad) < alignedSize) {
+        Block& blk = mFreeBlocks[i];
+        const uint64_t mask  = static_cast<uint64_t>(effAlign) - 1ull;
+        const uint64_t start = (static_cast<uint64_t>(blk.offset) + mask) & ~mask;
+        if (start < blk.offset || start > mCapacity) {
+            continue;
+        }
+        const uint64_t pad = start - static_cast<uint64_t>(blk.offset);
+        if (pad > blk.size || (static_cast<uint64_t>(blk.size) - pad) < alignedSize ||
+            start + alignedSize > mCapacity) {
             continue;
         }
 
-        const uint32_t remAfter = blk.size - pad - alignedSize;
-        if (pad > 0u && remAfter > 0u) {
-            const uint32_t remStart = start + alignedSize;
-            blk.size = pad;
+        const uint32_t start32  = static_cast<uint32_t>(start);
+        const uint32_t pad32    = static_cast<uint32_t>(pad);
+        const uint32_t remAfter = blk.size - pad32 - alignedSize;
+        if (pad32 > 0u && remAfter > 0u) {
+            const uint32_t remStart = start32 + alignedSize;
+            blk.size = pad32;
             mFreeBlocks.insert(mFreeBlocks.begin() + static_cast<ptrdiff_t>(i + 1), Block{ remStart, remAfter });
-        } else if (pad > 0u) {
-            blk.size = pad;
+        } else if (pad32 > 0u) {
+            blk.size = pad32;
         } else if (remAfter > 0u) {
-            blk.offset = start + alignedSize;
+            blk.offset = start32 + alignedSize;
             blk.size   = remAfter;
         } else {
             mFreeBlocks.erase(mFreeBlocks.begin() + static_cast<ptrdiff_t>(i));
         }
 
         mUsedBytes += alignedSize;
-        return PoolAllocation{ start, alignedSize };
+        return PoolAllocation{ start32, alignedSize };
     }
 
     return {};
@@ -136,12 +151,19 @@ bool ChunkGeometryPool::Initialize(
     if (device == nullptr || vertexPoolBytes == 0u || indexPoolBytes == 0u || maxEmissiveLights == 0u) {
         return false;
     }
+    const uint64_t rawEmissiveBytes = static_cast<uint64_t>(maxEmissiveLights) * sizeof(abi::EmissiveLight);
+    if (rawEmissiveBytes > static_cast<uint64_t>(UINT32_MAX) - 256ull) {
+        return false;
+    }
 
     Shutdown();
 
     const uint32_t kStagingBytes       = std::max<uint32_t>(stagingBytes, 6u * 1024u * 1024u);
-    const uint32_t emissiveBytes       = AlignUp(maxEmissiveLights * sizeof(abi::EmissiveLight), 256u);
+    const uint32_t emissiveBytes       = AlignUp(static_cast<uint32_t>(rawEmissiveBytes), 256u);
     const uint64_t emissiveUploadBytes = static_cast<uint64_t>(kEmissiveUploadSlots) * emissiveBytes;
+    if (emissiveBytes == 0u) {
+        return false;
+    }
 
     const bool ok =
         CreatePoolBuffer(device, vertexPoolBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mVertexPool) &&
@@ -239,6 +261,7 @@ void ChunkGeometryPool::Shutdown() noexcept {
         std::lock_guard<std::mutex> lock(mEmissiveMutex);
         mSubchunkEmissives.clear();
         mCandidatesScratch.clear();
+        mSelectScratch.clear();
         mKeyToSlot.clear();
         mSlotKeys.clear();
         mSlotTieHash.clear();
@@ -289,12 +312,15 @@ bool ChunkGeometryPool::AllocateAndStage(
         return false;
     }
 
-    const uint32_t alignedVert = AlignUp(vertBytes, 16u);
-    const uint32_t alignedIdx  = AlignUp(idxBytes, 16u);
-    const uint32_t stagingNeed = alignedVert + alignedIdx;
-
+    const uint32_t alignedVert   = AlignUp(vertBytes, 16u);
+    const uint32_t alignedIdx    = AlignUp(idxBytes, 16u);
     const uint32_t stagingCursor = AlignUp(mUploadCursor, 16u);
-    if (stagingCursor + stagingNeed > mUploadSlotLimit) {
+    if (alignedVert == 0u || alignedIdx == 0u || (mUploadCursor > 0u && stagingCursor == 0u)) {
+        mLastStageFailReason = "staging_overflow";
+        return false;
+    }
+    const uint64_t stagingNeed = static_cast<uint64_t>(alignedVert) + static_cast<uint64_t>(alignedIdx);
+    if (stagingCursor > mUploadSlotLimit || stagingNeed > static_cast<uint64_t>(mUploadSlotLimit - stagingCursor)) {
         mLastStageFailReason = "staging";
         return false;
     }
@@ -641,5 +667,60 @@ void ChunkGeometryPool::FlushEmissiveLights(
     toSrv.Transition.StateAfter  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     cmdList->ResourceBarrier(1, &toSrv);
     ++mUploadedEmissiveGeneration;
+}
+
+uint32_t ChunkGeometryPool::SelectNearestActiveEmitters(
+    const float cameraPos[3],
+    uint32_t*   outSlots,
+    uint32_t    maxOut
+) const noexcept {
+    if (outSlots == nullptr || maxOut == 0u) {
+        return 0u;
+    }
+    const float cx = (cameraPos != nullptr && std::isfinite(cameraPos[0])) ? cameraPos[0] : 0.0f;
+    const float cy = (cameraPos != nullptr && std::isfinite(cameraPos[1])) ? cameraPos[1] : 0.0f;
+    const float cz = (cameraPos != nullptr && std::isfinite(cameraPos[2])) ? cameraPos[2] : 0.0f;
+
+    std::lock_guard<std::mutex> lock(mEmissiveMutex);
+    const uint32_t limit = std::min<uint32_t>(mSlotHighWater, static_cast<uint32_t>(mSlotLights.size()));
+    if (limit == 0u) {
+        return 0u;
+    }
+
+    mSelectScratch.clear();
+    if (mSelectScratch.capacity() < std::min<uint32_t>(limit, 4096u)) {
+        mSelectScratch.reserve(std::min<uint32_t>(limit, 4096u));
+    }
+
+    for (uint32_t s = 0u; s < limit; ++s) {
+        const abi::EmissiveLight& l = mSlotLights[s];
+        if (l.radius <= 0.0f) continue;
+        const float dx = l.position[0] - cx;
+        const float dy = l.position[1] - cy;
+        const float dz = l.position[2] - cz;
+        if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) continue;
+        if (std::fabs(dx) > 256.0f || std::fabs(dy) > 256.0f || std::fabs(dz) > 256.0f) continue;
+        mSelectScratch.emplace_back(dx * dx + dy * dy + dz * dz, s);
+    }
+
+    const uint32_t total = static_cast<uint32_t>(mSelectScratch.size());
+    if (total == 0u) {
+        return 0u;
+    }
+    const uint32_t take = std::min(total, maxOut);
+    if (total > maxOut) {
+        std::nth_element(
+            mSelectScratch.begin(),
+            mSelectScratch.begin() + static_cast<ptrdiff_t>(maxOut),
+            mSelectScratch.end(),
+            [](const std::pair<float, uint32_t>& a, const std::pair<float, uint32_t>& b) noexcept {
+                return (a.first < b.first) || (a.first == b.first && a.second < b.second);
+            }
+        );
+    }
+    for (uint32_t i = 0u; i < take; ++i) {
+        outSlots[i] = mSelectScratch[i].second;
+    }
+    return take;
 }
 } // namespace vibrantpt::dxr

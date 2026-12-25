@@ -6,6 +6,7 @@
 #include <Windows.h>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 
 namespace vibrantpt::core {
 
@@ -41,9 +42,10 @@ inline bool EnsureDirWritableW(const wchar_t* dir) noexcept {
 
 inline DWORD GetLogDirW(DWORD cap, wchar_t* out) noexcept {
     if (out == nullptr || cap == 0u) return 0u;
+    static std::once_flag sInitOnce;
     static wchar_t sCached[MAX_PATH]{};
     static DWORD   sCachedLen = 0u;
-    if (sCachedLen == 0u) {
+    std::call_once(sInitOnce, []() noexcept {
         wchar_t cand[MAX_PATH]{};
         DWORD envLen = ::GetEnvironmentVariableW(L"VIBRANTPT_LOG_DIR", cand, MAX_PATH - 2u);
         if (envLen > 0u && envLen < MAX_PATH - 2u) {
@@ -107,7 +109,7 @@ inline DWORD GetLogDirW(DWORD cap, wchar_t* out) noexcept {
         if (sCachedLen == 0u) {
             sCachedLen = ::GetTempPathW(MAX_PATH, sCached);
         }
-    }
+    });
     if (sCachedLen == 0u || sCachedLen >= cap) return ::GetTempPathW(cap, out);
     std::memcpy(out, sCached, (sCachedLen + 1u) * sizeof(wchar_t));
     return sCachedLen;

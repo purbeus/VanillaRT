@@ -390,6 +390,10 @@ void RenderDragonDumper::InitializeOnce() noexcept {
     if (const char* v = std::getenv("VIBRANTPT_RD_DUMP"); v != nullptr && v[0] == '1') {
         mAutoDumpEnv = true;
     }
+    // S-12: AppContainer trigger-file polling is disabled by default; requires explicit debug toggle.
+    if (const char* v = std::getenv("VIBRANTPT_ENABLE_RD_DUMP_POLL"); v != nullptr && v[0] == '1') {
+        mEnableTriggerFilePoll = true;
+    }
 }
 
 void RenderDragonDumper::Shutdown() noexcept {
@@ -500,7 +504,7 @@ void RenderDragonDumper::OnPresent(
     } else if (mAutoDumpEnv && !mAutoDumpFired && frameIdx >= 120u) {
         mAutoDumpFired = true;
         shouldArm      = true;
-    } else if ((frameIdx % 30u) == 0u) {
+    } else if (mEnableTriggerFilePoll && (frameIdx % 30u) == 0u) {
         std::error_code ec;
         if (std::filesystem::exists(GetTriggerPath(), ec)) {
             std::filesystem::remove(GetTriggerPath(), ec);
@@ -1069,11 +1073,11 @@ void RenderDragonDumper::FlushLog() noexcept {
     { std::lock_guard<std::mutex> lock(mMutex); psoSnap = mPsoMeta; cmdSnap = mCmdSummaries; }
     std::unordered_map<std::string, std::string> digToMat;
     {
-        char exePath[MAX_PATH]{};
-        GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-        std::filesystem::path matDir = std::filesystem::path(exePath).parent_path() / "data" / "renderer" / "materials";
+        wchar_t exePathW[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exePathW, MAX_PATH);
+        std::filesystem::path matDir = std::filesystem::path(exePathW).parent_path() / L"data" / L"renderer" / L"materials";
         std::error_code ec;
-        if (!std::filesystem::exists(matDir, ec)) matDir = "C:\\XboxGames\\Minecraft for Windows\\Content\\data\\renderer\\materials";
+        if (!std::filesystem::exists(matDir, ec)) matDir = L"C:\\XboxGames\\Minecraft for Windows\\Content\\data\\renderer\\materials";
         if (std::filesystem::exists(matDir, ec)) {
             for (const auto& ent : std::filesystem::directory_iterator(matDir, ec)) {
                 if (!ent.is_regular_file()) continue;

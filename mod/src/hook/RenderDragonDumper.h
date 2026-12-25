@@ -158,9 +158,10 @@ private:
     std::atomic<bool> mInitialized{ false };
     std::atomic<bool> mRecording{ false };
     std::atomic<bool> mArmedOrRecording{ false };
-    bool              mDisableLegacyPathEnv = false;
-    bool              mAutoDumpEnv    = false;
-    bool              mAutoDumpFired  = false;
+    bool              mDisableLegacyPathEnv  = false;
+    bool              mAutoDumpEnv           = false;
+    bool              mAutoDumpFired         = false;
+    bool              mEnableTriggerFilePoll = false;
 
     uint32_t    mPendingReadbackFrame = 0u;
     uint32_t    mCaptureFrameIdx      = 0u;

@@ -146,6 +146,8 @@ public:
     [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return nullptr; }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mActiveEmissiveCount; }
     [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mUploadedEmissiveGeneration; }
+    /// Selects up to maxOut nearest active emitter slot indices within the 256-block gather cube (G-05).
+    [[nodiscard]] uint32_t        SelectNearestActiveEmitters(const float cameraPos[3], uint32_t* outSlots, uint32_t maxOut) const noexcept;
     uint32_t                      DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_t maxPairs) noexcept;
     [[nodiscard]] uint32_t        LightGridIndexCount() const noexcept { return mLightGridIndexCount; }
     [[nodiscard]] uint32_t        LightGridCellSize() const noexcept { return kLightGridCellSize; }
@@ -157,7 +159,7 @@ public:
     [[nodiscard]] uint32_t        IndexCapacityBytes() const noexcept { return mIndexAllocator.Capacity(); }
 
 private:
-    static constexpr uint32_t kEmissiveUploadSlots  = 3u;
+    static constexpr uint32_t kEmissiveUploadSlots  = 4u;
     static constexpr uint32_t kLightGridDim         = 16u;
     static constexpr uint32_t kLightGridCellSize    = 16u;
     static constexpr uint32_t kLightGridTotalCells  = kLightGridDim * kLightGridDim * kLightGridDim;
@@ -201,9 +203,10 @@ private:
         abi::EmissiveLight light;
     };
 
-    std::mutex mEmissiveMutex;
+    mutable std::mutex mEmissiveMutex;
     std::unordered_map<SubchunkKey, std::vector<abi::EmissiveLight>, SubchunkKeyHash> mSubchunkEmissives;
     std::vector<CandidateLight>              mCandidatesScratch;
+    mutable std::vector<std::pair<float, uint32_t>> mSelectScratch;
     std::unordered_map<uint64_t, uint32_t>   mKeyToSlot;
     std::vector<uint64_t>                    mSlotKeys;
     std::vector<uint64_t>                    mSlotTieHash;

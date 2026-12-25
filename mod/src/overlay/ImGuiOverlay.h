@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include <mutex>
 #include <vector>
 #include <Windows.h>
 #include <wrl/client.h>
@@ -42,7 +43,7 @@ private:
     bool EnsureWndProcLocked(IDXGISwapChain* swapChain);
     bool InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue* cmdQueue, IDXGISwapChain* swapChain);
     bool EnsureAllocatorsLocked(IDXGISwapChain* swapChain);
-    void WaitForFenceValue(uint64_t val) noexcept;
+    bool WaitForFenceValue(uint64_t val, DWORD timeoutMs = 250u) noexcept;
     void DrawSettingsWindow();
 
     static LRESULT CALLBACK HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -53,6 +54,7 @@ private:
         uint64_t                                       fenceValue = 0ull;
     };
 
+    std::mutex                                        mImGuiMutex;
     Microsoft::WRL::ComPtr<ID3D12Device>              mDevice;
     Microsoft::WRL::ComPtr<ID3D12CommandQueue>        mQueue;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap>      mSrvHeap;
@@ -68,7 +70,7 @@ private:
     float                                             mAppliedScale = 0.0f;
 
     HWND                                              mHwnd = nullptr;
-    WNDPROC                                           mOrigWndProc = nullptr;
+    std::atomic<WNDPROC>                              mOrigWndProc{ nullptr };
     bool                                              mInitialized = false;
     int                                               mAddedCursorShows = 0;
     std::atomic<bool>                                 mVisible{ false };

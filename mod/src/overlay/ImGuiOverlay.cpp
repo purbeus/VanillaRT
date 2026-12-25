@@ -192,8 +192,11 @@ LRESULT CALLBACK ImGuiOverlay::HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
             return TRUE;
         }
 
-        if (ImGui::GetCurrentContext() != nullptr) {
-            ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam);
+        {
+            std::lock_guard<std::mutex> lk(self.mImGuiMutex);
+            if (self.mInitialized && ImGui::GetCurrentContext() != nullptr) {
+                ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam);
+            }
         }
 
         // Swallow mouse, raw-mouse (Bedrock camera look!), and keyboard input while overlay is open
@@ -221,24 +224,28 @@ LRESULT CALLBACK ImGuiOverlay::HookWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
         }
     }
 
-    return self.mOrigWndProc
-        ? CallWindowProcW(self.mOrigWndProc, hwnd, msg, wParam, lParam)
+    const WNDPROC origProc = self.mOrigWndProc.load(std::memory_order_acquire);
+    return origProc
+        ? CallWindowProcW(origProc, hwnd, msg, wParam, lParam)
         : DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-void ImGuiOverlay::WaitForFenceValue(uint64_t val) noexcept {
+bool ImGuiOverlay::WaitForFenceValue(uint64_t val, DWORD timeoutMs) noexcept {
     if (!mFence || val == 0ull || mFence->GetCompletedValue() >= val) {
-        return;
+        return true;
     }
-    if (mFenceEvent != nullptr) {
-        if (SUCCEEDED(mFence->SetEventOnCompletion(val, mFenceEvent))) {
-            WaitForSingleObject(mFenceEvent, 250u);
-        }
+    if (mFenceEvent == nullptr) {
+        return false;
     }
+    if (FAILED(mFence->SetEventOnCompletion(val, mFenceEvent))) {
+        return false;
+    }
+    WaitForSingleObject(mFenceEvent, timeoutMs);
+    return (mFence->GetCompletedValue() >= val);
 }
 
 bool ImGuiOverlay::EnsureWndProcLocked(IDXGISwapChain* swapChain) {
-    if (mOrigWndProc != nullptr && mHwnd != nullptr) {
+    if (mOrigWndProc.load(std::memory_order_acquire) != nullptr && mHwnd != nullptr) {
         return true;
     }
     if (swapChain == nullptr) {
@@ -249,10 +256,11 @@ bool ImGuiOverlay::EnsureWndProcLocked(IDXGISwapChain* swapChain) {
         return false;
     }
     mHwnd = desc.OutputWindow;
-    mOrigWndProc = reinterpret_cast<WNDPROC>(
+    WNDPROC prev = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(mHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&ImGuiOverlay::HookWndProc))
     );
-    return (mOrigWndProc != nullptr);
+    mOrigWndProc.store(prev, std::memory_order_release);
+    return (prev != nullptr);
 }
 
 bool ImGuiOverlay::EnsureAllocatorsLocked(IDXGISwapChain* swapChain) {
@@ -271,7 +279,9 @@ bool ImGuiOverlay::EnsureAllocatorsLocked(IDXGISwapChain* swapChain) {
         return true;
     }
 
-    WaitForFenceValue(mFenceCounter);
+    if (!WaitForFenceValue(mFenceCounter, 2000u)) {
+        return false;
+    }
     mFrames.clear();
     mFrames.resize(bufCount);
 
@@ -298,6 +308,20 @@ bool ImGuiOverlay::InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue
         return false;
     }
 
+    auto cleanupPartial = [&]() noexcept {
+        mFrames.clear();
+        mCmdList.Reset();
+        mFence.Reset();
+        if (mFenceEvent != nullptr) {
+            CloseHandle(mFenceEvent);
+            mFenceEvent = nullptr;
+        }
+        mRtvHeap.Reset();
+        mSrvHeap.Reset();
+        mQueue.Reset();
+        mDevice.Reset();
+    };
+
     DXGI_SWAP_CHAIN_DESC scDesc{};
     if (FAILED(swapChain->GetDesc(&scDesc))) {
         return false;
@@ -321,6 +345,7 @@ bool ImGuiOverlay::InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue
     srvDesc.NumDescriptors = 4u;
     srvDesc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(mDevice->CreateDescriptorHeap(&srvDesc, IID_PPV_ARGS(&mSrvHeap)))) {
+        cleanupPartial();
         return false;
     }
 
@@ -329,20 +354,30 @@ bool ImGuiOverlay::InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue
     rtvDesc.NumDescriptors = 8u;
     rtvDesc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     if (FAILED(mDevice->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(&mRtvHeap)))) {
+        cleanupPartial();
         return false;
     }
 
     if (FAILED(mDevice->CreateFence(0ull, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&mFence)))) {
+        cleanupPartial();
         return false;
     }
-    mFenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (mFenceEvent == nullptr) {
+        mFenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+    if (mFenceEvent == nullptr) {
+        cleanupPartial();
+        return false;
+    }
 
     if (!EnsureAllocatorsLocked(swapChain) || mFrames.empty()) {
+        cleanupPartial();
         return false;
     }
 
     if (FAILED(mDevice->CreateCommandList(
             0u, D3D12_COMMAND_LIST_TYPE_DIRECT, mFrames[0].allocator.Get(), nullptr, IID_PPV_ARGS(&mCmdList)))) {
+        cleanupPartial();
         return false;
     }
     mCmdList->Close();
@@ -361,6 +396,7 @@ bool ImGuiOverlay::InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue
 
     if (!ImGui_ImplWin32_Init(mHwnd)) {
         ImGui::DestroyContext();
+        cleanupPartial();
         return false;
     }
 
@@ -376,6 +412,7 @@ bool ImGuiOverlay::InitializeDx12Locked(ID3D12Device* device, ID3D12CommandQueue
     if (!ImGui_ImplDX12_Init(&initInfo)) {
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext();
+        cleanupPartial();
         return false;
     }
 
@@ -1433,12 +1470,19 @@ void ImGuiOverlay::RenderOnPresent(
     }
 
     FrameCtx& f = mFrames[bbIdx];
-    WaitForFenceValue(f.fenceValue);
+    if (!WaitForFenceValue(f.fenceValue, 250u)) {
+        return;
+    }
 
     D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
     rtvDesc.Format        = backbuffer->GetDesc().Format;
     rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
     mDevice->CreateRenderTargetView(backbuffer.Get(), &rtvDesc, f.rtv);
+
+    std::lock_guard<std::mutex> imguiLk(mImGuiMutex);
+    if (!mInitialized) {
+        return;
+    }
 
     const float targetScale = std::clamp(static_cast<float>(mLastHeight) / 1080.0f, 0.90f, 1.85f);
     if (std::abs(targetScale - mAppliedScale) > 0.08f) {
@@ -1470,7 +1514,7 @@ void ImGuiOverlay::RenderOnPresent(
         }
         ImGui::End();
         if (!lodOpen) {
-            SetLodVisible(false);
+            mLodVisible.store(false, std::memory_order_release);
         }
     }
     ImGui::Render();
@@ -1511,7 +1555,7 @@ void ImGuiOverlay::OnBeforeResize() noexcept {
     if (!mInitialized) {
         return;
     }
-    WaitForFenceValue(mFenceCounter);
+    WaitForFenceValue(mFenceCounter, 2000u);
     mLastWidth  = 0u;
     mLastHeight = 0u;
 }
@@ -1525,15 +1569,16 @@ void ImGuiOverlay::Shutdown(bool processTerminating) noexcept {
     }
     mVisible.store(false, std::memory_order_relaxed);
     mLodVisible.store(false, std::memory_order_relaxed);
-    if (mHwnd != nullptr && mOrigWndProc != nullptr) {
-        SetWindowLongPtrW(mHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(mOrigWndProc));
-        mOrigWndProc = nullptr;
+    const WNDPROC origProc = mOrigWndProc.exchange(nullptr, std::memory_order_acq_rel);
+    if (mHwnd != nullptr && origProc != nullptr) {
+        SetWindowLongPtrW(mHwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(origProc));
     }
+    std::lock_guard<std::mutex> imguiLk(mImGuiMutex);
     if (!mInitialized) {
         mHwnd = nullptr;
         return;
     }
-    WaitForFenceValue(mFenceCounter);
+    WaitForFenceValue(mFenceCounter, 2000u);
     ImGui_ImplDX12_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();

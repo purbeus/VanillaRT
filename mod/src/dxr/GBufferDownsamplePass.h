@@ -41,7 +41,7 @@ public:
     [[nodiscard]] bool IsReady() const noexcept { return mInitialized; }
 
 private:
-    static constexpr uint32_t kFrameSlots          = 3u;
+    static constexpr uint32_t kFrameSlots          = 4u;
     static constexpr uint32_t kDescriptorsPerFrame = 11u; // 6 SRVs (t0..t5) + 5 UAVs (u0..u4)
     static constexpr uint32_t kCbSlotBytes         = 256u;
     static constexpr uint32_t kEntitySlotBytes     = abi::kMaxEntityMotionBoxes * sizeof(abi::EntityMotionBox);

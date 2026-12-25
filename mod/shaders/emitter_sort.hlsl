@@ -14,15 +14,16 @@ struct EmitterSortKey {
 };
 
 cbuffer EmitterSortCB : register(b0, space0) {
-    uint   g_MaxLights;
+    uint   g_SelectedCount; // Number of valid compacted slot indices in g_SelectedSlots (<= 16384)
     uint   g_StageK;
     uint   g_StageJ;
-    uint   g_Pad0;
-    float3 g_CamCellOrigin; // World-aligned 16-block cell origin near camera
+    uint   g_SortCount;     // Power-of-two sort size in [256..16384]
+    float3 g_CamCellOrigin; // World-aligned 32-block cell origin near camera
     float  g_MaxRadius;     // Gather radius (256.0 blocks)
 };
 
 StructuredBuffer<EmissiveLight>    g_EmissiveLights : register(t0, space0);
+StructuredBuffer<uint>             g_SelectedSlots  : register(t1, space0);
 RWStructuredBuffer<EmitterSortKey> g_SortKeys       : register(u0, space0);
 
 uint ExpandBits10(uint v) {
@@ -36,25 +37,29 @@ uint ExpandBits10(uint v) {
 
 [numthreads(256, 1, 1)]
 void CSMortonCodes(uint3 dtid : SV_DispatchThreadID) {
-    uint i = dtid.x;
-    if (i >= 16384u) return;
+    uint i     = dtid.x;
+    uint sortN = clamp(g_SortCount, 256u, 16384u);
+    if (i >= sortN) return;
 
     EmitterSortKey outKey;
     outKey.mortonKey   = 0xFFFFFFFFu;
     outKey.emitterSlot = 0xFFFFFFFFu;
 
-    if (i < g_MaxLights) {
-        EmissiveLight l = g_EmissiveLights[i];
-        if (l.radius > 0.0) {
-            float3 rel = l.position - g_CamCellOrigin;
-            if (all(abs(rel) <= g_MaxRadius)) {
-                int3 q = clamp(int3(floor(rel)) + 512, int3(0, 0, 0), int3(1023, 1023, 1023));
-                uint code = (ExpandBits10(uint(q.x)) << 2u) |
-                            (ExpandBits10(uint(q.y)) << 1u) |
-                             ExpandBits10(uint(q.z));
-                // Keep < 0xFFFFFFFFu so dead/culled emitters strictly sort last
-                outKey.mortonKey   = min(code, 0xFFFFFFFEu);
-                outKey.emitterSlot = i;
+    if (i < g_SelectedCount) {
+        uint slotIdx = g_SelectedSlots[i];
+        if (slotIdx < 65536u) {
+            EmissiveLight l = g_EmissiveLights[slotIdx];
+            if (l.radius > 0.0) {
+                float3 rel = l.position - g_CamCellOrigin;
+                if (all(abs(rel) <= g_MaxRadius)) {
+                    int3 q = clamp(int3(floor(rel)) + 512, int3(0, 0, 0), int3(1023, 1023, 1023));
+                    uint code = (ExpandBits10(uint(q.x)) << 2u) |
+                                (ExpandBits10(uint(q.y)) << 1u) |
+                                 ExpandBits10(uint(q.z));
+                    // Keep < 0xFFFFFFFFu so dead/culled emitters strictly sort last
+                    outKey.mortonKey   = min(code, 0xFFFFFFFEu);
+                    outKey.emitterSlot = slotIdx;
+                }
             }
         }
     }
@@ -64,8 +69,9 @@ void CSMortonCodes(uint3 dtid : SV_DispatchThreadID) {
 
 [numthreads(256, 1, 1)]
 void CSBitonicSort(uint3 dtid : SV_DispatchThreadID) {
-    uint i = dtid.x;
-    if (i >= 8192u) return;
+    uint i     = dtid.x;
+    uint sortN = clamp(g_SortCount, 256u, 16384u);
+    if (i >= (sortN >> 1u)) return;
 
     uint j       = g_StageJ;
     uint k       = g_StageK;
@@ -90,9 +96,15 @@ groupshared EmitterSortKey s_LocalKeys[512];
 
 [numthreads(256, 1, 1)]
 void CSBitonicSortLocal(uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex) {
+    uint sortN   = clamp(g_SortCount, 256u, 16384u);
     uint baseIdx = gid.x * 512u;
-    s_LocalKeys[gtid]        = g_SortKeys[baseIdx + gtid];
-    s_LocalKeys[gtid + 256u] = g_SortKeys[baseIdx + gtid + 256u];
+
+    EmitterSortKey sentinel;
+    sentinel.mortonKey   = 0xFFFFFFFFu;
+    sentinel.emitterSlot = 0xFFFFFFFFu;
+
+    s_LocalKeys[gtid]        = (baseIdx + gtid < sortN)        ? g_SortKeys[baseIdx + gtid]        : sentinel;
+    s_LocalKeys[gtid + 256u] = (baseIdx + gtid + 256u < sortN) ? g_SortKeys[baseIdx + gtid + 256u] : sentinel;
     GroupMemoryBarrierWithGroupSync();
 
     if (g_StageK == 0u) {
@@ -133,6 +145,10 @@ void CSBitonicSortLocal(uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex) {
         }
     }
 
-    g_SortKeys[baseIdx + gtid]        = s_LocalKeys[gtid];
-    g_SortKeys[baseIdx + gtid + 256u] = s_LocalKeys[gtid + 256u];
+    if (baseIdx + gtid < sortN) {
+        g_SortKeys[baseIdx + gtid] = s_LocalKeys[gtid];
+    }
+    if (baseIdx + gtid + 256u < sortN) {
+        g_SortKeys[baseIdx + gtid + 256u] = s_LocalKeys[gtid + 256u];
+    }
 }

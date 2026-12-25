@@ -1068,8 +1068,21 @@ void PushEnvironmentToBridge(int dimId, float rain, float thunder, float timeOfD
         }
     }
 
+    auto isNoRainBiome = [](std::string_view bn) noexcept -> bool {
+        return bn.find("desert") != std::string_view::npos ||
+               bn.find("badlands") != std::string_view::npos ||
+               bn.find("mesa") != std::string_view::npos ||
+               bn.find("savanna") != std::string_view::npos ||
+               bn.find("snow") != std::string_view::npos ||
+               bn.find("ice") != std::string_view::npos ||
+               bn.find("frozen") != std::string_view::npos ||
+               bn.find("grove") != std::string_view::npos ||
+               bn.find("jagged_peaks") != std::string_view::npos;
+    };
+    const float rainWetLevel = (dimId == 0 && !isNoRainBiome(biomeName)) ? rain : 0.0f;
+
     const float packed28[28] = {
-        effZenithTint[0], effZenithTint[1], effZenithTint[2], rain,
+        effZenithTint[0], effZenithTint[1], effZenithTint[2], rainWetLevel,
         effHorizonTint[0], effHorizonTint[1], effHorizonTint[2], static_cast<float>(dimId),
         sBlended.cloudCoverage, sBlended.cloudThickness, sBlended.cloudAltitude, sBlended.cloudUpperCoverage,
         sBlended.cloudTint[0], sBlended.cloudTint[1], sBlended.cloudTint[2], 0.0f,
@@ -1171,12 +1184,15 @@ bool TryReadViewRenderDataSafe(const void* renderObj, const BedrockStructOffsets
     }
 }
 
-std::atomic<int> g_RenderRotLogs{ 0 };
-float            g_LastRenderFwd[3]{ 0.0f, 0.0f, 0.0f };
+std::atomic<int>  g_RenderRotLogs{ 0 };
+float             g_LastRenderFwd[3]{ 0.0f, 0.0f, 0.0f };
+std::atomic<bool> g_ProvisionalUnseenPe{ false };
+std::atomic<bool> g_ProvisionalArmed{ true };
 
 void OnRenderCameraBegin(void* lrcSelf, const void* renderObj, CamExtract& outPreCe, bool& outHasPre) noexcept {
     outHasPre = false;
     if (g_Bridge == nullptr || renderObj == nullptr) return;
+    if (!g_ProvisionalArmed.load(std::memory_order_acquire)) return;
     bool isShadow = false;
     float vdPos[3]{}, vdTgt[3]{};
     if (!TryReadViewRenderDataSafe(renderObj, g_Structs, isShadow, vdPos, vdTgt) || isShadow) {
@@ -1256,6 +1272,30 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
     CamExtract ce{};
     CamDiag diag{};
     if (TryExtractCamera(fallbackPtr, worldCam, g_Structs, ce, g_WarnedCam ? nullptr : &diag)) {
+        int dimId = 0;
+        float rain = 0.0f, thunder = 0.0f, tod = 0.25f, moon = 0.0f;
+        void* chunkSrc = nullptr;
+        const bool envOk = TryReadEnvironment(lrcSelf, g_Structs, dimId, rain, thunder, tod, moon, chunkSrc);
+
+        // S-03: On an unseen PE, require finite camera + plausible FOV [0.2..2.8] + dim 0..2 before arming.
+        if (g_ProvisionalUnseenPe.load(std::memory_order_acquire) && !g_ProvisionalArmed.load(std::memory_order_acquire)) {
+            const bool camPlausible =
+                IsFinite3(ce.pos) &&
+                std::isfinite(ce.fov) && ce.fov >= 0.2f && ce.fov <= 2.8f &&
+                std::isfinite(ce.aspect) && ce.aspect >= 0.25f && ce.aspect <= 6.0f &&
+                envOk && dimId >= 0 && dimId <= 2;
+            if (!camPlausible) {
+                return;
+            }
+            if (!g_ProvisionalArmed.exchange(true, std::memory_order_acq_rel) && g_Log != nullptr) {
+                char abuf[192]{};
+                std::snprintf(abuf, sizeof(abuf),
+                    "[StandaloneWorldAdapter] Unseen PE sanity gate PASSED (fov=%.3f dim=%d); arming live world hooks.",
+                    ce.fov, dimId);
+                g_Log(abuf);
+            }
+        }
+
         CamRingEntry entry{};
         entry.ce = ce;
         float tpos[3]{};
@@ -1275,14 +1315,10 @@ void HandleCameraUpdate(const char* srcTag, void* lrcSelf, const void* fallbackP
         }
         if (!g_RenderMatchActive.load(std::memory_order_acquire)) {
             g_Bridge->UpdateCamera(ce.view, ce.proj, ce.pos, ce.nearP, ce.farP, ce.fov, ce.aspect, ce.depthInverted);
-        g_LatestCamYaw.store(std::atan2(-ce.view[2], -ce.view[10]), std::memory_order_relaxed);
+            g_LatestCamYaw.store(std::atan2(-ce.view[2], -ce.view[10]), std::memory_order_relaxed);
         }
         g_WorldActive.store(true, std::memory_order_release);
 
-        int dimId = 0;
-        float rain = 0.0f, thunder = 0.0f, tod = 0.25f, moon = 0.0f;
-        void* chunkSrc = nullptr;
-        TryReadEnvironment(lrcSelf, g_Structs, dimId, rain, thunder, tod, moon, chunkSrc);
         if (chunkSrc != nullptr) {
             StandaloneChunkStreamer::Instance().SetFallbackChunkSource(chunkSrc);
         }
@@ -1470,17 +1506,30 @@ bool StandaloneWorldAdapter::Install(
     g_Structs = mStructs;
     g_Log     = logFn;
 
-    if (!mOffsetsVerified) {
+    const bool provisional = (!mOffsetsVerified && offsets.IsProvisionalUnseenPe());
+    g_ProvisionalUnseenPe.store(provisional, std::memory_order_release);
+    g_ProvisionalArmed.store(!provisional, std::memory_order_release);
+
+    if (!mOffsetsVerified && !provisional) {
         if (logFn) {
             char buf[256]{};
             std::snprintf(
                 buf, sizeof(buf),
-                "[StandaloneWorldAdapter] Host %s offsetsVerified=false; skipping Stage 1 hooks safely (sigscan logged to %%TEMP%%\\vibrantpt_sigscan.log)",
+                "[StandaloneWorldAdapter] Host %s offsetsVerified=false; skipping Stage 1 hooks safely (sigscan logged to vibrantpt_sigscan.log)",
                 offsets.HostPeKey().c_str()
             );
             logFn(buf);
         }
         return false;
+    }
+    if (provisional && logFn) {
+        char buf[256]{};
+        std::snprintf(
+            buf, sizeof(buf),
+            "[StandaloneWorldAdapter] Host %s unseen PE provisional hooks installed; awaiting finite camera/FOV/dim gate before arming.",
+            offsets.HostPeKey().c_str()
+        );
+        logFn(buf);
     }
 
     InstallDetour(

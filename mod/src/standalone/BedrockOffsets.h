@@ -73,6 +73,7 @@ public:
     [[nodiscard]] uintptr_t ModuleBase() const noexcept { return mModuleBase; }
     [[nodiscard]] const std::string& HostPeKey() const noexcept { return mHostPeKey; }
     [[nodiscard]] bool AreOffsetsVerified() const noexcept { return mOffsetsVerified; }
+    [[nodiscard]] bool IsProvisionalUnseenPe() const noexcept { return mProvisionalUnseenPe; }
     [[nodiscard]] bool HasMinimumRequiredHooks() const noexcept;
     [[nodiscard]] const BedrockStructOffsets& Structs() const noexcept { return mStructs; }
 
@@ -80,9 +81,10 @@ public:
     [[nodiscard]] uintptr_t ResolveVA(const char* symbolName) const noexcept;
 
 private:
-    uintptr_t                              mModuleBase      = 0u;
+    uintptr_t                              mModuleBase          = 0u;
     std::string                            mHostPeKey;
-    bool                                   mOffsetsVerified = false;
+    bool                                   mOffsetsVerified     = false;
+    bool                                   mProvisionalUnseenPe = false;
     BedrockStructOffsets                   mStructs{};
     std::unordered_map<std::string, uintptr_t> mResolvedRvas;
 };

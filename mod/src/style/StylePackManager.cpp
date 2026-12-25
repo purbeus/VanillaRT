@@ -59,7 +59,7 @@ bool ExtractJsonFloat(const std::string& text, const std::string& key, float& ou
     while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos]))) ++pos;
     char* endPtr = nullptr;
     const float v = std::strtof(text.c_str() + pos, &endPtr);
-    if (endPtr == text.c_str() + pos) return false;
+    if (endPtr == text.c_str() + pos || !std::isfinite(v)) return false;
     out = v;
     return true;
 }
@@ -100,7 +100,9 @@ void ParseFlatFloatMap(const std::string& objBody, std::unordered_map<std::strin
         char* endPtr = nullptr;
         const float v = std::strtof(objBody.c_str() + vPos, &endPtr);
         if (endPtr != objBody.c_str() + vPos) {
-            outMap[k] = v;
+            if (std::isfinite(v)) {
+                outMap[k] = v;
+            }
             pos = static_cast<size_t>(endPtr - objBody.c_str());
         } else {
             pos = vPos + 1;
@@ -113,6 +115,20 @@ bool IsSafeRelativePath(const std::string& rel) noexcept {
     if (rel.find("..") != std::string::npos) return false;
     if (rel[0] == '/' || rel[0] == '\\' || (rel.size() >= 2 && rel[1] == ':')) return false;
     return true;
+}
+
+bool IsValidPackId(const std::string& id) noexcept {
+    if (id.empty() || id.size() > 48u) return false;
+    for (unsigned char c : id) {
+        if (!std::isalnum(c) && c != '_' && c != '-') return false;
+    }
+    return true;
+}
+
+std::string ToLowerAscii(const std::string& s) {
+    std::string out = s;
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
 }
 
 } // namespace
@@ -177,6 +193,10 @@ bool StylePackManager::ParsePackJson(const std::filesystem::path& jsonPath, Styl
         outInfo.folderPath = jsonPath.parent_path();
         if (!ExtractJsonString(text, "id", outInfo.id) || outInfo.id.empty()) {
             outInfo.id = outInfo.folderPath.filename().string();
+        }
+        if (!IsValidPackId(outInfo.id)) {
+            outErr = "Rejected invalid or overlong pack id (>48 chars or illegal chars): " + outInfo.id;
+            return false;
         }
         if (!ExtractJsonString(text, "name", outInfo.name) || outInfo.name.empty()) {
             outInfo.name = outInfo.id;
@@ -246,6 +266,8 @@ void StylePackManager::ScanPacks() noexcept {
     std::error_code ec;
     if (!mPacksDir.empty() && std::filesystem::exists(mPacksDir, ec) && std::filesystem::is_directory(mPacksDir, ec)) {
         std::vector<StylePackInfo> discovered;
+        std::unordered_map<std::string, bool> seenIds;
+        seenIds["vibrantpt_core"] = true;
         for (const auto& entry : std::filesystem::directory_iterator(mPacksDir, ec)) {
             if (!entry.is_directory(ec)) continue;
             const auto jsonPath = entry.path() / L"pack.json";
@@ -253,6 +275,14 @@ void StylePackManager::ScanPacks() noexcept {
             StylePackInfo info{};
             std::string err;
             if (ParsePackJson(jsonPath, info, err)) {
+                const std::string lowerId = ToLowerAscii(info.id);
+                if (seenIds.find(lowerId) != seenIds.end()) {
+                    const std::string dupErr = "Rejected duplicate pack id: " + info.id;
+                    mLastError = dupErr;
+                    core::AsyncLogger::Instance().LogCalibration(("[STYLE_PACK] WARN: " + dupErr).c_str());
+                    continue;
+                }
+                seenIds[lowerId] = true;
                 discovered.push_back(std::move(info));
             } else {
                 mLastError = err;
@@ -293,16 +323,17 @@ bool StylePackManager::LoadSlotShader(
         outErr = "Rejected missing or escaped shader file: " + rel;
         return false;
     }
-    const std::string ext = fullPath.extension().string();
+    // S-10: Always inspect and open the canonicalized path canonFile (never the uncanonicalized fullPath)
+    const std::string ext = canonFile.extension().string();
     if (_stricmp(ext.c_str(), ".cso") == 0 || _stricmp(ext.c_str(), ".dxil") == 0) {
-        std::ifstream ifs(fullPath, std::ios::binary | std::ios::ate);
+        std::ifstream ifs(canonFile, std::ios::binary | std::ios::ate);
         if (!ifs.is_open()) { outErr = "Cannot open " + rel; return false; }
         const std::streamsize sz = ifs.tellg();
         if (sz < 64 || sz > (4 * 1024 * 1024)) { outErr = "Invalid DXIL/CSO size (64B..4MB): " + rel; return false; }
         ifs.seekg(0, std::ios::beg);
         outBytes.resize(static_cast<size_t>(sz));
         ifs.read(reinterpret_cast<char*>(outBytes.data()), sz);
-        if (std::memcmp(outBytes.data(), "DXBC", 4u) != 0) {
+        if (!ifs || std::memcmp(outBytes.data(), "DXBC", 4u) != 0) {
             outBytes.clear();
             outErr = "Invalid DXBC header in " + rel;
             return false;

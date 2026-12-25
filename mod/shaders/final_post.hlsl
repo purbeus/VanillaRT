@@ -523,13 +523,15 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float3 irr    = max(hdrHere, 0.0) / alb;
     float  luma   = Luminance(irr);
     if (luma <= 1e-5) return hdrHere;
+    float  darkFade = smoothstep(0.015, 0.10, luma);
+    if (darkFade <= 0.001) return hdrHere;
     float  r  = luma * rcp(1.0 + luma);
     float  lv = max(g_PostGradeB.w, 3.0);
     float  p  = pow(r, 0.45);
     float  d  = (bVal - 0.5) * rcp(lv);
     float  q  = min(pow(floor(saturate(p + d) * lv + 0.5) * rcp(lv), 1.0 / 0.45), 0.995);
     float  lq = q * rcp(max(1.0 - q, 0.005));
-    return hdrHere * (lq * rcp(luma));
+    return lerp(hdrHere, hdrHere * (lq * rcp(luma)), darkFade);
 }
 
 [numthreads(8, 8, 1)]
@@ -607,7 +609,7 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
             }
         }
         if (!isHandBloomPx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
-            // w53/w83: Bounded Reinhard forward-overlay bloom cap, preserving vivid Companion BeaconBeam HDR across sky & terrain
+            // w53/w83/A4: Bounded Reinhard forward-overlay bloom cap, preserving vivid near & distant BeaconBeam HDR across sky & LOD terrain
             float c7h = g_Color7.SampleLevel(g_PointClamp, suv, 0).a;
             if (c7h <= 0.10) {
                 float3 preH       = max(g_Color0.SampleLevel(g_LinearClamp, suv, 0).rgb, 0.0);
@@ -615,9 +617,15 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
                 float  fL         = Luminance(fwdAdd);
                 float  sPeak      = max(s.r, max(s.g, s.b));
                 float  preHPeak   = max(preH.r, max(preH.g, preH.b));
+                float  addPeakB   = max(fwdAdd.r, max(fwdAdd.g, fwdAdd.b));
                 float  excessPeak = max(abs(s.r - preH.r), max(abs(s.g - preH.g), abs(s.b - preH.b)));
-                float  beaconWB   = (excessPeak > 0.28 && sPeak > preHPeak + 0.28) ? smoothstep(1.45, 2.75, sPeak) : 0.0;
-                float3 bBloomCol  = s * ((sPeak > 6.0) ? ((6.0 + (sPeak - 6.0) * 0.25) * rcp(sPeak)) : 1.0);
+                bool   isSkyB     = IsFarSkyDepth(g_Depth0.SampleLevel(g_PointClamp, suv, 0));
+                float  nearWB     = (excessPeak > 0.24 && sPeak > preHPeak + 0.24) ? smoothstep(1.20, 2.50, sPeak) : 0.0;
+                float  farWB      = (isSkyB && addPeakB > 0.12 && sPeak > preHPeak * 1.35 + 0.10) ? smoothstep(0.12, 0.42, addPeakB) : 0.0;
+                float  beaconWB   = max(nearWB, farWB);
+                float3 bBloomBase = (nearWB >= farWB) ? s : (preH + fwdAdd * lerp(1.35, 2.20, nightBloomFogW));
+                float  bPeak      = max(bBloomBase.r, max(bBloomBase.g, bBloomBase.b));
+                float3 bBloomCol  = bBloomBase * ((bPeak > 6.0) ? ((6.0 + (bPeak - 6.0) * 0.25) * rcp(bPeak)) : 1.0);
                 float3 nBloomCol  = s;
                 if (fL > 0.03) {
                     float fCap = lerp(0.14, 0.28, nightBloomFogW);
@@ -975,7 +983,9 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         bool isFwdOverlayHand = isHandPx;
         bool isRailRelit      = false;
         bool isOpaqueFwdDrawn = false;
-        float beaconW         = 0.0;
+        float  beaconW        = 0.0;
+        float3 savedBeaconAdd = float3(0.0, 0.0, 0.0);
+        float3 savedBeaconCol = float3(0.0, 0.0, 0.0);
         if (!isFwdOverlayHand && !isSelOutlinePx && (g_Flags & POST_FLAG_HAS_FORWARD_HDR) != 0u) {
             float c7Chk = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0).a;
             if (c7Chk <= 0.10 || isFwdBannerOverWater) {
@@ -1054,12 +1064,18 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         float hdrLum      = Luminance(hdr);
                         float prePeak     = max(preF.r, max(preF.g, preF.b));
                         float hdrPeak     = max(hdr.r, max(hdr.g, hdr.b));
+                        float addPeak     = max(fwdAdd.r, max(fwdAdd.g, fwdAdd.b));
                         float excessPeak  = max(fwdExcess.r, max(fwdExcess.g, fwdExcess.b));
                         float minChanDrop = min(fwdSigned.r, min(fwdSigned.g, fwdSigned.b));
                         float hdrChroma   = max(hdr.r, max(hdr.g, hdr.b)) - min(hdr.r, min(hdr.g, hdr.b));
-                        beaconW           = (!isActorFwd && !isPortalFwd && excessPeak > 0.28 && hdrPeak > prePeak + 0.28)
-                            ? smoothstep(1.45, 2.75, hdrPeak)
+                        float nearBeaconW = (!isActorFwd && !isPortalFwd && excessPeak > 0.24 && hdrPeak > prePeak + 0.24)
+                            ? smoothstep(1.20, 2.50, hdrPeak)
                             : 0.0;
+                        // A4: Distant BeaconBeam HDR core over opaqueDepth==1.0 (sky/LOD) — catches sub-pixel/pre-exposed white-cyan beams
+                        float farBeaconW  = (isSkyDepth && !isActorFwd && !isPortalFwd && addPeak > 0.12 && hdrPeak > prePeak * 1.35 + 0.10)
+                            ? smoothstep(0.12, 0.42, addPeak)
+                            : 0.0;
+                        beaconW = max(nearBeaconW, farBeaconW);
                         if (isPortalFwd) {
                             // w89: Multi-layer parallax dimensional Nether portal vortex (16x16 quantized in DitherTracer, smooth in VibrantPT)
                             float  pDep   = (g_GbufSize.x > 1u && g_GbufSize.y > 1u) ? g_Depth0.Load(int3(fwdGp, 0)) : 0.5;
@@ -1128,17 +1144,21 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                                     float3 sPre   = max(g_Color0.SampleLevel(g_PointClamp, snapUv, 0).rgb, 0.0);
                                     float3 sAdd   = max(sSrc - sPre, 0.0) * fwdDayCal;
                                     float  sRawL  = Luminance(sAdd);
-                                    float  sLum   = sRawL * smoothstep(0.015, 0.050, sRawL);
-                                    uint   bIdx   = ((cellPx.x & 3u) + (cellPx.y & 3u) * 4u) & 15u;
-                                    static const float kB16[16] = {
-                                         0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
-                                        12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
-                                         3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
-                                        15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0
-                                    };
-                                    float bThr = kB16[bIdx];
-                                    float qLum = floor(sLum * 8.0 + bThr) * 0.125;
-                                    fwdScaled  = (sRawL > 1e-4) ? (sAdd * (qLum * rcp(sRawL)) * rcp(1.0 + qLum * lerp(0.85, 1.45, dayFwdW))) : float3(0.0, 0.0, 0.0);
+                                    float  sDarkW = smoothstep(0.015, 0.10, sRawL);
+                                    if (sDarkW > 0.001) {
+                                        float  sLum   = sRawL * smoothstep(0.015, 0.050, sRawL);
+                                        uint   bIdx   = ((cellPx.x & 3u) + (cellPx.y & 3u) * 4u) & 15u;
+                                        static const float kB16[16] = {
+                                             0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
+                                            12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
+                                             3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
+                                            15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0
+                                        };
+                                        float bThr = kB16[bIdx];
+                                        float qLum = floor(sLum * 8.0 + bThr) * 0.125;
+                                        float3 qFwd = (sRawL > 1e-4) ? (sAdd * (qLum * rcp(sRawL)) * rcp(1.0 + qLum * lerp(0.85, 1.45, dayFwdW))) : float3(0.0, 0.0, 0.0);
+                                        fwdScaled  = lerp(fwdScaled, qFwd, sDarkW);
+                                    }
                                 }
                                 smokeCol = preF + fwdScaled;
                                 float smkOutLum = Luminance(smokeCol);
@@ -1146,8 +1166,14 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                                     smokeCol *= (roomCeil + (smkOutLum - roomCeil) * 0.20) * rcp(max(smkOutLum, 1e-4));
                                 }
                             }
-                            float3 normalFwdCol = lerp(smokeCol, opaqueCol, opaqueFwdW);
-                            float3 beaconCol    = hdr * ((hdrPeak > 5.5) ? ((5.5 + (hdrPeak - 5.5) * 0.25) * rcp(hdrPeak)) : 1.0);
+                            float3 normalFwdCol  = lerp(smokeCol, opaqueCol, opaqueFwdW);
+                            float3 nearBeaconCol = hdr * ((hdrPeak > 5.5) ? ((5.5 + (hdrPeak - 5.5) * 0.25) * rcp(hdrPeak)) : 1.0);
+                            float3 farRawCol     = preF + fwdAdd * lerp(2.20, 1.35, dayFwdW);
+                            float  farPeak       = max(farRawCol.r, max(farRawCol.g, farRawCol.b));
+                            float3 farBeaconCol  = farRawCol * ((farPeak > 5.5) ? ((5.5 + (farPeak - 5.5) * 0.25) * rcp(farPeak)) : 1.0);
+                            float3 beaconCol     = lerp(farBeaconCol, nearBeaconCol, nearBeaconW);
+                            savedBeaconCol       = beaconCol;
+                            savedBeaconAdd       = max(beaconCol - preF, 0.0);
                             hdr = lerp(normalFwdCol, beaconCol, beaconW);
                         }
                     }
@@ -1186,7 +1212,8 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         }
 
         // BedrockLOD Post-DLSS Native-Resolution Compositing (zero DLSS-RR marbling)
-        if ((g_Flags & POST_FLAG_HAS_BEDROCK_LOD) != 0u && g_DebugView == 0u && !isFwdOverlayHand && !isSelOutlinePx && beaconW <= 0.25) {
+        // A4: Always composite LOD background first, then preserve forward BeaconBeam HDR core AFTER LOD blending + fog!
+        if ((g_Flags & POST_FLAG_HAS_BEDROCK_LOD) != 0u && g_DebugView == 0u && !isFwdOverlayHand && !isSelOutlinePx) {
             float lodDist = g_LodDepth.Load(int3(px, 0));
             if (lodDist > 1.0) {
                 float fadeStart = max(g_LodParams.x, 24.0);
@@ -1227,6 +1254,11 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     float3 fogCol   = (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : hdr;
                     lodHdr = lerp(lodHdr, fogCol, saturate(max(fogT, horT)));
                     hdr    = lerp(hdr, lodHdr, lodWeight);
+                    // A4: Restore bright white-cyan BeaconBeam HDR core cleanly on top of blended+fogged LOD terrain
+                    if (beaconW > 0.001) {
+                        float3 beamOverLod = max(hdr * (1.0 - beaconW * 0.55) + savedBeaconAdd, savedBeaconCol * 0.85);
+                        hdr = lerp(hdr, beamOverLod, beaconW);
+                    }
                 }
             }
         }

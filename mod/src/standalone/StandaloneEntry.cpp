@@ -20,10 +20,43 @@ namespace {
 HMODULE                        g_SelfModule = nullptr;
 PVOID                          g_VehHandle  = nullptr;
 std::mutex                     g_LogMutex;
-std::string                    g_LogPath;
-std::string                    g_CrashLogPath;
-char                           g_CrashLogPathBuf[MAX_PATH]{ "vibrantpt_crash.log" };
+std::filesystem::path          g_LogPathW;
+wchar_t                        g_CrashLogPathW[MAX_PATH]{};
 vibrantpt::RuntimeBridge*      g_RuntimeBridge = nullptr;
+
+// S-05: Lock-free startup-cached module address ranges so StandaloneVehHandler NEVER calls
+// GetModuleHandleExA/GetModuleFileNameA (which acquire the Windows Loader Lock).
+struct VehModRange {
+    uintptr_t base;
+    uintptr_t end;
+    char      name[48];
+};
+constexpr size_t    kMaxVehModRanges = 8u;
+VehModRange         g_VehModRanges[kMaxVehModRanges]{};
+std::atomic<size_t> g_VehModRangeCount{ 0u };
+
+void CacheVehModuleRange(HMODULE mod, const char* label) noexcept {
+    if (mod == nullptr || label == nullptr) return;
+    const auto* base = reinterpret_cast<const uint8_t*>(mod);
+    const auto* dos  = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.SizeOfImage == 0u) return;
+    const size_t idx = g_VehModRangeCount.load(std::memory_order_relaxed);
+    if (idx >= kMaxVehModRanges) return;
+    g_VehModRanges[idx].base = reinterpret_cast<uintptr_t>(base);
+    g_VehModRanges[idx].end  = g_VehModRanges[idx].base + static_cast<uintptr_t>(nt->OptionalHeader.SizeOfImage);
+    std::snprintf(g_VehModRanges[idx].name, sizeof(g_VehModRanges[idx].name), "%s", label);
+    g_VehModRangeCount.store(idx + 1u, std::memory_order_release);
+}
+
+void InitVehModuleRanges(HMODULE selfMod) noexcept {
+    g_VehModRangeCount.store(0u, std::memory_order_relaxed);
+    CacheVehModuleRange(selfMod, "VibrantPT.dll");
+    CacheVehModuleRange(GetModuleHandleW(nullptr), "Minecraft.Windows.exe");
+    CacheVehModuleRange(GetModuleHandleW(L"BedrockInjector.dll"), "BedrockInjector.dll");
+    CacheVehModuleRange(GetModuleHandleW(L"BedrockLOD.dll"), "BedrockLOD.dll");
+}
 
 const BedrockHostApiV1* QueryHostApiV1() noexcept {
     static std::atomic<const BedrockHostApiV1*> sCached{ nullptr };
@@ -51,17 +84,17 @@ bool IsProcessTerminatingStandalone() noexcept {
 }
 
 void EnsureLogPath() noexcept {
-    if (!g_LogPath.empty()) return;
-    char tmp[MAX_PATH]{};
-    const DWORD n = vibrantpt::core::GetLogDirA(MAX_PATH, tmp);
+    if (!g_LogPathW.empty()) return;
+    wchar_t tmpW[MAX_PATH]{};
+    const DWORD n = vibrantpt::core::GetLogDirW(MAX_PATH, tmpW);
     if (n > 0u && n < MAX_PATH - 32u) {
-        g_LogPath      = std::string(tmp) + "vibrantpt_standalone.log";
-        g_CrashLogPath = std::string(tmp) + "vibrantpt_crash.log";
-    } else {
-        g_LogPath      = "vibrantpt_standalone.log";
-        g_CrashLogPath = "vibrantpt_crash.log";
+        const std::filesystem::path dir(std::wstring(tmpW, n));
+        g_LogPathW = dir / L"vibrantpt_standalone.log";
+        const std::wstring crashW = (dir / L"vibrantpt_crash.log").wstring();
+        if (crashW.size() < MAX_PATH) {
+            std::wmemcpy(g_CrashLogPathW, crashW.c_str(), crashW.size() + 1u);
+        }
     }
-    std::snprintf(g_CrashLogPathBuf, sizeof(g_CrashLogPathBuf), "%s", g_CrashLogPath.c_str());
 }
 
 LONG CALLBACK StandaloneVehHandler(PEXCEPTION_POINTERS info) noexcept {
@@ -83,17 +116,16 @@ LONG CALLBACK StandaloneVehHandler(PEXCEPTION_POINTERS info) noexcept {
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
-    const void* addr = info->ExceptionRecord->ExceptionAddress;
-    HMODULE     hMod = nullptr;
-    char        modNameA[MAX_PATH] = "<unknown>";
-    uintptr_t   rva                = 0u;
-    if (GetModuleHandleExA(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            static_cast<LPCSTR>(addr),
-            &hMod
-        ) && hMod != nullptr) {
-        rva = reinterpret_cast<uintptr_t>(addr) - reinterpret_cast<uintptr_t>(hMod);
-        GetModuleFileNameA(hMod, modNameA, MAX_PATH);
+    const uintptr_t addrVal = reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress);
+    const char*     modNameA = "<unknown>";
+    uintptr_t       rva      = 0u;
+    const size_t    nRanges  = g_VehModRangeCount.load(std::memory_order_acquire);
+    for (size_t i = 0u; i < nRanges && i < kMaxVehModRanges; ++i) {
+        if (addrVal >= g_VehModRanges[i].base && addrVal < g_VehModRanges[i].end) {
+            modNameA = g_VehModRanges[i].name;
+            rva      = addrVal - g_VehModRanges[i].base;
+            break;
+        }
     }
 
     uintptr_t rip = 0u, rsp = 0u, rax = 0u, rcx = 0u, rdx = 0u, r8 = 0u, r9 = 0u;
@@ -109,41 +141,43 @@ LONG CALLBACK StandaloneVehHandler(PEXCEPTION_POINTERS info) noexcept {
     const ULONG_PTR info0 = (info->ExceptionRecord->NumberParameters > 0u) ? info->ExceptionRecord->ExceptionInformation[0] : 0u;
     const ULONG_PTR info1 = (info->ExceptionRecord->NumberParameters > 1u) ? info->ExceptionRecord->ExceptionInformation[1] : 0u;
 
-    HANDLE hFile = CreateFileA(
-        g_CrashLogPathBuf,
-        FILE_APPEND_DATA,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr,
-        OPEN_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr
-    );
-    if (hFile != INVALID_HANDLE_VALUE) {
-        char buf[1024]{};
-        const int len = std::snprintf(
-            buf, sizeof(buf),
-            "CRASH code=0x%08lX rip=0x%llX mod=\"%s\"+0x%llX "
-            "rcx=0x%llX rdx=0x%llX r8=0x%llX r9=0x%llX rax=0x%llX rsp=0x%llX "
-            "info0=0x%llX info1=0x%llX\r\n",
-            static_cast<unsigned long>(code),
-            static_cast<unsigned long long>(rip),
-            modNameA,
-            static_cast<unsigned long long>(rva),
-            static_cast<unsigned long long>(rcx),
-            static_cast<unsigned long long>(rdx),
-            static_cast<unsigned long long>(r8),
-            static_cast<unsigned long long>(r9),
-            static_cast<unsigned long long>(rax),
-            static_cast<unsigned long long>(rsp),
-            static_cast<unsigned long long>(info0),
-            static_cast<unsigned long long>(info1)
+    if (g_CrashLogPathW[0] != L'\0') {
+        HANDLE hFile = CreateFileW(
+            g_CrashLogPathW,
+            FILE_APPEND_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr
         );
-        if (len > 0) {
-            DWORD written = 0u;
-            WriteFile(hFile, buf, static_cast<DWORD>(len), &written, nullptr);
-            FlushFileBuffers(hFile);
+        if (hFile != INVALID_HANDLE_VALUE) {
+            char buf[1024]{};
+            const int len = std::snprintf(
+                buf, sizeof(buf),
+                "CRASH code=0x%08lX rip=0x%llX mod=\"%s\"+0x%llX "
+                "rcx=0x%llX rdx=0x%llX r8=0x%llX r9=0x%llX rax=0x%llX rsp=0x%llX "
+                "info0=0x%llX info1=0x%llX\r\n",
+                static_cast<unsigned long>(code),
+                static_cast<unsigned long long>(rip),
+                modNameA,
+                static_cast<unsigned long long>(rva),
+                static_cast<unsigned long long>(rcx),
+                static_cast<unsigned long long>(rdx),
+                static_cast<unsigned long long>(r8),
+                static_cast<unsigned long long>(r9),
+                static_cast<unsigned long long>(rax),
+                static_cast<unsigned long long>(rsp),
+                static_cast<unsigned long long>(info0),
+                static_cast<unsigned long long>(info1)
+            );
+            if (len > 0) {
+                DWORD written = 0u;
+                WriteFile(hFile, buf, static_cast<DWORD>(len), &written, nullptr);
+                FlushFileBuffers(hFile);
+            }
+            CloseHandle(hFile);
         }
-        CloseHandle(hFile);
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -155,8 +189,9 @@ void WriteStandaloneLog(const char* level, const char* msg) noexcept {
     }
     std::lock_guard<std::mutex> lock(g_LogMutex);
     EnsureLogPath();
-    HANDLE hFile = CreateFileA(
-        g_LogPath.c_str(),
+    if (g_LogPathW.empty()) return;
+    HANDLE hFile = CreateFileW(
+        g_LogPathW.c_str(),
         FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr,
@@ -235,16 +270,18 @@ DWORD WINAPI StandaloneInitThread(LPVOID param) {
     if (const BedrockHostApiV1* host = QueryHostApiV1(); host == nullptr || host->LogMessage == nullptr) {
         std::lock_guard<std::mutex> lock(g_LogMutex);
         EnsureLogPath();
-        HANDLE hTrunc = CreateFileA(
-            g_LogPath.c_str(),
-            GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            nullptr,
-            CREATE_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL,
-            nullptr
-        );
-        if (hTrunc != INVALID_HANDLE_VALUE) CloseHandle(hTrunc);
+        if (!g_LogPathW.empty()) {
+            HANDLE hTrunc = CreateFileW(
+                g_LogPathW.c_str(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                nullptr,
+                CREATE_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr
+            );
+            if (hTrunc != INVALID_HANDLE_VALUE) CloseHandle(hTrunc);
+        }
     }
 
     WriteStandaloneLog("INFO", "VibrantPT StandaloneInitThread started");
@@ -309,7 +346,15 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReasonForCall, LPVOID lpReserved)
     case DLL_PROCESS_ATTACH: {
         DisableThreadLibraryCalls(hModule);
         g_SelfModule = hModule;
+        // S-06: Pin VibrantPT.dll in-process so FreeLibrary can never unload code under live hooks/threads.
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(hModule),
+            &pinned
+        );
         EnsureLogPath();
+        InitVehModuleRanges(hModule);
         // Skip duplicate VEH when priority-5 BedrockInjector.dll owns the unified VEH crash logger
         if (GetModuleHandleW(L"BedrockInjector.dll") == nullptr) {
             g_VehHandle = AddVectoredExceptionHandler(1u, &StandaloneVehHandler);

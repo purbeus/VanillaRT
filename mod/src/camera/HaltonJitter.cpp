@@ -107,6 +107,20 @@ void CameraHistoryTracker::SetCurrentCamera(
     float       aspectRatio,
     bool        depthInverted
 ) noexcept {
+    if (rowMajorView == nullptr || rowMajorProjUnjittered == nullptr || cameraPosWorld == nullptr) {
+        return;
+    }
+    for (int i = 0; i < 16; ++i) {
+        if (!std::isfinite(rowMajorView[i]) || !std::isfinite(rowMajorProjUnjittered[i])) {
+            return;
+        }
+    }
+    if (!std::isfinite(cameraPosWorld[0]) || !std::isfinite(cameraPosWorld[1]) || !std::isfinite(cameraPosWorld[2]) ||
+        !std::isfinite(nearPlane) || !std::isfinite(farPlane) ||
+        !std::isfinite(fovRadians) || !std::isfinite(aspectRatio)) {
+        return;
+    }
+
     std::memcpy(mView, rowMajorView, sizeof(mView));
     std::memcpy(mProj, rowMajorProjUnjittered, sizeof(mProj));
     std::memcpy(mCameraPos, cameraPosWorld, sizeof(mCameraPos));
@@ -150,7 +164,8 @@ void CameraHistoryTracker::SetCurrentCamera(
     DirectX::XMStoreFloat4x4(&invViewF, invViewMat);
     // When mView carries full world translation (standalone RenderDragon), derive mCameraPos
     // directly from invView row 3 so TLAS origin and depth-reconstructed relPos match to 0.000m.
-    if ((std::fabs(invViewF._41) + std::fabs(invViewF._42) + std::fabs(invViewF._43)) > 1e-3f) {
+    if (std::isfinite(invViewF._41) && std::isfinite(invViewF._42) && std::isfinite(invViewF._43) &&
+        (std::fabs(invViewF._41) + std::fabs(invViewF._42) + std::fabs(invViewF._43)) > 1e-3f) {
         mCameraPos[0] = invViewF._41;
         mCameraPos[1] = invViewF._42;
         mCameraPos[2] = invViewF._43;

@@ -4,6 +4,8 @@ VibrantPT Automated C++/HLSL ABI Guard (tools/check_abi.py)
 Standard-library Python 3 only. Invoked in mod/xmake.lua before_build.
 """
 
+import ast
+import operator
 import os
 import re
 import sys
@@ -17,6 +19,24 @@ HLSL_ABI_PATH = REPO_ROOT / "mod" / "shaders" / "contract_abi.hlsli"
 HLSL_TEXEL_KEY_PATH = REPO_ROOT / "mod" / "shaders" / "texel_key.hlsli"
 HLSL_FINAL_POST_PATH = REPO_ROOT / "mod" / "shaders" / "final_post.hlsl"
 
+_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.FloorDiv: operator.floordiv,
+    ast.Div: operator.floordiv,
+    ast.LShift: operator.lshift,
+    ast.RShift: operator.rshift,
+    ast.BitOr: operator.or_,
+    ast.BitAnd: operator.and_,
+    ast.BitXor: operator.xor,
+}
+_UNARY_OPS = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+    ast.Invert: operator.invert,
+}
+
 
 def strip_comments(text: str) -> str:
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
@@ -24,12 +44,25 @@ def strip_comments(text: str) -> str:
     return text
 
 
+def _eval_ast_node(node: ast.AST) -> int:
+    if isinstance(node, ast.Expression):
+        return _eval_ast_node(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return int(node.value)
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
+        return int(_UNARY_OPS[type(node.op)](_eval_ast_node(node.operand)))
+    if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
+        return int(_BIN_OPS[type(node.op)](_eval_ast_node(node.left), _eval_ast_node(node.right)))
+    raise ValueError(f"Unsupported AST node in constant expression: {type(node).__name__}")
+
+
 def eval_int_expr(expr: str) -> int:
     s = expr.strip()
     s = re.sub(r"([0-9a-fA-FxX]+)[uUlL]+\b", r"\1", s)
     if not re.fullmatch(r"[0-9a-fA-FxX\s\<\>\|\&\^\+\-\*\/\(\)~]+", s):
         raise ValueError(f"Unsupported constant expression: {expr!r}")
-    return int(eval(s, {"__builtins__": None}, {}))
+    tree = ast.parse(s, mode="eval")
+    return _eval_ast_node(tree)
 
 
 def camel_to_upper_snake(name: str) -> str:

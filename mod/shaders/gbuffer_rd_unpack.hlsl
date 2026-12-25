@@ -199,6 +199,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     uint4 u               = g_RdEmissiveAmbRough.Load(int3(srcPx, 0));
     float emissive        = float(u.x & 0xFFu) * (1.0 / 255.0);
     float linearRoughness = clamp(float((u.x >> 8u) & 0xFFu) * (1.0 / 255.0), 0.04, 1.0);
+    float rawSkyLight     = float(u.w & 0xFFu) * (1.0 / 255.0);
 
     // 3. World-space octahedral normal + native Mojang motion vector (R16G16B16A16_FLOAT)
     float4 gbuf2   = g_RdNormal.Load(int3(srcPx, 0));
@@ -468,9 +469,16 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     float  outRough = lerp(ipbrR, linearRoughness, packPbrBlend);
     if (emissive > 0.02) { outRough = max(outRough, 0.30); }
 
+    // A3: Carry strict native skylight==15 (rawSkyLight >= 0.96, >=245/255) into colortex3.a for static/rail blocks
+    // (static: 0.00 -> 0.08, rail: 0.25 -> 0.33; actors stay 0.75; preserves all c3.a <= 0.5 / rail [0.15..0.40] / actor [0.60..0.88] tests)
+    float outC3Alpha = entityMask;
+    if (entityMask < 0.50 && rawSkyLight >= 0.96) {
+        outC3Alpha += 0.08;
+    }
+
     g_DstC1[dstPx]    = float4(linearAlbedo, float(matFlags) / 255.0);
     g_DstC2[dstPx]    = float4(f0, outRough);
-    g_DstC3[dstPx]    = float4(worldN, entityMask);
+    g_DstC3[dstPx]    = float4(worldN, outC3Alpha);
     g_DstC4[dstPx]    = mv;
     g_DstDepth[dstPx] = depth;
 }

@@ -3,17 +3,19 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <vector>
+#include <unordered_map>
 
 namespace vibrantpt::core {
 
 /// Bounded background log writer for non-crash runtime logs
 /// (vibrantpt_calibration.log, vibrantpt_hitch.log, vibrantpt_bench.csv).
-/// Uses a mutex-swapped double buffer capped at kMaxQueuedEntries so render threads
-/// never stall on disk I/O. VEH crash logging remains strictly synchronous.
+/// Uses a mutex-swapped std::deque double buffer capped at kMaxQueuedEntries and
+/// persistent file handles so render threads never stall on disk I/O.
 class AsyncLogger {
 public:
     static constexpr size_t kMaxQueuedEntries = 4096u;
@@ -45,18 +47,20 @@ private:
 
     void EnsureStartedLocked();
     void WorkerLoop();
-    static void WriteBatch(const std::vector<LogEntry>& batch) noexcept;
+    void WriteBatch(const std::deque<LogEntry>& batch) noexcept;
+    void CloseAllHandles() noexcept;
 
-    std::mutex              mMutex;
-    std::condition_variable mCv;
-    std::condition_variable mFlushCv;
-    std::vector<LogEntry>   mFrontQueue;
-    std::vector<LogEntry>   mBackQueue;
-    std::thread             mWorker;
-    uint64_t                mEnqueuedSeq = 0ull;
-    uint64_t                mFlushedSeq  = 0ull;
-    bool                    mStarted     = false;
-    bool                    mStop        = false;
+    std::mutex                             mMutex;
+    std::condition_variable                mCv;
+    std::condition_variable                mFlushCv;
+    std::deque<LogEntry>                   mFrontQueue;
+    std::deque<LogEntry>                   mBackQueue;
+    std::unordered_map<std::string, FILE*> mOpenFiles;
+    std::thread                            mWorker;
+    uint64_t                               mEnqueuedSeq = 0ull;
+    uint64_t                               mFlushedSeq  = 0ull;
+    bool                                   mStarted     = false;
+    bool                                   mStop        = false;
 };
 
 } // namespace vibrantpt::core

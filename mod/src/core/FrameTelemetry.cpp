@@ -1,6 +1,7 @@
 #include "core/FrameTelemetry.h"
 #include "core/AsyncLogger.h"
 #include "core/LogDir.h"
+#include "overlay/ImGuiOverlay.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -343,7 +344,10 @@ void FrameTelemetry::OnPresent(
         mSlotExecuted[readSlot] = false;
     }
 
-    // Update 240-frame rolling history & compute P50/P95/P99/1%-low FPS
+    // Update 240-frame rolling history & compute P50/P95/P99/1%-low FPS (copy out of mutex; skip sort when idle)
+    const bool needPercentiles = mBenchActive || overlay::ImGuiOverlay::Instance().IsMenuOpen();
+    std::array<float, kHistorySize> sorted{};
+    uint32_t histCount = 0u;
     {
         std::lock_guard<std::mutex> lock(mHistoryMutex);
         const uint32_t idx = mHistory.offset;
@@ -357,17 +361,17 @@ void FrameTelemetry::OnPresent(
         if (mHistory.count < kHistorySize) {
             ++mHistory.count;
         }
-
-        if (mHistory.count >= 4u) {
-            std::array<float, kHistorySize> sorted{};
-            const uint32_t n = mHistory.count;
-            std::copy_n(mHistory.presentMs.begin(), n, sorted.begin());
-            std::sort(sorted.begin(), sorted.begin() + n);
-            snap.p50Ms = sorted[(n * 50u) / 100u];
-            snap.p95Ms = sorted[std::min(n - 1u, (n * 95u) / 100u)];
-            snap.p99Ms = sorted[std::min(n - 1u, (n * 99u) / 100u)];
-            snap.onePctLowFps = (snap.p99Ms > 0.05) ? (1000.0 / snap.p99Ms) : 0.0;
+        if (needPercentiles && mHistory.count >= 4u) {
+            histCount = mHistory.count;
+            std::copy_n(mHistory.presentMs.begin(), histCount, sorted.begin());
         }
+    }
+    if (histCount >= 4u) {
+        std::sort(sorted.begin(), sorted.begin() + histCount);
+        snap.p50Ms = sorted[(histCount * 50u) / 100u];
+        snap.p95Ms = sorted[std::min(histCount - 1u, (histCount * 95u) / 100u)];
+        snap.p99Ms = sorted[std::min(histCount - 1u, (histCount * 99u) / 100u)];
+        snap.onePctLowFps = (snap.p99Ms > 0.05) ? (1000.0 / snap.p99Ms) : 0.0;
     }
 
     SettingsStore::Instance().UpdateTelemetry(snap);

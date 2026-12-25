@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <wrl/client.h>
 
@@ -480,6 +481,14 @@ private:
     void PurgeTrackedResourceMapsLocked() noexcept;
     std::vector<ID3D12Resource*>                                     mSwapchainBackbuffers;
     std::vector<ID3D12Resource*>                                     mHdrRgba16fTargets;
+    uint64_t                                                         mHdrRgba16fWidth  = 0ull;
+    uint32_t                                                         mHdrRgba16fHeight = 0u;
+    std::atomic<bool>                                                mPendingWorldReset{ false };
+    std::atomic<bool>                                                mPendingLegacyReload{ false };
+    uint64_t                                                         mAppliedStyleShaderGen = 0ull;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>                      mActiveStyleFinalPostPso;
+    std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12PipelineState>, uint32_t>> mRetiredStylePsos;
+    void ProcessPendingWorldResetOnRenderThread() noexcept;
     TranslucentCallback                                              mTranslucentCb;
     GlassCompositeCallback mGlassCompositeCb;
     Microsoft::WRL::ComPtr<ID3D12Resource>                           mOpaqueDepthTex;

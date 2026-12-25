@@ -126,7 +126,7 @@ bool StreamlineManager::Initialize(const std::wstring& pluginDirectory, void (*l
     }
 
     if (logFn) logFn("[VibrantPT] Streamline::Initialize calling LoadLibraryExW(sl.interposer.dll)");
-    mInterposerModule = LoadLibraryExW(dllPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    mInterposerModule = LoadLibraryExW(dllPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!mInterposerModule) {
         if (logFn) logFn("[VibrantPT] Streamline::Initialize LoadLibraryExW failed");
         return false;

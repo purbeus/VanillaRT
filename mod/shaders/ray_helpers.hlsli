@@ -209,7 +209,9 @@ float TraceShadowVisibility(
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
     q.TraceRayInline(g_SceneTLAS, flags, instanceMask, ray);
 
-    while (q.Proceed()) {
+    uint cutoutSteps = 0u;
+    while (cutoutSteps < 64u && q.Proceed()) {
+        ++cutoutSteps;
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
             float  candT = q.CandidateTriangleRayT();
             float2 uv    = FetchHitUV(
@@ -258,7 +260,9 @@ float TraceLocalShadowVisibility(
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
     q.TraceRayInline(g_SceneTLAS, flags, instanceMask, ray);
 
-    while (q.Proceed()) {
+    uint cutoutSteps = 0u;
+    while (cutoutSteps < 64u && q.Proceed()) {
+        ++cutoutSteps;
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
             float  candT = q.CandidateTriangleRayT();
             float2 uv    = FetchHitUV(
@@ -284,7 +288,7 @@ float TraceLocalShadowVisibility(
     return (q.CommittedStatus() == COMMITTED_NOTHING) ? 1.0 : 0.0;
 }
 
-// Milestone 4: Two-query sequential first-hit tinted shadow traversal (CONTRACT.md �4.7: single live RayQuery)
+// Milestone 4: Two-query sequential first-hit tinted shadow traversal (CONTRACT.md §4.7: single live RayQuery)
 float3 DecodeTransmissiveTint(uint tintId) {
     static const float3 kTintPalette[20] = {
         float3(0.68, 0.90, 0.98), // 0: Water (crystal aqua light transmission >= 0.85 luma)
@@ -334,7 +338,9 @@ float3 TraceTintedShadowVisibility(
                        RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> qTrans;
     qTrans.TraceRayInline(g_SceneTLAS, flags, RAY_MASK_WATER, ray);
-    while (qTrans.Proceed()) {
+    uint transSteps = 0u;
+    while (transSteps < 64u && qTrans.Proceed()) {
+        ++transSteps;
         if (qTrans.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
             qTrans.CommitNonOpaqueTriangleHit();
             break;
@@ -428,7 +434,9 @@ bool TraceClosestHit(
     RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
     q.TraceRayInline(g_SceneTLAS, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, instanceMask, ray);
 
-    while (q.Proceed()) {
+    uint cutoutSteps = 0u;
+    while (cutoutSteps < 64u && q.Proceed()) {
+        ++cutoutSteps;
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
             float  candT = q.CandidateTriangleRayT();
             float2 uv    = FetchHitUV(

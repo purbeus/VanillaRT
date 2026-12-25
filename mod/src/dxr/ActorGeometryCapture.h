@@ -95,7 +95,7 @@ public:
 private:
     ActorGeometryCapture() = default;
 
-    static constexpr uint32_t kBlasSlots = 3u;
+    static constexpr uint32_t kBlasSlots = 4u;
 
     Microsoft::WRL::ComPtr<ID3D12Device>        mDevice;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> mRootSig;
@@ -120,6 +120,7 @@ private:
     };
     std::mutex                                                      mDrawsMutex;
     std::unordered_map<ID3D12GraphicsCommandList*, CmdListBucket>   mCmdListDraws;
+    std::vector<CapturedActorDraw>                                  mFrameDraws;
     std::atomic<uint32_t>                                           mFrameEpoch{ 1u };
     uint32_t                                                        mDiagLogCount = 0u;
 };

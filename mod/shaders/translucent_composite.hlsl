@@ -342,6 +342,13 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
     float sunsetW  = g_SkyCloudParams.y, cloudSss = g_SkyCloudParams.w;
     bool  isRainOnly = inBounds && (c7.a < 0.05 && c6.a > 0.01);
 
+    bool   isTrueWater = inBounds && !isRainOnly && (c7.a >= 0.05 && c7.a <= 0.37);
+    float3 rawN   = c7.rgb * 2.0 - 1.0;
+    float  nLenSq = dot(rawN, rawN);
+    float3 N      = (nLenSq > 1e-5) ? (rawN * rsqrt(nLenSq)) : float3(0, 1, 0);
+    uint   qWaterBit = (isTrueWater && N.y > 0.45 && ((g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) == 0u)) ? 1u : 0u;
+    bool   quadAllTopWater = ((QuadReadLaneAt(qWaterBit, 0u) & QuadReadLaneAt(qWaterBit, 1u) & QuadReadLaneAt(qWaterBit, 2u) & QuadReadLaneAt(qWaterBit, 3u)) != 0u);
+
     // w83: Native 4K analytical sky + smooth sky volumetrics bypass on interior sky pixels (all 3x3 g_Colortex3 opaqueDepth neighbors are far sky).
     // Preserves DLSS-RR's 1px anti-aliased silhouettes on trees, mountains & buildings while eliminating DLSS-RR sky marbling!
     float3 nativeSkyBehind = float3(0.0, 0.0, 0.0);
@@ -381,12 +388,6 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         if (!isRainOnly) { g_OutColor0[px] = float4(nativeSkyBehind, 1.0); return; }
     }
 
-    bool   isTrueWater = inBounds && !isRainOnly && (c7.a >= 0.05 && c7.a <= 0.37);
-    float3 rawN   = c7.rgb * 2.0 - 1.0;
-    float  nLenSq = dot(rawN, rawN);
-    float3 N      = (nLenSq > 1e-5) ? (rawN * rsqrt(nLenSq)) : float3(0, 1, 0);
-    uint   qWaterBit = (isTrueWater && N.y > 0.45 && ((g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) == 0u)) ? 1u : 0u;
-    bool   quadAllTopWater = ((QuadReadLaneAt(qWaterBit, 0u) & QuadReadLaneAt(qWaterBit, 1u) & QuadReadLaneAt(qWaterBit, 2u) & QuadReadLaneAt(qWaterBit, 3u)) != 0u);
     if (!inBounds || (!isRainOnly && c7.a < 0.05)) return;
     float3 albedo = c6.rgb; float alpha = c6.a;
     float transDepth = g_DepthTex0.Load(int3(px, 0));
@@ -395,7 +396,8 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
     float3 V = -relPos * rcp(max(distToCam, 1e-5));
     float3 worldPos = g_CameraPos.xyz + relPos;
     float opqDist = opqIsSky ? 128.0 : length(ReconstructOutRelPos(px, opqDepth));
-    float3 behindCol = hasNativeSky ? nativeSkyBehind : max(g_OutColor0[px].rgb, 0.0);
+    float3 rawBehind = g_OutColor0[px].rgb;
+    float3 behindCol = hasNativeSky ? nativeSkyBehind : ((any(isnan(rawBehind)) || any(isinf(rawBehind))) ? 0.0 : clamp(rawBehind, 0.0, 64.0));
     bool hasAtlas = HasRealBlockAtlas();
     float3 radiance = behindCol;
     float  transSkyVis = 0.0; float volMissFrac = 0.0;
@@ -606,23 +608,8 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
             }
         }
         float waterThick = opqIsSky ? 24.0 : max(opqDist - distToCam, 0.0);
-        int2  refrOff = nearFgCutout ? int2(0, 0) : int2(round(wN.xz * (4.2 * smoothstep(0.15, 0.75, waterThick) * rcp(max(distToCam * 0.35, 1.0)))));
-        int2  refrPx  = clamp(int2(px) + refrOff, int2(0, 0), int2(g_OutputSize) - 1);
-        float refrOpqD = g_Colortex3.Load(int3(refrPx, 0)).r;
-        bool  refrBehind = (g_DepthInverted != 0u) ? (refrOpqD <= transDepth) : (refrOpqD >= transDepth);
-        float3 bedCol  = refrBehind ? max(g_OutColor0[refrPx].rgb, 0.0) : behindCol;
-        if (!nearFgCutout && refrBehind && g_WaterOpticsA.z > 0.01 && (abs(refrOff.x) + abs(refrOff.y)) > 0) {
-            int2   dStep   = int2(clamp(refrOff, int2(-1, -1), int2(1, 1)));
-            int2   rPx     = clamp(refrPx + dStep, int2(0, 0), int2(g_OutputSize) - 1);
-            int2   bPx     = clamp(refrPx - dStep, int2(0, 0), int2(g_OutputSize) - 1);
-            float  rOpqD   = g_Colortex3.Load(int3(rPx, 0)).r;
-            float  bOpqD   = g_Colortex3.Load(int3(bPx, 0)).r;
-            bool   rBehind = (g_DepthInverted != 0u) ? (rOpqD <= transDepth) : (rOpqD >= transDepth);
-            bool   bBehind = (g_DepthInverted != 0u) ? (bOpqD <= transDepth) : (bOpqD >= transDepth);
-            float  dispW   = saturate(g_WaterOpticsA.z * 0.45);
-            if (rBehind) bedCol.r = lerp(bedCol.r, max(g_OutColor0[rPx].r, 0.0), dispW);
-            if (bBehind) bedCol.b = lerp(bedCol.b, max(g_OutColor0[bPx].b, 0.0), dispW);
-        }
+        // Same-pixel UAV read (behindCol) avoids cross-wave UAV read-write data races on g_OutColor0
+        float3 bedCol = behindCol;
         float  clarity = clamp(g_MaterialParams.x * g_BiomeWaterMistParams.w, 0.25, 2.5);
         float  daySun  = saturate(g_SunRadiance.w * 3.5 + 0.15);
         float  pSky    = 0.0;

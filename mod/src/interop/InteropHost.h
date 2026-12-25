@@ -35,6 +35,8 @@ public:
     void NotifyChunkBuilt(int32_t cx, int32_t cy, int32_t cz, void* chunkSource) noexcept;
     void NotifyBlockChanged(int32_t bx, int32_t by, int32_t bz, void* chunkSource) noexcept;
     void NotifyWorldReset(int32_t newDimensionId) noexcept;
+    [[nodiscard]] bool WantsLiveChunkSnapshots() const noexcept { return mHasLiveChunkCb.load(std::memory_order_acquire); }
+    void NotifyLiveChunkSnapshot(const BedrockLodLiveChunkV1& snapshot) noexcept;
     bool RecordLodPasses(
         ID3D12Device*                    device,
         ID3D12GraphicsCommandList*       cmdList,
@@ -57,6 +59,7 @@ private:
     ID3D12CommandQueue*   mQueue  = nullptr;
     std::atomic<bool>     mHostReady{ false };
     std::atomic<bool>     mHasProvider{ false };
+    std::atomic<bool>     mHasLiveChunkCb{ false };
     std::atomic<bool>     mLodActive{ false };
     std::atomic<uint32_t> mVramTier{ 0u };
     std::atomic<float>    mDetectedNativeDistBlocks{ 256.0f };

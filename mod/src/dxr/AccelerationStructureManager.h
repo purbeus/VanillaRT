@@ -68,6 +68,7 @@ public:
     [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return mGeometryPool.LightGridIndicesResource(); }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mGeometryPool.ActiveEmissiveLightCount(); }
     [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mGeometryPool.EmissiveGeneration(); }
+    [[nodiscard]] uint32_t        SelectNearestActiveEmitters(const float cameraPos[3], uint32_t* outSlots, uint32_t maxOut) const noexcept { return mGeometryPool.SelectNearestActiveEmitters(cameraPos, outSlots, maxOut); }
     [[nodiscard]] bool            ConsumeUrgentEmissiveChange() const noexcept { return mUrgentEmissiveChange.exchange(false, std::memory_order_acq_rel); }
     uint32_t                      DrainDirtyAabbs(float outMinMaxPairs[32][4], uint32_t maxPairs) noexcept { return mGeometryPool.DrainDirtyAabbs(outMinMaxPairs, maxPairs); }
     [[nodiscard]] uint32_t        LightGridIndexCount() const noexcept { return mGeometryPool.LightGridIndexCount(); }
@@ -77,7 +78,7 @@ public:
     [[nodiscard]] uint64_t        TlasGeometryGeneration() const noexcept { return mTlasGeometryGen; }
 
 private:
-    static constexpr uint32_t kDirectFrameSlots = 3u;
+    static constexpr uint32_t kDirectFrameSlots = 4u;
 
     struct BlasEntry {
         GeometryClass                          geomClass   = GeometryClass::Opaque;
@@ -152,7 +153,7 @@ private:
     uint64_t                                            mMetaSlotBytes       = 0u;
 
     uint32_t                                            mActiveInstanceCount = 0u;
-    uint64_t                                            mDirectFrameCounter  = 0u;
+    std::atomic<uint64_t>                               mDirectFrameCounter{ 0ull };
     uint64_t                                            mTlasGeometryGen     = 0ull;
 
     struct QueuedBlasBuild {
@@ -184,6 +185,7 @@ private:
     BlasEntry                                                                 mSharedEntityBlas{};
     bool                                                                      mHasSharedEntityBlas = false;
     std::deque<RetiredBlasResource>                                           mRetiredDirect;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>>                       mBlasDestroyQueue;
     std::vector<RankedPending>                                                mRankedPendingScratch;
     std::vector<QueuedBlasBuild>                                              mQueuedBuildsScratch;
     std::vector<SubchunkKey>                                                  mEvictKeysScratch;
@@ -192,7 +194,7 @@ private:
     uint64_t                                                                  mBlasFreePoolBytes    = 0ull;
     uint32_t                                                                  mBlasFreePoolMaxCount = 256u;
     uint64_t                                                                  mBlasFreePoolMaxBytes = 48ull * 1024ull * 1024ull;
-    static constexpr uint32_t                                                 kCompactionRingSlots  = 4u;
+    static constexpr uint32_t                                                 kCompactionRingSlots  = 8u;
     static constexpr uint32_t                                                 kMaxCompactionQueries = 64u;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    mCompactionSizeBuffer;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    mCompactionReadback;

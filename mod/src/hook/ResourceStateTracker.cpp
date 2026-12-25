@@ -164,7 +164,8 @@ bool ResourceStateTracker::EnsureAuxiliaryResources(
         );
 
     if (!ok) {
-        ReleaseResources();
+        // G-01: Never call ReleaseResources() here — clearing mDeferredReleases frees in-flight GPU buffers!
+        DeferReleaseResources();
         return false;
     }
 
@@ -216,11 +217,11 @@ bool ResourceStateTracker::EnsureScaledResources(
     return true;
 }
 
-void ResourceStateTracker::DeferReleaseScaledResources() noexcept {
+void ResourceStateTracker::DeferReleaseScaledResources(uint64_t retireFence) noexcept {
     constexpr uint32_t kDeferFrames = 4u;
     auto deferOne = [&](Microsoft::WRL::ComPtr<ID3D12Resource>& r) {
         if (r) {
-            mDeferredReleases.push_back(DeferredAuxResource{ std::move(r), kDeferFrames });
+            mDeferredReleases.push_back(DeferredAuxResource{ std::move(r), kDeferFrames, retireFence });
         }
     };
     deferOne(mScaledC0);
@@ -465,37 +466,43 @@ void ResourceStateTracker::TransitionRenderDragonPreDLSSRR(ID3D12GraphicsCommand
     if (barrierCount > 0u) cmdList->ResourceBarrier(barrierCount, barriers);
 }
 
-void ResourceStateTracker::DeferReleaseResources() noexcept {
+void ResourceStateTracker::DeferReleaseResources(uint64_t retireFence) noexcept {
     constexpr uint32_t kDeferFrames = 4u;
     if (mRoughnessTex) {
-        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mRoughnessTex), kDeferFrames });
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mRoughnessTex), kDeferFrames, retireFence });
     }
     if (mSpecHitDistTex) {
-        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mSpecHitDistTex), kDeferFrames });
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mSpecHitDistTex), kDeferFrames, retireFence });
     }
     if (mSpecAlbedoTex) {
-        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mSpecAlbedoTex), kDeferFrames });
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mSpecAlbedoTex), kDeferFrames, retireFence });
     }
     if (mReservoirs[0]) {
-        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mReservoirs[0]), kDeferFrames });
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mReservoirs[0]), kDeferFrames, retireFence });
     }
     if (mReservoirs[1]) {
-        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mReservoirs[1]), kDeferFrames });
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mReservoirs[1]), kDeferFrames, retireFence });
     }
     if (mVolumetricTex[0]) {
-        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mVolumetricTex[0]), kDeferFrames });
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mVolumetricTex[0]), kDeferFrames, retireFence });
     }
     if (mVolumetricTex[1]) {
-        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mVolumetricTex[1]), kDeferFrames });
+        mDeferredReleases.push_back(DeferredAuxResource{ std::move(mVolumetricTex[1]), kDeferFrames, retireFence });
     }
     mVolumetricHistoryInvalid = true;
     mRenderWidth  = 0u;
     mRenderHeight = 0u;
 }
 
-void ResourceStateTracker::TickDeferredReleases() noexcept {
+void ResourceStateTracker::TickDeferredReleases(uint64_t completedFence) noexcept {
     for (auto it = mDeferredReleases.begin(); it != mDeferredReleases.end();) {
-        if (it->framesLeft > 1u) {
+        if (it->retireFence > 0ull && completedFence > 0ull) {
+            if (completedFence >= it->retireFence) {
+                it = mDeferredReleases.erase(it);
+            } else {
+                ++it;
+            }
+        } else if (it->framesLeft > 1u) {
             --it->framesLeft;
             ++it;
         } else {
@@ -512,10 +519,18 @@ void ResourceStateTracker::ReleaseResources() noexcept {
     mReservoirs[1].Reset();
     mVolumetricTex[0].Reset();
     mVolumetricTex[1].Reset();
+    mScaledC0.Reset();
+    mScaledC1.Reset();
+    mScaledC2.Reset();
+    mScaledC3.Reset();
+    mScaledC4.Reset();
+    mScaledDepth.Reset();
     mVolumetricHistoryInvalid = true;
     mDeferredReleases.clear();
     mRenderWidth  = 0u;
     mRenderHeight = 0u;
+    mScaledWidth  = 0u;
+    mScaledHeight = 0u;
 }
 
 } // namespace vibrantpt::hook

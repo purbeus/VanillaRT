@@ -219,6 +219,18 @@ void D3D12Runtime::Uninstall() {
         return;
     }
 
+    // G-02: Drain all in-flight GPU work before tearing down interop, overlay, and passes.
+    {
+        ID3D12Device*       flushDev = nullptr;
+        ID3D12CommandQueue* flushQ   = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            flushDev = mDevice;
+            flushQ   = mCommandQueue;
+        }
+        FlushCommandQueueIdle(flushDev, flushQ);
+    }
+
     interop::InteropHost::Instance().NotifyShutdown(false);
     overlay::ImGuiOverlay::Instance().Shutdown(false);
     g_FinalPostPass.Shutdown();
@@ -1237,7 +1249,8 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookCreateCommittedResource(
 
     RenderDragonDumper::Instance().InitializeOnce();
     RenderDragonFrontend::Instance().InitializeOnce();
-    if (!RenderDragonDumper::Instance().IsLegacyHookBypassed() &&
+    const bool isRdPrimary = RenderDragonFrontend::Instance().IsRenderDragonPrimary();
+    if (!isRdPrimary && !RenderDragonDumper::Instance().IsLegacyHookBypassed() &&
         pHeapProperties != nullptr && pHeapProperties->Type == D3D12_HEAP_TYPE_DEFAULT &&
         pDesc != nullptr &&
         pDesc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
@@ -1246,17 +1259,17 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookCreateCommittedResource(
         (pDesc->Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0 &&
         (pDesc->Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0 &&
         (pDesc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0) {
-        // Ensure colortex0 and colortex5 allow UAV access for RayQuery & DLSS-RR.
+        // Ensure colortex0 and colortex5 allow UAV access for RayQuery & DLSS-RR (legacy path only).
         modifiedDesc = *pDesc;
         modifiedDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         effectiveDesc = &modifiedDesc;
         triedAddUav   = true;
     }
 
-    // Detect RenderDragon shaderpack reload / switch / Apply: trigger ONCE at the START of a new
-    // screen-sized RGBA16F creation burst (never mid-burst after colortex0/3 were already created).
+    // Detect legacy shaderpack reload burst without mutating mStateTracker/mStreamline off the render thread.
     const bool isHdrRgba16fCreate =
         triedAddUav &&
+        !isRdPrimary &&
         g_InternalCallDepth == 0 &&
         InitialResourceState == D3D12_RESOURCE_STATE_RENDER_TARGET &&
         effectiveDesc->Width >= 640ull &&
@@ -1264,15 +1277,11 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookCreateCommittedResource(
         effectiveDesc->Width != effectiveDesc->Height;
 
     if (isHdrRgba16fCreate) {
-        ID3D12Device*       dev        = nullptr;
-        ID3D12CommandQueue* q          = nullptr;
-        bool                needReload = false;
+        bool needReload = false;
         {
             std::lock_guard<std::mutex> lock(hook.mMutex);
             const uint64_t curFrame = hook.mFrameIndex;
             if (g_HasHdrRgba16fBurst && curFrame > g_LastHdrRgba16fBurstFrame + 2ull) {
-                dev                              = hook.mDevice;
-                q                                = hook.mCommandQueue;
                 hook.mFrameRes.colortex0         = nullptr;
                 hook.mFrameRes.colortex1         = nullptr;
                 hook.mFrameRes.colortex2         = nullptr;
@@ -1286,6 +1295,8 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookCreateCommittedResource(
                 hook.mFrameRes.renderWidth       = 0u;
                 hook.mFrameRes.renderHeight      = 0u;
                 hook.mHdrRgba16fTargets.clear();
+                hook.mHdrRgba16fWidth            = 0ull;
+                hook.mHdrRgba16fHeight           = 0u;
                 hook.ClearAllCmdListShards();
                 hook.mLastRgba16fToSrv           = nullptr;
                 hook.mGbufferSeenThisFrame       = false;
@@ -1298,30 +1309,9 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookCreateCommittedResource(
             g_LastHdrRgba16fBurstFrame = curFrame;
         }
         if (needReload) {
-            FlushCommandQueueIdle(dev, q);
-            if (hook.mStreamline != nullptr) {
-                hook.mStreamline->FreeViewportResources();
-            }
-            if (hook.mStateTracker != nullptr) {
-                hook.mStateTracker->DeferReleaseScaledResources();
-                hook.mStateTracker->DeferReleaseResources();
-            }
-            {
-                std::lock_guard<std::mutex> lock(hook.mMutex);
-                hook.mOpaqueDepthTex.Reset();
-                hook.mOpaqueDepthW = 0u;
-                hook.mOpaqueDepthH = 0u;
-                g_DeferredOpaqueDepths.clear();
-            }
-            uint32_t vramUsedMb = 0u, vramBudgetMb = 0u;
-            QueryLocalVramMb(dev, vramUsedMb, vramBudgetMb);
-            char rBuf[224]{};
-            std::snprintf(
-                rBuf, sizeof(rBuf),
-                "[RELOAD_RESET] new RenderDragon RGBA16F burst; flushed GPU, freed DLSS viewport & reset mFrameRes vram=%uMB/%uMB",
-                vramUsedMb, vramBudgetMb
-            );
-            D3D12Runtime::LogCalibrationLine(rBuf);
+            // Defer mStateTracker/mStreamline resource teardown to the render thread (never race off-thread!).
+            hook.mPendingLegacyReload.store(true, std::memory_order_release);
+            D3D12Runtime::LogCalibrationLine("[RELOAD_RESET] legacy RGBA16F burst detected; deferred render-thread resource reset");
         }
     }
 
@@ -1351,16 +1341,14 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookCreateCommittedResource(
             bool shouldLogTex = false;
             {
                 std::lock_guard<std::mutex> lock(hook.mMutex);
-                if (isTex2D && effectiveDesc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+                if (!isRdPrimary && isTex2D && effectiveDesc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
                     (effectiveDesc->Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0 &&
                     InitialResourceState == D3D12_RESOURCE_STATE_RENDER_TARGET &&
                     effectiveDesc->Width >= 640ull && effectiveDesc->Height >= 360u &&
                     effectiveDesc->Width != effectiveDesc->Height) {
-                    if (!hook.mHdrRgba16fTargets.empty()) {
-                        const D3D12_RESOURCE_DESC frontDesc = hook.mHdrRgba16fTargets.front()->GetDesc();
-                        if (frontDesc.Width != effectiveDesc->Width || frontDesc.Height != effectiveDesc->Height) {
-                            hook.mHdrRgba16fTargets.clear();
-                        }
+                    if (!hook.mHdrRgba16fTargets.empty() &&
+                        (hook.mHdrRgba16fWidth != effectiveDesc->Width || hook.mHdrRgba16fHeight != effectiveDesc->Height)) {
+                        hook.mHdrRgba16fTargets.clear();
                     }
                     if (std::find(hook.mHdrRgba16fTargets.begin(), hook.mHdrRgba16fTargets.end(), createdRes) ==
                         hook.mHdrRgba16fTargets.end()) {
@@ -1368,6 +1356,8 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookCreateCommittedResource(
                             hook.mHdrRgba16fTargets.erase(hook.mHdrRgba16fTargets.begin());
                         }
                         hook.mHdrRgba16fTargets.push_back(createdRes);
+                        hook.mHdrRgba16fWidth  = effectiveDesc->Width;
+                        hook.mHdrRgba16fHeight = effectiveDesc->Height;
                     }
                 }
                 hook.ClassifyAndTrackResource(createdRes, *effectiveDesc, InitialResourceState);
@@ -1638,6 +1628,7 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
                 }
                 if (opaqueIdx >= 0 && preHudIdx > opaqueIdx && targets.opaquePrepassDraws > 0u) {
                     ScopedInternalGuard guard;
+                    hook.ProcessPendingWorldResetOnRenderThread();
                     if (hook.EnsureRdSpliceResources(targets.width, targets.height)) {
                         const uint32_t slotIdx = hook.mRdSpliceCursor % kRdSpliceSlots;
                         hook.mRdSpliceCursor   = (hook.mRdSpliceCursor + 1u) % kRdSpliceSlots;
@@ -1645,8 +1636,11 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
 
                         bool fenceWaitOk = true;
                         if (slot.fenceValue > hook.mRdSpliceFence->GetCompletedValue()) {
-                            hook.mRdSpliceFence->SetEventOnCompletion(slot.fenceValue, hook.mRdSpliceFenceEvent);
-                            fenceWaitOk = (WaitForSingleObject(hook.mRdSpliceFenceEvent, 2000u) == WAIT_OBJECT_0);
+                            if (SUCCEEDED(hook.mRdSpliceFence->SetEventOnCompletion(slot.fenceValue, hook.mRdSpliceFenceEvent))) {
+                                fenceWaitOk = (WaitForSingleObject(hook.mRdSpliceFenceEvent, 2000u) == WAIT_OBJECT_0);
+                            } else {
+                                fenceWaitOk = false;
+                            }
                         }
                         if (!fenceWaitOk) {
                             WriteCalibrationLine("[RD_SPLICE_WARN] Fence wait timed out (2000ms); skipping splice frame safely.");
@@ -1756,17 +1750,22 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
                             }
                         }
                         const bool hasPreActorCopy = (actorIdx >= 0 && actorIdx < opaqueIdx);
+                        bool openA0 = false, openA = false, openA2 = false, openCPre = false, openC = false, openB = false;
+                        auto resetPair = [](ID3D12CommandAllocator* a, ID3D12GraphicsCommandList4* l, bool& opened) noexcept -> bool {
+                            if (a == nullptr || l == nullptr) return false;
+                            if (FAILED(a->Reset()) || FAILED(l->Reset(a, nullptr))) return false;
+                            opened = true;
+                            return true;
+                        };
                         const bool resetOk =
-                            (!hasPreActorCopy || (SUCCEEDED(slot.allocA0->Reset()) && SUCCEEDED(slot.listA0->Reset(slot.allocA0.Get(), nullptr)))) &&
-                            SUCCEEDED(slot.allocA->Reset()) &&
-                            SUCCEEDED(slot.listA->Reset(slot.allocA.Get(), nullptr)) &&
-                            (!hasTranslucentSplice || (SUCCEEDED(slot.allocA2->Reset()) && SUCCEEDED(slot.listA2->Reset(slot.allocA2.Get(), nullptr)))) &&
-                            (!hasForwardSplice || (SUCCEEDED(slot.allocCPre->Reset()) && SUCCEEDED(slot.listCPre->Reset(slot.allocCPre.Get(), nullptr)) &&
-                                                   SUCCEEDED(slot.allocC->Reset()) && SUCCEEDED(slot.listC->Reset(slot.allocC.Get(), nullptr)))) &&
-                            SUCCEEDED(slot.allocB->Reset()) &&
-                            SUCCEEDED(slot.listB->Reset(slot.allocB.Get(), nullptr));
+                            (!hasPreActorCopy || resetPair(slot.allocA0.Get(), slot.listA0.Get(), openA0)) &&
+                            resetPair(slot.allocA.Get(), slot.listA.Get(), openA) &&
+                            (!hasTranslucentSplice || resetPair(slot.allocA2.Get(), slot.listA2.Get(), openA2)) &&
+                            (!hasForwardSplice || (resetPair(slot.allocCPre.Get(), slot.listCPre.Get(), openCPre) &&
+                                                   resetPair(slot.allocC.Get(), slot.listC.Get(), openC))) &&
+                            resetPair(slot.allocB.Get(), slot.listB.Get(), openB);
 
-                        if (resetOk &&
+                        const bool recordedOk = resetOk &&
                             hook.RecordRdSpliceLists(
                                 slot.listA0.Get(), slot.listA.Get(), slot.listA2.Get(),
                                 slot.listCPre.Get(), slot.listC.Get(), slot.listB.Get(),
@@ -1774,7 +1773,8 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
                                 ppCommandLists,
                                 hasPreActorCopy ? static_cast<uint32_t>(actorIdx) : 0u,
                                 hasTranslucentSplice ? static_cast<uint32_t>(transIdx) : static_cast<uint32_t>(opaqueIdx)
-                            )) {
+                            );
+                        if (recordedOk) {
                             static const bool sSkipShadowsEnv = []() noexcept {
                                 char buf[16]{};
                                 const DWORD n = GetEnvironmentVariableA("VIBRANTPT_RD_SKIP_SHADOWS", buf, sizeof(buf));
@@ -1838,10 +1838,21 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
                                 hook.mRdSplicedThisFrame = true;
                             }
                             hook.mOrigExecuteCommandLists(self, static_cast<UINT>(spliced.size()), spliced.data());
-                            self->Signal(hook.mRdSpliceFence.Get(), ++hook.mRdSpliceFenceVal);
-                            slot.fenceValue = hook.mRdSpliceFenceVal;
+                            const uint64_t nextFenceVal = hook.mRdSpliceFenceVal + 1ull;
+                            if (SUCCEEDED(self->Signal(hook.mRdSpliceFence.Get(), nextFenceVal))) {
+                                hook.mRdSpliceFenceVal = nextFenceVal;
+                                slot.fenceValue        = nextFenceVal;
+                            }
                             return;
                         } else {
+                            // Close any command lists that were left OPEN on reset short-circuit or early RecordRdSpliceLists abort
+                            // so future ring wraparound never hits E_FAIL on Reset()!
+                            if (openA0   && slot.listA0)   slot.listA0->Close();
+                            if (openA    && slot.listA)    slot.listA->Close();
+                            if (openA2   && slot.listA2)   slot.listA2->Close();
+                            if (openCPre && slot.listCPre) slot.listCPre->Close();
+                            if (openC    && slot.listC)    slot.listC->Close();
+                            if (openB    && slot.listB)    slot.listB->Close();
                             resizeSkipReason = "recordFailed";
                             WriteCalibrationLine("[RD_SPLICE_ERR] Alloc/List Reset or RecordRdSpliceLists failed");
                         }
@@ -3329,7 +3340,8 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookPresent(
     }
 
     if (hook.mStateTracker != nullptr) {
-        hook.mStateTracker->TickDeferredReleases();
+        const uint64_t completedFence = hook.mRdSpliceFence ? hook.mRdSpliceFence->GetCompletedValue() : 0ull;
+        hook.mStateTracker->TickDeferredReleases(completedFence);
     }
 
     // In-game F8 D3D12 ImGui Settings & Telemetry Overlay (rendered directly onto the swapchain backbuffer)
@@ -3587,8 +3599,8 @@ void D3D12Runtime::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT 
         g_ReloadCooldownFrames = 8u;
         g_PendingCamQueue.clear();
         if (mStateTracker != nullptr) {
-            mStateTracker->DeferReleaseScaledResources();
-            mStateTracker->DeferReleaseResources();
+            mStateTracker->DeferReleaseScaledResources(mRdSpliceFenceVal);
+            mStateTracker->DeferReleaseResources(mRdSpliceFenceVal);
         }
         mCaptureReadback.Reset();
         mCaptureReadbackBytes  = 0ull;
@@ -3609,7 +3621,7 @@ void D3D12Runtime::FinishSwapChainResize(IDXGISwapChain* self, UINT Width, UINT 
     }
     // w77: Preserve world-space SHaRC cache across swapchain resize (keep RequestFullWorldReset ONLY in TriggerWorldReset).
     if (mStateTracker != nullptr) {
-        mStateTracker->DeferReleaseResources();
+        mStateTracker->DeferReleaseResources(mRdSpliceFenceVal);
     }
 }
 
@@ -3653,6 +3665,9 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookResizeBuffers(
     HRESULT hr = hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, effFlags);
     if (FAILED(hr) && effFlags != SwapChainFlags) {
         hr = hook.mOrigResizeBuffers(self, BufferCount, Width, Height, NewFormat, SwapChainFlags);
+        if (SUCCEEDED(hr)) {
+            g_SwapChainAllowTearingApplied.store((SwapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u, std::memory_order_release);
+        }
     }
     if (SUCCEEDED(hr)) {
         hook.FinishSwapChainResize(self, Width, Height);
@@ -3679,6 +3694,9 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookResizeBuffers1(
     HRESULT hr = hook.mOrigResizeBuffers1(self, BufferCount, Width, Height, Format, effFlags, pCreationNodeMask, ppPresentQueue);
     if (FAILED(hr) && effFlags != SwapChainFlags) {
         hr = hook.mOrigResizeBuffers1(self, BufferCount, Width, Height, Format, SwapChainFlags, pCreationNodeMask, ppPresentQueue);
+        if (SUCCEEDED(hr)) {
+            g_SwapChainAllowTearingApplied.store((SwapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u, std::memory_order_release);
+        }
     }
     if (SUCCEEDED(hr)) {
         hook.FinishSwapChainResize(self, Width, Height);
@@ -3703,15 +3721,44 @@ uint64_t D3D12Runtime::WorldResetEpoch() noexcept {
     return g_WorldResetEpoch.load(std::memory_order_acquire);
 }
 
-void D3D12Runtime::TriggerWorldReset(const char* reason) noexcept {
-    // Drain in-flight spliced command lists BEFORE invalidating MRTs or captures (prevents GPU/CPU UAF on world switch!)
+void D3D12Runtime::ProcessPendingWorldResetOnRenderThread() noexcept {
+    const bool doWorldReset   = mPendingWorldReset.exchange(false, std::memory_order_acq_rel);
+    const bool doLegacyReload = mPendingLegacyReload.exchange(false, std::memory_order_acq_rel);
+    if (!doWorldReset && !doLegacyReload) {
+        return;
+    }
     if (mRdSpliceFence != nullptr && mRdSpliceFenceEvent != nullptr) {
         const uint64_t waitVal = mRdSpliceFenceVal;
         if (waitVal > mRdSpliceFence->GetCompletedValue()) {
-            mRdSpliceFence->SetEventOnCompletion(waitVal, mRdSpliceFenceEvent);
-            WaitForSingleObject(mRdSpliceFenceEvent, 1000u);
+            if (SUCCEEDED(mRdSpliceFence->SetEventOnCompletion(waitVal, mRdSpliceFenceEvent))) {
+                WaitForSingleObject(mRdSpliceFenceEvent, 1000u);
+            }
         }
     }
+    if (doLegacyReload) {
+        FlushCommandQueueIdle(mDevice, mCommandQueue);
+        if (mStreamline != nullptr) {
+            mStreamline->FreeViewportResources();
+        }
+        if (mStateTracker != nullptr) {
+            mStateTracker->DeferReleaseScaledResources();
+            mStateTracker->DeferReleaseResources();
+        }
+        std::lock_guard<std::mutex> lock(mMutex);
+        mOpaqueDepthTex.Reset();
+        mOpaqueDepthW = 0u;
+        mOpaqueDepthH = 0u;
+        g_DeferredOpaqueDepths.clear();
+    }
+    if (doWorldReset) {
+        // Only reset render-thread-owned mPreActorDepth after splice fence drain on the render thread!
+        mPreActorDepth.Reset();
+    }
+}
+
+void D3D12Runtime::TriggerWorldReset(const char* reason) noexcept {
+    // Signal render thread to drain mRdSpliceFence and reset mPreActorDepth (never race on mRdSpliceFenceEvent off-thread!)
+    mPendingWorldReset.store(true, std::memory_order_release);
     WorldResetCallback cb;
     void (*logFn)(const char*) = nullptr;
     {
@@ -3735,7 +3782,6 @@ void D3D12Runtime::TriggerWorldReset(const char* reason) noexcept {
         mFrameRes.colortex6       = nullptr;
         mFrameRes.colortex7       = nullptr;
         mFrameRes.depthtex0       = nullptr;
-        mPreActorDepth.Reset();
         cb                        = mWorldResetCb;
         logFn                     = mServices.logInfo;
     }

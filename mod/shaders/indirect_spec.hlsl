@@ -22,7 +22,7 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     float  roughness = 1.0, distToCam = 0.0, farGiW = 1.0;
     float  myLinD = 0.0;
     float3 myN    = float3(0.0, 0.0, 0.0);
-    bool   skyExposed = false, isFoliage = false, hasAtlas = false, fastMv = false;
+    bool   skyExposed = false, rainExposed = false, isFoliage = false, hasAtlas = false, fastMv = false;
     uint   rng = 0u, entMask = RAY_MASK_ENTITY;
     float3 stochIrr = 0.0, blScale = 0.0;
     bool   coldGi = false; // WO-020: firefly guard applies ONLY to cold-hit (uncached) fallback rays
@@ -32,8 +32,9 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         c3 = g_Colortex3.Load(int3(px, 0));
         c0 = g_OutColor0[px];
 
-        directCol  = c0.rgb;
-        skyExposed = (c0.a > 0.5);
+        directCol   = c0.rgb;
+        skyExposed  = (c0.a > 0.5);
+        rainExposed = (c0.a > 1.5);
 
         albedo    = max(c1.rgb, 0.02);
         F0        = max(c2.rgb, 0.04);
@@ -246,14 +247,15 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     stochIrr = ClampHueSafeGI(stochIrr, maxGiLuma);
 
     float puddleW = 0.0;
-    if (g_BiomeSkyZenithTint.w > 0.01 && !isFoliage && skyExposed && N.y > 0.4) {
+    // A3: Strict outdoor rain gate (rain-allowed biome + skylight==15 + upward DXR roof ray verified in composite.hlsl + geoN.y > 0.85)
+    if (g_BiomeSkyZenithTint.w > 0.02 && !isFoliage && rainExposed && geoN.y > 0.85) {
         float  rainWet     = saturate(g_BiomeSkyZenithTint.w * g_WaterTuningB.z);
         float2 pwSnap      = floor(worldPos.xz * 16.0) * (1.0 / 16.0);
         float2 pGrid       = (g_ArtStyleD.y > 0.005) ? (floor(worldPos.xz * 4.0) * 0.25) : pwSnap;
         float  pNoise      = CloudValueNoise(pGrid * 0.24) * 0.65 + CloudValueNoise(pGrid * 0.62 + float2(11.3, -7.1)) * 0.35;
         float  pCov        = saturate(g_WeatherOpticsA.x);
         float  pThr        = 1.0 - pCov * 0.82;
-        float  upMask      = step(0.55, N.y);
+        float  upMask      = step(0.85, geoN.y);
         float  inPuddleGeo = step(pThr, pNoise);
         float  softP       = smoothstep(pThr - 0.08, pThr + 0.08, pNoise) * rainWet * upMask;
         float  hardP       = inPuddleGeo * rainWet * upMask;

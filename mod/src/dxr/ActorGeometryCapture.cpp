@@ -399,7 +399,8 @@ ActorBlasResult ActorGeometryCapture::DispatchAndBuildBlas(
         return res;
     }
 
-    std::vector<CapturedActorDraw> frameDraws;
+    mFrameDraws.clear();
+    auto& frameDraws = mFrameDraws;
     uint32_t matchedCmdLists = 0u;
     const uint32_t curEpoch = mFrameEpoch.fetch_add(1u, std::memory_order_acq_rel);
     {

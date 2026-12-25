@@ -81,7 +81,7 @@ public:
     void RequestFullReset() noexcept { mForceResetNextDispatch.store(true, std::memory_order_release); }
 
 private:
-    static constexpr uint32_t kFrameSlots          = 3u;
+    static constexpr uint32_t kFrameSlots          = 4u;
     static constexpr uint32_t kSrvCount            = 17u; // t1..t17
     static constexpr uint32_t kUavCount            = 11u; // u0..u10
     static constexpr uint32_t kDescriptorsPerFrame = 32u; // 17 SRVs + 11 UAVs + 4 pad

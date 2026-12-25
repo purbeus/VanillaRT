@@ -260,12 +260,16 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
     }
 #endif
     if (crushLevels >= 3.0) {
-        // World-locked 4x4 Bayer crush on cloud voxel surfaces (matches 32-level terrain Bayer crush)
-        int2 cB;
-        if (abs(hitNorm.y) > 0.5)      cB = int2(floor(hitWorldXZ * 1.25));
-        else if (abs(hitNorm.x) > 0.5) cB = int2(floor(float2(hitWorldXZ.y, hitY) * 1.25));
-        else                           cB = int2(floor(float2(hitWorldXZ.x, hitY) * 1.25));
-        cloudCol = ApplyPerceptualBayerCrushRGB(cloudCol, uint2(cB), crushLevels);
+        // World-locked 4x4 Bayer crush on cloud voxel surfaces (faded out on low-luma night clouds to prevent checkerboard grid)
+        float cLum = dot(cloudCol, float3(0.2126, 0.7152, 0.0722));
+        float cW   = smoothstep(0.015, 0.10, cLum);
+        if (cW > 0.001) {
+            int2 cB;
+            if (abs(hitNorm.y) > 0.5)      cB = int2(floor(hitWorldXZ * 1.25));
+            else if (abs(hitNorm.x) > 0.5) cB = int2(floor(float2(hitWorldXZ.y, hitY) * 1.25));
+            else                           cB = int2(floor(float2(hitWorldXZ.x, hitY) * 1.25));
+            cloudCol = lerp(cloudCol, ApplyPerceptualBayerCrushRGB(cloudCol, uint2(cB), crushLevels), cW);
+        }
     }
     float distFade = exp(-max(tCur - fadeD * 0.55, 0.0) * 0.0020) * saturate((maxD - tCur) * rcp(max(maxD - fadeD * 0.72, 1.0))) * smoothstep(0.014, 0.048, abs(dir.y));
     float baseOp = saturate(lerp(lp.baseAlpha, lp.rainAlpha, rainStrength));
@@ -623,12 +627,15 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         UnpackSkyArtFlags(mPhEnd, skyDithEnd, aurEndM, cBioEnd);
         float crushEnd = ResolveSkyCrushLevels(skySteps);
         if (crushEnd >= 3.0 && skyDithEnd != 2u) {
-            int2   endCell  = SkyScreenBayerCoords(d, skyDithEnd);
-            float  effLvEnd = (skyDithEnd == 1u) ? min(crushEnd, 20.0) : max(crushEnd, 31.0);
-            float3 endCrush = ApplyPerceptualBayerCrushRGB(endVoid, uint2(endCell), effLvEnd);
             float  endLum   = dot(endVoid, float3(0.2126, 0.7152, 0.0722));
             float  dithAmtE = (skyDithEnd == 1u) ? 1.0 : 0.55;
-            endVoid         = lerp(endVoid, endCrush, smoothstep(0.0002, 0.0020, endLum) * dithAmtE);
+            float  endW     = smoothstep(0.015, 0.10, endLum) * dithAmtE;
+            if (endW > 0.001) {
+                int2   endCell  = SkyScreenBayerCoords(d, skyDithEnd);
+                float  effLvEnd = (skyDithEnd == 1u) ? min(crushEnd, 20.0) : max(crushEnd, 31.0);
+                float3 endCrush = ApplyPerceptualBayerCrushRGB(endVoid, uint2(endCell), effLvEnd);
+                endVoid         = lerp(endVoid, endCrush, endW);
+            }
         }
         float  aurLum  = dot(aurEnd, float3(0.2126, 0.7152, 0.0722));
         endVoid       += EvaluateMultiDepthStars(d, 1.0, max(g_SkyTuningA.x, 0.85), 0.0, timeS, aurLum) * 1.15;
@@ -679,12 +686,12 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     float3 twiSky = lerp(lerp(twiZen, twiMid, twiUp1), twiHor, twiUp2);
     twiSky = lerp(twiSky, twiSun, twiUp2 * VdotSM1 * 0.75);
 
-    // Revox-calibrated cool slate-navy -> luminous misty slate-teal night sky (matches skyColors.glsl linear HDR)
-    float3 nightZen = float3(0.0009, 0.0030, 0.0076);
-    float3 nightMid = float3(0.0042, 0.0105, 0.0198);
-    float3 nightHor = float3(0.0150, 0.0275, 0.0425);
-    float  nUp1     = pow(max(1.0 - up, 0.0), 1.75);
-    float  nUp2     = pow(max(1.0 - up, 0.0), 3.60);
+    // A4: Softened midnight slate-navy -> gentle horizon mist gradient (zero harsh night horizon shelf)
+    float3 nightZen = float3(0.0009, 0.0026, 0.0068);
+    float3 nightMid = float3(0.0032, 0.0080, 0.0158);
+    float3 nightHor = float3(0.0095, 0.0185, 0.0305);
+    float  nUp1     = pow(max(1.0 - up, 0.0), 1.45);
+    float  nUp2     = pow(max(1.0 - up, 0.0), 2.80);
     float3 nightSky = lerp(lerp(nightZen, nightMid, nUp1), nightHor, nUp2);
 
     float3 skyCol = lerp(lerp(daySky, nightSky, nightF), twiSky, twilight * 0.92);
@@ -734,19 +741,20 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         skyCol = lerp(skyCol, underCol, underT * 0.85);
     }
 
-    // 1.2 FOV-safe screen-space Bayer sky dither ONLY on base horizon-to-zenith sky gradient
-    // (NEVER quantize the radial Mie sun/moon halo — prevents concentric bullseye rings around the sun!)
+    // A4: Smoothly fade out Bayer crush & skySteps on low-luma night sky (eliminates checkerboard dot grid!)
     uint mPhD, skyDithMode, aurD; bool cBioD;
     UnpackSkyArtFlags(mPhD, skyDithMode, aurD, cBioD);
     float crushLv = ResolveSkyCrushLevels(skySteps);
     if (crushLv >= 3.0 && skyDithMode != 2u) {
-        int2   skyCell  = SkyScreenBayerCoords(d, skyDithMode);
-        float  effLv    = (skyDithMode == 1u) ? min(crushLv, 20.0) : max(crushLv, 31.0);
-        float3 crushed  = ApplyPerceptualBayerCrushRGB(skyCol, uint2(skyCell), effLv);
-        float  skyLuma  = dot(skyCol, float3(0.2126, 0.7152, 0.0722));
-        float  dithAmt  = (skyDithMode == 1u) ? 1.0 : 0.55;
-        float  darkBlend = smoothstep(0.018, 0.055, skyLuma) * dithAmt;
-        skyCol = lerp(skyCol, crushed, darkBlend);
+        float  skyLuma   = dot(skyCol, float3(0.2126, 0.7152, 0.0722));
+        float  dithAmt   = (skyDithMode == 1u) ? 1.0 : 0.55;
+        float  darkBlend = smoothstep(0.015, 0.10, skyLuma) * (1.0 - nightF * 0.85) * dithAmt;
+        if (darkBlend > 0.001) {
+            int2   skyCell = SkyScreenBayerCoords(d, skyDithMode);
+            float  effLv   = (skyDithMode == 1u) ? min(crushLv, 20.0) : max(crushLv, 31.0);
+            float3 crushed = ApplyPerceptualBayerCrushRGB(skyCol, uint2(skyCell), effLv);
+            skyCol = lerp(skyCol, crushed, darkBlend);
+        }
     }
 
     // Smooth radial 22-degree ice halo + Mie solar/lunar glow added AFTER skySteps quantization (zero bullseye rings!)

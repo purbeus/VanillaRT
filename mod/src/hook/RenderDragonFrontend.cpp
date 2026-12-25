@@ -90,10 +90,10 @@ std::string ExtractDxbcHex16(const void* bc, size_t len) {
 }
 void EnsureSkipMaterialDigestsLoaded() noexcept {
     if (g_SkipDigestsLoaded.exchange(true, std::memory_order_acq_rel)) return;
-    char exePath[MAX_PATH]{}; GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-    std::filesystem::path matDir = std::filesystem::path(exePath).parent_path() / "data" / "renderer" / "materials";
+    wchar_t exePath[MAX_PATH]{}; GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::filesystem::path matDir = std::filesystem::path(exePath).parent_path() / L"data" / L"renderer" / L"materials";
     std::error_code ec;
-    if (!std::filesystem::exists(matDir, ec)) matDir = "C:\\XboxGames\\Minecraft for Windows\\Content\\data\\renderer\\materials";
+    if (!std::filesystem::exists(matDir, ec)) matDir = L"C:\\XboxGames\\Minecraft for Windows\\Content\\data\\renderer\\materials";
     if (!std::filesystem::exists(matDir, ec)) return;
     static const std::unordered_set<std::string> kSkipSet = {
         "Clouds.material.bin", "CloudsForwardPBR.material.bin",
@@ -120,7 +120,8 @@ void EnsureSkipMaterialDigestsLoaded() noexcept {
     static const std::unordered_set<std::string> kUiKeepSet = {
         "UIBase.material.bin", "UIBlit.material.bin", "UIFill.material.bin",
         "UIGlint.material.bin", "UISprite.material.bin", "UIText.material.bin",
-        "ImGui.material.bin", "GamefaceTexturesWithColorMix.material.bin"
+        "ImGui.material.bin", "GamefaceTexturesWithColorMix.material.bin",
+        "BeaconBeam.material.bin"
     };
     static const std::unordered_set<std::string> kActorPrepassSet = {
         "ActorPrepass.material.bin", "ActorBannerPrepass.material.bin",
