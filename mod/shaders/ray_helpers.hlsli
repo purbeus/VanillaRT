@@ -331,6 +331,80 @@ float3 DecodeTransmissiveTint(uint tintId) {
     return kTintPalette[min(tintId, 19u)];
 }
 
+// Soft physical sun shadow ray with translucent grass/foliage transmission (~0.18..0.26 tinted transmission
+// through grass blades & leaves; solid walls, terrain & structural cutouts still cast 100% opaque shadows!).
+float3 TraceSoftFoliageShadowVisibility(
+    float3 origin,
+    float3 dir,
+    float  tMin,
+    float  tMax,
+    uint   instanceMask,
+    bool   hasRealAtlas
+) {
+    RayDesc ray;
+    ray.Origin    = origin;
+    ray.Direction = dir;
+    ray.TMin      = tMin;
+    ray.TMax      = tMax;
+
+    const uint flags = RAY_FLAG_CULL_BACK_FACING_TRIANGLES |
+                       RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
+    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(g_SceneTLAS, flags, instanceMask, ray);
+
+    float3 foliageTrans = float3(1.0, 1.0, 1.0);
+    uint   foliageHits  = 0u;
+    uint   cutoutSteps  = 0u;
+    while (cutoutSteps < 64u && q.Proceed()) {
+        ++cutoutSteps;
+        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+            float  candT  = q.CandidateTriangleRayT();
+            uint   instId = q.CandidateInstanceID();
+            uint   primId = q.CandidatePrimitiveIndex();
+            float2 uv     = FetchHitUV(instId, primId, q.CandidateTriangleBarycentrics());
+            // Distant upright cross-quad flora (>26m) is sub-pixel: skip cleanly
+            if (uv.x >= 1.5 && uv.x < 2099.5 && candT > 26.0) {
+                continue;
+            }
+            const bool isStructuralCutout = (uv.x >= 4095.5);
+            if (!isStructuralCutout && ((uv.x >= 2099.5 && uv.x < 4095.5) || uv.x <= -2.5) && candT > 44.0) {
+                // Far porous canopy leaves: partial soft shadow transmission (solid shadow after 3 layers)
+                foliageTrans *= float3(0.20, 0.25, 0.16);
+                ++foliageHits;
+                if (foliageHits >= 3u) {
+                    q.CommitNonOpaqueTriangleHit();
+                    break;
+                }
+                continue;
+            }
+            float3 candW = g_CameraPos.xyz + origin + dir * candT;
+            if (EvalProceduralCutoutAlpha(uv, candW, hasRealAtlas) >= 0.5) {
+                if (isStructuralCutout) {
+                    // Doors, trapdoors, copper grates: 100% solid opaque shadow
+                    q.CommitNonOpaqueTriangleHit();
+                    break;
+                }
+                // Grass, ferns, flowers & leaves: physically plausible foliage-tinted translucent transmission (~0.18..0.26)
+                uint instFlags = g_InstanceMetadata[instId].instanceFlags;
+                uint matId     = FetchHitMaterialId(instId, primId);
+                float3 fAlb    = DecodePackVertexAlbedo(uv, GetMaterialFallbackAlbedo(matId, instFlags));
+                float3 layerT  = lerp(float3(0.18, 0.24, 0.14), clamp(fAlb * 0.55, 0.10, 0.36), 0.55);
+                foliageTrans  *= layerT;
+                ++foliageHits;
+                if (foliageHits >= 3u) {
+                    q.CommitNonOpaqueTriangleHit();
+                    break;
+                }
+            }
+        }
+    }
+
+    if (q.CommittedStatus() != COMMITTED_NOTHING) {
+        return float3(0.0, 0.0, 0.0);
+    }
+    return foliageTrans;
+}
+
 float3 TraceTintedShadowVisibility(
     float3 origin,
     float3 dir,
@@ -339,8 +413,8 @@ float3 TraceTintedShadowVisibility(
     uint   opaqueMask,
     bool   hasRealAtlas
 ) {
-    float opaqueVis = TraceShadowVisibility(origin, dir, tMin, tMax, opaqueMask, hasRealAtlas);
-    if (opaqueVis <= 0.0) {
+    float3 baseVis = TraceSoftFoliageShadowVisibility(origin, dir, tMin, tMax, opaqueMask, hasRealAtlas);
+    if (max(baseVis.r, max(baseVis.g, baseVis.b)) <= 1e-4) {
         return 0.0;
     }
 
@@ -370,9 +444,9 @@ float3 TraceTintedShadowVisibility(
             qTrans.CommittedTriangleBarycentrics()
         );
         uint tintId = (uv.x < -0.5) ? (uint)round(-uv.x) : 0u;
-        return DecodeTransmissiveTint(tintId);
+        return baseVis * DecodeTransmissiveTint(tintId);
     }
-    return 1.0;
+    return baseVis;
 }
 
 bool TraceClosestHitOpaque(

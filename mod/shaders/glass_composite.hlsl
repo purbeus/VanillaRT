@@ -360,25 +360,32 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
     (void)fwdCol;
 
     float3 radiance = behindCol;
+    float3 glassTransRgb = float3(1.0, 1.0, 1.0);
     if (tintId >= 18u) {
         float bodyA = saturate((0.68 + 0.16 * thickOpt) * g_MaterialParams.z);
         float3 gelTint = lerp(1.0, saturate(tintCol * 1.12 + 0.08), saturate(bodyA * 0.78)) * stackTint;
         float3 litBody = tintCol * pIrr;
         float3 transMix = lerp(behindCol * gelTint, litBody, bodyA * 0.58) + litBody * (0.10 * (1.0 - bodyA * 0.58));
+        glassTransRgb = gelTint * (1.0 - bodyA * 0.58) * (1.0 - F2 * 0.55);
         radiance = ApplyFogG(transMix * (1.0 - F2 * 0.55) + reflCol * (F2 * 0.55), worldPos, hitT, transSkyVis);
     } else if (tintId == 17u) {
         // Crystal-clear glass interior + Beer-Lambert thick-block depth tint + subtle 1-texel border
         float3 clearAbsorb = exp(-float3(0.08, 0.03, 0.02) * max(glassThick - 0.125, 0.0)) * stackTint;
         float3 fCol = float3(0.84, 0.88, 0.92) * (pIrr * 0.78 + float3(0.012, 0.014, 0.018));
-        float3 gBody = lerp(behindCol * clearAbsorb, fCol, borderW * saturate(g_MaterialParams.z));
+        float  bMix = borderW * saturate(g_MaterialParams.z);
+        float3 gBody = lerp(behindCol * clearAbsorb, fCol, bMix);
         float3 Fg = saturate(F2 * 1.05);
+        glassTransRgb = clearAbsorb * (1.0 - bMix) * (1.0 - Fg);
         radiance = ApplyFogG(gBody * (1.0 - Fg) + reflCol * Fg, worldPos, hitT, transSkyVis);
     } else if (tintId == 16u) {
         // Tinted / black stained glass: clean neutral smoked Beer-Lambert transmission + crisp neutral reflection
         float tOpac = saturate((0.58 + 0.22 * thickOpt) * g_MaterialParams.z);
-        float3 tBody = behindCol * lerp(1.0, float3(0.28, 0.28, 0.31), tOpac) * stackTint;
+        float3 smokeTint = lerp(1.0, float3(0.28, 0.28, 0.31), tOpac) * stackTint;
+        float3 tBody = behindCol * smokeTint;
         float3 fCol = float3(0.16, 0.16, 0.19) * (pIrr * 0.75 + float3(0.006, 0.006, 0.008));
-        float3 gBody = lerp(tBody, fCol, isEdge ? 0.42 : 0.0);
+        float  eMix = isEdge ? 0.42 : 0.0;
+        float3 gBody = lerp(tBody, fCol, eMix);
+        glassTransRgb = smokeTint * (1.0 - eMix) * (1.0 - F2);
         radiance = ApplyFogG(gBody * (1.0 - F2) + reflCol * F2, worldPos, hitT, transSkyVis);
     } else {
         // 15 stained-glass colors + ice: physical Beer-Lambert colored transmission + multi-pane stack + crisp border
@@ -387,9 +394,13 @@ void CSGlassComposite(uint3 dtid : SV_DispatchThreadID) {
         float3 sTint = lerp(float3(1.0, 1.0, 1.0), saturate(tintCol * 1.08 + 0.06), gOpac * 0.55) * beerTint * stackTint;
         float3 tBody = behindCol * sTint + tintCol * pIrr * (gOpac * 0.12);
         float3 fCol = tintCol * (pIrr * 0.82 + float3(0.008, 0.010, 0.014));
-        float3 gBody = lerp(tBody, fCol, isEdge ? 0.38 : 0.0);
+        float  eMix = isEdge ? 0.38 : 0.0;
+        float3 gBody = lerp(tBody, fCol, eMix);
+        glassTransRgb = sTint * (1.0 - eMix) * (1.0 - F2);
         radiance = ApplyFogG(gBody * (1.0 - F2) + reflCol * F2, worldPos, hitT, transSkyVis);
     }
     g_OutColor0[px] = float4((any(isnan(radiance)) || any(isinf(radiance))) ? behindCol : clamp(radiance, 0.0, 64.0), 1.0);
-    g_OutVolumetric[px] = float4(gN * 0.5 + 0.5, 0.75);
+    // Pack exact physical Beer-Lambert transmittance RGB into g_Color7.rgb so CSFinalPost composites
+    // distant BedrockLODs cleanly *behind* stained/clear glass instead of overwriting glass windows!
+    g_OutVolumetric[px] = float4(saturate(glassTransRgb), 0.75);
 }

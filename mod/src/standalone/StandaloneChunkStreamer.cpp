@@ -3065,9 +3065,9 @@ bool CaptureLiveLodChunkSnapshot(
                 if (inSpan && !inWater) {
                     curBot = wy;
                     if (bv.blockLight4 > curBlk) curBlk = bv.blockLight4;
-                    // Once we hit deep solid bedrock/ground (>= 12 contiguous blocks below Y=128 in Overworld),
-                    // anchor foundation to -64 and stop scanning buried caves!
-                    if (dimId == 0 && (curTop - curBot + 1) >= 12 && curTop <= 192 &&
+                    // Once we hit deep solid bedrock/ground physically below sea level (curBot <= 64, >= 12 contiguous blocks),
+                    // anchor foundation to -64 and stop scanning buried caves! NEVER anchor high sky structures (curBot > 64)!
+                    if (dimId == 0 && curBot <= 64 && (curTop - curBot + 1) >= 12 &&
                         (curFlags & BEDROCK_LOD_LIVE_COL_FLAG_FOLIAGE) == 0u) {
                         curBot = -64;
                         flushSpan();
@@ -3093,29 +3093,17 @@ bool CaptureLiveLodChunkSnapshot(
             flushSpan();
 
             // Enforce Grounded Foundation Invariant (Overworld dim == 0):
-            // Anchor primary ground foundation span strictly to yBottom = -64 (collapsing buried caves below it),
-            // while keeping every floating structure, airship deck, bridge, and tree canopy at its exact [yBottom, yTop]!
+            // Anchor a span to yBottom = -64 STRICTLY when physically touching sea-level/underground terrain (yBottom <= 64)!
+            // Any sky structure, airship hull, bridge, or canopy with yBottom > 64 ALWAYS retains its exact [yBottom, yTop]!
             if (dimId == 0 && colSpanCount > 0u) {
                 uint32_t foundationIdx = colSpanCount;
                 for (uint32_t si = 0u; si < colSpanCount; ++si) {
                     const auto& sp = colSpans[si];
                     const bool isW = (sp.flags & BEDROCK_LOD_LIVE_COL_FLAG_WATER) != 0u;
                     const bool isF = (sp.flags & BEDROCK_LOD_LIVE_COL_FLAG_FOLIAGE) != 0u;
-                    const int32_t h = static_cast<int32_t>(sp.yTop) - static_cast<int32_t>(sp.yBottom) + 1;
-                    if (!isW && !isF && (sp.yBottom <= -56 || h >= 8 || sp.yBottom <= 48)) {
+                    if (!isW && !isF && sp.yBottom <= 64) {
                         foundationIdx = si;
                         break;
-                    }
-                }
-                if (foundationIdx == colSpanCount) {
-                    // Fallback: lowest non-water, non-foliage span at/below Y=128 touching the lowest scanned subchunk
-                    for (uint32_t si = colSpanCount; si > 0u; --si) {
-                        const auto& sp = colSpans[si - 1u];
-                        if ((sp.flags & (BEDROCK_LOD_LIVE_COL_FLAG_WATER | BEDROCK_LOD_LIVE_COL_FLAG_FOLIAGE)) == 0u &&
-                            sp.yTop <= 128 && sp.yBottom <= yMin + 4) {
-                            foundationIdx = si - 1u;
-                            break;
-                        }
                     }
                 }
                 if (foundationIdx < colSpanCount) {

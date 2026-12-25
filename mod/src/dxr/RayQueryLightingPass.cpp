@@ -760,9 +760,17 @@ void RayQueryLightingPass::Dispatch(
                 tcParams.lodAtmoParams[2] = (lodOutSnap.heightClipmapTex != nullptr && lodOutSnap.colorClipmapTex != nullptr && lodOutSnap.clipSizeBlocks > 1.0f) ? 1.0f : 0.0f;
                 tcParams.lodAtmoParams[3] = (lodOutSnap.distantShadowMapTex != nullptr && lodOutSnap.shadowRadiusBlocks > 1.0f) ? 1.0f : 0.0f;
                 std::memcpy(tcParams.lodSunViewProj, lodOutSnap.sunViewProj, sizeof(tcParams.lodSunViewProj));
+                tcParams.lodShadowOrigin[0] = lodOutSnap.shadowOrigin[0];
+                tcParams.lodShadowOrigin[1] = lodOutSnap.shadowOrigin[1];
+                tcParams.lodShadowOrigin[2] = lodOutSnap.shadowOrigin[2];
+                tcParams.lodShadowOrigin[3] = 0.0f;
             } else {
                 tcParams.lodAtmoParams[2] = 0.0f;
                 tcParams.lodAtmoParams[3] = 0.0f;
+                tcParams.lodShadowOrigin[0] = fc.cameraPos[0];
+                tcParams.lodShadowOrigin[1] = fc.cameraPos[1];
+                tcParams.lodShadowOrigin[2] = fc.cameraPos[2];
+                tcParams.lodShadowOrigin[3] = 0.0f;
             }
         }
 

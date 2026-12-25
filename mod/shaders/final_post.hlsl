@@ -1212,7 +1212,13 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                             }
                             float3 normalFwdCol  = lerp(smokeCol, opaqueCol, opaqueFwdW);
                             float3 nearBeaconCol = hdr * ((hdrPeak > 5.5) ? ((5.5 + (hdrPeak - 5.5) * 0.25) * rcp(hdrPeak)) : 1.0);
-                            float3 farRawCol     = preF + fwdAdd * lerp(3.40, 1.65, dayFwdW);
+                            // Preserve luminous cyan-white HDR core on distant night beacons (never dim to dark navy-blue!)
+                            float3 farBoostAdd   = fwdAdd * lerp(6.50, 1.85, dayFwdW);
+                            float  farAddL       = Luminance(farBoostAdd);
+                            if (farBeaconW > 0.05 && dayFwdW < 0.35 && farAddL > 1e-4 && farAddL < 0.85) {
+                                farBoostAdd *= (0.85 * rcp(farAddL));
+                            }
+                            float3 farRawCol     = preF + farBoostAdd;
                             float  farPeak       = max(farRawCol.r, max(farRawCol.g, farRawCol.b));
                             float3 farBeaconCol  = farRawCol * ((farPeak > 5.5) ? ((5.5 + (farPeak - 5.5) * 0.25) * rcp(farPeak)) : 1.0);
                             // Additive/max HDR lift preserves full-height solid bright beacon cores over night sky & bright white clouds!
@@ -1334,14 +1340,22 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     natSky  = false;
                 }
 
+                // Check g_Color7 (written by CSTranslucent/CSGlassComposite) so stained glass, copper grates & portals
+                // are NEVER overwritten by opaque BedrockLOD terrain!
+                float4 c7Lod        = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0);
+                bool   isGlassOverL = (c7Lod.a > 0.44 && c7Lod.a <= 0.88);
+                bool   isBlockLodC7 = (c7Lod.a > 0.37 && c7Lod.a <= 0.44) || (c7Lod.a > 0.88); // Copper grate or Nether portal
+
                 float lodWeight = 0.0;
-                if (natSky) {
+                if (isBlockLodC7) {
+                    lodWeight = 0.0;
+                } else if (natSky) {
                     // Distant-Horizons-style crisp opaque sky replacement beyond tight near-clip (ZERO translucent wall!)
                     float nearClip = max(16.0, fadeStart * 0.35);
                     lodWeight = smoothstep(nearClip, nearClip + 8.0, lodDist);
-                } else if (natDist >= fadeStart && lodDist >= fadeStart * 0.70) {
-                    // Crisp IGN stipple dissolve across [fadeStart, fadeEnd] without translucent double-vision ghosting:
-                    // Delay dissolve when a distant LOD ridge sits far behind a closer native hill.
+                } else if (natDist >= fadeStart && lodDist >= natDist - 4.0) {
+                    // Strict depth-ordered IGN dissolve on outer perimeter: NEVER let a closer/taller LOD hill slice
+                    // over excavated native terrain or Realms builds (eliminates X-ray double exposure!)
                     float ign   = frac(52.9829189 * frac(dot(float2(px), float2(0.06711056, 0.00583715))));
                     float bandT = saturate((natDist - fadeStart) * rcp(max(fadeEnd - fadeStart, 1.0)));
                     float depthGap = lodDist - natDist;
@@ -1432,19 +1446,28 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         } else if (g_CamPos.y >= cloudAltY && g_CamPos.y <= cloudTopY) {
                             tCloud = 8.0;
                         }
-                        if (tCloud > 0.0 && tCloud < lodDist) {
+                        if (tCloud > 0.0 && tCloud < lodDist && lodWorld.y < cloudAltY - 2.0) {
                             float4 skyTap = g_Color0.Load(int3(px, 0));
                             float  cloudA = (skyTap.a <= 0.52) ? saturate(skyTap.a * 2.0) : 0.0;
                             if (cloudA > 0.005) {
-                                float depthFadeC = smoothstep(tCloud, tCloud + 48.0, lodDist);
+                                float depthFadeC = smoothstep(tCloud + 8.0, tCloud + 64.0, lodDist);
                                 lodHdr = lerp(lodHdr, max(skyTap.rgb, 0.0), cloudA * depthFadeC);
                             }
                         }
                     }
 
-                    hdr = lerp(hdr, lodHdr, lodWeight);
-                    // A4: Restore bright white-cyan BeaconBeam HDR core cleanly on top of blended+fogged LOD terrain,
-                    // while strictly rejecting wide horizontal forward clouds that also sit over isSkyDepth!
+                    if (natSky && isGlassOverL) {
+                        // Composite fogged distant LOD cleanly *behind* stained/clear glass using the exact
+                        // Beer-Lambert transmittance RGB packed into c7Lod.rgb by CSGlassComposite!
+                        float3 glassTrans        = saturate(c7Lod.rgb);
+                        float3 glassReflAndFrame = max(hdr - fogCol * glassTrans, 0.0);
+                        float3 lodThroughGlass   = glassReflAndFrame + lodHdr * glassTrans;
+                        hdr = lerp(hdr, lodThroughGlass, lodWeight);
+                    } else {
+                        hdr = lerp(hdr, lodHdr, lodWeight);
+                    }
+                    // A4/B6.3: Restore bright white-cyan BeaconBeam HDR core cleanly on top of blended+fogged LOD terrain
+                    // (unattenuated by lodFog), while strictly rejecting wide horizontal forward clouds!
                     if (beaconW > 0.001) {
                         int2 szMax = int2(g_OutSize) - 1;
                         int  hOff  = max(int(g_OutSize.x / 100u), 16); // ~38px at 4K (clears even triple side-by-side beams, hits wide clouds!)
@@ -1469,9 +1492,9 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         float dPeak = max(dAdd.r, max(dAdd.g, dAdd.b));
 
                         bool isNarrowHoriz = (min(lPeak, rPeak) < cPeak * 0.35);
-                        bool isVertBeam    = (max(uPeak, dPeak) > cPeak * 0.30);
+                        bool isVertBeam    = (max(uPeak, dPeak) > cPeak * 0.25);
                         if (isNarrowHoriz && isVertBeam) {
-                            float3 beamOverLod = max(hdr, max(hdr + savedBeaconAdd * 0.85, savedBeaconCol * 0.90));
+                            float3 beamOverLod = max(hdr, max(hdr + savedBeaconAdd, savedBeaconCol));
                             hdr = lerp(hdr, beamOverLod, beaconW);
                         }
                     }

@@ -52,6 +52,7 @@ cbuffer TexelCacheParamsCB : register(b1, space0) {
     float4 g_LodClipParams;          // x=clipOriginX, y=clipOriginZ, z=clipSizeBlocks, w=shadowRadiusBlocks
     float4 g_LodAtmoParams;          // x=valleyMistStrength, y=biomeHumidity, z=hasClipmaps, w=hasShadowMap
     row_major float4x4 g_LodSunViewProj;
+    float4 g_LodShadowOrigin;        // xyz=world shadow origin locked to g_LodSunViewProj, w=0
 };
 
 static const uint SHARC_MAX_WORK_ITEMS = 262144u;

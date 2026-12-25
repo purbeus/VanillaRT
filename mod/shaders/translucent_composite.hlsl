@@ -8,7 +8,7 @@
 // Fast 8-step exponential heightfield raymarch for distant LOD mountain/forest reflections in native water.
 bool TraceLodWaterReflection(float3 startWorld, float3 R, float3 skyBg, out float3 outRefl) {
     outRefl = skyBg;
-    if ((g_CacheFlags & TEXEL_CACHE_FLAG_LOD_WATER_REFL) == 0u || g_LodAtmoParams.z < 0.5 || R.y <= -0.35) {
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_LOD_WATER_REFL) == 0u || g_LodAtmoParams.z < 0.5 || R.y <= 0.005) {
         return false;
     }
     float clipSize = max(g_LodClipParams.z, 256.0);
@@ -29,6 +29,8 @@ bool TraceLodWaterReflection(float3 startWorld, float3 R, float3 skyBg, out floa
         float  mapH = rawH * 1023.0 - 64.0;
         float  err  = p.y - mapH;
         if (err <= 0.0) {
+            // Skip false flat-plane grazing self-hits right at water level on step 0
+            if (s == 0u && mapH <= startWorld.y + 1.5) { tPrev = t; hPrevErr = 1.0; continue; }
             float fracT = saturate(hPrevErr * rcp(max(hPrevErr - err, 1e-3)));
             tHit = lerp(tPrev, t, fracT);
             hit  = true;
@@ -41,27 +43,47 @@ bool TraceLodWaterReflection(float3 startWorld, float3 R, float3 skyBg, out floa
 
     float3 hitW  = startWorld + R * tHit;
     float2 hitUv = (hitW.xz - g_LodClipParams.xy) * invClip;
-    float4 cTap  = g_LodColorClipmap.SampleLevel(g_LinearClamp, hitUv, 0);
-    if (cTap.a < 0.05) return false;
+    // Point-sample alpha class tag so bilinear interpolation between water (1.0) and grass (0.25)
+    // NEVER falsely lands in the emissive tag band [0.68..0.82] and creates neon-green shoreline stripes!
+    float4 cTapPt = g_LodColorClipmap.SampleLevel(g_PointClamp, hitUv, 0);
+    if (cTapPt.a < 0.05 || cTapPt.a > 0.90) return false; // Empty or distant water surface -> let sky reflect cleanly
+    float4 cTap = g_LodColorClipmap.SampleLevel(g_LinearClamp, hitUv, 0);
 
-    float3 alb = cTap.rgb * cTap.rgb; // Fast sRGB -> linear
+    // 2-tap finite-difference slope normal from 512x512 heightfield clipmap for true directional mountain shading
+    const float hStepUv = 1.0 / 512.0;
+    const float texBlocks = clipSize * hStepUv;
+    float hC = g_LodHeightClipmap.SampleLevel(g_LinearClamp, hitUv, 0) * 1023.0;
+    float hX = g_LodHeightClipmap.SampleLevel(g_LinearClamp, clamp(hitUv + float2(hStepUv, 0.0), 0.002, 0.998), 0) * 1023.0;
+    float hZ = g_LodHeightClipmap.SampleLevel(g_LinearClamp, clamp(hitUv + float2(0.0, hStepUv), 0.002, 0.998), 0) * 1023.0;
+    float3 hitN = normalize(float3(hC - hX, max(texBlocks * 0.85, 2.0), hC - hZ));
+
+    float3 alb   = saturate(cTap.rgb) * saturate(cTap.rgb); // Clean linear decode
     float  sunEl = g_SunRadiance.w;
     float  dayF  = smoothstep(-0.08, 0.18, sunEl);
+    float  nightF = 1.0 - dayF;
     float  rain  = saturate(g_SkyZenith.w);
     float3 sunL  = normalize(g_SunDir.xyz);
     uint   dimId = uint(round(g_BiomeSkyHorizonTint.w));
     float3 lit   = float3(0.0, 0.0, 0.0);
     if (dimId == 0u) {
-        float3 skyAmb = max(lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.42), float3(0.004, 0.008, 0.015)) * (1.0 - 0.32 * rain);
-        float  ndl    = saturate(sunL.y * 0.72 + 0.25);
-        lit = alb * (g_SunRadiance.rgb * (ndl * 0.85 * dayF * (1.0 - 0.72 * rain)) + skyAmb * lerp(0.14, 0.58, dayF)) * 0.38;
-        if (cTap.a > 0.68 && cTap.a < 0.82) {
-            lit += alb * lerp(1.6, 0.8, dayF) * 0.38; // Emissive hint
+        float3 skyBase = max(lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.42), float3(0.0, 0.0, 0.0)) * (1.0 - 0.32 * rain);
+        float3 nightSkyC = float3(0.006, 0.011, 0.020) * (1.0 - 0.35 * rain);
+        float3 effSky  = lerp(min(skyBase, nightSkyC * 2.2), skyBase, dayF);
+        float  ndl     = max(dot(hitN, sunL), 0.0);
+        float3 moonDir = (sunEl < 0.0 && sunL.y > 0.05) ? sunL : normalize(float3(-sunL.x, max(-sunL.y, 0.18), -sunL.z));
+        float  moonNdl = max(dot(hitN, moonDir), 0.0);
+        float  slopeAo = lerp(0.72, 1.00, saturate(hitN.y));
+        float3 directS = alb * g_SunRadiance.rgb * (ndl * 0.88 * dayF * (1.0 - 0.72 * rain));
+        float3 directM = alb * float3(0.008, 0.013, 0.022) * (moonNdl * nightF * (1.0 - 0.65 * rain));
+        float3 amb     = alb * effSky * (slopeAo * lerp(0.14, 0.56, dayF));
+        lit = (directS + directM + amb) * 0.34;
+        if (cTapPt.a > 0.68 && cTapPt.a < 0.82) {
+            lit += alb * lerp(1.5, 0.7, dayF) * 0.34; // True point-sampled emissive block hint
         }
     } else if (dimId == 1u) {
-        lit = alb * float3(0.28, 0.10, 0.08) * 0.45;
+        lit = alb * float3(0.28, 0.10, 0.08) * 0.36;
     } else {
-        lit = alb * float3(0.22, 0.19, 0.28) * 0.45;
+        lit = alb * float3(0.22, 0.19, 0.28) * 0.36;
     }
 
     // Apply matching aerial fog / physical atmosphere along reflection distance
@@ -78,8 +100,10 @@ bool TraceLodWaterReflection(float3 startWorld, float3 R, float3 skyBg, out floa
             (g_CacheFlags & TEXEL_CACHE_FLAG_ALPENGLOW) != 0u
         );
     }
-    float distFade = 1.0 - smoothstep(1300.0, 1800.0, tHit);
-    outRefl = lerp(skyBg, lit, distFade);
+    // Clamp extreme grazing horizontal reflection streaks smoothly into horizon sky
+    float grazeFade = smoothstep(0.010, 0.085, R.y);
+    float distFade  = 1.0 - smoothstep(1200.0, 1800.0, tHit);
+    outRefl = lerp(skyBg, lit, distFade * grazeFade);
     return true;
 }
 

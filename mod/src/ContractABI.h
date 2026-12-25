@@ -221,12 +221,13 @@ struct alignas(16) TexelCacheParams {
     float    artColorB[4]              { 0.70f, 0.65f, 0.55f, 0.55f };// x=warmCoolSepStr, y=dualToneSpecStr, z=grazingRimStr, w=aerialColorPerspStr
     float    artStyleC[4]              { 0.00f, 0.00f, 0.00f, 0.00f };// Wave 3: dioramaFog, mistStrata, backlitFoliage, pointHalos
     float    artStyleD[4]              { 0.00f, 0.00f, 0.00f, 0.00f };// Wave 3: matBevel, rainDrip, flipbookRipple, causticLattice
-    // --- Atmosphere & Horizon Cohesion (+96 B => 1184 B, fits cleanly inside existing 1280 B ring slot) ---
+    // --- Atmosphere & Horizon Cohesion (+112 B => 1200 B, fits cleanly inside existing 1280 B ring slot) ---
     float    lodClipParams[4]          { 0.00f, 0.00f, 4096.0f, 1280.0f };// x=clipOriginX, y=clipOriginZ, z=clipSizeBlocks, w=shadowRadiusBlocks
     float    lodAtmoParams[4]          { 1.00f, 0.50f, 0.00f, 0.00f };    // x=valleyMistStrength, y=biomeHumidity, z=hasClipmaps, w=hasShadowMap
-    float    lodSunViewProj[16]{};                                         // Row-major camera-relative world -> LOD Tier-1 ortho shadow NDC
+    float    lodSunViewProj[16]{};                                         // Row-major shadow-origin-relative world -> LOD Tier-1 ortho shadow NDC
+    float    lodShadowOrigin[4]        { 0.00f, 0.00f, 0.00f, 0.00f };    // xyz=world shadow origin locked to lodSunViewProj, w=0
 };
-static_assert(sizeof(TexelCacheParams) == 1184u, "TexelCacheParams ABI mismatch with CONTRACT.md");
+static_assert(sizeof(TexelCacheParams) == 1200u, "TexelCacheParams ABI mismatch with CONTRACT.md");
 
 struct EmitterSortKey {
     uint32_t mortonKey   = 0xFFFFFFFFu;

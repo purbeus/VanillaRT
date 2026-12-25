@@ -291,11 +291,12 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
         }
     }
 #endif
-    // Smooth feather across outer horizon distance, grazing elevation, AND near-camera cloud-deck altitude
-    // (eliminates razor-sharp rectangular cloud walls when flying near Y=140..220 or looking toward the horizon!)
-    float distFade = exp(-max(tCur - fadeD * 0.40, 0.0) * 0.0024) *
-                     smoothstep(maxD, fadeD * 0.58, tCur) *
-                     smoothstep(0.012, 0.085, abs(dir.y));
+    // Smooth radial horizontal distance fade (eliminates razor-sharp diagonal DDA cutoff walls on day & night skies!)
+    float horizDist = length(dir.xz) * tCur;
+    float horizFade = smoothstep(maxD, maxD * 0.58, horizDist);
+    float distFade  = exp(-max(horizDist - fadeD * 0.35, 0.0) * 0.0020) *
+                      horizFade *
+                      smoothstep(0.014, 0.095, abs(dir.y));
     if (camY >= lp.bottomY - 24.0 && camY <= lp.topY + 24.0) {
         distFade *= smoothstep(12.0, 76.0, tCur);
     }
@@ -355,8 +356,8 @@ float3 EvaluateBlockyCloudsEx(float3 rayDir, float3 sunDir, float rainStrength, 
     float th2 = lerp(0.84, 0.44, cov2);
     float top1 = alt1 + thick1 * 4.5;
     float alt2 = top1 + upAltOff;
-    CloudLayerParams lower = { alt1, top1, 10.0, 0.11, 0.21, 0.026, 0.55, th1, min(th1, 0.43), 0.95, 1.00, 1850.0, 1100.0, float2(1.0, 1.0), 4, 0, 32, float4(0.03, -0.02, 0.02, 0.08), macroW, midW, fineW, streakW, vertTaper, edgeBevel, selfShadowDepth, frontContrast, windPhaseBlk, horizonFade };
-    CloudLayerParams upper = { alt2, alt2 + upThick, 6.0, 0.12, 0.24, 0.030, 0.95, th2, min(th2, 0.52), saturate(cov2 * 1.45) * upOpac, 0.72 * upOpac, 2200.0, 1350.0, float2(0.65, 1.45), 2, 1, 18, float4(0.00, 0.075, 1.0, 1.0), macroW, midW, fineW, upStreak, vertTaper * 0.5, edgeBevel, selfShadowDepth * 0.85, frontContrast, windPhaseBlk, horizonFade };
+    CloudLayerParams lower = { alt1, top1, 10.0, 0.11, 0.21, 0.026, 0.55, th1, min(th1, 0.43), 0.95, 1.00, 1850.0, 1100.0, float2(1.0, 1.0), 4, 0, 48, float4(0.03, -0.02, 0.02, 0.08), macroW, midW, fineW, streakW, vertTaper, edgeBevel, selfShadowDepth, frontContrast, windPhaseBlk, horizonFade };
+    CloudLayerParams upper = { alt2, alt2 + upThick, 6.0, 0.12, 0.24, 0.030, 0.95, th2, min(th2, 0.52), saturate(cov2 * 1.45) * upOpac, 0.72 * upOpac, 2200.0, 1350.0, float2(0.65, 1.45), 2, 1, 24, float4(0.00, 0.075, 1.0, 1.0), macroW, midW, fineW, upStreak, vertTaper * 0.5, edgeBevel, selfShadowDepth * 0.85, frontContrast, windPhaseBlk, horizonFade };
     float aL, tL, aH = 0.0, tH = 1e9;
     float3 cL = EvaluateSingleCloudDeck(rayDir, sunDir, rainStrength, sssEff, crushLevels, lower, aL, tL) * cTint;
     float3 cH = (cov2 > 0.02 && upOpac > 0.01)
@@ -695,10 +696,11 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     float3 dayMid      = lerp(zenithCol * 1.18, horizCol * 0.98, 0.52);
     float3 dayHor      = horizCol;
 
-    float vGrad = pow(max(1.0 - up, 0.0), 1.85 - VdotSM2 * 0.45);
+    // Pure horizon-to-zenith gradient BEFORE Bayer dithering (radial VdotSM2 Mie aureole added AFTER dithering
+    // so ApplySoftBayerSkyDither NEVER creates a 15-degree concentric bullseye ring around the sun!)
+    float vGrad = pow(max(1.0 - up, 0.0), 1.85);
     float hGrad = pow(max(1.0 - up, 0.0), 3.4);
     float3 daySky = lerp(lerp(dayZen, dayMid, vGrad), dayHor, hGrad);
-    daySky *= (1.0 + VdotSM2 * 0.18 * (1.0 - rain));
 
     // Smooth tamed golden-peach / muted-rose sunset gradient (zero neon-pink clipping!)
     float3 twiZen = float3(0.036, 0.044, 0.235);
@@ -785,7 +787,8 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         }
     }
 
-    // Smooth radial 22-degree ice halo + Mie solar/lunar glow added AFTER skySteps quantization (zero bullseye rings!)
+    // Smooth radial Mie solar aureole + 22-degree ice halo + solar/lunar glow added AFTER skySteps dithering (zero bullseye rings!)
+    skyCol += dayMid * (VdotSM2 * 0.16 * dayT * (1.0 - rain));
 #ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     if (g_SkyOpticsA.z > 0.01 && d.y > 0.0) {
         float haloFade = (1.0 - 0.65 * rain) * smoothstep(0.0, 0.06, d.y) * g_SkyOpticsA.z;

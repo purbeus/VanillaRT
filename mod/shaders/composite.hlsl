@@ -103,9 +103,10 @@ float SampleDistantLodSunShadow(float3 worldPos, float3 relPos, float3 N, float3
         return 1.0;
     }
     float vis = 1.0;
-    // Tier-1: Texel-snapped ortho D16 shadow map exported by BedrockLOD
-    if (g_LodAtmoParams.w > 0.5 && length(relPos.xz) < max(g_LodClipParams.w, 128.0)) {
-        float3 biasedRel = relPos + N * 0.65;
+    // Tier-1: Texel-snapped ortho D16 shadow map exported by BedrockLOD (world-locked to g_LodShadowOrigin!)
+    float3 shadDelta = worldPos - g_LodShadowOrigin.xyz;
+    if (g_LodAtmoParams.w > 0.5 && length(shadDelta.xz) < max(g_LodClipParams.w, 128.0)) {
+        float3 biasedRel = shadDelta + N * 0.65;
         float4 sc = mul(float4(biasedRel, 1.0), g_LodSunViewProj);
         float2 uv = float2(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
         if (uv.x > 0.01 && uv.x < 0.99 && uv.y > 0.01 && uv.y < 0.99 && sc.z > 0.0 && sc.z < 1.0) {
@@ -171,7 +172,7 @@ bool SampleLightTreePT(float3 worldPos, float3 N, inout uint rng, out uint outSl
 }
 float3 SampleSoftSunDirPT(inout uint rng) {
     float3 sunDir = normalize(g_SunDir.xyz);
-    float  angRad = clamp(max(g_SunDir.w, 0.048) * max(g_ShadowSoftness, 0.0), 0.002, 0.10);
+    float  angRad = clamp(max(g_SunDir.w, 0.062) * max(g_ShadowSoftness, 0.0), 0.004, 0.115);
     float2 xi     = NextFloat2(rng);
     float  r = angRad * sqrt(xi.x), phi = 6.2831853 * xi.y;
     float3 T = normalize(cross((abs(sunDir.y) < 0.99) ? float3(0,1,0) : float3(1,0,0), sunDir));
@@ -619,7 +620,7 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     if (farLodW < 0.99) {
                         vis = ((g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u && distToCam <= 48.0)
                             ? TraceTintedShadowVisibility(sunOrigin, sunDir, sunTMin, 512.0, sunMask, hasAtlas)
-                            : TraceShadowVisibility(sunOrigin, sunDir, sunTMin, 512.0, sunMask, hasAtlas).xxx;
+                            : TraceSoftFoliageShadowVisibility(sunOrigin, sunDir, sunTMin, 512.0, sunMask, hasAtlas);
                     }
                     if (farLodW > 0.01 && !isEndFlash) {
                         float ssVis = TraceScreenSpaceSunVis(relPos, sunDir, distToCam, rng);
