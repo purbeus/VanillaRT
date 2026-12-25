@@ -2464,41 +2464,6 @@ struct LiveLodBlockVisual {
 thread_local std::unordered_map<const void*, LiveLodBlockVisual> g_LiveLodBlockCache;
 thread_local uint64_t                                            g_LiveLodBlockCacheEpoch = 0ull;
 
-void LookupLiveBiomeRgb(uint16_t biomeId, uint8_t tintMode, uint8_t& r, uint8_t& g, uint8_t& b) noexcept {
-    if (tintMode == 3u) { r = 97u;  g = 153u; b = 97u;  return; } // spruce
-    if (tintMode == 4u) { r = 128u; g = 167u; b = 85u;  return; } // birch
-    uint8_t gr = 145u, gg = 189u, gb = 89u;
-    uint8_t fr = 119u, fg = 171u, fb = 47u;
-    switch (biomeId) {
-    case 2u: case 17u: case 130u: case 35u: case 36u: case 163u: case 164u:
-        gr = 191u; gg = 183u; gb = 85u; fr = 174u; fg = 164u; fb = 42u; break;
-    case 37u: case 38u: case 39u: case 165u: case 166u: case 167u:
-        gr = 144u; gg = 129u; gb = 77u; fr = 158u; fg = 129u; fb = 77u; break;
-    case 6u: case 134u: case 191u:
-        gr = 106u; gg = 112u; gb = 57u; fr = 106u; fg = 112u; fb = 57u; break;
-    case 21u: case 22u: case 23u: case 149u: case 151u: case 168u: case 169u:
-        gr = 89u;  gg = 201u; gb = 60u; fr = 48u;  fg = 187u; fb = 11u; break;
-    case 5u: case 19u: case 30u: case 31u: case 32u: case 33u: case 133u: case 158u:
-        gr = 134u; gg = 183u; gb = 131u; fr = 104u; fg = 164u; fb = 100u; break;
-    case 12u: case 13u: case 140u: case 183u: case 184u: case 185u: case 186u:
-        gr = 128u; gg = 180u; gb = 151u; fr = 96u;  fg = 161u; fb = 123u; break;
-    case 4u: case 18u: case 27u: case 28u: case 132u:
-        gr = 121u; gg = 192u; gb = 90u; fr = 89u;  fg = 174u; fb = 48u; break;
-    case 29u: case 157u:
-        gr = 80u;  gg = 122u; gb = 50u; fr = 89u;  fg = 174u; fb = 48u; break;
-    case 182u:
-        gr = 131u; gg = 187u; gb = 109u; fr = 99u; fg = 169u; fb = 72u; break;
-    case 192u: // cherry_grove
-        gr = 182u; gg = 219u; gb = 97u; fr = 182u; fg = 219u; fb = 97u; break;
-    case 193u: // pale_garden
-        gr = 119u; gg = 130u; gb = 114u; fr = 135u; fg = 141u; fb = 118u; break;
-    default:
-        break;
-    }
-    if (tintMode == 1u)      { r = gr; g = gg; b = gb; }
-    else if (tintMode == 2u) { r = fr; g = fg; b = fb; }
-}
-
 LiveLodBlockVisual ClassifyBlockForLiveLod(const void* blkPtr, const BedrockStructOffsets& st) noexcept {
     if (blkPtr == nullptr) return {};
     const uint64_t ep = g_BlockCacheEpoch.load(std::memory_order_acquire);
@@ -2664,15 +2629,135 @@ LiveLodBlockVisual ClassifyBlockForLiveLod(const void* blkPtr, const BedrockStru
     return storeAndReturn(v);
 }
 
-bool TryReadChunk2dBiomesSafe(const void* lcPtr, const BedrockStructOffsets& st, uint16_t outBiomes[256]) noexcept {
-    if (lcPtr == nullptr) return false;
+struct LiveBiomePalette {
+    uint8_t gr = 145u, gg = 189u, gb = 89u;
+    uint8_t fr = 119u, fg = 171u, fb = 47u;
+    uint8_t waterTintIdx = 0u; // Matches BedrockLOD LivePatchLoop kWaterTintTable[0..11]
+};
+
+thread_local std::unordered_map<const void*, LiveBiomePalette> g_LiveBiomePtrCache;
+thread_local uint64_t                                          g_LiveBiomePtrCacheEpoch = 0ull;
+
+LiveBiomePalette ResolveBiomePaletteFromName(std::string_view bn) noexcept {
+    auto has = [&](std::string_view sub) noexcept { return bn.find(sub) != std::string_view::npos; };
+    if (has("savanna"))                           return { 191u, 183u,  85u, 174u, 164u,  42u, 10u };
+    if (has("desert"))                            return { 191u, 183u,  85u, 174u, 164u,  42u, 10u };
+    if (has("badlands") || has("mesa"))           return { 144u, 129u,  77u, 158u, 129u,  77u,  0u };
+    if (has("swamp") || has("mangrove"))          return { 106u, 112u,  57u, 106u, 112u,  57u,  1u };
+    if (has("jungle") || has("bamboo"))           return {  89u, 201u,  60u,  48u, 187u,  11u, 11u };
+    if (has("snow") || has("frozen") || has("ice") || has("cold_taiga") || has("cold_beach") ||
+        has("grove") || has("jagged_peaks"))      return { 128u, 180u, 151u,  96u, 161u, 123u,  9u };
+    if (has("taiga") || has("spruce") || has("redwood") || has("pine"))
+                                                  return { 134u, 183u, 131u, 104u, 164u, 100u,  8u };
+    if (has("extreme_hills") || has("windswept")) return { 138u, 182u, 137u, 109u, 163u, 107u,  0u };
+    if (has("dark_forest") || has("roofed"))      return {  80u, 122u,  50u,  89u, 174u,  48u,  0u };
+    if (has("birch"))                             return { 136u, 187u, 103u, 106u, 173u,  65u,  0u };
+    if (has("cherry"))                            return { 182u, 219u,  97u, 182u, 219u,  97u,  6u };
+    if (has("pale_garden"))                       return { 119u, 130u, 114u, 135u, 141u, 118u,  7u };
+    if (has("meadow"))                            return { 131u, 187u, 109u,  99u, 169u,  72u,  5u };
+    if (has("forest"))                            return { 121u, 192u,  90u,  89u, 174u,  48u,  0u };
+    if (has("warm_ocean"))                        return { 142u, 185u, 113u, 113u, 167u,  77u,  2u };
+    if (has("lukewarm_ocean"))                    return { 142u, 185u, 113u, 113u, 167u,  77u,  3u };
+    if (has("cold_ocean"))                        return { 142u, 185u, 113u, 113u, 167u,  77u,  4u };
+    return LiveBiomePalette{};
+}
+
+LiveBiomePalette ResolveBiomePaletteFromPtrSafe(const void* biomePtr, const BedrockStructOffsets& st) noexcept {
+    if (!vibrantpt::core::IsLikelyUserPtr(biomePtr, 7u)) return LiveBiomePalette{};
+    const uint64_t ep = g_BlockCacheEpoch.load(std::memory_order_acquire);
+    if (g_LiveBiomePtrCacheEpoch != ep) {
+        g_LiveBiomePtrCache.clear();
+        g_LiveBiomePtrCacheEpoch = ep;
+    }
+    if (auto it = g_LiveBiomePtrCache.find(biomePtr); it != g_LiveBiomePtrCache.end()) {
+        return it->second;
+    }
+
+    LiveBiomePalette pal{};
     __try {
-        const auto* src = static_cast<const uint8_t*>(lcPtr) + st.lc2dBiomes;
-        std::memcpy(outBiomes, src, 256u * sizeof(uint16_t));
+        if (vibrantpt::core::IsReadableUserMemory(biomePtr, st.biomeNameDirect + 0x20u, 7u)) {
+            const auto* bpDirect = static_cast<const uint8_t*>(biomePtr) + st.biomeNameDirect;
+            const size_t bSize = *reinterpret_cast<const size_t*>(bpDirect + 16u);
+            const size_t bRes  = *reinterpret_cast<const size_t*>(bpDirect + 24u);
+            if (bSize >= 3u && bSize <= 64u && bRes >= bSize && bRes <= 256u) {
+                const char* bChars = (bRes >= 16u)
+                    ? *reinterpret_cast<const char* const*>(bpDirect)
+                    : reinterpret_cast<const char*>(bpDirect);
+                if (vibrantpt::core::IsReadableUserMemory(bChars, bSize, 0u)) {
+                    char nameBuf[72]{};
+                    std::memcpy(nameBuf, bChars, bSize);
+                    nameBuf[bSize] = '\0';
+                    std::string_view sv(nameBuf, bSize);
+                    if (sv.size() > 10u && sv.substr(0u, 10u) == "minecraft:") sv.remove_prefix(10u);
+                    pal = ResolveBiomePaletteFromName(sv);
+                }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        pal = LiveBiomePalette{};
+    }
+    if (g_LiveBiomePtrCache.size() > 512u) g_LiveBiomePtrCache.clear();
+    g_LiveBiomePtrCache.emplace(biomePtr, pal);
+    return pal;
+}
+
+// Reads real 3D Biome subchunk pointers from LevelChunk::mBiomes.mBiomeSubchunks (+0x440, verified on 1.26.7101.0)
+// across the 4x4 biome quarts of a chunk (only 16 SafeGetElement lookups/chunk; replaces broken legacy 2D +0x240!).
+bool TryReadChunk3dBiomeQuartsSafe(
+    const void*                 lcPtr,
+    const BedrockStructOffsets& st,
+    int32_t                     sampleY,
+    LiveBiomePalette            outQuarts[16]
+) noexcept {
+    if (!vibrantpt::core::IsLikelyUserPtr(lcPtr, 7u)) return false;
+    __try {
+        const auto* lc = static_cast<const uint8_t*>(lcPtr);
+        const int32_t minY = *reinterpret_cast<const int32_t*>(lc + st.lcMin + 4u);
+        const int32_t maxY = *reinterpret_cast<const int32_t*>(lc + st.lcMax + 4u);
+        if (minY < -128 || maxY > 512 || maxY <= minY) return false;
+        const int32_t clampedY  = std::clamp(sampleY, minY, maxY - 1);
+        const int32_t rawSubIdx = (clampedY - minY) >> 4;
+        if (rawSubIdx < 0) return false;
+
+        const auto* vecPtr = lc + st.lcBiomeSubchunks;
+        if (!vibrantpt::core::IsReadableUserMemory(vecPtr, 16u, 7u)) return false;
+        const auto* beg = *reinterpret_cast<const void* const* const*>(vecPtr);
+        const auto* end = *reinterpret_cast<const void* const* const*>(vecPtr + 8u);
+        if (!vibrantpt::core::IsLikelyUserPtr(beg, 7u) || end <= beg) return false;
+        const size_t cnt = static_cast<size_t>(end - beg);
+        if (cnt == 0u || cnt > 48u) return false;
+
+        size_t useSub = (static_cast<size_t>(rawSubIdx) < cnt) ? static_cast<size_t>(rawSubIdx) : (cnt - 1u);
+        const void* biomeStor = nullptr;
+        for (size_t s = useSub + 1u; s-- > 0u; ) {
+            if (vibrantpt::core::IsReadableUserMemory(beg + s, 8u, 7u) && vibrantpt::core::IsLikelyUserPtr(beg[s], 7u)) {
+                biomeStor = beg[s];
+                break;
+            }
+        }
+        if (biomeStor == nullptr) return false;
+
+        const uint32_t ly = static_cast<uint32_t>(clampedY & 15);
+        for (uint32_t qz = 0u; qz < 4u; ++qz) {
+            const uint32_t lz = qz * 4u + 2u;
+            for (uint32_t qx = 0u; qx < 4u; ++qx) {
+                const uint32_t lx  = qx * 4u + 2u;
+                const uint16_t idx = static_cast<uint16_t>((lx << 8u) | (lz << 4u) | ly);
+                const void* elem   = SafeGetElement(biomeStor, idx, st.scsGetElementVidx);
+                outQuarts[qz * 4u + qx] = ResolveBiomePaletteFromPtrSafe(elem, st);
+            }
+        }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+void ApplyLiveBiomeTint(const LiveBiomePalette& pal, uint8_t tintMode, uint8_t& r, uint8_t& g, uint8_t& b) noexcept {
+    if (tintMode == 3u) { r = 97u;  g = 153u; b = 97u;  return; } // spruce
+    if (tintMode == 4u) { r = 128u; g = 167u; b = 85u;  return; } // birch
+    if (tintMode == 1u) { r = pal.gr; g = pal.gg; b = pal.gb; }
+    else if (tintMode == 2u) { r = pal.fr; g = pal.fg; b = pal.fb; }
 }
 
 bool CaptureLiveLodChunkSnapshot(
@@ -2719,8 +2804,10 @@ bool CaptureLiveLodChunkSnapshot(
     // poisoning dim_0.sqlite or g_LiveLodSentSet so the chunk retries cleanly once delivered!
     if (sawPlaceholderSubchunk || minSub > maxSub) return false;
 
-    uint16_t biomes2d[256]{};
-    TryReadChunk2dBiomesSafe(lc.get(), st, biomes2d);
+    // Read real 3D biomes from LevelChunk::mBiomes.mBiomeSubchunks (+0x440) across the chunk's 4x4 biome quarts
+    LiveBiomePalette biomeQuarts[16]{};
+    const int32_t bioSampleY = std::clamp(maxSub * 16, -64, 319);
+    TryReadChunk3dBiomeQuartsSafe(lc.get(), st, bioSampleY, biomeQuarts);
 
     outSnap = {};
     outSnap.chunkX   = cx;
@@ -2740,7 +2827,7 @@ bool CaptureLiveLodChunkSnapshot(
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {
             const uint32_t colIdx = static_cast<uint32_t>(z * 16 + x);
-            const uint16_t bId    = biomes2d[colIdx];
+            const LiveBiomePalette& bPal = biomeQuarts[((z >> 2) * 4) + (x >> 2)];
             BedrockLodLiveColV1 col{};
 
             bool hasWater = false, hasSolid = false;
@@ -2800,7 +2887,7 @@ bool CaptureLiveLodChunkSnapshot(
                     sBlk     = bv.blockLight4;
                     sr = bv.r; sg = bv.g; sb = bv.b;
                     if (bv.tintMode != 0u) {
-                        LookupLiveBiomeRgb(bId, bv.tintMode, sr, sg, sb);
+                        ApplyLiveBiomeTint(bPal, bv.tintMode, sr, sg, sb);
                     }
                     solidDepth = 1;
                 } else {
@@ -2813,6 +2900,7 @@ bool CaptureLiveLodChunkSnapshot(
                 col.waterTopY    = static_cast<int16_t>(std::clamp(wTop, -64, 384));
                 col.waterBottomY = static_cast<int16_t>(std::clamp(wBot, -64, wTop));
                 col.solidFlags  |= BEDROCK_LOD_LIVE_COL_FLAG_WATER;
+                col.reserved     = static_cast<uint8_t>(bPal.waterTintIdx & 0x0Fu);
             }
             if (hasSolid) {
                 col.solidTopY    = static_cast<int16_t>(std::clamp(sTop, -64, 384));

@@ -67,6 +67,7 @@ public:
     [[nodiscard]] ID3D12Resource* LightGridCellsResource() const noexcept { return mGeometryPool.LightGridCellsResource(); }
     [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return mGeometryPool.LightGridIndicesResource(); }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mGeometryPool.ActiveEmissiveLightCount(); }
+    [[nodiscard]] uint32_t        EmissiveSlotHighWater() const noexcept { return mGeometryPool.EmissiveSlotHighWater(); }
     [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mGeometryPool.EmissiveGeneration(); }
     [[nodiscard]] uint32_t        SelectNearestActiveEmitters(const float cameraPos[3], uint32_t* outSlots, uint32_t maxOut) const noexcept { return mGeometryPool.SelectNearestActiveEmitters(cameraPos, outSlots, maxOut); }
     [[nodiscard]] bool            ConsumeUrgentEmissiveChange() const noexcept { return mUrgentEmissiveChange.exchange(false, std::memory_order_acq_rel); }

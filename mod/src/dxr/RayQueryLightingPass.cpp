@@ -389,7 +389,7 @@ void RayQueryLightingPass::Dispatch(
             mTop4GridOrigin[2]  = camCell[2] * 32 - 128;
         }
         const bool gridGeoCooldownOk = (mLastGridTlasGeoGen == UINT64_MAX) || (frameIndex < mLastGridFrame) || ((frameIndex - mLastGridFrame) >= 15u);
-        const uint32_t maxLights    = asManager.ActiveEmissiveLightCount();
+        const uint32_t maxLights    = std::max(asManager.ActiveEmissiveLightCount(), asManager.EmissiveSlotHighWater());
         const int64_t  lightDelta   = std::abs(static_cast<int64_t>(maxLights) - static_cast<int64_t>(mLastSortedLightCount));
         const bool     urgentEdit   = asManager.ConsumeUrgentEmissiveChange();
         const uint32_t treeAge      = (frameIndex >= mLastTreeFrame) ? (frameIndex - mLastTreeFrame) : 30u;

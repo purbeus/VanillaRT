@@ -369,7 +369,7 @@ void AccelerationStructureManager::ReclaimDirectRetired() {
     uint32_t reclaimed = 0u;
     while (!mRetiredDirect.empty() && reclaimed < 16u) {
         auto& front = mRetiredDirect.front();
-        if (curFrame < front.retireDirectFrame + 4ull) {
+        if (curFrame < front.retireDirectFrame + 8ull) {
             break;
         }
         ++reclaimed;
@@ -887,7 +887,7 @@ void AccelerationStructureManager::BuildTLASOnDirectList(
             const D3D12_RANGE rbEmpty{ 0u, 0u }; uint8_t* mappedRb = nullptr;
             while (!mPendingCompactions.empty() && compactedThisFrame < kMaxCompactionQueries) {
                 const PendingBlasCompaction pc = mPendingCompactions.front();
-                if (curDirectFrame < pc.buildDirectFrame + 6ull) break;
+                if (curDirectFrame < pc.buildDirectFrame + 8ull) break;
                 mPendingCompactions.pop_front();
                 auto subIt = mSubchunks.find(pc.key);
                 if (subIt == mSubchunks.end() || pc.sliceIdx >= 3u || !subIt->second.hasSlice[pc.sliceIdx]) continue;

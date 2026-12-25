@@ -145,6 +145,7 @@ public:
     [[nodiscard]] ID3D12Resource* LightGridCellsResource() const noexcept { return nullptr; }
     [[nodiscard]] ID3D12Resource* LightGridIndicesResource() const noexcept { return nullptr; }
     [[nodiscard]] uint32_t        ActiveEmissiveLightCount() const noexcept { return mActiveEmissiveCount; }
+    [[nodiscard]] uint32_t        EmissiveSlotHighWater() const noexcept { std::lock_guard<std::mutex> lock(mEmissiveMutex); return mSlotHighWater; }
     [[nodiscard]] uint64_t        EmissiveGeneration() const noexcept { return mUploadedEmissiveGeneration; }
     /// Selects up to maxOut nearest active emitter slot indices within the 256-block gather cube (G-05).
     [[nodiscard]] uint32_t        SelectNearestActiveEmitters(const float cameraPos[3], uint32_t* outSlots, uint32_t maxOut) const noexcept;

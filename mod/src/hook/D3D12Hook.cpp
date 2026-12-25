@@ -1628,10 +1628,21 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
                 }
                 if (opaqueIdx >= 0 && preHudIdx > opaqueIdx && targets.opaquePrepassDraws > 0u) {
                     ScopedInternalGuard guard;
+                    if (hook.mDevice != nullptr && hook.mDevice->GetDeviceRemovedReason() != S_OK) {
+                        static std::atomic<bool> sLoggedDevRemoved{ false };
+                        if (!sLoggedDevRemoved.exchange(true, std::memory_order_acq_rel)) {
+                            char drb[128]{};
+                            std::snprintf(drb, sizeof(drb), "[D3D12_DEVICE_REMOVED] reason=0x%08lX; bypassing splice safely",
+                                          static_cast<unsigned long>(hook.mDevice->GetDeviceRemovedReason()));
+                            WriteCalibrationLine(drb);
+                        }
+                        RenderDragonFrontend::Instance().SetLastFrameSpliced(false, false, false, false);
+                        hook.mOrigExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+                        return;
+                    }
                     hook.ProcessPendingWorldResetOnRenderThread();
                     if (hook.EnsureRdSpliceResources(targets.width, targets.height)) {
                         const uint32_t slotIdx = hook.mRdSpliceCursor % kRdSpliceSlots;
-                        hook.mRdSpliceCursor   = (hook.mRdSpliceCursor + 1u) % kRdSpliceSlots;
                         auto& slot = hook.mRdSpliceRing[slotIdx];
 
                         bool fenceWaitOk = true;
@@ -1843,6 +1854,7 @@ void STDMETHODCALLTYPE D3D12Runtime::HookExecuteCommandLists(
                                 hook.mRdSpliceFenceVal = nextFenceVal;
                                 slot.fenceValue        = nextFenceVal;
                             }
+                            hook.mRdSpliceCursor = (slotIdx + 1u) % kRdSpliceSlots;
                             return;
                         } else {
                             // Close any command lists that were left OPEN on reset short-circuit or early RecordRdSpliceLists abort
