@@ -1255,10 +1255,37 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     float3 fogCol   = (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : hdr;
                     lodHdr = lerp(lodHdr, fogCol, saturate(max(fogT, horT)));
                     hdr    = lerp(hdr, lodHdr, lodWeight);
-                    // A4: Restore bright white-cyan BeaconBeam HDR core cleanly on top of blended+fogged LOD terrain
+                    // A4: Restore bright white-cyan BeaconBeam HDR core cleanly on top of blended+fogged LOD terrain,
+                    // while strictly rejecting wide horizontal forward clouds that also sit over isSkyDepth!
                     if (beaconW > 0.001) {
-                        float3 beamOverLod = max(hdr * (1.0 - beaconW * 0.55) + savedBeaconAdd, savedBeaconCol * 0.85);
-                        hdr = lerp(hdr, beamOverLod, beaconW);
+                        int2 szMax = int2(g_OutSize) - 1;
+                        int  hOff  = max(int(g_OutSize.x / 100u), 16); // ~38px at 4K (clears even triple side-by-side beams, hits wide clouds!)
+                        int  vOff  = max(int(g_OutSize.y / 120u), 10); // ~18px at 4K (verifies vertical beam continuity)
+                        float3 cAdd  = max(g_SrcColor5.Load(int3(px, 0)).rgb - g_Color0.SampleLevel(g_LinearClamp, sampleUv, 0).rgb, 0.0);
+                        float  cPeak = max(cAdd.r, max(cAdd.g, cAdd.b));
+
+                        int2   lPx   = clamp(px + int2(-hOff, 0), int2(0, 0), szMax);
+                        int2   rPx   = clamp(px + int2( hOff, 0), int2(0, 0), szMax);
+                        int2   uPx   = clamp(px + int2(0, -vOff), int2(0, 0), szMax);
+                        int2   dPx   = clamp(px + int2(0,  vOff), int2(0, 0), szMax);
+                        float2 invSz = rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
+
+                        float3 lAdd  = max(g_SrcColor5.Load(int3(lPx, 0)).rgb - g_Color0.SampleLevel(g_LinearClamp, (float2(lPx) + 0.5) * invSz, 0).rgb, 0.0);
+                        float3 rAdd  = max(g_SrcColor5.Load(int3(rPx, 0)).rgb - g_Color0.SampleLevel(g_LinearClamp, (float2(rPx) + 0.5) * invSz, 0).rgb, 0.0);
+                        float3 uAdd  = max(g_SrcColor5.Load(int3(uPx, 0)).rgb - g_Color0.SampleLevel(g_LinearClamp, (float2(uPx) + 0.5) * invSz, 0).rgb, 0.0);
+                        float3 dAdd  = max(g_SrcColor5.Load(int3(dPx, 0)).rgb - g_Color0.SampleLevel(g_LinearClamp, (float2(dPx) + 0.5) * invSz, 0).rgb, 0.0);
+
+                        float lPeak = max(lAdd.r, max(lAdd.g, lAdd.b));
+                        float rPeak = max(rAdd.r, max(rAdd.g, rAdd.b));
+                        float uPeak = max(uAdd.r, max(uAdd.g, uAdd.b));
+                        float dPeak = max(dAdd.r, max(dAdd.g, dAdd.b));
+
+                        bool isNarrowHoriz = (min(lPeak, rPeak) < cPeak * 0.35);
+                        bool isVertBeam    = (max(uPeak, dPeak) > cPeak * 0.30);
+                        if (isNarrowHoriz && isVertBeam) {
+                            float3 beamOverLod = max(hdr * (1.0 - beaconW * 0.55) + savedBeaconAdd, savedBeaconCol * 0.85);
+                            hdr = lerp(hdr, beamOverLod, beaconW);
+                        }
                     }
                 }
             }
