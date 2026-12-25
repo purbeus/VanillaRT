@@ -453,7 +453,7 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             float  bevelNdl   = max(dot(effN, L_eff), 0.02);
             float  rawRatio   = bevelNdl * rcp(baseNdl);
             float  boostRatio = 1.0 + (rawRatio - 1.0) * (0.64 + 0.40 * multScale);
-            float  minLambert = (abs(geoN.y) < 0.35) ? 0.78 : 0.54;
+            float  minLambert = (abs(geoN.y) < 0.35) ? 0.66 : 0.54;
             float  lambertMod = clamp(boostRatio, minLambert, 1.58);
 
             float  strength   = saturate(0.78 * min(multScale, 1.8)) * gnFade;
@@ -539,9 +539,8 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float3 irr    = max(hdrHere, 0.0) / alb;
     float  luma   = Luminance(irr);
     if (luma <= 1e-5) return hdrHere;
-    // Protect vertical 1-block dirt/grass step faces from dark-luma Bayer contour striping
-    float  darkLo   = (abs(N.y) < 0.35) ? 0.080 : 0.015;
-    float  darkHi   = (abs(N.y) < 0.35) ? 0.260 : 0.100;
+    float  darkLo   = (abs(N.y) < 0.35) ? 0.035 : 0.015;
+    float  darkHi   = (abs(N.y) < 0.35) ? 0.140 : 0.100;
     float  darkFade = smoothstep(darkLo, darkHi, luma);
     if (darkFade <= 0.001) return hdrHere;
     float  r  = luma * rcp(1.0 + luma);
@@ -1275,56 +1274,59 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
             bool  transSky = IsFarSkyDepth(transD);
             float lodDist = g_LodDepth.Load(int3(px, 0));
 
-            // 1. Silhouette Fringe Decontamination (runs BEFORE bloom & PostAA):
-            //    On foreground native pixels adjacent to sky-over-LOD pixels, DLSS-RR mixes bright sky radiance
-            //    into the 1-2px silhouette edge. Un-premultiply that bright sky halo and re-composite against
-            //    the neighboring fogged LOD radiance, clamped strictly to the foreground-to-LOD neighborhood hull!
+            // 1. Silhouette Fringe Decontamination (narrowed to opaque non-foliage non-glass borders,
+            //    since unconditional 5x5 CSPreDlssSkyPad already handles overhanging leaf & sky halos pre-DLSS):
             if ((g_Flags & POST_FLAG_LOD_EDGE_DECONTAM) != 0u && !natSky && !transSky) {
-                int2 szMaxE = int2(g_OutSize) - 1;
-                static const int2 kNb4[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-                float3 nbLodCol = float3(0.0, 0.0, 0.0);
-                float  nbLodW   = 0.0;
-                float3 skyRefC  = float3(0.0, 0.0, 0.0);
-                float3 fgMin    = float3(1e9, 1e9, 1e9);
-                float3 fgMax    = float3(0.0, 0.0, 0.0);
-                uint   fgCnt    = 0u;
-                [unroll] for (uint ei = 0u; ei < 4u; ++ei) {
-                    int2 np = clamp(int2(px) + kNb4[ei], int2(0, 0), szMaxE);
-                    float nD = hasNatGbD ? g_NativeDepth.Load(int3(np, 0)) : g_Depth0.Load(int3(UvToGbufPx((float2(np) + 0.5) * texel), 0));
-                    bool nSky = IsFarSkyDepth(nD);
-                    if (nSky) {
-                        float nLd = g_LodDepth.Load(int3(np, 0));
-                        if (nLd > 1.0) {
-                            float3 nLc = max(g_LodColor.Load(int3(np, 0)).rgb, 0.0);
-                            float  nfT = clamp(1.0 - exp(-max(nLd - max(g_LodFogColor.a, 16.0), 0.0) * max(g_LodParams.w, 0.0)), 0.0, 0.90);
-                            nLc = lerp(nLc, (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : nLc, nfT);
-                            nbLodCol += nLc;
-                            skyRefC  += max(g_SrcColor5.Load(int3(np, 0)).rgb, 0.0);
-                            nbLodW   += 1.0;
+                float4 c7Dec = g_Color7.SampleLevel(g_PointClamp, sampleUv, 0);
+                uint   pfDec = (g_GbufSize.x > 1u && g_GbufSize.y > 1u)
+                    ? uint(round(g_Color1.Load(int3(UvToGbufPx(sampleUv), 0)).a * 255.0))
+                    : 0u;
+                if (c7Dec.a <= 0.37 && (pfDec & MAT_FLAG_FOLIAGE_CUTOUT) == 0u) {
+                    int2 szMaxE = int2(g_OutSize) - 1;
+                    static const int2 kNb4[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+                    float3 nbLodCol = float3(0.0, 0.0, 0.0);
+                    float  nbLodW   = 0.0;
+                    float3 skyRefC  = float3(0.0, 0.0, 0.0);
+                    float3 fgMin    = float3(1e9, 1e9, 1e9);
+                    float3 fgMax    = float3(0.0, 0.0, 0.0);
+                    uint   fgCnt    = 0u;
+                    [unroll] for (uint ei = 0u; ei < 4u; ++ei) {
+                        int2 np = clamp(int2(px) + kNb4[ei], int2(0, 0), szMaxE);
+                        float nD = hasNatGbD ? g_NativeDepth.Load(int3(np, 0)) : g_Depth0.Load(int3(UvToGbufPx((float2(np) + 0.5) * texel), 0));
+                        bool nSky = IsFarSkyDepth(nD);
+                        if (nSky) {
+                            float nLd = g_LodDepth.Load(int3(np, 0));
+                            if (nLd > 1.0) {
+                                float3 nLc = max(g_LodColor.Load(int3(np, 0)).rgb, 0.0);
+                                float  nfT = clamp(1.0 - exp(-max(nLd - max(g_LodFogColor.a, 16.0), 0.0) * max(g_LodParams.w, 0.0)), 0.0, 0.90);
+                                nLc = lerp(nLc, (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : nLc, nfT);
+                                nbLodCol += nLc;
+                                skyRefC  += max(g_SrcColor5.Load(int3(np, 0)).rgb, 0.0);
+                                nbLodW   += 1.0;
+                            }
+                        } else {
+                            float3 fc = max(g_SrcColor5.Load(int3(np, 0)).rgb, 0.0);
+                            fgMin = min(fgMin, fc);
+                            fgMax = max(fgMax, fc);
+                            ++fgCnt;
                         }
-                    } else {
-                        float3 fc = max(g_SrcColor5.Load(int3(np, 0)).rgb, 0.0);
-                        fgMin = min(fgMin, fc);
-                        fgMax = max(fgMax, fc);
-                        ++fgCnt;
                     }
-                }
-                if (nbLodW > 0.5 && fgCnt > 0u) {
-                    float invW  = rcp(nbLodW);
-                    nbLodCol   *= invW;
-                    skyRefC    *= invW;
-                    float skyL  = Luminance(skyRefC);
-                    float lodL  = Luminance(nbLodCol);
-                    float hdrL  = Luminance(hdr);
-                    float fgMaxL = Luminance(fgMax);
-                    // Only decontaminate when sky is genuinely brighter than both foreground interior & LOD behind
-                    if (skyL > max(fgMaxL, lodL) + 0.04 && hdrL > fgMaxL + 0.02) {
-                        float bleed = saturate((hdrL - fgMaxL) * rcp(max(skyL - fgMaxL, 0.08)));
-                        float3 unpremul = max(hdr - skyRefC * (bleed * 0.85), 0.0) * rcp(max(1.0 - bleed * 0.85, 0.15));
-                        float3 recomp   = lerp(unpremul, nbLodCol, bleed * 0.65);
-                        float3 hullLo   = min(fgMin, nbLodCol);
-                        float3 hullHi   = max(fgMax, nbLodCol);
-                        hdr = lerp(hdr, clamp(recomp, hullLo, hullHi), saturate(bleed * 1.15));
+                    if (nbLodW > 0.5 && fgCnt > 0u) {
+                        float invW  = rcp(nbLodW);
+                        nbLodCol   *= invW;
+                        skyRefC    *= invW;
+                        float skyL  = Luminance(skyRefC);
+                        float lodL  = Luminance(nbLodCol);
+                        float hdrL  = Luminance(hdr);
+                        float fgMaxL = Luminance(fgMax);
+                        if (skyL > max(fgMaxL, lodL) + 0.05 && hdrL > fgMaxL + 0.025) {
+                            float bleed = saturate((hdrL - fgMaxL) * rcp(max(skyL - fgMaxL, 0.08)));
+                            float3 unpremul = max(hdr - skyRefC * (bleed * 0.80), 0.0) * rcp(max(1.0 - bleed * 0.80, 0.20));
+                            float3 recomp   = lerp(unpremul, nbLodCol, bleed * 0.60);
+                            float3 hullLo   = min(fgMin, nbLodCol);
+                            float3 hullHi   = max(fgMax, nbLodCol);
+                            hdr = lerp(hdr, clamp(recomp, hullLo, hullHi), saturate(bleed));
+                        }
                     }
                 }
             }
@@ -1432,26 +1434,16 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         }
                     }
 
-                    // True 3D Cloud-vs-LOD Depth Occlusion:
-                    // Composite procedural clouds in front of an LOD pixel ONLY when t_cloud < lodDist!
-                    // Mountains & tall towers closer than the cloud deck cleanly occlude clouds behind them.
+                    // True 3D Cloud-vs-LOD Depth Occlusion using exact negative 3D cloud voxel hit distance (-t in FP16):
+                    // Eliminates mid-LOD cloud bleed through cloud gaps and removes the flat-plane + alpha*0.5 hack!
                     if (dimIdP == 0u && natSky) {
-                        float cloudAltY = clamp(g_LodShadowParams.z, 140.0, 250.0);
-                        float cloudTopY = cloudAltY + 27.0;
-                        float tCloud    = -1.0;
-                        if (g_CamPos.y < cloudAltY && rayDirP.y > 0.002) {
-                            tCloud = (cloudAltY - g_CamPos.y) * rcp(rayDirP.y);
-                        } else if (g_CamPos.y > cloudTopY && rayDirP.y < -0.002) {
-                            tCloud = (cloudTopY - g_CamPos.y) * rcp(rayDirP.y);
-                        } else if (g_CamPos.y >= cloudAltY && g_CamPos.y <= cloudTopY) {
-                            tCloud = 8.0;
-                        }
-                        if (tCloud > 0.0 && tCloud < lodDist && lodWorld.y < cloudAltY - 2.0) {
-                            float4 skyTap = g_Color0.Load(int3(px, 0));
-                            float  cloudA = (skyTap.a <= 0.52) ? saturate(skyTap.a * 2.0) : 0.0;
-                            if (cloudA > 0.005) {
-                                float depthFadeC = smoothstep(tCloud + 8.0, tCloud + 64.0, lodDist);
-                                lodHdr = lerp(lodHdr, max(skyTap.rgb, 0.0), cloudA * depthFadeC);
+                        float4 skyTap = g_Color0.Load(int3(px, 0));
+                        if (skyTap.a < -0.5) {
+                            float cloudHitT = -skyTap.a;
+                            float cloudAltY = clamp(g_LodShadowParams.z, 140.0, 250.0);
+                            if (cloudHitT < lodDist - 16.0 && lodWorld.y < cloudAltY - 2.0) {
+                                float depthFadeC = smoothstep(cloudHitT + 16.0, cloudHitT + 80.0, lodDist);
+                                lodHdr = lerp(lodHdr, max(skyTap.rgb, 0.0), depthFadeC);
                             }
                         }
                     }

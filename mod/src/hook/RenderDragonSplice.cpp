@@ -796,7 +796,8 @@ bool D3D12Runtime::RecordRdSpliceLists(
             ((postSettings.renderType == 0)        ? BEDROCK_LOD_VFLAG_DITHER_TRACER       : 0u) |
             (postSettings.enablePhysicalAtmosphere ? BEDROCK_LOD_VFLAG_PHYSICAL_ATMOSPHERE : 0u) |
             (postSettings.enableValleyMist         ? BEDROCK_LOD_VFLAG_VALLEY_MIST         : 0u) |
-            (postSettings.enableAlpenglow          ? BEDROCK_LOD_VFLAG_ALPENGLOW           : 0u);
+            (postSettings.enableAlpenglow          ? BEDROCK_LOD_VFLAG_ALPENGLOW           : 0u) |
+            (postSettings.enableLodWaterReflections ? BEDROCK_LOD_VFLAG_WATER_REFLECTIONS  : 0u);
         interop::InteropHost::Instance().NotifyCameraAndEnv(lodIn);
     };
 

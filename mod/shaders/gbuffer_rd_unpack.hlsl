@@ -41,7 +41,8 @@ RWTexture2D<unorm float4> g_DstC1    : register(u0);
 RWTexture2D<unorm float4> g_DstC2    : register(u1);
 RWTexture2D<float4>       g_DstC3    : register(u2);
 RWTexture2D<float2>       g_DstC4    : register(u3);
-RWTexture2D<float>        g_DstDepth : register(u4);
+RWTexture2D<float>        g_DstDepth  : register(u4);
+RWByteAddressBuffer       g_PackStats : register(u5);
 
 float3 SrgbToLinear(float3 c) {
     float3 lo = c / 12.92;
@@ -374,7 +375,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
         // 3. Glass / Ice: smooth dielectric
         ipbrF0 = float3(0.035, 0.035, 0.035);
         ipbrR  = 0.06;
-    } else if (blkClass == 30u || blkClass == 28u || (metalness > 0.45 && blkClass != 38u && blkClass != 39u)) {
+    } else if (blkClass == 30u || blkClass == 28u || (metalness > 0.45 && blkClass != 38u && blkClass != 39u && blkClass != 60u)) {
         // 4. Native Metals (uses Mojang/pack MERS metalness + roughness; weathered copper patina auto-matte)
         float patina = smoothstep(0.02, 0.14, s.g - s.r) * smoothstep(0.01, 0.08, s.g - s.b * 0.90);
         float3 mF0   = clamp(lerp(float3(0.20, 0.20, 0.20), linearAlbedo * 0.88, 0.85) * metalReflBoost, float3(0.18, 0.18, 0.18), float3(0.88, 0.88, 0.88));
@@ -481,4 +482,23 @@ void CSMain(uint3 tid : SV_DispatchThreadID) {
     g_DstC3[dstPx]    = float4(worldN, outC3Alpha);
     g_DstC4[dstPx]    = mv;
     g_DstDepth[dstPx] = depth;
+
+    // Universal Encrypted-Pack Albedo Sampler (1/256th sparse pixels, 0 extra RTs, 0.00ms stall):
+    // Accumulates live Mojang GPU-rendered sRGB for grass_block tops (blkClass==60) and foliage (blkClass==1)
+    // so AES-encrypted Marketplace packs (e.g. Actions & Stuff on Realms) match 1:1 on distant LODs!
+    if ((dstPx.x & 15u) == 0u && (dstPx.y & 15u) == 0u && entityMask < 0.5 && emissive <= 0.02) {
+        if (blkClass == 60u && origWorldN.y > 0.85) {
+            uint3 sRgb = uint3(round(saturate(c0.rgb) * 255.0));
+            g_PackStats.InterlockedAdd(0u,  sRgb.r);
+            g_PackStats.InterlockedAdd(4u,  sRgb.g);
+            g_PackStats.InterlockedAdd(8u,  sRgb.b);
+            g_PackStats.InterlockedAdd(12u, 1u);
+        } else if (blkClass == 1u && (c0.r + c0.g + c0.b) > 0.15) {
+            uint3 sRgb = uint3(round(saturate(c0.rgb) * 255.0));
+            g_PackStats.InterlockedAdd(16u, sRgb.r);
+            g_PackStats.InterlockedAdd(20u, sRgb.g);
+            g_PackStats.InterlockedAdd(24u, sRgb.b);
+            g_PackStats.InterlockedAdd(28u, 1u);
+        }
+    }
 }

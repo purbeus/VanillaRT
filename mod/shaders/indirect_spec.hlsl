@@ -224,25 +224,18 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     } else if (dimId == 2u) {
         stochIrr += float3(0.010, 0.005, 0.020) * (0.45 * g_WaterTuningB.w) * biomeAmb;
     } else {
-        // Subtle per-biome cave/overhang ambient floor modulation (1.0 = neutral) + outdoor sky-hemisphere bounce:
-        // Ensures shaded vertical grass/dirt steps AND shadowed outdoor grass hollows receive balanced cool-sky GI
-        // bounce instead of crushing to pure pitch black!
+        // Subtle per-biome cave/overhang ambient floor modulation (1.0 = neutral) + modest outdoor vertical sky bounce
+        // (artificial upward hollow floor pruned now that real foliage shadow transmission + soft sun penumbra handle grass shadows physically).
         float3 baseAmb = float3(0.004, 0.005, 0.006) * g_WaterTuningB.w * biomeAmb;
         float  effVertSky = max(skyVis, skyExposed ? 0.65 : 0.0);
-        if (!isFoliage && effVertSky > 0.10) {
+        if (!isFoliage && abs(N.y) < 0.35 && effVertSky > 0.14) {
             float dayVert  = smoothstep(-0.06, 0.20, g_SunRadiance.w);
             float rainVert = saturate(g_SkyZenith.w);
             float3 vertSky = lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.35) * (1.0 - 0.32 * rainVert);
-            if (abs(N.y) < 0.35) {
-                float3 warmGnd   = g_SunRadiance.rgb * (0.075 * dayVert * (1.0 - 0.72 * rainVert));
-                float  vertW     = smoothstep(0.10, 0.38, effVertSky) * (1.0 - smoothstep(0.15, 0.35, abs(N.y)));
-                float3 vertFloor = (vertSky * lerp(0.14, 0.34, dayVert) + warmGnd) * vertW;
-                stochIrr = max(stochIrr, vertFloor);
-            } else if (N.y >= 0.35 && effVertSky > 0.18) {
-                float  hollowW     = smoothstep(0.18, 0.55, effVertSky);
-                float3 hollowFloor = vertSky * (lerp(0.08, 0.18, dayVert) * hollowW);
-                stochIrr = max(stochIrr, hollowFloor);
-            }
+            float3 warmGnd = g_SunRadiance.rgb * (0.045 * dayVert * (1.0 - 0.72 * rainVert));
+            float  vertW   = smoothstep(0.14, 0.42, effVertSky) * (1.0 - smoothstep(0.15, 0.35, abs(N.y)));
+            float3 vertFloor = (vertSky * lerp(0.08, 0.18, dayVert) + warmGnd) * vertW;
+            stochIrr = max(stochIrr, vertFloor);
         }
         stochIrr += baseAmb;
     }

@@ -307,7 +307,16 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
     return cloudCol;
 }
 
-float3 EvaluateBlockyCloudsEx(float3 rayDir, float3 sunDir, float rainStrength, float sssScale, float crushLevels, out float outAlpha) {
+float3 EvaluateBlockyCloudsExWithDist(
+    float3 rayDir,
+    float3 sunDir,
+    float  rainStrength,
+    float  sssScale,
+    float  crushLevels,
+    out float outAlpha,
+    out float outHitT
+) {
+    outHitT = 1e9;
 #ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     if (g_BiomeSkyHorizonTint.w > 0.5) { outAlpha = 0.0; return float3(0.0, 0.0, 0.0); }
     float cov1   = saturate(g_BiomeCloudParams.x);
@@ -366,7 +375,15 @@ float3 EvaluateBlockyCloudsEx(float3 rayDir, float3 sunDir, float rainStrength, 
     float3 nC = (tL <= tH) ? cL : cH, fC = (tL <= tH) ? cH : cL;
     float  nA = (tL <= tH) ? aL : aH, fA = (tL <= tH) ? aH : aL;
     outAlpha = nA + fA * (1.0 - nA);
+    if (aL > 0.05 && aH > 0.05) outHitT = min(tL, tH);
+    else if (aL > 0.05)         outHitT = tL;
+    else if (aH > 0.05)         outHitT = tH;
     return (outAlpha > 1e-4) ? ((nC * nA + fC * fA * (1.0 - nA)) * rcp(outAlpha)) : float3(0, 0, 0);
+}
+
+float3 EvaluateBlockyCloudsEx(float3 rayDir, float3 sunDir, float rainStrength, float sssScale, float crushLevels, out float outAlpha) {
+    float dummyHitT = 1e9;
+    return EvaluateBlockyCloudsExWithDist(rayDir, sunDir, rainStrength, sssScale, crushLevels, outAlpha, dummyHitT);
 }
 
 float3 EvaluateBlockyClouds(float3 rayDir, float3 sunDir, float rainStrength, float sssScale, out float outAlpha) {

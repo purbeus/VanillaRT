@@ -98,11 +98,23 @@ void CreateRdTex3DSRV(ID3D12Device* dev, ID3D12Resource* res, DXGI_FORMAT fmt, D
 &
 d, dst);
 }
+void CreateRdRawBufUAV(ID3D12Device* dev, ID3D12Resource* res, uint32_t numUint32, D3D12_CPU_DESCRIPTOR_HANDLE dst) {
+    D3D12_UNORDERED_ACCESS_VIEW_DESC d{};
+    d.Format              = DXGI_FORMAT_R32_TYPELESS;
+    d.ViewDimension       = D3D12_UAV_DIMENSION_BUFFER;
+    d.Buffer.FirstElement = 0u;
+    d.Buffer.NumElements  = numUint32;
+    d.Buffer.Flags        = D3D12_BUFFER_UAV_FLAG_RAW;
+    dev->CreateUnorderedAccessView(res, nullptr, &d, dst);
+}
+
 struct PendingVoxelBlockIds { int32_t cx = 0, cy = 0, cz = 0; uint8_t data[4096]{}; };
 std::mutex                       g_VoxelIdMutex;
 std::deque<PendingVoxelBlockIds> g_VoxelIdQueue;
 std::atomic<bool>                g_VoxelGpuClearPending{ false };
 std::atomic<ID3D12Resource*>     g_ActiveVoxelBlockIdTexPtr{ nullptr };
+std::atomic<uint32_t>            g_LivePackGrassRgb24{ 0u };
+std::atomic<uint32_t>            g_LivePackFoliageRgb24{ 0u };
 } // namespace
 void RenderDragonUnpackPass::SubmitVoxelBlockIdSubchunk(int32_t cx, int32_t cy, int32_t cz, const uint8_t ids4096[4096]) noexcept {
     if (ids4096 == nullptr) return;
@@ -115,6 +127,13 @@ void RenderDragonUnpackPass::ClearVoxelBlockIdVolume() noexcept {
     std::lock_guard<std::mutex> lk(g_VoxelIdMutex);
     g_VoxelIdQueue.clear();
     g_VoxelGpuClearPending.store(true, std::memory_order_release);
+    g_LivePackGrassRgb24.store(0u, std::memory_order_release);
+    g_LivePackFoliageRgb24.store(0u, std::memory_order_release);
+}
+bool RenderDragonUnpackPass::TryGetLivePackColors(uint32_t& outGrassRgb24, uint32_t& outFoliageRgb24) noexcept {
+    outGrassRgb24   = g_LivePackGrassRgb24.load(std::memory_order_acquire);
+    outFoliageRgb24 = g_LivePackFoliageRgb24.load(std::memory_order_acquire);
+    return (outGrassRgb24 != 0u) || (outFoliageRgb24 != 0u);
 }
 
 bool RenderDragonUnpackPass::Initialize(ID3D12Device* device) {
@@ -137,7 +156,7 @@ bool RenderDragonUnpackPass::Initialize(ID3D12Device* device) {
 
     D3D12_DESCRIPTOR_RANGE uavRange{};
     uavRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-    uavRange.NumDescriptors                    = 5u; // u0..u4
+    uavRange.NumDescriptors                    = 6u; // u0..u5
     uavRange.BaseShaderRegister                = 0u;
     uavRange.RegisterSpace                     = 0u;
     uavRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
@@ -218,6 +237,43 @@ bool RenderDragonUnpackPass::Initialize(ID3D12Device* device) {
     const uint64_t voxelUpTotal = static_cast<uint64_t>(kFrameSlots) * kMaxVoxelCopiesPerFrame * kVoxelSubchunkUploadB;
     if (FAILED(mDevice->CreateCommittedResource(&defHp, D3D12_HEAP_FLAG_NONE, &vDesc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&mVoxelBlockIdTex))) ||
         !CreateRdUploadBuf(mDevice.Get(), voxelUpTotal, mVoxelUploadBuf)) { Shutdown(); return false; }
+
+    // 32-byte GPU live pack albedo accumulator + 192-byte zero-stall ring readback (0 extra render targets)
+    {
+        D3D12_RESOURCE_DESC psDesc{};
+        psDesc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+        psDesc.Width            = kPackStatsBytes;
+        psDesc.Height           = 1u;
+        psDesc.DepthOrArraySize = 1u;
+        psDesc.MipLevels        = 1u;
+        psDesc.SampleDesc.Count = 1u;
+        psDesc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        psDesc.Flags            = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        D3D12_HEAP_PROPERTIES rbHp{}; rbHp.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC rbDesc = psDesc;
+        rbDesc.Width = static_cast<uint64_t>(kFrameSlots) * kPackStatsBytes;
+        rbDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+        if (FAILED(mDevice->CreateCommittedResource(&defHp, D3D12_HEAP_FLAG_NONE, &psDesc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&mPackStatsGpu))) ||
+            !CreateRdUploadBuf(mDevice.Get(), kPackStatsBytes, mPackStatsZeroUpload) ||
+            FAILED(mDevice->CreateCommittedResource(&rbHp, D3D12_HEAP_FLAG_NONE, &rbDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&mPackStatsReadback)))) {
+            Shutdown();
+            return false;
+        }
+        void* zPtr = nullptr;
+        const D3D12_RANGE zEmpty{ 0u, 0u };
+        if (SUCCEEDED(mPackStatsZeroUpload->Map(0u, &zEmpty, &zPtr)) && zPtr != nullptr) {
+            std::memset(zPtr, 0, kPackStatsBytes);
+            mPackStatsZeroUpload->Unmap(0u, nullptr);
+        }
+        const D3D12_RANGE rbFull{ 0u, static_cast<SIZE_T>(kFrameSlots) * kPackStatsBytes };
+        void* rbPtr = nullptr;
+        if (FAILED(mPackStatsReadback->Map(0u, &rbFull, &rbPtr))) {
+            Shutdown();
+            return false;
+        }
+        mMappedPackReadback = static_cast<const uint32_t*>(rbPtr);
+    }
+
     const D3D12_RANGE emptyRead{ 0u, 0u };
     if (FAILED(mCameraCbUpload->Map(0u, &emptyRead, reinterpret_cast<void**>(&mMappedCameraCb))) ||
         FAILED(mEntityBoxUpload->Map(0u, &emptyRead, reinterpret_cast<void**>(&mMappedEntityBox))) ||
@@ -228,6 +284,9 @@ bool RenderDragonUnpackPass::Initialize(ID3D12Device* device) {
 
     mDescriptorSize = mDevice->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     mSlotCursor     = 0u;
+    mPackSampleTick = 0u;
+    mPackReadSlot   = 0u;
+    mPackHasPending = false;
     mInitialized    = true;
     g_ActiveVoxelBlockIdTexPtr.store(mVoxelBlockIdTex.Get(), std::memory_order_release);
     return true;
@@ -246,6 +305,16 @@ void RenderDragonUnpackPass::Shutdown() noexcept {
         mEntityBoxUpload->Unmap(0u, nullptr);
         mMappedEntityBox = nullptr;
     }
+    if (mPackStatsReadback && mMappedPackReadback != nullptr) {
+        mPackStatsReadback->Unmap(0u, nullptr);
+        mMappedPackReadback = nullptr;
+    }
+    mPackStatsReadback.Reset();
+    mPackStatsZeroUpload.Reset();
+    mPackStatsGpu.Reset();
+    mPackSampleTick = 0u;
+    mPackReadSlot   = 0u;
+    mPackHasPending = false;
     if (mVoxelUploadBuf && mMappedVoxelUp != nullptr) { mVoxelUploadBuf->Unmap(0u, nullptr); mMappedVoxelUp = nullptr; }     g_ActiveVoxelBlockIdTexPtr.store(nullptr, std::memory_order_release); mVoxelUploadBuf.Reset(); mVoxelBlockIdTex.Reset();     mEntityBoxUpload.Reset();
     mCameraCbUpload.Reset();
     mDescriptorHeap.Reset();
@@ -431,6 +500,48 @@ void RenderDragonUnpackPass::Dispatch(
     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor3(), DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(9u));
     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledColor4(), DXGI_FORMAT_R16G16_FLOAT,       cpuAt(10u));
     CreateRdTex2DUAV(mDevice.Get(), stateTracker.ScaledDepth(),  DXGI_FORMAT_R32_FLOAT,          cpuAt(11u));
+    CreateRdRawBufUAV(mDevice.Get(), mPackStatsGpu.Get(),        8u,                             cpuAt(12u));
+
+    const bool doPackSample = (mPackStatsGpu && mPackStatsZeroUpload && mPackStatsReadback && mMappedPackReadback != nullptr) &&
+                              ((mPackSampleTick++ % 30u) == 0u);
+    if (doPackSample) {
+        // Harvest previous sample (>= 30 frames old -> guaranteed GPU-finished, 0.00ms stall!)
+        if (mPackHasPending) {
+            const uint32_t* d = mMappedPackReadback + static_cast<size_t>(mPackReadSlot) * 8u;
+            auto updateEma = [](std::atomic<uint32_t>& dst, uint32_t sumR, uint32_t sumG, uint32_t sumB, uint32_t cnt) noexcept {
+                if (cnt < 24u) return;
+                const uint32_t nr = std::min(sumR / cnt, 255u);
+                const uint32_t ng = std::min(sumG / cnt, 255u);
+                const uint32_t nb = std::min(sumB / cnt, 255u);
+                const uint32_t prev = dst.load(std::memory_order_relaxed);
+                if (prev == 0u) {
+                    dst.store((nr << 16u) | (ng << 8u) | nb, std::memory_order_release);
+                } else {
+                    const uint32_t pr = (prev >> 16u) & 255u;
+                    const uint32_t pg = (prev >> 8u)  & 255u;
+                    const uint32_t pb =  prev         & 255u;
+                    const uint32_t mr = (pr * 3u + nr + 2u) >> 2u;
+                    const uint32_t mg = (pg * 3u + ng + 2u) >> 2u;
+                    const uint32_t mb = (pb * 3u + nb + 2u) >> 2u;
+                    dst.store((mr << 16u) | (mg << 8u) | mb, std::memory_order_release);
+                }
+            };
+            updateEma(g_LivePackGrassRgb24,   d[0], d[1], d[2], d[3]);
+            updateEma(g_LivePackFoliageRgb24, d[4], d[5], d[6], d[7]);
+        }
+        // Zero 32-byte accumulator before this frame's unpack dispatch
+        D3D12_RESOURCE_BARRIER zPre{};
+        zPre.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        zPre.Transition.pResource   = mPackStatsGpu.Get();
+        zPre.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        zPre.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        zPre.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
+        cmdList->ResourceBarrier(1u, &zPre);
+        cmdList->CopyBufferRegion(mPackStatsGpu.Get(), 0ull, mPackStatsZeroUpload.Get(), 0ull, kPackStatsBytes);
+        std::swap(zPre.Transition.StateBefore, zPre.Transition.StateAfter);
+        cmdList->ResourceBarrier(1u, &zPre);
+    }
+
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() }; cmdList->SetDescriptorHeaps(1u, heaps);
     cmdList->SetComputeRootSignature(mRootSignature.Get()); cmdList->SetPipelineState(mPipelineState.Get());
     const uint32_t dims[4] = { srcWidth, srcHeight, dstWidth, dstHeight };
@@ -438,6 +549,25 @@ void RenderDragonUnpackPass::Dispatch(
     cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u)); cmdList->SetComputeRootDescriptorTable(3u, gpuAt(7u));
 
     cmdList->Dispatch((dstWidth + 7u) / 8u, (dstHeight + 7u) / 8u, 1u);
+
+    if (doPackSample) {
+        D3D12_RESOURCE_BARRIER rbPre{};
+        rbPre.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        rbPre.Transition.pResource   = mPackStatsGpu.Get();
+        rbPre.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        rbPre.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        rbPre.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        cmdList->ResourceBarrier(1u, &rbPre);
+        cmdList->CopyBufferRegion(
+            mPackStatsReadback.Get(),
+            static_cast<uint64_t>(slot) * kPackStatsBytes,
+            mPackStatsGpu.Get(), 0ull, kPackStatsBytes
+        );
+        std::swap(rbPre.Transition.StateBefore, rbPre.Transition.StateAfter);
+        cmdList->ResourceBarrier(1u, &rbPre);
+        mPackReadSlot   = slot;
+        mPackHasPending = true;
+    }
 }
 
 void RenderDragonUnpackPass::DispatchTranslucent(
@@ -503,6 +633,9 @@ void RenderDragonUnpackPass::DispatchTranslucent(
     CreateRdTex2DSRV(mDevice.Get(), opaqueDepthCopy,       opqSrvFmt,                      cpuAt(6u));
     CreateRdTex2DUAV(mDevice.Get(), outC6,                 outC6->GetDesc().Format,        cpuAt(7u));
     CreateRdTex2DUAV(mDevice.Get(), outC7,                 outC7->GetDesc().Format,        cpuAt(8u));
+    if (mPackStatsGpu) {
+        CreateRdRawBufUAV(mDevice.Get(), mPackStatsGpu.Get(), 8u, cpuAt(12u));
+    }
     ID3D12DescriptorHeap* heaps[] = { mDescriptorHeap.Get() }; cmdList->SetDescriptorHeaps(1u, heaps);
     cmdList->SetComputeRootSignature(mRootSignature.Get()); cmdList->SetPipelineState(mTransPipelineState.Get());
     const uint32_t dims[4] = { width, height, width, height };

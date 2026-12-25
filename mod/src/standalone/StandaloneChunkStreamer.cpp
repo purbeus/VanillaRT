@@ -1496,7 +1496,7 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
             ((group & 7u) << 24u);
     }
 
-    auto classifyIpbr = [&]() noexcept -> uint8_t {         if (isWaterBlk) return 2u; if ((has("end_portal") && !has("end_portal_frame")) || has("end_gateway")) return 56u; if (has("portal")) return 4u; if (has("tinted_glass")) return 52u; if (has("slime") || has("honey_block")) return 53u; if (has("glass") || has("ice")) return 3u; if (has("frog_spawn") || ((isTrueFoliageCutout || has("leaves") || has("azalea") || has("fern") || has("flower") || has("sapling") || has("kelp") || has("seagrass") || has("moss_carpet")) && !has("with_berries") && !has("glow_berries"))) return 1u;         if (has("rail")) return 29u;         if (has("iron_ore")) return 40u; if (has("nether_gold_ore")) return 48u; if (has("gold_ore")) return 41u;         if (has("copper_ore")) return 42u; if (has("redstone_ore")) return 43u; if (has("lapis_ore")) return 44u;         if (has("emerald_ore")) return 45u; if (has("diamond_ore")) return 46u; if (has("quartz_ore")) return 47u;         if (has("gilded_blackstone")) return 49u; if (has("ancient_debris")) return 50u;         if (has("redstone_block")) return 33u; if (has("lapis_block")) return 34u; if (has("emerald_block")) return 35u;         if (has("amethyst_cluster") || has("amethyst_bud")) return 36u; if (has("glow_lichen")) return 37u;         if (has("enchanting_table") || has("sculk")) return 11u; if (has("dragon_egg")) return 59u; if (has("chorus_flower")) return 12u;         if (has("end_portal_frame") || has("ender_chest") || has("firefly_bush") || has("eyeblossom")) return 13u;         if (has("candle")) return 14u; if (has("crying_obsidian") || has("respawn_anchor")) return 15u;         if (has("brewing_stand")) return 26u; if (has("magma") || has("lava_cauldron") || has("with_berries") || has("glow_berries")) return 16u;         if (has("redstone_torch") || has("powered_repeater") || has("powered_comparator")) return 17u;         if (has("lit_furnace") || has("lit_blast_furnace") || has("lit_smoker") || has("end_rod")) return 18u;         if (isExtinguishedCampfire) return 38u; if (typeName == "minecraft:soul_fire") return 58u; if (typeName == "minecraft:fire") return 57u; if (has("soul_torch") || has("soul_lantern") || has("soul_campfire")) return 19u;         if (has("torch") || has("campfire") || has("jack_o_lantern") || has("lit_pumpkin")) return 20u;         if (has("sea_lantern") || has("conduit") || has("sea_pickle")) return 24u;         if (isCopperBulb) { if (!isLitCopperBulb) return 30u; return (has("weathered_copper_bulb") || has("oxidized_copper_bulb")) ? 54u : 55u; }         if (has("lantern") || has("ochre_froglight") || has("creaking_heart")) return 21u;         if (has("glowstone") || has("redstone_lamp") || has("shroomlight")) return 22u;         if (has("verdant_froglight") || has("pearlescent_froglight")) return 23u; if (has("lava") || has("beacon")) return 25u;         if (has("grate") || has("mob_spawner") || has("trial_spawner") || has("vault")) return 28u;         if (has("iron_block") || has("gold_block") || has("netherite") || has("copper") || has("lightning_rod") || has("raw_iron") || has("raw_gold") || has("anvil") || has("cauldron") || has("hopper") || has("chain") || has("_bars") || has("iron_door") || has("iron_trapdoor") || has("pressure_plate") || has("rail") || has("bell") || has("lodestone") || has("heavy_core") || has("smithing_table") || has("blast_furnace")) return 30u;         if (has("diamond_block") || has("quartz") || has("prismarine") || has("amethyst_block") || has("budding_amethyst")) return 31u;         if (has("polished_") || has("smooth_stone") || has("chiseled_") || has("deepslate_brick") || has("deepslate_tile") || has("reinforced_deepslate") || has("blackstone") || has("smooth_basalt") || has("tuff_brick") || has("obsidian") || has("purpur") || has("glazed_terracotta") || has("stone_block_slab")) return 32u;         if (has("planks") || has("_log") || has("_wood") || has("wooden_") || has("barrel") || has("bookshelf") || has("crafting_table") || has("lectern") || has("composter") || has("note_block") || has("jukebox") || has("chest") || has("oak_") || has("spruce_") || has("birch_") || has("jungle_") || has("acacia_") || has("mangrove_") || has("cherry_") || has("bamboo_") || has("crimson_") || has("warped_")) return 38u;         if (has("wool") || has("carpet") || has("concrete") || has("terracotta") || has("hardened_clay") || has("dirt") || has("podzol") || has("mycelium") || has("grass_block") || has("_path") || has("farmland") || has("mud") || has("moss_block") || has("sand") || has("gravel") || has("clay") || has("snow") || has("hay_block") || has("sponge") || has("netherrack") || has("end_stone")) return 39u;         if (has("banner")) return 0u;         if (has("grass")) return 1u;         return (info.voxelClass != 0u) ? 51u : 0u;     };     info.ipbrClass = classifyIpbr();
+    auto classifyIpbr = [&]() noexcept -> uint8_t {         if (isWaterBlk) return 2u; if ((has("end_portal") && !has("end_portal_frame")) || has("end_gateway")) return 56u; if (has("portal")) return 4u; if (has("tinted_glass")) return 52u; if (has("slime") || has("honey_block")) return 53u; if (has("glass") || has("ice")) return 3u; if (has("frog_spawn") || ((isTrueFoliageCutout || has("leaves") || has("azalea") || has("fern") || has("flower") || has("sapling") || has("kelp") || has("seagrass") || has("moss_carpet")) && !has("with_berries") && !has("glow_berries"))) return 1u;         if (has("rail")) return 29u;         if (has("iron_ore")) return 40u; if (has("nether_gold_ore")) return 48u; if (has("gold_ore")) return 41u;         if (has("copper_ore")) return 42u; if (has("redstone_ore")) return 43u; if (has("lapis_ore")) return 44u;         if (has("emerald_ore")) return 45u; if (has("diamond_ore")) return 46u; if (has("quartz_ore")) return 47u;         if (has("gilded_blackstone")) return 49u; if (has("ancient_debris")) return 50u;         if (has("redstone_block")) return 33u; if (has("lapis_block")) return 34u; if (has("emerald_block")) return 35u;         if (has("amethyst_cluster") || has("amethyst_bud")) return 36u; if (has("glow_lichen")) return 37u;         if (has("enchanting_table") || has("sculk")) return 11u; if (has("dragon_egg")) return 59u; if (has("chorus_flower")) return 12u;         if (has("end_portal_frame") || has("ender_chest") || has("firefly_bush") || has("eyeblossom")) return 13u;         if (has("candle")) return 14u; if (has("crying_obsidian") || has("respawn_anchor")) return 15u;         if (has("brewing_stand")) return 26u; if (has("magma") || has("lava_cauldron") || has("with_berries") || has("glow_berries")) return 16u;         if (has("redstone_torch") || has("powered_repeater") || has("powered_comparator")) return 17u;         if (has("lit_furnace") || has("lit_blast_furnace") || has("lit_smoker") || has("end_rod")) return 18u;         if (isExtinguishedCampfire) return 38u; if (typeName == "minecraft:soul_fire") return 58u; if (typeName == "minecraft:fire") return 57u; if (has("soul_torch") || has("soul_lantern") || has("soul_campfire")) return 19u;         if (has("torch") || has("campfire") || has("jack_o_lantern") || has("lit_pumpkin")) return 20u;         if (has("sea_lantern") || has("conduit") || has("sea_pickle")) return 24u;         if (isCopperBulb) { if (!isLitCopperBulb) return 30u; return (has("weathered_copper_bulb") || has("oxidized_copper_bulb")) ? 54u : 55u; }         if (has("lantern") || has("ochre_froglight") || has("creaking_heart")) return 21u;         if (has("glowstone") || has("redstone_lamp") || has("shroomlight")) return 22u;         if (has("verdant_froglight") || has("pearlescent_froglight")) return 23u; if (has("lava") || has("beacon")) return 25u;         if (has("grate") || has("mob_spawner") || has("trial_spawner") || has("vault")) return 28u;         if (has("iron_block") || has("gold_block") || has("netherite") || has("copper") || has("lightning_rod") || has("raw_iron") || has("raw_gold") || has("anvil") || has("cauldron") || has("hopper") || has("chain") || has("_bars") || has("iron_door") || has("iron_trapdoor") || has("pressure_plate") || has("rail") || has("bell") || has("lodestone") || has("heavy_core") || has("smithing_table") || has("blast_furnace")) return 30u;         if (has("diamond_block") || has("quartz") || has("prismarine") || has("amethyst_block") || has("budding_amethyst")) return 31u;         if (has("polished_") || has("smooth_stone") || has("chiseled_") || has("deepslate_brick") || has("deepslate_tile") || has("reinforced_deepslate") || has("blackstone") || has("smooth_basalt") || has("tuff_brick") || has("obsidian") || has("purpur") || has("glazed_terracotta") || has("stone_block_slab")) return 32u;         if (has("planks") || has("_log") || has("_wood") || has("wooden_") || has("barrel") || has("bookshelf") || has("crafting_table") || has("lectern") || has("composter") || has("note_block") || has("jukebox") || has("chest") || has("oak_") || has("spruce_") || has("birch_") || has("jungle_") || has("acacia_") || has("mangrove_") || has("cherry_") || has("bamboo_") || has("crimson_") || has("warped_")) return 38u;         if (has("grass_block")) return 60u;         if (has("wool") || has("carpet") || has("concrete") || has("terracotta") || has("hardened_clay") || has("dirt") || has("podzol") || has("mycelium") || has("_path") || has("farmland") || has("mud") || has("moss_block") || has("sand") || has("gravel") || has("clay") || has("snow") || has("hay_block") || has("sponge") || has("netherrack") || has("end_stone")) return 39u;         if (has("banner")) return 0u;         if (has("grass")) return 1u;         return (info.voxelClass != 0u) ? 51u : 0u;     };     info.ipbrClass = classifyIpbr();
     // Query active resource-pack RGB24 once per unique Block* so DXR TLAS GI bounces & reflections match custom packs 1:1!
     if (info.voxelClass != 0u && info.voxelClass != 3u && info.voxelClass != 5u &&
         hostV2 != nullptr && hostV2->QueryBlockVisualByName != nullptr && nameLen > 0u) {
@@ -2581,13 +2581,17 @@ struct LiveLodBlockVisual {
 
 thread_local std::unordered_map<const void*, LiveLodBlockVisual> g_LiveLodBlockCache;
 thread_local uint64_t                                            g_LiveLodBlockCacheEpoch = 0ull;
+thread_local uint32_t                                            g_LiveLodBlockPackEpoch  = 0u;
 
 LiveLodBlockVisual ClassifyBlockForLiveLod(const void* blkPtr, const BedrockStructOffsets& st) noexcept {
     if (blkPtr == nullptr) return {};
+    const BedrockHostApiV2* hostV2 = QueryHostApiV2Streamer();
+    const uint32_t curPackEp = (hostV2 != nullptr && hostV2->GetBlockVisualEpoch != nullptr) ? hostV2->GetBlockVisualEpoch() : 0u;
     const uint64_t ep = g_BlockCacheEpoch.load(std::memory_order_acquire);
-    if (g_LiveLodBlockCacheEpoch != ep) {
+    if (g_LiveLodBlockCacheEpoch != ep || g_LiveLodBlockPackEpoch != curPackEp) {
         g_LiveLodBlockCache.clear();
         g_LiveLodBlockCacheEpoch = ep;
+        g_LiveLodBlockPackEpoch  = curPackEp;
     }
     if (auto it = g_LiveLodBlockCache.find(blkPtr); it != g_LiveLodBlockCache.end()) {
         return it->second;
@@ -2612,7 +2616,29 @@ LiveLodBlockVisual ClassifyBlockForLiveLod(const void* blkPtr, const BedrockStru
     constexpr uint8_t G = BEDROCK_LOD_LIVE_COL_FLAG_GRASS_SIDE;
 
     auto has = [&](std::string_view sub) noexcept { return fn.find(sub) != std::string_view::npos; };
-    auto storeAndReturn = [&](const LiveLodBlockVisual& res) noexcept {
+    auto storeAndReturn = [&](LiveLodBlockVisual res) noexcept {
+        // Layer active resource-pack RGB24 & pre-colored leaf/block textures from BedrockInjector BlockVisualRegistry!
+        // Preserves pre-colored textures (e.g. Autumn Forest red/orange/gold leaves, custom terracotta/stone/wood)
+        // in live chunk capture so LivePatchLoop never overwrites custom pack colors with vanilla green!
+        if (res.specialKind == 0u && (res.flags & S) != 0u && (res.flags & W) == 0u &&
+            hostV2 != nullptr && hostV2->QueryBlockVisualByName != nullptr && nameLen > 0u) {
+            BedrockHostBlockVisualV2 packVis{};
+            if (hostV2->QueryBlockVisualByName(nameBuf, &packVis) != 0 && packVis.valid != 0u && packVis.topRgb24 != 0u) {
+                const uint8_t pr = static_cast<uint8_t>((packVis.topRgb24 >> 16u) & 0xFFu);
+                const uint8_t pg = static_cast<uint8_t>((packVis.topRgb24 >> 8u)  & 0xFFu);
+                const uint8_t pb = static_cast<uint8_t>( packVis.topRgb24         & 0xFFu);
+                if (packVis.tintMode == 0u) {
+                    res.r        = pr;
+                    res.g        = pg;
+                    res.b        = pb;
+                    res.tintMode = 0u; // Pre-colored pack texture: do NOT overwrite with vanilla biome colormap!
+                } else if (res.tintMode == 0u) {
+                    res.r = pr;
+                    res.g = pg;
+                    res.b = pb;
+                }
+            }
+        }
         if (g_LiveLodBlockCache.size() > 8192u) g_LiveLodBlockCache.clear();
         g_LiveLodBlockCache.emplace(blkPtr, res);
         return res;
@@ -2945,6 +2971,11 @@ bool CaptureLiveLodChunkSnapshot(
     const int32_t bioSampleY = std::clamp(maxSub * 16, -64, 319);
     TryReadChunk3dBiomeQuartsSafe(lc.get(), st, bioSampleY, biomeQuarts);
 
+    // Universal Encrypted-Pack Fallback: sample live GPU-rendered grass & foliage sRGB from RenderDragonUnpackPass
+    // (works even for AES-encrypted Marketplace packs like Actions & Stuff on Realms!).
+    uint32_t livePackGrassRgb = 0u, livePackFolRgb = 0u;
+    dxr::RenderDragonUnpackPass::TryGetLivePackColors(livePackGrassRgb, livePackFolRgb);
+
     outSnap.structSize   = sizeof(BedrockLodLiveChunkV1);
     outSnap.chunkX       = cx;
     outSnap.chunkZ       = cz;
@@ -3078,6 +3109,23 @@ bool CaptureLiveLodChunkSnapshot(
                     uint8_t sr = bv.r, sg = bv.g, sb = bv.b;
                     if (bv.tintMode != 0u) {
                         ApplyLiveBiomeTint(bPal, bv.tintMode, sr, sg, sb);
+                        // Universal Encrypted-Pack Override: if live GPU-rendered grass/foliage deviates significantly
+                        // from vanilla biome tint (e.g. encrypted Actions & Stuff lime-yellow grass), match live pack!
+                        const uint32_t liveRgb = (bv.tintMode == 1u) ? livePackGrassRgb
+                                               : ((bv.tintMode == 2u) ? livePackFolRgb : 0u);
+                        if (liveRgb != 0u) {
+                            const int lr = static_cast<int>((liveRgb >> 16u) & 0xFFu);
+                            const int lg = static_cast<int>((liveRgb >> 8u)  & 0xFFu);
+                            const int lb = static_cast<int>( liveRgb         & 0xFFu);
+                            const int diff = std::abs(lr - static_cast<int>(sr)) +
+                                             std::abs(lg - static_cast<int>(sg)) +
+                                             std::abs(lb - static_cast<int>(sb));
+                            if (diff > 24) {
+                                sr = static_cast<uint8_t>((lr * 17 + static_cast<int>(sr) * 3 + 10) / 20);
+                                sg = static_cast<uint8_t>((lg * 17 + static_cast<int>(sg) * 3 + 10) / 20);
+                                sb = static_cast<uint8_t>((lb * 17 + static_cast<int>(sb) * 3 + 10) / 20);
+                            }
+                        }
                     }
                     inSpan   = true;
                     inWater  = false;
@@ -3114,7 +3162,13 @@ bool CaptureLiveLodChunkSnapshot(
 
             if (colSpanCount > 0u) {
                 ++validCols;
-                const uint32_t maxKeep = std::min<uint32_t>(colSpanCount, (dimId == 0) ? 6u : 8u);
+                // Always reserve 1 span slot per remaining column so multi-deck airships NEVER exhaust the
+                // 1536-span chunk cap and drop the grounded foundation of later columns!
+                const uint32_t remainingCols = 255u - colIdx;
+                const uint32_t availForCol   = (outSnap.spanCount + remainingCols < BEDROCK_LOD_LIVE_MAX_SPANS)
+                    ? (BEDROCK_LOD_LIVE_MAX_SPANS - outSnap.spanCount - remainingCols)
+                    : 1u;
+                const uint32_t maxKeep = std::min<uint32_t>(colSpanCount, std::min<uint32_t>((dimId == 0) ? 6u : 8u, availForCol));
                 for (uint32_t si = 0u; si < maxKeep && outSnap.spanCount < BEDROCK_LOD_LIVE_MAX_SPANS; ++si) {
                     outSnap.spans[outSnap.spanCount++] = colSpans[si];
                 }
@@ -3642,6 +3696,33 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
     // A1: Throttled live client LevelChunk RAM capture for BedrockLOD (Realms + local, <=6 chunks, <0.25ms/tick)
     // Reusable thread_local buffer prevents stack overflow and eliminates per-chunk heap allocations.
     if (chunkSrc != nullptr && interop::InteropHost::Instance().WantsLiveChunkSnapshots()) {
+        // One-shot per world: once live GPU-rendered encrypted-pack grass/foliage albedo arrives (~1s after world load),
+        // re-queue any chunks captured during the first second so spawn chunks match encrypted packs 1:1 too!
+        const uint64_t curRecapEpoch = mLastWorldResetEpoch + 1ull;
+        if (mLastLivePackRecapEpoch != curRecapEpoch) {
+            uint32_t liveG = 0u, liveF = 0u;
+            if (dxr::RenderDragonUnpackPass::TryGetLivePackColors(liveG, liveF) && (liveG != 0u || liveF != 0u)) {
+                mLastLivePackRecapEpoch = curRecapEpoch;
+                size_t requeued = 0u;
+                {
+                    std::lock_guard<std::mutex> llk(g_LiveLodMutex);
+                    for (const auto& [ck, _] : g_LiveLodSubchunkMask) {
+                        if (requeued >= 192u) break;
+                        if (g_LiveLodQueuedSet.insert(ck).second) {
+                            g_LiveLodQueue.push_back(ck);
+                            ++requeued;
+                        }
+                    }
+                }
+                if (mLogFn != nullptr) {
+                    char lpbuf[192]{};
+                    std::snprintf(lpbuf, sizeof(lpbuf),
+                                  "[LIVE_PACK_COLOR] Locked GPU pack grass=0x%06X foliage=0x%06X (re-queued %zu spawn chunks)",
+                                  liveG, liveF, requeued);
+                    mLogFn(lpbuf);
+                }
+            }
+        }
         LARGE_INTEGER tLod0{};
         QueryPerformanceCounter(&tLod0);
         const int32_t dimId = static_cast<int32_t>(core::SettingsStore::Instance().Telemetry().activeDimensionId);
