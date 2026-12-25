@@ -3,6 +3,85 @@
 #include "dithertracer.hlsli"
 #include "ray_helpers.hlsli"
 #include "sky.hlsli"
+#include "physical_atmosphere.hlsli"
+
+// Fast 8-step exponential heightfield raymarch for distant LOD mountain/forest reflections in native water.
+bool TraceLodWaterReflection(float3 startWorld, float3 R, float3 skyBg, out float3 outRefl) {
+    outRefl = skyBg;
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_LOD_WATER_REFL) == 0u || g_LodAtmoParams.z < 0.5 || R.y <= -0.35) {
+        return false;
+    }
+    float clipSize = max(g_LodClipParams.z, 256.0);
+    float invClip  = rcp(clipSize);
+    float tPrev    = 80.0;
+    float hPrevErr = 1.0;
+    bool  hit      = false;
+    float tHit     = 0.0;
+
+    static const float kSteps[8] = { 96.0, 148.0, 228.0, 350.0, 540.0, 820.0, 1220.0, 1800.0 };
+    [unroll] for (uint s = 0u; s < 8u; ++s) {
+        float  t   = kSteps[s];
+        float3 p   = startWorld + R * t;
+        float2 uv  = (p.xz - g_LodClipParams.xy) * invClip;
+        if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99) break;
+        float  rawH = g_LodHeightClipmap.SampleLevel(g_LinearClamp, uv, 0);
+        if (rawH <= 1e-4) { tPrev = t; continue; }
+        float  mapH = rawH * 1023.0 - 64.0;
+        float  err  = p.y - mapH;
+        if (err <= 0.0) {
+            float fracT = saturate(hPrevErr * rcp(max(hPrevErr - err, 1e-3)));
+            tHit = lerp(tPrev, t, fracT);
+            hit  = true;
+            break;
+        }
+        tPrev    = t;
+        hPrevErr = err;
+    }
+    if (!hit) return false;
+
+    float3 hitW  = startWorld + R * tHit;
+    float2 hitUv = (hitW.xz - g_LodClipParams.xy) * invClip;
+    float4 cTap  = g_LodColorClipmap.SampleLevel(g_LinearClamp, hitUv, 0);
+    if (cTap.a < 0.05) return false;
+
+    float3 alb = cTap.rgb * cTap.rgb; // Fast sRGB -> linear
+    float  sunEl = g_SunRadiance.w;
+    float  dayF  = smoothstep(-0.08, 0.18, sunEl);
+    float  rain  = saturate(g_SkyZenith.w);
+    float3 sunL  = normalize(g_SunDir.xyz);
+    uint   dimId = uint(round(g_BiomeSkyHorizonTint.w));
+    float3 lit   = float3(0.0, 0.0, 0.0);
+    if (dimId == 0u) {
+        float3 skyAmb = max(lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.42), float3(0.004, 0.008, 0.015)) * (1.0 - 0.32 * rain);
+        float  ndl    = saturate(sunL.y * 0.72 + 0.25);
+        lit = alb * (g_SunRadiance.rgb * (ndl * 0.85 * dayF * (1.0 - 0.72 * rain)) + skyAmb * lerp(0.14, 0.58, dayF)) * 0.38;
+        if (cTap.a > 0.68 && cTap.a < 0.82) {
+            lit += alb * lerp(1.6, 0.8, dayF) * 0.38; // Emissive hint
+        }
+    } else if (dimId == 1u) {
+        lit = alb * float3(0.28, 0.10, 0.08) * 0.45;
+    } else {
+        lit = alb * float3(0.22, 0.19, 0.28) * 0.45;
+    }
+
+    // Apply matching aerial fog / physical atmosphere along reflection distance
+    if (dimId == 0u) {
+        float fogStart   = (g_ArtStyleC.x > 1.0) ? max(g_ArtStyleC.z, 48.0) : max(g_FogParams.x, 48.0);
+        float aerialDens = (g_ArtStyleC.x > 1.0) ? (max(g_ArtStyleC.y, 0.0) * clamp(g_BiomeFogParams.w, 0.40, 1.80)) : 0.0008;
+        lit = EvaluatePhysicalAtmosphere(
+            lit, startWorld, hitW, tHit,
+            skyBg, fogStart, aerialDens,
+            sunL, sunEl, g_SunRadiance.rgb, g_SkyZenith.rgb,
+            rain, g_LodAtmoParams.y, g_LodAtmoParams.x, 1.0,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_PHYSICAL_ATMO) != 0u,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_VALLEY_MIST) != 0u,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_ALPENGLOW) != 0u
+        );
+    }
+    float distFade = 1.0 - smoothstep(1300.0, 1800.0, tHit);
+    outRefl = lerp(skyBg, lit, distFade);
+    return true;
+}
 
 float3 F_SchlickT(float cosT, float3 f0) {
     float x = saturate(1.0 - cosT); float x2 = x * x;
@@ -161,6 +240,27 @@ float3 ApplyFogT(float3 col, float3 wPos, float dist, float skyVis) {
     fogCol = lerp(fogCol, fogCol * bFogTint, 0.22 * dayMidW);
     float fogF = 0.0;
     const bool lodUnifiedFog = (g_ArtStyleC.x > 1.0);
+    if (lodUnifiedFog && ((g_CacheFlags & (TEXEL_CACHE_FLAG_PHYSICAL_ATMO | TEXEL_CACHE_FLAG_VALLEY_MIST | TEXEL_CACHE_FLAG_ALPENGLOW)) != 0u)) {
+        float fogStart   = max(g_ArtStyleC.z, 48.0);
+        float aerialDens = ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u)
+            ? (max(g_ArtStyleC.y, 0.0) * clamp(g_BiomeFogParams.w, 0.40, 1.80))
+            : 0.0;
+        float nightMist = saturate((-g_SunRadiance.w - 0.01) / 0.14);
+        if (nightMist > 0.01) {
+            float nmDens = max(aerialDens * 2.0, 0.0018);
+            aerialDens   = lerp(aerialDens, max(aerialDens, nmDens * 0.55), nightMist);
+            fogCol       = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.35 * nightMist);
+        }
+        return EvaluatePhysicalAtmosphere(
+            col, g_CameraPos.xyz, wPos, dist,
+            fogCol, fogStart, aerialDens,
+            normalize(g_SunDir.xyz), g_SunRadiance.w, g_SunRadiance.rgb, g_SkyZenith.rgb,
+            saturate(g_SkyZenith.w), g_LodAtmoParams.y, g_LodAtmoParams.x, outdoor,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_PHYSICAL_ATMO) != 0u,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_VALLEY_MIST) != 0u,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_ALPENGLOW) != 0u
+        );
+    }
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
         if (lodUnifiedFog) {
             float fogStart   = max(g_ArtStyleC.z, 48.0);
@@ -578,7 +678,9 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
                 float3 rAlb = hasAtlas ? rHit.albedo : (rHit.albedo * EvalProcTexelT(rw, rHit.worldNormal));
                 reflCol     = rAlb * ShadeReflHitT(rw, rHit.worldNormal, length(rHit.worldPos), hasAtlas, rSky, rHit.instanceFlags) + DecodeHitEmitT(rHit.instanceFlags);
             } else {
-                reflCol = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss);
+                float3 skyRefl = EvaluateSkyEx(R, true, skySteps, sunsetW, cloudSss);
+                float3 lodRefl;
+                reflCol = TraceLodWaterReflection(snapWorld, R, skyRefl, lodRefl) ? lodRefl : skyRefl;
                 rSky    = 0.95;
             }
             if ((g_SunRadiance.r + g_SunRadiance.g + g_SunRadiance.b) > 1e-4) {

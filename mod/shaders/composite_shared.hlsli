@@ -5,6 +5,7 @@
 #include "brdf.hlsli"
 #include "ray_helpers.hlsli"
 #include "sky.hlsli"
+#include "physical_atmosphere.hlsli"
 
 static const float kBayer4x4[16] = {
     0.0/16.0, 8.0/16.0, 2.0/16.0, 10.0/16.0, 12.0/16.0, 4.0/16.0, 14.0/16.0, 6.0/16.0,
@@ -237,6 +238,27 @@ float3 ApplyOutdoorFog(float3 radiance, float3 worldPos, float distToCam, float 
     fogCol = lerp(fogCol, fogCol * bFogTint, 0.22 * dayMidW);
     float fog = 0.0;
     const bool lodUnifiedFog = (g_ArtStyleC.x > 1.0);
+    if (lodUnifiedFog && ((g_CacheFlags & (TEXEL_CACHE_FLAG_PHYSICAL_ATMO | TEXEL_CACHE_FLAG_VALLEY_MIST | TEXEL_CACHE_FLAG_ALPENGLOW)) != 0u)) {
+        float fogStart   = max(g_ArtStyleC.z, 48.0);
+        float aerialDens = ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u)
+            ? (max(g_ArtStyleC.y, 0.0) * clamp(g_BiomeFogParams.w, 0.40, 1.80))
+            : 0.0;
+        float nightMist = saturate((-g_SunRadiance.w - 0.01) / 0.14);
+        if (nightMist > 0.01) {
+            float nmDens = max(aerialDens * 2.0, 0.0018);
+            aerialDens   = lerp(aerialDens, max(aerialDens, nmDens * 0.55), nightMist);
+            fogCol       = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.35 * nightMist);
+        }
+        return EvaluatePhysicalAtmosphere(
+            radiance, g_CameraPos.xyz, worldPos, distToCam,
+            fogCol, fogStart, aerialDens,
+            normalize(g_SunDir.xyz), g_SunRadiance.w, g_SunRadiance.rgb, g_SkyZenith.rgb,
+            saturate(g_SkyZenith.w), g_LodAtmoParams.y, g_LodAtmoParams.x, outdoor,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_PHYSICAL_ATMO) != 0u,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_VALLEY_MIST) != 0u,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_ALPENGLOW) != 0u
+        );
+    }
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
         if (lodUnifiedFog) {
             // Exact unified exponential aerial perspective (shared fogStart + rainFogBoost + biomeFogScale with FinalPostPass!)

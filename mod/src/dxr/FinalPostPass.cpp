@@ -51,10 +51,15 @@ struct alignas(16) FinalPostCBData {
     float    postArtB[4]{ 0.80f, 0.90f, 1.18f, 0.00f };    // xyz=biomeShadowTint, w=ditherPenumbraStr
     float    postArtC[4]{ 0.80f, 0.85f, 0.75f, 0.00f };    // x=matAwareBevelStr, y=pixelHeatShimmerStr, z=hybridBloomCoreStr, w=reserved
     float    lodParams[4]{ 0.0f, 0.0f, 0.0f, 0.0f };       // x=fadeStart, y=fadeEnd, z=maxLodDist, w=fogDensity
-    float    lodFogColor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };     // rgb=fogColor, a=active
+    float    lodFogColor[4]{ 0.0f, 0.0f, 0.0f, 0.0f };     // rgb=fogColor, a=active(fogStart)
+    float    sunDirAndRain[4]{ 0.35f, 0.85f, 0.38f, 0.0f };// xyz=unit sunDir, w=rainLevel
+    float    sunRadAndMist[4]{ 1.0f, 0.95f, 0.85f, 1.0f }; // rgb=sunRadiance, w=valleyMistStrength
+    float    skyZenithAndHum[4]{ 0.2f, 0.4f, 0.8f, 0.5f }; // rgb=skyZenith, w=biomeHumidity
+    float    lodClipParams[4]{ 0.0f, 0.0f, 4096.0f, 0.0f };// x=clipOriginX, y=clipOriginZ, z=clipSizeBlocks, w=hasClipmap
+    float    lodShadowParams[4]{ 1280.0f, 0.0f, 0.25f, 1.6f }; // x=shadowRadius, y=hasShadowMap, z=timeOfDayNorm, w=sunsetWarmth
 };
-static_assert(sizeof(FinalPostCBData) == 448u, "FinalPostCBData ABI mismatch");
-static_assert(sizeof(FinalPostCBData) <= 512u, "FinalPostCBData must fit within 512-byte CB slice");
+static_assert(sizeof(FinalPostCBData) == 528u, "FinalPostCBData ABI mismatch");
+static_assert(sizeof(FinalPostCBData) <= 768u, "FinalPostCBData must fit within 768-byte CB slice");
 static_assert(sizeof(FinalPostCBData) % 16u == 0u, "FinalPostCBData must be 16-byte aligned");
 
 DXGI_FORMAT ResolveDepthSrvFmt(DXGI_FORMAT fmt) noexcept {
@@ -150,7 +155,7 @@ bool FinalPostPass::Initialize(ID3D12Device* device) {
 
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvRange.NumDescriptors                    = 17u; // t0..t16
+    srvRange.NumDescriptors                    = kSrvCountPerSub; // t0..t18
     srvRange.BaseShaderRegister                = 0u;
     srvRange.RegisterSpace                     = 0u;
     srvRange.OffsetInDescriptorsFromTableStart = 0u;
@@ -380,6 +385,9 @@ void FinalPostPass::Shutdown() noexcept {
     mDescriptorSize = 0u;
     mSlotCursor     = 0u;
     mBlitSlotCursor = 0u;
+    mPrebakedBloomA = nullptr;
+    mPrebakedW      = 0u;
+    mPrebakedH      = 0u;
     mInitialized    = false;
 }
 
@@ -397,6 +405,9 @@ void FinalPostPass::DeferReleaseSizedResources() noexcept {
     mBloomQtrH    = 0u;
     mBloomEighthW = 0u;
     mBloomEighthH = 0u;
+    mPrebakedBloomA = nullptr;
+    mPrebakedW      = 0u;
+    mPrebakedH      = 0u;
 }
 
 bool FinalPostPass::EnsureSizedResources(uint32_t width, uint32_t height) {
@@ -610,6 +621,10 @@ void FinalPostPass::Dispatch(
                          lodOutputs->lodColor != nullptr && lodOutputs->lodLinearDepth != nullptr &&
                          lodOutputs->lodColor->GetDesc().Width == outW && lodOutputs->lodColor->GetDesc().Height == outH &&
                          lodOutputs->lodLinearDepth->GetDesc().Width == outW && lodOutputs->lodLinearDepth->GetDesc().Height == outH);
+    const bool hasLodClip = hasLod && (lodOutputs->structSize >= sizeof(BedrockLodOutputsV1)) &&
+                            (lodOutputs->heightClipmapTex != nullptr) && (lodOutputs->clipSizeBlocks > 64.0f);
+    const bool hasLodShad = hasLod && (lodOutputs->structSize >= sizeof(BedrockLodOutputsV1)) &&
+                            (lodOutputs->distantShadowMapTex != nullptr);
     cb.flags =
         ((!smoothPt && settings.lightingPipeline == 0 && settings.enablePostDlssSnap) ? (1u << 0) : 0u) |
         ((!smoothPt && settings.enableGeneratedNormals) ? (1u << 1) : 0u) |
@@ -624,7 +639,12 @@ void FinalPostPass::Dispatch(
         ((!smoothPt && settings.enableHueShift && settings.hueShiftStrength > 0.005f) ? (1u << 13) : 0u) |
         ((static_cast<uint32_t>(std::clamp(settings.hueShiftStrength * 127.5f + 0.5f, 0.0f, 255.0f)) & 0xFFu) << 14u) |
         ((nativeAlbedoInput != nullptr && nativeDepthInput != nullptr && nativeAlbedoInput->GetDesc().Width == outW && nativeAlbedoInput->GetDesc().Height == outH && nativeDepthInput->GetDesc().Width == outW && nativeDepthInput->GetDesc().Height == outH) ? (1u << 22) : 0u) |
-        (hasLod ? (1u << 23) : 0u);
+        (hasLod ? (1u << 23) : 0u) |
+        ((hasLod && settings.lodEdgeDecontaminate) ? abi::kFinalPostFlagLodEdgeDecontam : 0u) |
+        ((hasLod && settings.enablePhysicalAtmosphere) ? abi::kFinalPostFlagPhysicalAtmo : 0u) |
+        ((hasLod && settings.enableValleyMist) ? abi::kFinalPostFlagValleyMist : 0u) |
+        ((hasLod && settings.enableAlpenglow) ? abi::kFinalPostFlagAlpenglow : 0u) |
+        ((hasLod && settings.enableLodGodrays && hasLodClip) ? abi::kFinalPostFlagLodGodrays : 0u);
     cb.bloomQuality       = static_cast<uint32_t>(std::clamp(settings.bloomQuality, 0, 2));
     cb.debugView          = static_cast<uint32_t>(std::clamp(settings.debugView, 0, 7));
     cb.eyeMedium          = static_cast<uint32_t>(std::clamp(eyeMedium, 0, 2));
@@ -788,6 +808,27 @@ void FinalPostPass::Dispatch(
         cb.lodFogColor[1] = fogCol[1];
         cb.lodFogColor[2] = fogCol[2];
         cb.lodFogColor[3] = fogStart; // >= 16.0f (active > 0.5 AND exact shared fogStart!)
+
+        cb.sunDirAndRain[0]   = fc.sunDir[0];
+        cb.sunDirAndRain[1]   = fc.sunDir[1];
+        cb.sunDirAndRain[2]   = fc.sunDir[2];
+        cb.sunDirAndRain[3]   = lodRain;
+        cb.sunRadAndMist[0]   = fc.sunRadiance[0];
+        cb.sunRadAndMist[1]   = fc.sunRadiance[1];
+        cb.sunRadAndMist[2]   = fc.sunRadiance[2];
+        cb.sunRadAndMist[3]   = std::clamp(settings.valleyMistStrength, 0.0f, 2.5f);
+        cb.skyZenithAndHum[0] = fc.skyZenith[0];
+        cb.skyZenithAndHum[1] = fc.skyZenith[1];
+        cb.skyZenithAndHum[2] = fc.skyZenith[2];
+        cb.skyZenithAndHum[3] = std::clamp(baLive[24] * 0.5f, 0.0f, 1.0f);
+        cb.lodClipParams[0]   = hasLodClip ? lodOutputs->clipOriginX : 0.0f;
+        cb.lodClipParams[1]   = hasLodClip ? lodOutputs->clipOriginZ : 0.0f;
+        cb.lodClipParams[2]   = hasLodClip ? lodOutputs->clipSizeBlocks : 4096.0f;
+        cb.lodClipParams[3]   = hasLodClip ? 1.0f : 0.0f;
+        cb.lodShadowParams[0] = hasLodShad ? lodOutputs->shadowRadiusBlocks : 1280.0f;
+        cb.lodShadowParams[1] = hasLodShad ? 1.0f : 0.0f;
+        cb.lodShadowParams[2] = fc.skyHorizon[3];
+        cb.lodShadowParams[3] = settings.sunsetWarmth;
     }
 
     const uint64_t cbOffset = static_cast<uint64_t>(slot) * kCbSlotBytes;
@@ -817,11 +858,9 @@ void FinalPostPass::Dispatch(
     cmdList->SetComputeRootSignature(mRootSignature.Get());
     cmdList->SetComputeRootConstantBufferView(0u, cbGpuVa);
 
-    static ID3D12Resource* sPrebakedBloomA = nullptr;
-    static uint32_t sPrebakedW = 0u, sPrebakedH = 0u;
     if (mBloomQtrA && mBloomEighth && mBloomQtrB && mDummyTex &&
-        (sPrebakedBloomA != mBloomQtrA.Get() || sPrebakedW != mBloomQtrW || sPrebakedH != mBloomQtrH)) {
-        sPrebakedBloomA = mBloomQtrA.Get(); sPrebakedW = mBloomQtrW; sPrebakedH = mBloomQtrH;
+        (mPrebakedBloomA != mBloomQtrA.Get() || mPrebakedW != mBloomQtrW || mPrebakedH != mBloomQtrH)) {
+        mPrebakedBloomA = mBloomQtrA.Get(); mPrebakedW = mBloomQtrW; mPrebakedH = mBloomQtrH;
         const D3D12_CPU_DESCRIPTOR_HANDLE h0 = mDescriptorHeap->GetCPUDescriptorHandleForHeapStart();
         for (uint32_t sl = 0u; sl < kFrameSlots; ++sl) {
             auto at = [&](uint32_t sub, uint32_t idx) noexcept {
@@ -830,14 +869,14 @@ void FinalPostPass::Dispatch(
                 return h;
             };
             for (uint32_t sub = 0u; sub <= 2u; ++sub) {
-                for (uint32_t k = 0u; k <= 16u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, at(sub, k));
+                for (uint32_t k = 0u; k < kSrvCountPerSub; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, at(sub, k));
             }
-            CreateTexUAV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(0u, 17u));
+            CreateTexUAV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(0u, kSrvCountPerSub));
             CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(1u, 0u));
-            CreateTexUAV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, at(1u, 17u));
+            CreateTexUAV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, at(1u, kSrvCountPerSub));
             CreateTexSRV(mDevice.Get(), mBloomEighth.Get(), DXGI_FORMAT_R11G11B10_FLOAT, at(2u, 0u));
             CreateTexSRV(mDevice.Get(), mBloomQtrA.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(2u, 9u));
-            CreateTexUAV(mDevice.Get(), mBloomQtrB.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(2u, 17u));
+            CreateTexUAV(mDevice.Get(), mBloomQtrB.Get(),   DXGI_FORMAT_R11G11B10_FLOAT, at(2u, kSrvCountPerSub));
         }
     }
     // 3. 1/4-res Dual-Kawase Bloom Pyramid (only when bloom is enabled, strength > 0, and not in G-buffer debug view)
@@ -856,7 +895,7 @@ void FinalPostPass::Dispatch(
         cmdList->ResourceBarrier(1u, &bPre);
         cmdList->SetPipelineState(mBloomPrefilterPSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(0u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u, 17u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(0u, kSrvCountPerSub));
         cmdList->Dispatch((mBloomQtrW + 7u) / 8u, (mBloomQtrH + 7u) / 8u, 1u);
 
         // Sub-table 1: CSBloomDownsample (pre-baked static descriptors)
@@ -868,7 +907,7 @@ void FinalPostPass::Dispatch(
         cmdList->ResourceBarrier(2u, bDown);
         cmdList->SetPipelineState(mBloomDownsamplePSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(1u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(1u, 17u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(1u, kSrvCountPerSub));
         cmdList->Dispatch((mBloomEighthW + 7u) / 8u, (mBloomEighthH + 7u) / 8u, 1u);
 
         // Sub-table 2: CSBloomUpsample (pre-baked static descriptors)
@@ -880,14 +919,14 @@ void FinalPostPass::Dispatch(
         cmdList->ResourceBarrier(2u, bUp);
         cmdList->SetPipelineState(mBloomUpsamplePSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(2u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(2u, 17u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(2u, kSrvCountPerSub));
         cmdList->Dispatch((mBloomQtrW + 7u) / 8u, (mBloomQtrH + 7u) / 8u, 1u);
 
         D3D12_RESOURCE_BARRIER bDone = MakeTransition(mBloomQtrB.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         cmdList->ResourceBarrier(1u, &bDone);
     }
 
-    // 4. Sub-table 3: CSFinalPost (srcHdrRes + mBloomQtrB + G-buffers -> nativeRes.colortex5)
+    // 4. Sub-table 3: CSFinalPost (srcHdrRes + mBloomQtrB + G-buffers + LOD clipmaps -> nativeRes.colortex5)
     ID3D12Resource* specAlbRes = specAlbedoRes ? specAlbedoRes : nativeRes.colortex2;
     CreateTexSRV(mDevice.Get(), srcHdrRes,           srcHdrFmt,                      cpuAt(3u, 0u));
     CreateTexSRV(mDevice.Get(), c0Res,               DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(3u, 1u));
@@ -914,20 +953,22 @@ void FinalPostPass::Dispatch(
     CreateTexSRV(mDevice.Get(), hasNatGb ? nativeDepthInput  : mDummyTex.Get(), hasNatGb ? ResolveDepthSrvFmt(nativeDepthInput->GetDesc().Format) : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 14u));
     CreateTexSRV(mDevice.Get(), hasLod ? lodOutputs->lodColor       : mDummyTex.Get(), hasLod ? lodOutputs->lodColor->GetDesc().Format       : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 15u));
     CreateTexSRV(mDevice.Get(), hasLod ? lodOutputs->lodLinearDepth : mDummyTex.Get(), hasLod ? lodOutputs->lodLinearDepth->GetDesc().Format : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 16u));
+    CreateTexSRV(mDevice.Get(), hasLodClip ? lodOutputs->heightClipmapTex    : mDummyTex.Get(), hasLodClip ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 17u));
+    CreateTexSRV(mDevice.Get(), hasLodShad ? lodOutputs->distantShadowMapTex : mDummyTex.Get(), hasLodShad ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(3u, 18u));
     mHasValidPreBlitSnap = false;
     ID3D12Resource* finalOutRes = runPostAa ? mPostAaScratch.Get() : nativeRes.colortex5;
-    CreateTexUAV(mDevice.Get(), finalOutRes, finalOutRes->GetDesc().Format, cpuAt(3u, 17u));
+    CreateTexUAV(mDevice.Get(), finalOutRes, finalOutRes->GetDesc().Format, cpuAt(3u, kSrvCountPerSub));
 
     cmdList->SetPipelineState(mStyleOverridePso ? mStyleOverridePso : mPipelineState.Get());
     cmdList->SetComputeRootDescriptorTable(1u, gpuAt(3u, 0u));
-    cmdList->SetComputeRootDescriptorTable(2u, gpuAt(3u, 17u));
+    cmdList->SetComputeRootDescriptorTable(2u, gpuAt(3u, kSrvCountPerSub));
     cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);
 
     if (runPostAa) {
         D3D12_RESOURCE_BARRIER aaToSrv = MakeTransition(mPostAaScratch.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         cmdList->ResourceBarrier(1u, &aaToSrv);
         CreateTexSRV(mDevice.Get(), mPostAaScratch.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(4u, 0u));
-        for (uint32_t k = 1u; k <= 16u; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(4u, k));
+        for (uint32_t k = 1u; k < kSrvCountPerSub; ++k) CreateTexSRV(mDevice.Get(), mDummyTex.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, cpuAt(4u, k));
         CreateTexSRV(mDevice.Get(), nativeRes.colortex3,  DXGI_FORMAT_R16G16B16A16_FLOAT, cpuAt(4u, 4u));
         CreateTexSRV(mDevice.Get(), nativeRes.depthtex0,  depthFmt,                       cpuAt(4u, 8u));
         if (handDepthInput != nullptr) {
@@ -936,10 +977,10 @@ void FinalPostPass::Dispatch(
         if (hasNatGb) {
             CreateTexSRV(mDevice.Get(), nativeDepthInput, ResolveDepthSrvFmt(nativeDepthInput->GetDesc().Format), cpuAt(4u, 14u));
         }
-        CreateTexUAV(mDevice.Get(), nativeRes.colortex5, nativeRes.colortex5->GetDesc().Format, cpuAt(4u, 17u));
+        CreateTexUAV(mDevice.Get(), nativeRes.colortex5, nativeRes.colortex5->GetDesc().Format, cpuAt(4u, kSrvCountPerSub));
         cmdList->SetPipelineState(mPostAaPSO.Get());
         cmdList->SetComputeRootDescriptorTable(1u, gpuAt(4u, 0u));
-        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(4u, 17u));
+        cmdList->SetComputeRootDescriptorTable(2u, gpuAt(4u, kSrvCountPerSub));
         cmdList->Dispatch((outW + 7u) / 8u, (outH + 7u) / 8u, 1u);
         D3D12_RESOURCE_BARRIER aaToUav = MakeTransition(mPostAaScratch.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cmdList->ResourceBarrier(1u, &aaToUav);

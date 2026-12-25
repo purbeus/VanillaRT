@@ -781,6 +781,22 @@ bool D3D12Runtime::RecordRdSpliceLists(
         lodIn.frameIndex      = frameIdx;
         lodIn.frameTimeSec    = frameTimeSec;
         lodIn.bypassToNativeVv = 0u;
+        float lodCs[16]{};
+        GetLiveCloudShape(lodCs);
+        const float windDrift = lodCs[12] * 0.55f;
+        lodIn.cloudWindOffsetX    = windDrift;
+        lodIn.cloudWindOffsetZ    = windDrift * 0.14f;
+        lodIn.cloudScale          = 1.0f;
+        lodIn.cloudCoverage       = std::clamp(ba[8], 0.0f, 1.0f);
+        lodIn.cloudShadowStrength = postSettings.enableCloudShadows ? postSettings.cloudShadowStrength : 0.0f;
+        lodIn.animTimeSec         = frameTimeSec;
+        lodIn.biomeHumidity       = std::clamp(ba[24] * 0.5f, 0.0f, 1.0f);
+        lodIn.visualFlags         =
+            (postSettings.enableCloudShadows       ? BEDROCK_LOD_VFLAG_CLOUD_SHADOWS       : 0u) |
+            ((postSettings.renderType == 0)        ? BEDROCK_LOD_VFLAG_DITHER_TRACER       : 0u) |
+            (postSettings.enablePhysicalAtmosphere ? BEDROCK_LOD_VFLAG_PHYSICAL_ATMOSPHERE : 0u) |
+            (postSettings.enableValleyMist         ? BEDROCK_LOD_VFLAG_VALLEY_MIST         : 0u) |
+            (postSettings.enableAlpenglow          ? BEDROCK_LOD_VFLAG_ALPENGLOW           : 0u);
         interop::InteropHost::Instance().NotifyCameraAndEnv(lodIn);
     };
 

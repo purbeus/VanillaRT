@@ -57,6 +57,12 @@ static const uint TEXEL_CACHE_FLAG_ENTITY_SELF_SHADOW = (1u << 16u);
 static const uint TEXEL_CACHE_FLAG_HALF_RATE_GI     = (1u << 17u);
 static const uint TEXEL_CACHE_FLAG_HAS_FORWARD_HDR  = (1u << 18u);
 static const uint TEXEL_CACHE_FLAG_FREEZE_SHARC_WRITES = (1u << 19u);
+static const uint TEXEL_CACHE_FLAG_PHYSICAL_ATMO       = (1u << 20u);
+static const uint TEXEL_CACHE_FLAG_VALLEY_MIST         = (1u << 21u);
+static const uint TEXEL_CACHE_FLAG_ALPENGLOW           = (1u << 22u);
+static const uint TEXEL_CACHE_FLAG_CLOUD_SHADOWS       = (1u << 23u);
+static const uint TEXEL_CACHE_FLAG_LOD_WATER_REFL      = (1u << 24u);
+static const uint TEXEL_CACHE_FLAG_DISTANT_TERRAIN_SHD = (1u << 25u);
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)

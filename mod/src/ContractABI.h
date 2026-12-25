@@ -63,9 +63,20 @@ inline constexpr uint32_t kTexelCacheFlagEntitySelfShadow = 1u << 16u;
 inline constexpr uint32_t kTexelCacheFlagHalfRateGi      = 1u << 17u;
 inline constexpr uint32_t kTexelCacheFlagHasForwardHdr   = 1u << 18u;
 inline constexpr uint32_t kTexelCacheFlagFreezeSharcWrites = 1u << 19u;
+inline constexpr uint32_t kTexelCacheFlagPhysicalAtmo      = 1u << 20u;
+inline constexpr uint32_t kTexelCacheFlagValleyMist        = 1u << 21u;
+inline constexpr uint32_t kTexelCacheFlagAlpenglow         = 1u << 22u;
+inline constexpr uint32_t kTexelCacheFlagCloudShadows      = 1u << 23u;
+inline constexpr uint32_t kTexelCacheFlagLodWaterRefl      = 1u << 24u;
+inline constexpr uint32_t kTexelCacheFlagDistantTerrainShd = 1u << 25u;
 constexpr uint32_t kTexelCacheFlagPreDlssShadowSnap = 1u << 10u; // WO-020: opt-in pre-DLSS 16x16 shadow snap (default OFF)
 constexpr uint32_t kTexelCacheFlagD3D12YDown         = 1u << 11u; // w32: native RenderDragon D3D12 top-down UV convention
 constexpr uint32_t kFinalPostFlagD3D12YDown          = 1u << 6u;  // w32: native RenderDragon D3D12 top-down UV + badge flip
+constexpr uint32_t kFinalPostFlagLodEdgeDecontam     = 1u << 24u; // Silhouette fringe decontamination on native->LOD edge
+constexpr uint32_t kFinalPostFlagPhysicalAtmo        = 1u << 25u; // Shared Rayleigh + Mie physical atmosphere
+constexpr uint32_t kFinalPostFlagValleyMist          = 1u << 26u; // Height-stratified exponential valley ground mist
+constexpr uint32_t kFinalPostFlagAlpenglow           = 1u << 27u; // Sunrise/sunset elevated ridge alpenglow
+constexpr uint32_t kFinalPostFlagLodGodrays          = 1u << 28u; // Volumetric sun-shaft march over distant LODs
 
 enum class SrMode : uint32_t {
     Off      = 0u,
@@ -209,8 +220,12 @@ struct alignas(16) TexelCacheParams {
     float    artColorB[4]              { 0.70f, 0.65f, 0.55f, 0.55f };// x=warmCoolSepStr, y=dualToneSpecStr, z=grazingRimStr, w=aerialColorPerspStr
     float    artStyleC[4]              { 0.00f, 0.00f, 0.00f, 0.00f };// Wave 3: dioramaFog, mistStrata, backlitFoliage, pointHalos
     float    artStyleD[4]              { 0.00f, 0.00f, 0.00f, 0.00f };// Wave 3: matBevel, rainDrip, flipbookRipple, causticLattice
+    // --- Atmosphere & Horizon Cohesion (+96 B => 1184 B, fits cleanly inside existing 1280 B ring slot) ---
+    float    lodClipParams[4]          { 0.00f, 0.00f, 4096.0f, 1280.0f };// x=clipOriginX, y=clipOriginZ, z=clipSizeBlocks, w=shadowRadiusBlocks
+    float    lodAtmoParams[4]          { 1.00f, 0.50f, 0.00f, 0.00f };    // x=valleyMistStrength, y=biomeHumidity, z=hasClipmaps, w=hasShadowMap
+    float    lodSunViewProj[16]{};                                         // Row-major camera-relative world -> LOD Tier-1 ortho shadow NDC
 };
-static_assert(sizeof(TexelCacheParams) == 1088u, "TexelCacheParams ABI mismatch with CONTRACT.md");
+static_assert(sizeof(TexelCacheParams) == 1184u, "TexelCacheParams ABI mismatch with CONTRACT.md");
 
 struct EmitterSortKey {
     uint32_t mortonKey   = 0xFFFFFFFFu;

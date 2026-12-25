@@ -82,11 +82,11 @@ public:
 
 private:
     static constexpr uint32_t kFrameSlots          = 4u;
-    static constexpr uint32_t kSrvCount            = 17u; // t1..t17
+    static constexpr uint32_t kSrvCount            = 20u; // t1..t20 (incl. t18..t20 BedrockLOD clipmaps/shadow)
     static constexpr uint32_t kUavCount            = 11u; // u0..u10
-    static constexpr uint32_t kDescriptorsPerFrame = 32u; // 17 SRVs + 11 UAVs + 4 pad
+    static constexpr uint32_t kDescriptorsPerFrame = 36u; // 20 SRVs + 11 UAVs + 5 pad
     static constexpr uint32_t kMaxSharcWorkItems   = 262144u;
-    static constexpr uint32_t kParamsSlotBytes     = 1280u; // >= sizeof(TexelCacheParams) (1088B), 256B aligned
+    static constexpr uint32_t kParamsSlotBytes     = 1280u; // >= sizeof(TexelCacheParams) (1184B), 256B aligned
     static_assert(sizeof(abi::TexelCacheParams) <= kParamsSlotBytes, "TexelCacheParams exceeds kParamsSlotBytes");
 
     Microsoft::WRL::ComPtr<ID3D12Device>         mDevice;

@@ -97,6 +97,53 @@ float TraceSunContactShadow(float3 relPos, float3 sunDir, float distToCam, inout
     return 1.0 - occ * 0.45 * fade;
 }
 
+// Distant LOD mountains casting real sunrise/sunset shadows onto native chunks via exported shadowMap + heightClipmap.
+float SampleDistantLodSunShadow(float3 worldPos, float3 relPos, float3 N, float3 sunDir) {
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_DISTANT_TERRAIN_SHD) == 0u || sunDir.y <= 0.02 || sunDir.y >= 0.65) {
+        return 1.0;
+    }
+    float vis = 1.0;
+    // Tier-1: Texel-snapped ortho D16 shadow map exported by BedrockLOD
+    if (g_LodAtmoParams.w > 0.5 && length(relPos.xz) < max(g_LodClipParams.w, 128.0)) {
+        float3 biasedRel = relPos + N * 0.65;
+        float4 sc = mul(float4(biasedRel, 1.0), g_LodSunViewProj);
+        float2 uv = float2(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
+        if (uv.x > 0.01 && uv.x < 0.99 && uv.y > 0.01 && uv.y < 0.99 && sc.z > 0.0 && sc.z < 1.0) {
+            float bias = 0.0022;
+            float d0 = g_LodShadowMap.SampleLevel(g_PointClamp, uv, 0);
+            float d1 = g_LodShadowMap.SampleLevel(g_PointClamp, uv + float2(0.0009, 0.0006), 0);
+            float s0 = ((sc.z - bias) <= d0) ? 1.0 : 0.0;
+            float s1 = ((sc.z - bias) <= d1) ? 1.0 : 0.0;
+            vis = min(vis, 0.5 * (s0 + s1));
+        }
+    }
+    // Tier-2: Fast 3-step heightfield raymarch for distant ranges beyond shadow map radius
+    if (g_LodAtmoParams.z > 0.5 && vis > 0.1) {
+        float clipSize = max(g_LodClipParams.z, 256.0);
+        float xzLen    = length(sunDir.xz);
+        if (xzLen > 1e-3) {
+            float2 stepDir = sunDir.xz * rcp(xzLen);
+            float  slope   = sunDir.y * rcp(xzLen);
+            static const float kDists[3] = { 64.0, 160.0, 340.0 };
+            [unroll] for (uint si = 0u; si < 3u; ++si) {
+                float  d  = kDists[si];
+                float2 uv = (worldPos.xz + stepDir * d - g_LodClipParams.xy) / clipSize;
+                if (uv.x > 0.01 && uv.x < 0.99 && uv.y > 0.01 && uv.y < 0.99) {
+                    float rawH = g_LodHeightClipmap.SampleLevel(g_LinearClamp, uv, 0);
+                    if (rawH > 1e-4) {
+                        float mapH = rawH * 1023.0 - 64.0;
+                        float rayH = worldPos.y + d * slope + 4.0;
+                        if (mapH > rayH) {
+                            vis = min(vis, 1.0 - saturate((mapH - rayH) * 0.12) * 0.85);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return vis;
+}
+
 float EvalTreeNodeWeightPT(LightTreeNode node, float3 worldPos, float3 N) {
     if (node.totalFlux <= 0.0) return 0.0;
     float3 d = clamp(worldPos, node.bboxMin, node.bboxMax) - worldPos;
@@ -579,6 +626,12 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     }
                     if (!isDynEntity && !isFoliage && geoN.y > 0.5 && ndotl > 0.14 && distToCam < 12.0 && max(vis.r, max(vis.g, vis.b)) > 0.05) {
                         vis *= TraceSunContactShadow(relPos, sunDir, distToCam, rng);
+                    }
+                    if (!isEndFlash && dimId == 0u && max(vis.r, max(vis.g, vis.b)) > 0.05) {
+                        vis *= EvaluateCloudShadowFactor(directWorld, sunDir);
+                        if (max(vis.r, max(vis.g, vis.b)) > 0.5) {
+                            vis *= SampleDistantLodSunShadow(directWorld, relPos, geoN, sunDir);
+                        }
                     }
                     float sunVisL = dot(vis, float3(0.2126, 0.7152, 0.0722));
                     sunVis = vis;

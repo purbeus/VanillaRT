@@ -2,6 +2,8 @@
 // Replaces RenderDragon's final.fsh with a live-tunable cs_6_5 compute pass reading colortex5 HDR + native G-buffers
 // and writing the final AgX-graded, bloomed, 8-bit dithered sRGB output back into colortex5.
 
+#include "physical_atmosphere.hlsli"
+
 static const uint MAT_EMISSIVE_TIER_MASK      = 0x0Fu;
 static const uint MAT_FLAG_FOLIAGE_CUTOUT     = 0x10u;
 static const uint MAT_FLAG_WATER_TRANSMISSIVE = 0x20u;
@@ -20,6 +22,11 @@ static const uint POST_FLAG_HAS_HAND_DEPTH      = 1u << 8;
 static const uint POST_FLAG_HUE_SHIFT           = 1u << 13;
 static const uint POST_FLAG_HAS_NATIVE_GBUF     = 1u << 22;
 static const uint POST_FLAG_HAS_BEDROCK_LOD     = 1u << 23;
+static const uint POST_FLAG_LOD_EDGE_DECONTAM   = 1u << 24;
+static const uint POST_FLAG_PHYSICAL_ATMO       = 1u << 25;
+static const uint POST_FLAG_VALLEY_MIST         = 1u << 26;
+static const uint POST_FLAG_ALPENGLOW           = 1u << 27;
+static const uint POST_FLAG_LOD_GODRAYS         = 1u << 28;
 
 cbuffer FinalPostCB : register(b0) {
     row_major float4x4 g_ViewProj;
@@ -54,7 +61,12 @@ cbuffer FinalPostCB : register(b0) {
     float4             g_PostArtB;         // xyz=biomeShadowTint, w=ditherPenumbraStr
     float4             g_PostArtC;         // x=matAwareBevelStr, y=pixelHeatShimmerStr, z=hybridBloomCoreStr, w=reserved
     float4             g_LodParams;        // x=fadeStart, y=fadeEnd, z=maxLodDist, w=fogDensity
-    float4             g_LodFogColor;      // rgb=fogColor, a=active
+    float4             g_LodFogColor;      // rgb=fogColor, a=active(fogStart)
+    float4             g_SunDirAndRain;    // xyz=unit sunDir, w=rainLevel
+    float4             g_SunRadAndMist;    // rgb=sunRadiance, w=valleyMistStrength
+    float4             g_SkyZenithAndHum;  // rgb=skyZenith, w=biomeHumidity
+    float4             g_LodClipParams;    // x=clipOriginX, y=clipOriginZ, z=clipSizeBlocks, w=hasClipmap
+    float4             g_LodShadowParams;  // x=shadowRadius, y=hasShadowMap, z=timeOfDayNorm, w=sunsetWarmth
 };
 
 Texture2D<float4> g_SrcColor5      : register(t0);
@@ -74,6 +86,8 @@ Texture2D<float4> g_NativeAlbedo   : register(t13);
 Texture2D<float>  g_NativeDepth    : register(t14);
 Texture2D<float4> g_LodColor       : register(t15);
 Texture2D<float>  g_LodDepth       : register(t16);
+Texture2D<float>  g_LodHeightClip  : register(t17);
+Texture2D<float>  g_LodShadowMap   : register(t18);
 
 RWTexture2D<float4> g_OutColor5 : register(u0);
 
@@ -1212,21 +1226,78 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
         }
 
         // BedrockLOD Post-DLSS Native-Resolution Compositing (zero DLSS-RR marbling)
-        // A4: Always composite LOD background first, then preserve forward BeaconBeam HDR core AFTER LOD blending + fog!
+        // + Silhouette Fringe Decontamination + Shared Physical Atmosphere + Volumetric LOD Godrays
         if ((g_Flags & POST_FLAG_HAS_BEDROCK_LOD) != 0u && g_DebugView == 0u && !isFwdOverlayHand && !isSelOutlinePx) {
+            const bool hasNatGbD = ((g_Flags & POST_FLAG_HAS_NATIVE_GBUF) != 0u);
+            float rawNatD = hasNatGbD
+                ? g_NativeDepth.Load(int3(px, 0))
+                : g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
+            bool  natSky  = IsFarSkyDepth(rawNatD);
+            float transD  = g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
+            bool  transSky = IsFarSkyDepth(transD);
             float lodDist = g_LodDepth.Load(int3(px, 0));
+
+            // 1. Silhouette Fringe Decontamination (runs BEFORE bloom & PostAA):
+            //    On foreground native pixels adjacent to sky-over-LOD pixels, DLSS-RR mixes bright sky radiance
+            //    into the 1-2px silhouette edge. Un-premultiply that bright sky halo and re-composite against
+            //    the neighboring fogged LOD radiance, clamped strictly to the foreground-to-LOD neighborhood hull!
+            if ((g_Flags & POST_FLAG_LOD_EDGE_DECONTAM) != 0u && !natSky && !transSky) {
+                int2 szMaxE = int2(g_OutSize) - 1;
+                static const int2 kNb4[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+                float3 nbLodCol = float3(0.0, 0.0, 0.0);
+                float  nbLodW   = 0.0;
+                float3 skyRefC  = float3(0.0, 0.0, 0.0);
+                float3 fgMin    = float3(1e9, 1e9, 1e9);
+                float3 fgMax    = float3(0.0, 0.0, 0.0);
+                uint   fgCnt    = 0u;
+                [unroll] for (uint ei = 0u; ei < 4u; ++ei) {
+                    int2 np = clamp(int2(px) + kNb4[ei], int2(0, 0), szMaxE);
+                    float nD = hasNatGbD ? g_NativeDepth.Load(int3(np, 0)) : g_Depth0.Load(int3(UvToGbufPx((float2(np) + 0.5) * texel), 0));
+                    bool nSky = IsFarSkyDepth(nD);
+                    if (nSky) {
+                        float nLd = g_LodDepth.Load(int3(np, 0));
+                        if (nLd > 1.0) {
+                            float3 nLc = max(g_LodColor.Load(int3(np, 0)).rgb, 0.0);
+                            float  nfT = clamp(1.0 - exp(-max(nLd - max(g_LodFogColor.a, 16.0), 0.0) * max(g_LodParams.w, 0.0)), 0.0, 0.90);
+                            nLc = lerp(nLc, (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : nLc, nfT);
+                            nbLodCol += nLc;
+                            skyRefC  += max(g_SrcColor5.Load(int3(np, 0)).rgb, 0.0);
+                            nbLodW   += 1.0;
+                        }
+                    } else {
+                        float3 fc = max(g_SrcColor5.Load(int3(np, 0)).rgb, 0.0);
+                        fgMin = min(fgMin, fc);
+                        fgMax = max(fgMax, fc);
+                        ++fgCnt;
+                    }
+                }
+                if (nbLodW > 0.5 && fgCnt > 0u) {
+                    float invW  = rcp(nbLodW);
+                    nbLodCol   *= invW;
+                    skyRefC    *= invW;
+                    float skyL  = Luminance(skyRefC);
+                    float lodL  = Luminance(nbLodCol);
+                    float hdrL  = Luminance(hdr);
+                    float fgMaxL = Luminance(fgMax);
+                    // Only decontaminate when sky is genuinely brighter than both foreground interior & LOD behind
+                    if (skyL > max(fgMaxL, lodL) + 0.04 && hdrL > fgMaxL + 0.02) {
+                        float bleed = saturate((hdrL - fgMaxL) * rcp(max(skyL - fgMaxL, 0.08)));
+                        float3 unpremul = max(hdr - skyRefC * (bleed * 0.85), 0.0) * rcp(max(1.0 - bleed * 0.85, 0.15));
+                        float3 recomp   = lerp(unpremul, nbLodCol, bleed * 0.65);
+                        float3 hullLo   = min(fgMin, nbLodCol);
+                        float3 hullHi   = max(fgMax, nbLodCol);
+                        hdr = lerp(hdr, clamp(recomp, hullLo, hullHi), saturate(bleed * 1.15));
+                    }
+                }
+            }
+
             if (lodDist > 1.0) {
                 float fadeStart = max(g_LodParams.x, 24.0);
                 float fadeEnd   = max(g_LodParams.y, fadeStart + 8.0);
                 float maxDist   = max(g_LodParams.z, fadeEnd + 64.0);
-                float rawNatD   = ((g_Flags & POST_FLAG_HAS_NATIVE_GBUF) != 0u)
-                    ? g_NativeDepth.Load(int3(px, 0))
-                    : g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
-                bool  natSky    = IsFarSkyDepth(rawNatD);
                 float natDist   = natSky ? 1e6 : length(ReconstructRelPos(sampleUv, rawNatD));
                 // Check translucent depth so water/glass in front of LODs wins
-                float transD    = g_Depth0.SampleLevel(g_PointClamp, sampleUv, 0);
-                if (!IsFarSkyDepth(transD)) {
+                if (!transSky) {
                     natDist = min(natDist, length(ReconstructRelPos(sampleUv, transD)));
                     natSky  = false;
                 }
@@ -1247,14 +1318,74 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 }
 
                 if (lodWeight > 0.001) {
-                    // Exact unified exponential aerial-perspective fog parity with ApplyOutdoorFog
                     float3 lodHdr   = max(g_LodColor.Load(int3(px, 0)).rgb, 0.0);
                     float  fogStart = max(g_LodFogColor.a, 16.0);
-                    float  fogT     = clamp(1.0 - exp(-max(lodDist - fogStart, 0.0) * max(g_LodParams.w, 0.0)), 0.0, 0.90);
                     float  horT     = smoothstep(maxDist * 0.76, maxDist, lodDist);
                     float3 fogCol   = (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : hdr;
-                    lodHdr = lerp(lodHdr, fogCol, saturate(max(fogT, horT)));
-                    hdr    = lerp(hdr, lodHdr, lodWeight);
+                    float  farZ     = (g_DepthInverted != 0u) ? 0.001 : 0.999;
+                    float3 rayDirP  = normalize(ReconstructRelPos(sampleUv, farZ));
+                    float3 lodWorld = g_CamPos.xyz + rayDirP * lodDist;
+                    uint   dimIdP   = uint(round(max(g_PostArtC.w, 0.0)));
+
+                    // Shared Physical Atmosphere (Rayleigh + Mie g=0.72 + Alpenglow + Analytical Valley Mist)
+                    if (dimIdP == 0u && ((g_Flags & (POST_FLAG_PHYSICAL_ATMO | POST_FLAG_VALLEY_MIST | POST_FLAG_ALPENGLOW)) != 0u)) {
+                        lodHdr = EvaluatePhysicalAtmosphere(
+                            lodHdr, g_CamPos.xyz, lodWorld, lodDist,
+                            fogCol, fogStart, max(g_LodParams.w, 0.0),
+                            normalize(g_SunDirAndRain.xyz), g_PostGradeD.w, g_SunRadAndMist.rgb, g_SkyZenithAndHum.rgb,
+                            saturate(g_SunDirAndRain.w), g_SkyZenithAndHum.w, g_SunRadAndMist.w, 1.0,
+                            (g_Flags & POST_FLAG_PHYSICAL_ATMO) != 0u,
+                            (g_Flags & POST_FLAG_VALLEY_MIST) != 0u,
+                            (g_Flags & POST_FLAG_ALPENGLOW) != 0u
+                        );
+                        lodHdr = lerp(lodHdr, fogCol, horT);
+                    } else {
+                        float fogT = clamp(1.0 - exp(-max(lodDist - fogStart, 0.0) * max(g_LodParams.w, 0.0)), 0.0, 0.90);
+                        lodHdr = lerp(lodHdr, fogCol, saturate(max(fogT, horT)));
+                    }
+
+                    // 5-Step Volumetric Sun Shafts (Godrays) Over Distant LODs using BedrockLOD's Heightfield Clipmap
+                    if (dimIdP == 0u && (g_Flags & POST_FLAG_LOD_GODRAYS) != 0u && g_LodClipParams.w > 0.5) {
+                        float3 sDirG = normalize(g_SunDirAndRain.xyz);
+                        float  sElG  = g_PostGradeD.w;
+                        float  cosSG = dot(rayDirP, sDirG);
+                        float  rainG = saturate(g_SunDirAndRain.w);
+                        if (sElG > 0.01 && cosSG > 0.15 && rainG < 0.85 && sDirG.y > 0.03) {
+                            float  marchEnd = min(lodDist, 1400.0);
+                            float  marchBeg = min(fadeStart * 0.85, marchEnd * 0.25);
+                            if (marchEnd > marchBeg + 24.0) {
+                                float xiG   = InterleavedGradientNoise(fragCoord + float2(17.0, 31.0));
+                                float clipSz = max(g_LodClipParams.z, 256.0);
+                                float2 sunStepXZ = sDirG.xz * rcp(max(length(sDirG.xz), 1e-3));
+                                float sunSlope   = sDirG.y * rcp(max(length(sDirG.xz), 1e-3));
+                                float shaftAcc   = 0.0;
+                                [unroll] for (uint gi = 0u; gi < 5u; ++gi) {
+                                    float u = (float(gi) + 0.15 + 0.70 * xiG) * 0.20;
+                                    float t = lerp(marchBeg, marchEnd, u * u * 0.60 + u * 0.40);
+                                    float3 pW = g_CamPos.xyz + rayDirP * t;
+                                    float lit = 1.0;
+                                    // 2 shadow-height taps toward sun along heightfield clipmap
+                                    [unroll] for (uint si = 0u; si < 2u; ++si) {
+                                        float sd = (si == 0u) ? 72.0 : 190.0;
+                                        float2 suv = (pW.xz + sunStepXZ * sd - g_LodClipParams.xy) / clipSz;
+                                        if (suv.x > 0.01 && suv.x < 0.99 && suv.y > 0.01 && suv.y < 0.99) {
+                                            float mh = g_LodHeightClip.SampleLevel(g_LinearClamp, suv, 0) * 1023.0 - 64.0;
+                                            if (mh > pW.y + sd * sunSlope + 2.0) lit = 0.0;
+                                        }
+                                    }
+                                    float hWeight = 0.35 + 0.65 * exp(-max(pW.y - 64.0, 0.0) * 0.018);
+                                    shaftAcc += lit * hWeight * exp(-t * 0.0012);
+                                }
+                                float mieG   = EvalHenyeyGreensteinMie(cosSG, 0.72);
+                                float lowSun = smoothstep(0.01, 0.10, sElG) * (1.0 - 0.55 * smoothstep(0.32, 0.75, sElG));
+                                float3 godCol = g_SunRadAndMist.rgb * lerp(float3(1.00, 0.94, 0.82), float3(1.25, 0.76, 0.42), 1.0 - smoothstep(0.04, 0.28, sElG));
+                                float  godAmt = (shaftAcc * 0.20) * saturate(mieG * 0.65) * lowSun * (1.0 - 0.75 * rainG) * 0.22;
+                                lodHdr += min(godCol * godAmt, float3(0.45, 0.36, 0.28));
+                            }
+                        }
+                    }
+
+                    hdr = lerp(hdr, lodHdr, lodWeight);
                     // A4: Restore bright white-cyan BeaconBeam HDR core cleanly on top of blended+fogged LOD terrain,
                     // while strictly rejecting wide horizontal forward clouds that also sit over isSkyDepth!
                     if (beaconW > 0.001) {

@@ -64,9 +64,10 @@ public:
 private:
     static constexpr uint32_t kFrameSlots         = 4u;
     static constexpr uint32_t kSubTablesPerSlot   = 5u;  // Prefilter, Downsample, Upsample, FinalPost, PostAA
-    static constexpr uint32_t kDescriptorsPerSub  = 18u; // 17 SRVs (t0..t16) + 1 UAV (u0)
+    static constexpr uint32_t kSrvCountPerSub     = 19u; // t0..t18
+    static constexpr uint32_t kDescriptorsPerSub  = 20u; // 19 SRVs (t0..t18) + 1 UAV (u0 at slot 19)
     static constexpr uint32_t kDescriptorsPerSlot = kSubTablesPerSlot * kDescriptorsPerSub;
-    static constexpr uint64_t kCbSlotBytes        = 512ull;
+    static constexpr uint64_t kCbSlotBytes        = 768ull; // >= sizeof(FinalPostCBData) (528B), 256B aligned
 
     bool EnsureSizedResources(uint32_t width, uint32_t height);
 
@@ -101,6 +102,9 @@ private:
     uint32_t                                     mDescriptorSize = 0u;
     uint32_t                                     mSlotCursor = 0u;
     uint32_t                                     mBlitSlotCursor = 0u;
+    ID3D12Resource*                              mPrebakedBloomA = nullptr;
+    uint32_t                                     mPrebakedW = 0u;
+    uint32_t                                     mPrebakedH = 0u;
     bool                                         mHasValidPreBlitSnap = false;
     bool                                         mInitialized = false;
 };

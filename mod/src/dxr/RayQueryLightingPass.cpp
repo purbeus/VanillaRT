@@ -592,7 +592,13 @@ void RayQueryLightingPass::Dispatch(
                 ((vs.skySteps >= 2.0f)     ? abi::kTexelCacheFlagSteppedSky        : 0u) |
                 (preDlssSnap               ? abi::kTexelCacheFlagPreDlssShadowSnap : 0u) |
                 ((vs.halfRateGi && vs.enableDlssRr) ? abi::kTexelCacheFlagHalfRateGi : 0u) |
-                (vs.entitySelfShadow       ? abi::kTexelCacheFlagEntitySelfShadow  : 0u);
+                (vs.entitySelfShadow       ? abi::kTexelCacheFlagEntitySelfShadow  : 0u) |
+                (vs.enablePhysicalAtmosphere ? abi::kTexelCacheFlagPhysicalAtmo    : 0u) |
+                (vs.enableValleyMist       ? abi::kTexelCacheFlagValleyMist        : 0u) |
+                (vs.enableAlpenglow        ? abi::kTexelCacheFlagAlpenglow         : 0u) |
+                (vs.enableCloudShadows     ? abi::kTexelCacheFlagCloudShadows      : 0u) |
+                (vs.enableLodWaterReflections ? abi::kTexelCacheFlagLodWaterRefl   : 0u) |
+                (vs.enableDistantTerrainShadowsOnNative ? abi::kTexelCacheFlagDistantTerrainShd : 0u);
             if (vs.renderType == 1) {
                 baseFlags |= abi::kTexelCacheFlagSmoothPt;
                 baseFlags &= ~abi::kTexelCacheFlagBayerBlend;
@@ -645,10 +651,11 @@ void RayQueryLightingPass::Dispatch(
             base.skyTuningA[0]      = vs.starBrightness;
             base.skyTuningA[1]      = vs.moonGlowScale;
             base.skyTuningA[2]      = vs.sunDiskScale;
-            base.vvParityParamsA[0] = 0.0f;
+            base.vvParityParamsA[0] = vs.enableCloudShadows ? vs.cloudShadowStrength : 0.0f;
             base.vvParityParamsA[1] = vs.mersSssStrength;
             base.vvParityParamsA[2] = vs.underwaterShaftStrength;
             base.vvParityParamsA[3] = vs.aboveWaterCausticBounce;
+            base.lodAtmoParams[0]   = vs.valleyMistStrength;
             base.skyOpticsA[0]      = vs.rainbowStrength;
             base.skyOpticsA[1]      = vs.beltOfVenusStrength;
             base.skyOpticsA[2]      = vs.iceHaloStrength;
@@ -737,6 +744,22 @@ void RayQueryLightingPass::Dispatch(
             tcParams.artStyleC[1]       = lodActive ? (std::max(interop::InteropHost::Instance().ActiveLodFogDensity(), 0.0f) * lodRainFogBoost) : 0.00f;
             tcParams.artStyleC[2]       = lodActive ? lodUnifiedStart : 0.00f;
             tcParams.artStyleC[3]       = lodActive ? std::max(interop::InteropHost::Instance().ActiveLodFadeStartBlocks(), 32.0f) : 0.00f;
+            tcParams.lodAtmoParams[1]   = std::clamp(ba[24] * 0.5f, 0.0f, 1.0f);
+            BedrockLodOutputsV1 lodOutSnap{};
+            if (lodActive &&
+                interop::InteropHost::Instance().CopyLastLodOutputs(lodOutSnap) &&
+                lodOutSnap.structSize >= sizeof(BedrockLodOutputsV1)) {
+                tcParams.lodClipParams[0] = lodOutSnap.clipOriginX;
+                tcParams.lodClipParams[1] = lodOutSnap.clipOriginZ;
+                tcParams.lodClipParams[2] = lodOutSnap.clipSizeBlocks;
+                tcParams.lodClipParams[3] = lodOutSnap.shadowRadiusBlocks;
+                tcParams.lodAtmoParams[2] = (lodOutSnap.heightClipmapTex != nullptr && lodOutSnap.colorClipmapTex != nullptr && lodOutSnap.clipSizeBlocks > 1.0f) ? 1.0f : 0.0f;
+                tcParams.lodAtmoParams[3] = (lodOutSnap.distantShadowMapTex != nullptr && lodOutSnap.shadowRadiusBlocks > 1.0f) ? 1.0f : 0.0f;
+                std::memcpy(tcParams.lodSunViewProj, lodOutSnap.sunViewProj, sizeof(tcParams.lodSunViewProj));
+            } else {
+                tcParams.lodAtmoParams[2] = 0.0f;
+                tcParams.lodAtmoParams[3] = 0.0f;
+            }
         }
 
         const float* curSun = fc.sunDir;

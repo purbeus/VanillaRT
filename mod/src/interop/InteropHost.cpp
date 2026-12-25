@@ -56,6 +56,8 @@ void InteropHost::UnregisterProvider(const BedrockLodProviderV1* provider) noexc
         mLodMaxDistBlocks.store(0.0f, std::memory_order_relaxed);
         mLodFogDensity.store(0.0f, std::memory_order_relaxed);
         mLodFadeStartBlocks.store(0.0f, std::memory_order_relaxed);
+        mLastLodOutputs = {};
+        mHasLastLodOutputs = false;
         mProvider = {};
     }
 }
@@ -131,6 +133,11 @@ void InteropHost::NotifyLiveChunkSnapshot(const BedrockLodLiveChunkV1& snapshot)
 
 void InteropHost::NotifyWorldReset(int32_t newDimensionId) noexcept {
     mLodActive.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mLastLodOutputs    = {};
+        mHasLastLodOutputs = false;
+    }
     if (HMODULE hHost = ::GetModuleHandleW(L"BedrockInjector.dll")) {
         if (auto fn = reinterpret_cast<PFN_BedrockInjector_QueryHostApiV1>(::GetProcAddress(hHost, "BedrockInjector_QueryHostApiV1"))) {
             if (const BedrockHostApiV1* hostApi = fn(BEDROCK_HOST_API_ABI_V1); hostApi && hostApi->NotifyWorldReset) {
@@ -179,8 +186,25 @@ bool InteropHost::RecordLodPasses(
         mLodFadeStartBlocks.store(out.fadeStartBlocks, std::memory_order_relaxed);
         mLodMaxDistBlocks.store(out.maxLodDistBlocks, std::memory_order_relaxed);
         mLodFogDensity.store(out.fogDensity, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(mMutex);
+        mLastLodOutputs    = out;
+        mHasLastLodOutputs = true;
+    } else {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mLastLodOutputs    = {};
+        mHasLastLodOutputs = false;
     }
     return ok;
+}
+
+bool InteropHost::CopyLastLodOutputs(BedrockLodOutputsV1& out) const noexcept {
+    std::lock_guard<std::mutex> lock(mMutex);
+    if (!mHasLastLodOutputs || mLastLodOutputs.hasValidOutput == 0u) {
+        out = {};
+        return false;
+    }
+    out = mLastLodOutputs;
+    return true;
 }
 
 void InteropHost::DrawLodImGuiSection(const BedrockLodUiApiV1* ui) noexcept {
@@ -197,6 +221,11 @@ void InteropHost::DrawLodImGuiSection(const BedrockLodUiApiV1* ui) noexcept {
 }
 
 void InteropHost::NotifyBeforeResize() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mLastLodOutputs    = {};
+        mHasLastLodOutputs = false;
+    }
     if (!mHasProvider.load(std::memory_order_acquire)) return;
     BedrockLodProviderV1 snap{};
     {
@@ -210,6 +239,11 @@ void InteropHost::NotifyBeforeResize() noexcept {
 }
 
 void InteropHost::NotifyShutdown(bool processTerminating) noexcept {
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        mLastLodOutputs    = {};
+        mHasLastLodOutputs = false;
+    }
     if (!mHasProvider.load(std::memory_order_acquire)) return;
     BedrockLodProviderV1 snap{};
     {

@@ -3,6 +3,7 @@
 #include "dithertracer.hlsli"
 #include "ray_helpers.hlsli"
 #include "sky.hlsli"
+#include "physical_atmosphere.hlsli"
 
 float3 F_SchlickG(float cosT, float3 f0) { float x = saturate(1.0 - cosT); float x2 = x * x; return f0 + (1.0 - f0) * (x2 * x2 * x); }
 float3 DecodeHitEmitG(uint f) {
@@ -109,6 +110,27 @@ float3 ApplyFogG(float3 col, float3 worldPos, float dist, float skyVis) {
     fogCol = lerp(fogCol, fogCol * bFogTint, 0.22 * dayMidW);
     float fogF = 0.0;
     const bool lodUnifiedFog = (g_ArtStyleC.x > 1.0);
+    if (lodUnifiedFog && ((g_CacheFlags & (TEXEL_CACHE_FLAG_PHYSICAL_ATMO | TEXEL_CACHE_FLAG_VALLEY_MIST | TEXEL_CACHE_FLAG_ALPENGLOW)) != 0u)) {
+        float fogStart   = max(g_ArtStyleC.z, 48.0);
+        float aerialDens = ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u)
+            ? (max(g_ArtStyleC.y, 0.0) * clamp(g_BiomeFogParams.w, 0.40, 1.80))
+            : 0.0;
+        float nm = saturate((-g_SunRadiance.w - 0.01) / 0.14);
+        if (nm > 0.01) {
+            float nmDens = max(aerialDens * 2.0, 0.0018);
+            aerialDens   = lerp(aerialDens, max(aerialDens, nmDens * 0.55), nm);
+            fogCol       = lerp(fogCol, float3(0.0150, 0.0275, 0.0425) * g_BiomeFogParams.rgb, 0.35 * nm);
+        }
+        return EvaluatePhysicalAtmosphere(
+            col, g_CameraPos.xyz, worldPos, dist,
+            fogCol, fogStart, aerialDens,
+            normalize(g_SunDir.xyz), g_SunRadiance.w, g_SunRadiance.rgb, g_SkyZenith.rgb,
+            saturate(g_SkyZenith.w), g_LodAtmoParams.y, g_LodAtmoParams.x, outdoor,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_PHYSICAL_ATMO) != 0u,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_VALLEY_MIST) != 0u,
+            (g_CacheFlags & TEXEL_CACHE_FLAG_ALPENGLOW) != 0u
+        );
+    }
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_DIST_FOG) != 0u) {
         float fogStart = max(g_FogParams.x, 24.0);
         if (lodUnifiedFog) {

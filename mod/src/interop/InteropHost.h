@@ -29,6 +29,7 @@ public:
     [[nodiscard]] float ActiveLodMaxDistBlocks() const noexcept { return mLodMaxDistBlocks.load(std::memory_order_relaxed); }
     [[nodiscard]] float ActiveLodFogDensity() const noexcept { return mLodFogDensity.load(std::memory_order_relaxed); }
     [[nodiscard]] float ActiveLodFadeStartBlocks() const noexcept { return mLodFadeStartBlocks.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool  CopyLastLodOutputs(BedrockLodOutputsV1& out) const noexcept;
 
     void NotifyDeviceReady(ID3D12Device* device, ID3D12CommandQueue* queue) noexcept;
     void NotifyCameraAndEnv(const BedrockLodFrameInputV1& input) noexcept;
@@ -55,6 +56,8 @@ private:
 
     mutable std::mutex    mMutex;
     BedrockLodProviderV1  mProvider{};
+    BedrockLodOutputsV1   mLastLodOutputs{};
+    bool                  mHasLastLodOutputs = false;
     ID3D12Device*         mDevice = nullptr;
     ID3D12CommandQueue*   mQueue  = nullptr;
     std::atomic<bool>     mHostReady{ false };

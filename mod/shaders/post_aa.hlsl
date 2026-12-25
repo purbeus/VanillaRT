@@ -36,6 +36,13 @@ cbuffer FinalPostCB : register(b0) {
     float4             g_PostArtA;
     float4             g_PostArtB;
     float4             g_PostArtC;
+    float4             g_LodParams;
+    float4             g_LodFogColor;
+    float4             g_SunDirAndRain;
+    float4             g_SunRadAndMist;
+    float4             g_SkyZenithAndHum;
+    float4             g_LodClipParams;
+    float4             g_LodShadowParams;
 };
 
 Texture2D<float4> g_SrcLdr    : register(t0);
@@ -133,6 +140,10 @@ void CSPostAA(uint3 tid : SV_DispatchThreadID) {
         }
         float dDiff = max(max(abs(dM - dN), abs(dM - dS)), max(abs(dM - dW), abs(dM - dE)));
         float depthSil = smoothstep(max(dM * 0.025, 0.05), max(dM * 0.07, 0.16), dDiff);
+        // Prevent FXAA from accentuating bright silhouette fringe across native-to-LOD sky depth discontinuities
+        if ((g_Flags & (1u << 23)) != 0u && dDiff > 40.0) {
+            depthSil *= 0.25;
+        }
 
         float3 nM = g_Color3.Load(int3(gPx, 0)).rgb;
         float3 nN = g_Color3.Load(int3(clamp(gPx + int2( 0, -1), int2(0, 0), gMax), 0)).rgb;

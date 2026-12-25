@@ -84,12 +84,13 @@ int UiCombo(const char* label, int* cur, const char* const* items, int count) {
     return (label && cur && items && count > 0 && ImGui::Combo(label, cur, items, count)) ? 1 : 0;
 }
 int UiButton(const char* label) { return (label && ImGui::Button(label)) ? 1 : 0; }
+int UiCollapsingHeader(const char* label) { return (label && ImGui::CollapsingHeader(label)) ? 1 : 0; }
 
 const BedrockLodUiApiV1 kLodUiApi{
     sizeof(BedrockLodUiApiV1),
     BEDROCK_MOD_INTEROP_ABI_V1,
     &UiText, &UiTextColored, &UiTextDisabled, &UiSeparator, &UiSameLine, &UiProgressBar,
-    &UiCheckbox, &UiSliderInt, &UiSliderFloat, &UiCombo, &UiButton
+    &UiCheckbox, &UiSliderInt, &UiSliderFloat, &UiCombo, &UiButton, &UiCollapsingHeader
 };
 
 } // namespace
@@ -921,6 +922,22 @@ void ImGuiOverlay::DrawSettingsWindow() {
                 if (s.groundFog) {
                     changed |= ImGui::SliderFloat("Ground Mist Start (m)", &s.groundFogStart, 8.0f, 96.0f, "%.0f m");
                     changed |= ImGui::SliderFloat("Ground Mist Density", &s.groundFogDensity, 0.05f, 1.20f, "%.2fx");
+                }
+                if (ImGui::CollapsingHeader("Atmosphere & Horizon Cohesion")) {
+                    changed |= ImGui::Checkbox("Silhouette Fringe Decontamination (LOD Edge)", &s.lodEdgeDecontaminate);
+                    changed |= ImGui::Checkbox("Shared Physical Atmosphere (Rayleigh + Mie)", &s.enablePhysicalAtmosphere);
+                    changed |= ImGui::Checkbox("Height-Stratified Valley Ground Mist", &s.enableValleyMist);
+                    if (s.enableValleyMist) {
+                        changed |= ImGui::SliderFloat("Valley Mist Strength", &s.valleyMistStrength, 0.00f, 2.50f, "%.2fx");
+                    }
+                    changed |= ImGui::Checkbox("Sunrise/Sunset Ridge Alpenglow", &s.enableAlpenglow);
+                    changed |= ImGui::Checkbox("Synchronized Cloud Shadows (Native + LOD)", &s.enableCloudShadows);
+                    if (s.enableCloudShadows) {
+                        changed |= ImGui::SliderFloat("Cloud Shadow Strength", &s.cloudShadowStrength, 0.00f, 1.00f, "%.2f");
+                    }
+                    changed |= ImGui::Checkbox("Volumetric Sun Shafts Over Distant LODs", &s.enableLodGodrays);
+                    changed |= ImGui::Checkbox("Distant LOD Reflections in Native Water", &s.enableLodWaterReflections);
+                    changed |= ImGui::Checkbox("Distant Mountains Cast Shadows on Native", &s.enableDistantTerrainShadowsOnNative);
                 }
                 ImGui::PopID(); }
                 if (ImGui::CollapsingHeader("Water, Glass & Underwater")) { ImGui::PushID("wat_sec");

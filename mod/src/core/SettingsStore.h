@@ -203,6 +203,17 @@ struct VibrantPtSettings {
     float starGlareStrength        = 0.65f; // [0.0..2.0]
     float starGlareThreshold       = 3.50f; // [1.0..12.0]
 
+    // --- Atmosphere & Horizon Cohesion (all live-toggleable in F8, atomically persisted) ---
+    bool  lodEdgeDecontaminate               = true;
+    bool  enablePhysicalAtmosphere           = true;
+    bool  enableValleyMist                   = true;
+    float valleyMistStrength                 = 1.00f; // [0.0..2.5]
+    bool  enableAlpenglow                    = true;
+    bool  enableCloudShadows                 = true;
+    bool  enableLodGodrays                   = true;
+    bool  enableLodWaterReflections          = true;
+    bool  enableDistantTerrainShadowsOnNative = true;
+
     // --- Transient Session Overrides (never persisted to JSON) ---
     int   biomePreviewOverride    = -1; // -1=Auto (World), 0..N-1=Biome Archetype Preview
     int   cloudPreviewOverride    = -1; // -1=Auto (Biome's Cloud Preset), 0..N-1=Force Preview Preset

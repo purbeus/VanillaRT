@@ -213,6 +213,9 @@ void CSTrace(uint3 dtid : SV_DispatchThreadID) {
             float3 vis = ((g_CacheFlags & TEXEL_CACHE_FLAG_TINTED_SHADOWS) != 0u && distToCam <= 64.0)
                 ? TraceTintedShadowVisibility(originRel, sunDir, 0.01, 256.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas)
                 : TraceShadowVisibility(originRel, sunDir, 0.01, 256.0, RAY_MASK_OPAQUE | RAY_MASK_CUTOUT | RAY_MASK_ENTITY, hasRealAtlas).xxx;
+            if (!isEndFlashT && dimIdT == 0u && max(vis.r, max(vis.g, vis.b)) > 0.05) {
+                vis *= EvaluateCloudShadowFactor(snappedWorld, sunDir);
+            }
             if (max(vis.r, max(vis.g, vis.b)) > 0.05) skyExposed = true;
             float cScale = isEndFlashT ? 1.0 : ((g_SunRadiance.w < 0.0) ? g_BlocklightGroupScale1.w : g_BlocklightGroupScale1.z);
             irrad += dirRad * vis * (ndotl * cScale);

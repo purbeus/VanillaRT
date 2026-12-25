@@ -849,4 +849,29 @@ float3 EvaluateSkyWithVanillaCelestialEx(float3 rayDir, float3 vanillaCel, float
     (void)vanillaCel;
     return EvaluateSkyEx(rayDir, true, skySteps, sunsetWarmth, cloudSss);
 }
+
+// Synchronized 2-octave procedural cloud shadow projection (1:1 parity with BedrockLOD EvaluateLodCloudShadow!)
+float EvaluateCloudShadowFactor(float3 worldPos, float3 sunDir) {
+#ifdef VIBRANTPT_TEXEL_KEY_HLSLI
+    if ((g_CacheFlags & TEXEL_CACHE_FLAG_CLOUD_SHADOWS) == 0u || g_BiomeSkyHorizonTint.w > 0.5 ||
+        g_SunRadiance.w <= 0.02 || g_VvParityParamsA.x <= 0.005) {
+        return 1.0;
+    }
+    float  sunY   = max(sunDir.y, 0.22);
+    float  alt    = max(192.0 - worldPos.y, 8.0);
+    float  wind   = g_CloudShapeMotion.x * 0.55;
+    float2 drift  = float2(wind, wind * 0.14);
+    float2 projXZ = worldPos.xz + sunDir.xz * (alt / sunY) + drift;
+    float2 p      = projXZ * 0.0055;
+    float  n1     = CloudValueNoise(p);
+    float  n2     = CloudValueNoise(p * 2.15 + float2(19.3, 7.1));
+    float  dens   = n1 * 0.72 + n2 * 0.28;
+    float  cov    = saturate(g_BiomeCloudParams.x + g_SkyZenith.w * 0.22);
+    float  thr    = lerp(0.76, 0.34, cov);
+    float  occ    = smoothstep(thr - 0.07, thr + 0.14, dens);
+    return 1.0 - occ * saturate(g_VvParityParamsA.x) * 0.62;
+#else
+    return 1.0;
+#endif
+}
 #endif

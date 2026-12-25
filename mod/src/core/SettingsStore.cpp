@@ -164,6 +164,7 @@ void ClampSettings(VibrantPtSettings& s) noexcept {
     s.heatShimmerSpeed         = std::clamp(s.heatShimmerSpeed, 0.0f, 3.0f);
     s.starGlareStrength        = std::clamp(s.starGlareStrength, 0.0f, 2.0f);
     s.starGlareThreshold       = std::clamp(s.starGlareThreshold, 1.0f, 12.0f);
+    s.valleyMistStrength       = std::isfinite(s.valleyMistStrength) ? std::clamp(s.valleyMistStrength, 0.0f, 2.5f) : 1.0f;
     s.biomePreviewOverride = std::clamp(s.biomePreviewOverride, -1, 128);
     s.cloudPreviewOverride = std::clamp(s.cloudPreviewOverride, -1, 128);
 }
@@ -506,7 +507,16 @@ bool SettingsStore::Save() const {
         out << "  \"heatShimmerStrength\": " << s.heatShimmerStrength << ",\n";
         out << "  \"heatShimmerSpeed\": " << s.heatShimmerSpeed << ",\n";
         out << "  \"starGlareStrength\": " << s.starGlareStrength << ",\n";
-        out << "  \"starGlareThreshold\": " << s.starGlareThreshold << "\n";
+        out << "  \"starGlareThreshold\": " << s.starGlareThreshold << ",\n";
+        out << "  \"lodEdgeDecontaminate\": " << bStr(s.lodEdgeDecontaminate) << ",\n";
+        out << "  \"enablePhysicalAtmosphere\": " << bStr(s.enablePhysicalAtmosphere) << ",\n";
+        out << "  \"enableValleyMist\": " << bStr(s.enableValleyMist) << ",\n";
+        out << "  \"valleyMistStrength\": " << s.valleyMistStrength << ",\n";
+        out << "  \"enableAlpenglow\": " << bStr(s.enableAlpenglow) << ",\n";
+        out << "  \"enableCloudShadows\": " << bStr(s.enableCloudShadows) << ",\n";
+        out << "  \"enableLodGodrays\": " << bStr(s.enableLodGodrays) << ",\n";
+        out << "  \"enableLodWaterReflections\": " << bStr(s.enableLodWaterReflections) << ",\n";
+        out << "  \"enableDistantTerrainShadowsOnNative\": " << bStr(s.enableDistantTerrainShadowsOnNative) << "\n";
         out << "}\n";
         out.flush();
         if (!out.good()) {
@@ -745,6 +755,15 @@ bool SettingsStore::LoadFromJsonFile(const std::filesystem::path& path, VibrantP
     getFloat("heatShimmerSpeed", out.heatShimmerSpeed);
     getFloat("starGlareStrength", out.starGlareStrength);
     getFloat("starGlareThreshold", out.starGlareThreshold);
+    getBool("lodEdgeDecontaminate", out.lodEdgeDecontaminate);
+    getBool("enablePhysicalAtmosphere", out.enablePhysicalAtmosphere);
+    getBool("enableValleyMist", out.enableValleyMist);
+    getFloat("valleyMistStrength", out.valleyMistStrength);
+    getBool("enableAlpenglow", out.enableAlpenglow);
+    getBool("enableCloudShadows", out.enableCloudShadows);
+    getBool("enableLodGodrays", out.enableLodGodrays);
+    getBool("enableLodWaterReflections", out.enableLodWaterReflections);
+    getBool("enableDistantTerrainShadowsOnNative", out.enableDistantTerrainShadowsOnNative);
     return true;
 }
 

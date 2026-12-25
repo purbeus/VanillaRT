@@ -49,6 +49,9 @@ cbuffer TexelCacheParamsCB : register(b1, space0) {
     float4 g_ArtColorB;
     float4 g_ArtStyleC;
     float4 g_ArtStyleD;
+    float4 g_LodClipParams;          // x=clipOriginX, y=clipOriginZ, z=clipSizeBlocks, w=shadowRadiusBlocks
+    float4 g_LodAtmoParams;          // x=valleyMistStrength, y=biomeHumidity, z=hasClipmaps, w=hasShadowMap
+    row_major float4x4 g_LodSunViewProj;
 };
 
 static const uint SHARC_MAX_WORK_ITEMS = 262144u;
@@ -58,6 +61,9 @@ Texture2D<uint>                     g_InTexelSlot       : register(t14, space0);
 Texture2D<float4>                   g_PrevVolumetric    : register(t15, space0);
 Texture2D<float4>                   g_CurrVolumetricSrv : register(t16, space0);
 StructuredBuffer<uint>              g_CutoutAlphaMasks  : register(t17, space0);
+Texture2D<float>                    g_LodHeightClipmap  : register(t18, space0);
+Texture2D<float4>                   g_LodColorClipmap   : register(t19, space0);
+Texture2D<float>                    g_LodShadowMap      : register(t20, space0);
 RWTexture2D<uint>                   g_OutTexelSlot      : register(u5, space0);
 RWStructuredBuffer<TexelCacheEntry> g_TexelCache        : register(u6, space0);
 RWStructuredBuffer<uint2>           g_SharcWorkList     : register(u7, space0);
