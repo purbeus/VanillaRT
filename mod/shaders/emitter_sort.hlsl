@@ -103,8 +103,8 @@ void CSBitonicSortLocal(uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex) {
     sentinel.mortonKey   = 0xFFFFFFFFu;
     sentinel.emitterSlot = 0xFFFFFFFFu;
 
-    s_LocalKeys[gtid]        = (baseIdx + gtid < sortN)        ? g_SortKeys[baseIdx + gtid]        : sentinel;
-    s_LocalKeys[gtid + 256u] = (baseIdx + gtid + 256u < sortN) ? g_SortKeys[baseIdx + gtid + 256u] : sentinel;
+    if (baseIdx + gtid < sortN) { s_LocalKeys[gtid] = g_SortKeys[baseIdx + gtid]; } else { s_LocalKeys[gtid] = sentinel; }
+    if (baseIdx + gtid + 256u < sortN) { s_LocalKeys[gtid + 256u] = g_SortKeys[baseIdx + gtid + 256u]; } else { s_LocalKeys[gtid + 256u] = sentinel; }
     GroupMemoryBarrierWithGroupSync();
 
     if (g_StageK == 0u) {

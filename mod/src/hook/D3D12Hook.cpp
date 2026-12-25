@@ -3203,29 +3203,26 @@ HRESULT STDMETHODCALLTYPE D3D12Runtime::HookPresent(
             if (cStream    > maxStage) { maxStage = cStream;    culprit = "CPU_STREAMER"; }
         }
 
-        static std::ofstream sHitchLog;
-        if (!sHitchLog.is_open()) {
+        // Route all vibrantpt_hitch.log writes exclusively through AsyncLogger (single worker thread, single FILE*)
+        // to eliminate concurrent ofstream vs AsyncLogger line interleaving!
+        static std::atomic<bool> sHitchHeaderInit{ false };
+        if (!sHitchHeaderInit.exchange(true, std::memory_order_acq_rel)) {
             char tmpDir[MAX_PATH]{};
             vibrantpt::core::GetLogDirA(MAX_PATH, tmpDir);
-            sHitchLog.open(std::string(tmpDir) + "vibrantpt_hitch.log", std::ios::trunc);
-            if (sHitchLog.is_open()) {
-                sHitchLog << "frame,present_ms,culprit,tlas_ms,ds_ms,b0_ms,b1_vis_ms,b2_trace_ms,b3_res_ms,b4_comp_ms,rayquery_ms,dlss_ms,c2_trans_ms,post_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms,cpu_streamer_ms,tlas,emit,vram_mb,budget_mb\n";
-            }
-        }
-        if (sHitchLog.is_open()) {
-            char hBuf[512]{};
-            std::snprintf(
-                hBuf, sizeof(hBuf),
-                "%u,%.2f,%s,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u\n",
-                curFrameIdx, presentMs, culprit, tlasMs, dsMs, b0Ms, b1VisMs, b2TraceMs, b3ResMs, b4CompMs,
-                rayqueryMs, dlssRrMs, c2TransMs, postMs, finalMs,
-                cPre, cDxr, cPres, cStream, hTlas, hEmit, hVramUsedMb, hVramBudgetMb
+            core::AsyncLogger::Instance().EnqueueOverwrite(
+                std::string(tmpDir) + "vibrantpt_hitch.log",
+                "frame,present_ms,culprit,tlas_ms,ds_ms,b0_ms,b1_vis_ms,b2_trace_ms,b3_res_ms,b4_comp_ms,rayquery_ms,dlss_ms,c2_trans_ms,post_ms,final_ms,cpu_predxr_ms,cpu_dxr_ms,cpu_present_ms,cpu_streamer_ms,tlas,emit,vram_mb,budget_mb\n"
             );
-            sHitchLog << hBuf;
-            if (presentMs > 500.0) {
-                sHitchLog.flush();
-            }
         }
+        char hBuf[512]{};
+        std::snprintf(
+            hBuf, sizeof(hBuf),
+            "%u,%.2f,%s,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u\n",
+            curFrameIdx, presentMs, culprit, tlasMs, dsMs, b0Ms, b1VisMs, b2TraceMs, b3ResMs, b4CompMs,
+            rayqueryMs, dlssRrMs, c2TransMs, postMs, finalMs,
+            cPre, cDxr, cPres, cStream, hTlas, hEmit, hVramUsedMb, hVramBudgetMb
+        );
+        core::AsyncLogger::Instance().LogHitch(hBuf);
     } else {
         g_LastCpuStreamerMs.store(0.0, std::memory_order_relaxed);
     }

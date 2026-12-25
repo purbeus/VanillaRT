@@ -871,6 +871,12 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
 
     if (typeName == "minecraft:air" || typeName == "minecraft:cave_air" ||
         typeName == "minecraft:void_air" || typeName == "minecraft:structure_void" ||
+        typeName == "minecraft:client_request_placeholder_block" ||
+        typeName == "minecraft:unknown" || typeName == "minecraft:reserved6" ||
+        typeName == "minecraft:info_update" || typeName == "minecraft:info_update2" ||
+        typeName == "minecraft:invisible_bedrock" || typeName == "minecraft:border_block" ||
+        typeName == "minecraft:moving_block" || typeName == "minecraft:movingblock" ||
+        has("placeholder") ||
         (typeName.empty() && !isFull && !isOpaqueFull && lightEmission == 0u)) {
         info.voxelClass = 0u;
         g_BlockCache.emplace(blkPtr, info);
@@ -2452,7 +2458,7 @@ struct LiveLodBlockVisual {
     uint8_t flags       = 0u; // BEDROCK_LOD_LIVE_COL_FLAG_*
     uint8_t tintMode    = 0u; // 0=none, 1=grass, 2=foliage, 3=spruce, 4=birch
     uint8_t blockLight4 = 0u; // 0..15
-    uint8_t specialKind = 0u; // 0=normal, 1=thinWarmEmitter, 2=thinCoolEmitter, 3=pinkPetals
+    uint8_t specialKind = 0u; // 0=normal, 1=thinWarmEmitter, 2=thinCoolEmitter, 3=pinkPetals, 4=clientPlaceholder
 };
 
 thread_local std::unordered_map<const void*, LiveLodBlockVisual> g_LiveLodBlockCache;
@@ -2551,9 +2557,18 @@ LiveLodBlockVisual ClassifyBlockForLiveLod(const void* blkPtr, const BedrockStru
         const uint8_t lvl = (fn == "lantern" || fn == "campfire") ? 15u : 14u;
         return storeAndReturn(ext ? LiveLodBlockVisual{} : LiveLodBlockVisual{ 255u, 186u, 86u, 0u, 0u, lvl, 1u });
     }
-    // Air & tiny non-structural flora
+    // Unreceived client subchunk placeholders (Bedrock 1.26 SubChunkRequestMode):
+    // MUST NEVER be treated as solid (136,134,128) cubes! Mark specialKind=4 so CaptureLiveLodChunkSnapshot skips/retries.
+    if (fn == "client_request_placeholder_block" || fn == "unknown" || fn == "reserved6" ||
+        fn == "info_update" || fn == "info_update2" || fn == "moving_block" || fn == "movingblock" ||
+        has("placeholder")) {
+        return storeAndReturn(LiveLodBlockVisual{ 0u, 0u, 0u, 0u, 0u, 0u, 4u });
+    }
+    // Air, invisible admin blocks & tiny non-structural flora
     if (fn.empty() || fn == "air" || fn == "cave_air" || fn == "void_air" || fn == "structure_void" ||
-        fn == "barrier" || fn == "light_block" || fn.find("light_block_") == 0u ||
+        fn == "barrier" || fn == "invisible_bedrock" || fn == "border_block" ||
+        fn == "structure_block" || fn == "jigsaw" || fn == "allow" || fn == "deny" ||
+        fn == "light_block" || fn.find("light_block_") == 0u ||
         fn == "short_grass" || fn == "tall_grass" || fn == "tallgrass" || fn == "fern" ||
         fn == "large_fern" || fn == "deadbush" || fn == "seagrass" || fn == "kelp" ||
         fn == "snow_layer" || fn == "vine" || fn == "glow_lichen" || fn == "rail" ||
@@ -2637,6 +2652,13 @@ LiveLodBlockVisual ClassifyBlockForLiveLod(const void* blkPtr, const BedrockStru
         return storeAndReturn(LiveLodBlockVisual{ 168u, 156u, 144u, S, 0u, 0u, 0u });
     }
     if (isOpaque || isFull) {
+        static std::atomic<uint32_t> sUnknownLogCount{ 0u };
+        if (sUnknownLogCount.fetch_add(1u, std::memory_order_relaxed) < 8u && g_LogFn != nullptr) {
+            char ubuf[192]{};
+            std::snprintf(ubuf, sizeof(ubuf), "[LIVE_LOD_UNKNOWN_BLK] name=\"%.*s\" full=%d opq=%d",
+                          static_cast<int>(fn.size()), fn.data(), isFull ? 1 : 0, isOpaque ? 1 : 0);
+            g_LogFn(ubuf);
+        }
         return storeAndReturn(LiveLodBlockVisual{ 136u, 134u, 128u, S, 0u, 0u, 0u });
     }
     return storeAndReturn(v);
@@ -2672,9 +2694,20 @@ bool CaptureLiveLodChunkSnapshot(
     int32_t minSub = kMaxSub;
     int32_t maxSub = kMinSub;
     int32_t dummyMin = -64;
+    bool sawPlaceholderSubchunk = false;
     for (int32_t sy = kMinSub; sy <= kMaxSub; ++sy) {
         const void* s0 = ResolveSubChunkStorage(lc.get(), sy, st, dummyMin, 0u);
         const void* s1 = ResolveSubChunkStorage(lc.get(), sy, st, dummyMin, 1u);
+        if (s0 != nullptr) {
+            // Probe two opposite corners for Bedrock's unreceived client_request_placeholder_block subchunks
+            const void* pA = SafeGetElement(s0, 0u, st.scsGetElementVidx);
+            const void* pB = SafeGetElement(s0, static_cast<uint16_t>((15u << 8u) | (15u << 4u) | 15u), st.scsGetElementVidx);
+            if ((pA != nullptr && ClassifyBlockForLiveLod(pA, st).specialKind == 4u) ||
+                (pB != nullptr && ClassifyBlockForLiveLod(pB, st).specialKind == 4u)) {
+                sawPlaceholderSubchunk = true;
+                s0 = nullptr;
+            }
+        }
         if (s0 != nullptr || s1 != nullptr) {
             stor0[sy - kMinSub] = s0;
             stor1[sy - kMinSub] = s1;
@@ -2682,7 +2715,9 @@ bool CaptureLiveLodChunkSnapshot(
             if (sy > maxSub) maxSub = sy;
         }
     }
-    if (minSub > maxSub) return false;
+    // If any subchunk in this chunk is still a client placeholder (unreceived from server), abort without
+    // poisoning dim_0.sqlite or g_LiveLodSentSet so the chunk retries cleanly once delivered!
+    if (sawPlaceholderSubchunk || minSub > maxSub) return false;
 
     uint16_t biomes2d[256]{};
     TryReadChunk2dBiomesSafe(lc.get(), st, biomes2d);
@@ -2727,6 +2762,9 @@ bool CaptureLiveLodChunkSnapshot(
                 const uint16_t idx = static_cast<uint16_t>((x << 8) | (z << 4) | (wy & 15));
                 const void* blk0 = (s0 != nullptr) ? SafeGetElement(s0, idx, st.scsGetElementVidx) : nullptr;
                 LiveLodBlockVisual bv = ClassifyBlockForLiveLod(blk0, st);
+                if (bv.specialKind == 4u) {
+                    return false; // Unreceived client placeholder block encountered mid-chunk -> retry later!
+                }
 
                 if (bv.specialKind == 1u || bv.specialKind == 2u) {
                     if (!hasSolid && bv.blockLight4 > torchLight[colIdx]) {
@@ -2787,7 +2825,8 @@ bool CaptureLiveLodChunkSnapshot(
             outSnap.cols[colIdx] = col;
         }
     }
-    if (validCols == 0u) return false;
+    // Require at least half the 16x16 chunk to have valid non-placeholder terrain/water before publishing
+    if (validCols < 128u) return false;
 
     // Stamp thin emitters (14..15) + soft 3x3 neighbor halo (12 cardinal / 10 diagonal) + pink_petals onto solid columns
     uint8_t haloL[256]{};
