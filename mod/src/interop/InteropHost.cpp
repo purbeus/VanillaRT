@@ -12,7 +12,8 @@
 
 namespace vibrantpt::interop {
 
-static_assert(sizeof(BedrockLodLiveColV1) == 40u, "BedrockLodLiveColV1 must be exactly 40 bytes");
+static_assert(sizeof(BedrockLodLiveSpanV1) == 12u, "BedrockLodLiveSpanV1 must be exactly 12 bytes");
+static_assert(sizeof(BedrockLodLiveChunkV1) == 540u + BEDROCK_LOD_LIVE_MAX_SPANS * 12u, "BedrockLodLiveChunkV1 size mismatch");
 
 InteropHost& InteropHost::Instance() noexcept {
     static InteropHost* sInst = new InteropHost();
@@ -118,6 +119,7 @@ void InteropHost::NotifyBlockChanged(int32_t bx, int32_t by, int32_t bz, void* c
 
 void InteropHost::NotifyLiveChunkSnapshot(const BedrockLodLiveChunkV1& snapshot) noexcept {
     if (!mHasLiveChunkCb.load(std::memory_order_acquire)) return;
+    if (snapshot.structSize != sizeof(BedrockLodLiveChunkV1) || snapshot.spanCount > BEDROCK_LOD_LIVE_MAX_SPANS) return;
     void (*fn)(const BedrockLodLiveChunkV1*) = nullptr;
     {
         std::lock_guard<std::mutex> lock(mMutex);

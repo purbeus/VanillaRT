@@ -225,15 +225,17 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
         stochIrr += float3(0.010, 0.005, 0.020) * (0.45 * g_WaterTuningB.w) * biomeAmb;
     } else {
         // Subtle per-biome cave/overhang ambient floor modulation (1.0 = neutral) + outdoor vertical-face sky hemisphere bounce
-        // Prevents 1-block dirt/grass hill step faces (abs(N.y) < 0.35, ndotl == 0) from crushing into pitch-black contour stripes!
+        // Ensures shaded 1-block vertical dirt/grass step faces (abs(N.y) < 0.35, ndotl <= 0) receive balanced cool-sky
+        // hemisphere ambient (>= 0.28..0.34x top-face ambient) instead of crushing into pitch-black zebra stripes!
         float3 baseAmb = float3(0.004, 0.005, 0.006) * g_WaterTuningB.w * biomeAmb;
-        if (!isFoliage && abs(N.y) < 0.35 && skyVis > 0.12) {
-            float dayVert  = smoothstep(-0.06, 0.20, g_SunRadiance.w);
-            float rainVert = saturate(g_SkyZenith.w);
-            float3 vertSky = lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.35) * (1.0 - 0.35 * rainVert);
-            float3 warmGnd = g_SunRadiance.rgb * (0.045 * dayVert * (1.0 - 0.72 * rainVert));
-            float  vertW   = smoothstep(0.12, 0.45, skyVis) * (1.0 - smoothstep(0.15, 0.35, abs(N.y)));
-            float3 vertFloor = (vertSky * lerp(0.10, 0.24, dayVert) + warmGnd) * vertW;
+        float  effVertSky = max(skyVis, skyExposed ? 0.65 : 0.0);
+        if (!isFoliage && abs(N.y) < 0.35 && effVertSky > 0.10) {
+            float dayVert    = smoothstep(-0.06, 0.20, g_SunRadiance.w);
+            float rainVert   = saturate(g_SkyZenith.w);
+            float3 vertSky   = lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.35) * (1.0 - 0.32 * rainVert);
+            float3 warmGnd   = g_SunRadiance.rgb * (0.075 * dayVert * (1.0 - 0.72 * rainVert));
+            float  vertW     = smoothstep(0.10, 0.38, effVertSky) * (1.0 - smoothstep(0.15, 0.35, abs(N.y)));
+            float3 vertFloor = (vertSky * lerp(0.14, 0.34, dayVert) + warmGnd) * vertW;
             stochIrr = max(stochIrr, vertFloor);
         }
         stochIrr += baseAmb;
@@ -438,29 +440,9 @@ void CSPreDlssSkyPad(uint3 dtid : SV_DispatchThreadID) {
     }
     if (wSum <= 0.0) return;
 
-    // Verify this sky pixel is actually backed by BedrockLOD terrain (never pad open sky above tall trees/peaks!)
-    float3 rayDir = ReconstructUnjitteredDirTexel(px);
-    bool lodBacked = (rayDir.y <= 0.01);
-    if (!lodBacked && rayDir.y < 0.38 && g_LodAtmoParams.z > 0.5) {
-        float clipSize = max(g_LodClipParams.z, 256.0);
-        float invClip  = rcp(clipSize);
-        static const float kCheckD[4] = { 128.0, 260.0, 520.0, 960.0 };
-        [unroll] for (uint ci = 0u; ci < 4u; ++ci) {
-            float3 pW  = g_CameraPos.xyz + rayDir * kCheckD[ci];
-            float2 cuv = (pW.xz - g_LodClipParams.xy) * invClip;
-            if (cuv.x > 0.01 && cuv.x < 0.99 && cuv.y > 0.01 && cuv.y < 0.99) {
-                float rawH = g_LodHeightClipmap.SampleLevel(g_LinearClamp, cuv, 0);
-                if (rawH > 1e-4) {
-                    float mapH = rawH * 1023.0 - 64.0;
-                    if (mapH >= pW.y - 6.0) {
-                        lodBacked = true;
-                    }
-                }
-            }
-        }
-    }
-    if (lodBacked) {
-        float3 padCol = fgSum * rcp(wSum);
-        g_OutColor0[px] = float4((any(or(isnan(padCol), isinf(padCol)))) ? float3(0.0, 0.0, 0.0) : clamp(padCol, 0.0, 64.0), 0.0);
-    }
+    // Unconditional 5x5 pre-DLSS border sky padding: FinalPostPass / CSTranslucent replaces all true sky pixels
+    // with crisp 4K BedrockLOD or EvaluateSkyEx post-DLSS, so unconditional foreground padding eliminates 100%
+    // of overhanging leaf & foreground hill ridge outlines with zero visual downside on open sky!
+    float3 padCol = fgSum * rcp(wSum);
+    g_OutColor0[px] = float4((any(or(isnan(padCol), isinf(padCol)))) ? float3(0.0, 0.0, 0.0) : clamp(padCol, 0.0, 64.0), 0.0);
 }

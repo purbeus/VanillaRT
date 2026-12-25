@@ -473,21 +473,21 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 skyCol;
         float  skyCloudA = 0.0;
         if (quadAllIntSky) {
-            skyCol = EvaluateSkyBaseOnlyEx(skyDir, true, skySteps, sunsetW);
             float ca = 0.0; float3 cc = float3(0.0, 0.0, 0.0);
             if (g_BiomeSkyHorizonTint.w <= 0.5 && (WaveGetLaneIndex() & 3u) == 0u) {
                 cc = EvaluateBlockyCloudsEx(skyDir, normalize(g_SunDir.xyz), g_SkyZenith.w, cloudSss, ResolveSkyCrushLevels(skySteps), ca);
             }
             skyCloudA = saturate(QuadReadLaneAt(ca, 0u));
+            skyCol = EvaluateSkyBaseOnlyEx(skyDir, true, skySteps, sunsetW, skyCloudA);
             skyCol = lerp(skyCol, QuadReadLaneAt(cc, 0u), skyCloudA);
         } else {
-            skyCol = EvaluateSkyBaseOnlyEx(skyDir, true, skySteps, sunsetW);
+            float ca = 0.0; float3 cc = float3(0.0, 0.0, 0.0);
             if (g_BiomeSkyHorizonTint.w <= 0.5) {
-                float ca = 0.0;
-                float3 cc = EvaluateBlockyCloudsEx(skyDir, normalize(g_SunDir.xyz), g_SkyZenith.w, cloudSss, ResolveSkyCrushLevels(skySteps), ca);
+                cc = EvaluateBlockyCloudsEx(skyDir, normalize(g_SunDir.xyz), g_SkyZenith.w, cloudSss, ResolveSkyCrushLevels(skySteps), ca);
                 skyCloudA = saturate(ca);
-                skyCol = lerp(skyCol, cc, skyCloudA);
             }
+            skyCol = EvaluateSkyBaseOnlyEx(skyDir, true, skySteps, sunsetW, skyCloudA);
+            skyCol = lerp(skyCol, cc, skyCloudA);
         }
         float3 volSky = SampleVolumetricBilateralUv(outUv, 128.0);
         skyCol = skyCol * rcp(1.0 + dot(volSky, float3(0.2126, 0.7152, 0.0722)) * 0.40) + volSky;
@@ -737,19 +737,21 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 sigmaT      = (float3(0.42, 0.18, 0.12) / waterTint) * rcp(clarity) * lerp(0.70, 1.05, outdoorCtx);
         float3 absorb      = exp(-waterThick * sigmaT);
         float3 deepTint    = lerp(float3(0.015, 0.042, 0.062), float3(0.025, 0.080, 0.108), daySun) * waterTint;
+        float3 shallowTint = lerp(float3(0.016, 0.036, 0.040), float3(0.024, 0.056, 0.062), daySun) * waterTint;
+        float3 bodyTint    = lerp(shallowTint, deepTint, smoothstep(0.50, 3.20, waterThick));
         float3 bodyLight   = (g_SkyHorizon.rgb * 0.35 + g_SkyZenith.rgb * 0.45 + g_SunRadiance.rgb * (0.28 * daySun)) * outdoorCtx + surfIrr * 0.32;
-        float3 inScatter   = deepTint * max(bodyLight, float3(0.018, 0.026, 0.036)) * g_WaterTuningB.x;
+        float3 inScatter   = bodyTint * max(bodyLight, float3(0.018, 0.026, 0.036)) * g_WaterTuningB.x;
         float3 relFloor    = relPos - V * min(waterThick, 16.0);
         float3 sDirC       = normalize(g_SunDir.xyz);
         float  sunVisC     = saturate(g_SunRadiance.w * 4.0);
         float3 causticRGB  = EvalVibrantCaustic16RGB(relFloor, sDirC, waterThick, float(g_FrameIndex & 0xFFFFu) * 0.025);
         float  aboveFres   = 1.0 - max(F.r, max(F.g, F.b));
-        float3 causticMul  = 1.0 + causticRGB * (0.45 * g_WaterTuningA.x * sunVisC * outdoorCtx * saturate(aboveFres));
-        float  shallowMask = smoothstep(0.35, 1.45, waterThick);
-        // Clamp shallow shoreline refraction/in-scatter smoothly so coastal shelves never flash blocky bright cyan,
-        // and ease bay clarity cleanly toward LOD water across fadeStart..fadeEnd (eliminates 8ch sunset water step!).
-        float3 clampedBed  = min(bedCol * causticMul, float3(2.4, 2.4, 2.4));
-        float3 safeScatter = min(inScatter, float3(0.45, 0.62, 0.70));
+        // Ramp shallow caustics & teal scatter smoothly with water depth so submerged sand/seagrass reads natural warm-turquoise (zero neon-cyan glare!)
+        float  causticDep  = smoothstep(0.45, 2.20, waterThick);
+        float3 causticMul  = 1.0 + causticRGB * (0.30 * causticDep * g_WaterTuningA.x * sunVisC * outdoorCtx * saturate(aboveFres));
+        float  shallowMask = smoothstep(0.65, 2.80, waterThick);
+        float3 clampedBed  = min(bedCol * causticMul, float3(1.65, 1.65, 1.65));
+        float3 safeScatter = min(inScatter, float3(0.28, 0.42, 0.48));
         float3 transCol    = clampedBed * absorb + safeScatter * ((1.0 - absorb) * shallowMask);
         if (g_ArtStyleC.x > 1.0) {
             float fadeS  = max(g_ArtStyleC.w, 32.0);

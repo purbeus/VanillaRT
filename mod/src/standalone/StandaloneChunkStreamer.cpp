@@ -234,17 +234,25 @@ struct Chunk2DKeyHash {
                                    (static_cast<uint64_t>(static_cast<uint32_t>(k.cz)) * 83492791ull));
     }
 };
-std::mutex                                         g_LiveLodMutex;
-std::deque<Chunk2DKey>                             g_LiveLodQueue;
-std::unordered_set<Chunk2DKey, Chunk2DKeyHash>     g_LiveLodQueuedSet;
-std::unordered_set<Chunk2DKey, Chunk2DKeyHash>     g_LiveLodSentSet;
+std::mutex                                               g_LiveLodMutex;
+std::deque<Chunk2DKey>                                   g_LiveLodQueue;
+std::unordered_set<Chunk2DKey, Chunk2DKeyHash>           g_LiveLodQueuedSet;
+std::unordered_map<Chunk2DKey, uint32_t, Chunk2DKeyHash> g_LiveLodSubchunkMask;
 
-void EnqueueLiveLodChunk(int32_t cx, int32_t cz, bool urgent) noexcept {
+void EnqueueLiveLodChunk(int32_t cx, int32_t cz, bool urgent, int32_t hintedCy = -999) noexcept {
     if (!interop::InteropHost::Instance().WantsLiveChunkSnapshots()) return;
     const Chunk2DKey k{ cx, cz };
+    const uint32_t subBit = (hintedCy >= -4 && hintedCy <= 19)
+        ? (1u << static_cast<uint32_t>(hintedCy + 4))
+        : 0u;
     std::lock_guard<std::mutex> lk(g_LiveLodMutex);
-    if (urgent) g_LiveLodSentSet.erase(k);
-    if (g_LiveLodSentSet.find(k) != g_LiveLodSentSet.end()) return;
+    if (urgent) {
+        g_LiveLodSubchunkMask.erase(k);
+    } else if (auto it = g_LiveLodSubchunkMask.find(k); it != g_LiveLodSubchunkMask.end()) {
+        // Re-capture automatically whenever a NEW subchunk (e.g. upper airship subchunks cy=7..10 on Realms!)
+        // streams in after the initial ground capture!
+        if (subBit == 0u || ((it->second & subBit) != 0u)) return;
+    }
     if (g_LiveLodQueuedSet.find(k) != g_LiveLodQueuedSet.end()) return;
     if (g_LiveLodQueue.size() >= 1024u) return;
     g_LiveLodQueuedSet.insert(k);
@@ -289,7 +297,7 @@ void TryCaptureBuildInfo(void* self, void* renderChunkGeometry) noexcept {
             const int32_t cy = pos[1] >> 4;
             const int32_t cz = pos[2] >> 4;
             EnqueueSubchunk(cx, cy, cz, true);
-            EnqueueLiveLodChunk(cx, cz, false);
+            EnqueueLiveLodChunk(cx, cz, false, cy);
             const int32_t dx = std::abs(cx - g_CamSubX.load(std::memory_order_relaxed));
             const int32_t dz = std::abs(cz - g_CamSubZ.load(std::memory_order_relaxed));
             const float obsChunks = static_cast<float>(std::max(dx, dz) + 1);
@@ -2905,6 +2913,7 @@ bool CaptureLiveLodChunkSnapshot(
     int32_t minSub = kMaxSub;
     int32_t maxSub = kMinSub;
     int32_t dummyMin = -64;
+    uint32_t subchunkMask = 0u;
     bool sawPlaceholderSubchunk = false;
     for (int32_t sy = kMinSub; sy <= kMaxSub; ++sy) {
         const void* s0 = ResolveSubChunkStorage(lc.get(), sy, st, dummyMin, 0u);
@@ -2922,24 +2931,27 @@ bool CaptureLiveLodChunkSnapshot(
         if (s0 != nullptr || s1 != nullptr) {
             stor0[sy - kMinSub] = s0;
             stor1[sy - kMinSub] = s1;
+            subchunkMask |= (1u << static_cast<uint32_t>(sy - kMinSub));
             if (sy < minSub) minSub = sy;
             if (sy > maxSub) maxSub = sy;
         }
     }
     // If any subchunk in this chunk is still a client placeholder (unreceived from server), abort without
-    // poisoning dim_0.sqlite or g_LiveLodSentSet so the chunk retries cleanly once delivered!
-    if (sawPlaceholderSubchunk || minSub > maxSub) return false;
+    // poisoning dim_0.sqlite or g_LiveLodSubchunkMask so the chunk retries cleanly once delivered!
+    if (sawPlaceholderSubchunk || minSub > maxSub || subchunkMask == 0u) return false;
 
     // Read real 3D biomes from LevelChunk::mBiomes.mBiomeSubchunks (+0x440) across the chunk's 4x4 biome quarts
     LiveBiomePalette biomeQuarts[16]{};
     const int32_t bioSampleY = std::clamp(maxSub * 16, -64, 319);
     TryReadChunk3dBiomeQuartsSafe(lc.get(), st, bioSampleY, biomeQuarts);
 
-    outSnap = {};
-    outSnap.chunkX   = cx;
-    outSnap.chunkZ   = cz;
-    outSnap.dimId    = dimId;
-    outSnap.colCount = 256u;
+    outSnap.structSize   = sizeof(BedrockLodLiveChunkV1);
+    outSnap.chunkX       = cx;
+    outSnap.chunkZ       = cz;
+    outSnap.dimId        = dimId;
+    outSnap.subchunkMask = subchunkMask;
+    outSnap.spanCount    = 0u;
+    outSnap._pad0        = 0u;
 
     const bool isNether = (dimId == 1);
     const int32_t yMax  = std::min(maxSub * 16 + 15, isNether ? 121 : 319);
@@ -2947,42 +2959,45 @@ bool CaptureLiveLodChunkSnapshot(
 
     uint8_t torchLight[256]{};
     uint8_t torchCool[256]{};
+    int16_t torchY[256]{};
     uint8_t pinkPetals[256]{};
     uint32_t validCols = 0u;
 
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {
             const uint32_t colIdx = static_cast<uint32_t>(z * 16 + x);
+            outSnap.colOffsets[colIdx] = static_cast<uint16_t>(outSnap.spanCount);
             const LiveBiomePalette& bPal = biomeQuarts[((z >> 2) * 4) + (x >> 2)];
-            BedrockLodLiveColV1 col{};
-            col.waterTopY    = INT16_MIN;
-            col.waterBottomY = INT16_MIN;
 
-            bool     hasWater   = false;
-            int32_t  wTop       = -64;
-            int32_t  wBot       = -64;
-            uint8_t  solidCount = 0u;
-            bool     inSolid    = false;
-            int32_t  curTop     = -64;
-            int32_t  curBot     = -64;
-            int32_t  curDepth   = 0;
-            int32_t  airGap     = 0;
-            uint8_t  curFlags   = 0u;
-            uint8_t  curBlk     = 0u;
-            uint32_t curRgb24   = 0u;
+            BedrockLodLiveSpanV1 colSpans[12]{};
+            uint32_t colSpanCount = 0u;
+            bool     inSpan       = false;
+            bool     inWater      = false;
+            int32_t  curTop       = -64;
+            int32_t  curBot       = -64;
+            uint8_t  curFlags     = 0u;
+            uint8_t  curBlk       = 0u;
+            uint8_t  curMeta7     = 0u;
+            uint8_t  curRes       = 0u;
+            uint32_t curRgb24     = 0u;
 
-            auto flushSolidRun = [&]() noexcept {
-                if (!inSolid || solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) {
-                    inSolid = false;
-                    return;
-                }
-                const uint8_t idxS = solidCount++;
-                col.solidTopY[idxS]    = static_cast<int16_t>(std::clamp(curTop, -64, 384));
-                col.solidBottomY[idxS] = static_cast<int16_t>(std::clamp(curBot, -64, curTop));
-                col.solidRgb24[idxS]   = curRgb24;
-                col.solidFlags[idxS]   = curFlags;
-                col.blockLight4[idxS]  = curBlk;
-                inSolid = false;
+            auto flushSpan = [&]() noexcept {
+                if (!inSpan) return;
+                inSpan = false;
+                if (colSpanCount >= 12u) return;
+                const int32_t cTop = std::clamp(curTop, -64, 384);
+                const int32_t cBot = std::clamp(curBot, -64, cTop);
+                BedrockLodLiveSpanV1 sp{};
+                sp.yTop        = static_cast<int16_t>(cTop);
+                sp.yBottom     = static_cast<int16_t>(cBot);
+                sp.rgb24       = curRgb24;
+                sp.flags       = curFlags;
+                sp.blockLight4 = curBlk;
+                sp.meta7       = inWater
+                    ? static_cast<uint8_t>(std::clamp(cTop - cBot + 1, 1, 127))
+                    : curMeta7;
+                sp.reserved    = inWater ? static_cast<uint8_t>(bPal.waterTintIdx & 0x0Fu) : curRes;
+                colSpans[colSpanCount++] = sp;
             };
 
             for (int32_t wy = yMax; wy >= yMin; --wy) {
@@ -2990,15 +3005,7 @@ bool CaptureLiveLodChunkSnapshot(
                 const void* s0 = (si >= 0 && si < kNumSub) ? stor0[si] : nullptr;
                 const void* s1 = (si >= 0 && si < kNumSub) ? stor1[si] : nullptr;
                 if (s0 == nullptr && s1 == nullptr) {
-                    if (inSolid) {
-                        const int32_t subBottom = wy & ~15;
-                        const int32_t emptyDrop = (wy - subBottom) + 1;
-                        airGap += emptyDrop;
-                        if (airGap >= 2) {
-                            flushSolidRun();
-                            if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
-                        }
-                    }
+                    flushSpan();
                     wy = (wy & ~15); // Jump directly to bottom of empty subchunk
                     continue;
                 }
@@ -3009,27 +3016,19 @@ bool CaptureLiveLodChunkSnapshot(
                     return false; // Unreceived client placeholder block encountered mid-chunk -> retry later!
                 }
 
+                // Thin emitters (torch/lantern/campfire/end_rod) stamp blockLight4 onto supporting span + 3x3 halo, NEVER directEmissive!
                 if (bv.specialKind == 1u || bv.specialKind == 2u) {
-                    if (solidCount == 0u && !inSolid && bv.blockLight4 > torchLight[colIdx]) {
+                    flushSpan();
+                    if (bv.blockLight4 > torchLight[colIdx]) {
                         torchLight[colIdx] = bv.blockLight4;
                         torchCool[colIdx]  = (bv.specialKind == 2u) ? 1u : 0u;
-                    }
-                    if (inSolid) {
-                        if (++airGap >= 2) {
-                            flushSolidRun();
-                            if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
-                        }
+                        torchY[colIdx]     = static_cast<int16_t>(std::clamp(wy, -64, 384));
                     }
                     continue;
                 }
                 if (bv.specialKind == 3u) {
-                    if (solidCount == 0u && !inSolid) pinkPetals[colIdx] = 1u;
-                    if (inSolid) {
-                        if (++airGap >= 2) {
-                            flushSolidRun();
-                            if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
-                        }
-                    }
+                    flushSpan();
+                    pinkPetals[colIdx] = 1u;
                     continue;
                 }
                 if (bv.flags == 0u && s1 != nullptr) {
@@ -3039,78 +3038,118 @@ bool CaptureLiveLodChunkSnapshot(
                     }
                 }
                 if (bv.flags == 0u) {
-                    if (inSolid) {
-                        if (++airGap >= 2) {
-                            flushSolidRun();
-                            if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
-                        }
-                    }
-                    continue;
-                }
-                if ((bv.flags & BEDROCK_LOD_LIVE_COL_FLAG_WATER) != 0u) {
-                    if (inSolid) {
-                        flushSolidRun();
-                        if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
-                    }
-                    if (!hasWater) { hasWater = true; wTop = wy; }
-                    wBot = wy;
+                    flushSpan();
                     continue;
                 }
 
-                if (!inSolid) {
-                    if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
+                const bool isW = (bv.flags & BEDROCK_LOD_LIVE_COL_FLAG_WATER) != 0u;
+                if (isW) {
+                    if (inSpan && inWater) {
+                        curBot = wy;
+                    } else {
+                        flushSpan();
+                        inSpan   = true;
+                        inWater  = true;
+                        curTop   = wy;
+                        curBot   = wy;
+                        curFlags = BEDROCK_LOD_LIVE_COL_FLAG_WATER;
+                        curBlk   = 0u;
+                        curMeta7 = 1u;
+                        curRes   = static_cast<uint8_t>(bPal.waterTintIdx & 0x0Fu);
+                        curRgb24 = 0x2D73D2u;
+                    }
+                    continue;
+                }
+
+                // Solid / foliage / emissive block
+                if (inSpan && !inWater) {
+                    curBot = wy;
+                    if (bv.blockLight4 > curBlk) curBlk = bv.blockLight4;
+                    // Once we hit deep solid bedrock/ground (>= 12 contiguous blocks below Y=128 in Overworld),
+                    // anchor foundation to -64 and stop scanning buried caves!
+                    if (dimId == 0 && (curTop - curBot + 1) >= 12 && curTop <= 192 &&
+                        (curFlags & BEDROCK_LOD_LIVE_COL_FLAG_FOLIAGE) == 0u) {
+                        curBot = -64;
+                        flushSpan();
+                        break;
+                    }
+                } else {
+                    flushSpan();
                     uint8_t sr = bv.r, sg = bv.g, sb = bv.b;
                     if (bv.tintMode != 0u) {
                         ApplyLiveBiomeTint(bPal, bv.tintMode, sr, sg, sb);
                     }
-                    inSolid  = true;
-                    airGap   = 0;
+                    inSpan   = true;
+                    inWater  = false;
                     curTop   = wy;
                     curBot   = wy;
-                    curDepth = 1;
                     curFlags = bv.flags;
                     curBlk   = bv.blockLight4;
+                    curMeta7 = ((bv.flags & BEDROCK_LOD_LIVE_COL_FLAG_GRASS_SIDE) != 0u) ? 2u : 0u;
+                    curRes   = 0u;
                     curRgb24 = (static_cast<uint32_t>(sr) << 16u) | (static_cast<uint32_t>(sg) << 8u) | static_cast<uint32_t>(sb);
-                } else {
-                    airGap = 0;
-                    curBot = wy;
-                    ++curDepth;
-                    // Once we hit a deep grounded terrain column (>= 16 blocks solid), stop scanning underground caves
-                    if (curDepth >= 16) {
-                        flushSolidRun();
+                }
+            }
+            flushSpan();
+
+            // Enforce Grounded Foundation Invariant (Overworld dim == 0):
+            // Anchor primary ground foundation span strictly to yBottom = -64 (collapsing buried caves below it),
+            // while keeping every floating structure, airship deck, bridge, and tree canopy at its exact [yBottom, yTop]!
+            if (dimId == 0 && colSpanCount > 0u) {
+                uint32_t foundationIdx = colSpanCount;
+                for (uint32_t si = 0u; si < colSpanCount; ++si) {
+                    const auto& sp = colSpans[si];
+                    const bool isW = (sp.flags & BEDROCK_LOD_LIVE_COL_FLAG_WATER) != 0u;
+                    const bool isF = (sp.flags & BEDROCK_LOD_LIVE_COL_FLAG_FOLIAGE) != 0u;
+                    const int32_t h = static_cast<int32_t>(sp.yTop) - static_cast<int32_t>(sp.yBottom) + 1;
+                    if (!isW && !isF && (sp.yBottom <= -56 || h >= 8 || sp.yBottom <= 48)) {
+                        foundationIdx = si;
                         break;
                     }
                 }
-            }
-            if (inSolid) {
-                flushSolidRun();
+                if (foundationIdx == colSpanCount) {
+                    // Fallback: lowest non-water, non-foliage span at/below Y=128 touching the lowest scanned subchunk
+                    for (uint32_t si = colSpanCount; si > 0u; --si) {
+                        const auto& sp = colSpans[si - 1u];
+                        if ((sp.flags & (BEDROCK_LOD_LIVE_COL_FLAG_WATER | BEDROCK_LOD_LIVE_COL_FLAG_FOLIAGE)) == 0u &&
+                            sp.yTop <= 128 && sp.yBottom <= yMin + 4) {
+                            foundationIdx = si - 1u;
+                            break;
+                        }
+                    }
+                }
+                if (foundationIdx < colSpanCount) {
+                    colSpans[foundationIdx].yBottom = -64;
+                    colSpanCount = foundationIdx + 1u; // Collapse invisible buried caves beneath primary ground foundation
+                }
             }
 
-            if (hasWater) {
-                const int32_t cwTop = std::clamp(wTop, -64, 384);
-                const int32_t cwBot = std::clamp(wBot, -64, cwTop);
-                col.waterTopY    = static_cast<int16_t>(cwTop);
-                col.waterBottomY = static_cast<int16_t>(cwBot);
-                col.waterDepth   = static_cast<uint8_t>(std::clamp(cwTop - cwBot + 1, 1, 255));
-                col.waterTintIdx = static_cast<uint8_t>(bPal.waterTintIdx & 0x0Fu);
+            if (colSpanCount > 0u) {
+                ++validCols;
+                const uint32_t maxKeep = std::min<uint32_t>(colSpanCount, (dimId == 0) ? 6u : 8u);
+                for (uint32_t si = 0u; si < maxKeep && outSnap.spanCount < BEDROCK_LOD_LIVE_MAX_SPANS; ++si) {
+                    outSnap.spans[outSnap.spanCount++] = colSpans[si];
+                }
             }
-            col.solidCount = solidCount;
-            if (hasWater || solidCount > 0u) ++validCols;
-            outSnap.cols[colIdx] = col;
         }
     }
-    // Require at least half the 16x16 chunk to have valid non-placeholder terrain/water before publishing
-    if (validCols < 128u) return false;
+    outSnap.colOffsets[256] = static_cast<uint16_t>(outSnap.spanCount);
 
-    // Stamp thin emitters (14..15) + soft 3x3 neighbor halo (12 cardinal / 10 diagonal) + pink_petals onto span 0
+    // Require at least half the 16x16 chunk to have valid non-placeholder terrain/water before publishing
+    if (validCols < 128u || outSnap.spanCount == 0u) return false;
+
+    // Stamp thin emitters (14..15) + soft 3x3 neighbor halo (12 cardinal / 10 diagonal) + pink_petals onto supporting solid spans
+    // (NEVER setting BEDROCK_LOD_LIVE_COL_FLAG_DIRECT_EMISSIVE on thin point lights!)
     uint8_t haloL[256]{};
     uint8_t haloC[256]{};
+    int16_t haloY[256]{};
     for (int z = 0; z < 16; ++z) {
         for (int x = 0; x < 16; ++x) {
             const uint32_t c = static_cast<uint32_t>(z * 16 + x);
             const uint8_t sl = torchLight[c];
             if (sl == 0u) continue;
             const uint8_t sc = torchCool[c];
+            const int16_t sy = torchY[c];
             for (int dz = -1; dz <= 1; ++dz) {
                 const int nz = z + dz;
                 if (nz < 0 || nz >= 16) continue;
@@ -3119,27 +3158,44 @@ bool CaptureLiveLodChunkSnapshot(
                     if (nx < 0 || nx >= 16) continue;
                     const uint32_t nc = static_cast<uint32_t>(nz * 16 + nx);
                     const uint8_t lvl = (dx == 0 && dz == 0) ? sl : ((dx == 0 || dz == 0) ? 12u : 10u);
-                    if (lvl > haloL[nc]) { haloL[nc] = lvl; haloC[nc] = sc; }
+                    if (lvl > haloL[nc]) { haloL[nc] = lvl; haloC[nc] = sc; haloY[nc] = sy; }
                 }
             }
         }
     }
     for (uint32_t c = 0u; c < 256u; ++c) {
-        auto& col = outSnap.cols[c];
-        if (col.solidCount == 0u || (col.solidFlags[0] & BEDROCK_LOD_LIVE_COL_FLAG_SOLID) == 0u) continue;
+        const uint16_t beg = outSnap.colOffsets[c];
+        const uint16_t end = outSnap.colOffsets[c + 1u];
+        if (beg >= end) continue;
         if (pinkPetals[c] != 0u) {
-            uint8_t r = static_cast<uint8_t>((col.solidRgb24[0] >> 16u) & 0xFFu);
-            uint8_t g = static_cast<uint8_t>((col.solidRgb24[0] >> 8u)  & 0xFFu);
-            uint8_t b = static_cast<uint8_t>( col.solidRgb24[0]         & 0xFFu);
-            r = static_cast<uint8_t>((int(r) * 35 + 244 * 65) / 100);
-            g = static_cast<uint8_t>((int(g) * 35 + 167 * 65) / 100);
-            b = static_cast<uint8_t>((int(b) * 35 + 193 * 65) / 100);
-            col.solidRgb24[0] = (static_cast<uint32_t>(r) << 16u) | (static_cast<uint32_t>(g) << 8u) | static_cast<uint32_t>(b);
+            for (uint16_t si = beg; si < end; ++si) {
+                auto& sp = outSnap.spans[si];
+                if ((sp.flags & BEDROCK_LOD_LIVE_COL_FLAG_SOLID) == 0u) continue;
+                uint8_t r = static_cast<uint8_t>((sp.rgb24 >> 16u) & 0xFFu);
+                uint8_t g = static_cast<uint8_t>((sp.rgb24 >> 8u)  & 0xFFu);
+                uint8_t b = static_cast<uint8_t>( sp.rgb24         & 0xFFu);
+                r = static_cast<uint8_t>((int(r) * 35 + 244 * 65) / 100);
+                g = static_cast<uint8_t>((int(g) * 35 + 167 * 65) / 100);
+                b = static_cast<uint8_t>((int(b) * 35 + 193 * 65) / 100);
+                sp.rgb24 = (static_cast<uint32_t>(r) << 16u) | (static_cast<uint32_t>(g) << 8u) | static_cast<uint32_t>(b);
+                break;
+            }
         }
-        if (haloL[c] > col.blockLight4[0]) {
-            col.blockLight4[0] = haloL[c];
-            if (haloC[c] != 0u) col.solidFlags[0] |= BEDROCK_LOD_LIVE_COL_FLAG_COOL_LIGHT;
-            else                col.solidFlags[0] &= ~BEDROCK_LOD_LIVE_COL_FLAG_COOL_LIGHT;
+        if (haloL[c] > 0u) {
+            // Prefer the solid span directly supporting the torch/lantern Y; fall back to topmost solid span
+            uint16_t targetIdx = end;
+            int32_t  bestDist  = 9999;
+            for (uint16_t si = beg; si < end; ++si) {
+                const auto& sp = outSnap.spans[si];
+                if ((sp.flags & BEDROCK_LOD_LIVE_COL_FLAG_SOLID) == 0u) continue;
+                const int32_t d = std::abs(static_cast<int32_t>(haloY[c]) - static_cast<int32_t>(sp.yTop) - 1);
+                if (d < bestDist) { bestDist = d; targetIdx = si; }
+            }
+            if (targetIdx < end && haloL[c] > outSnap.spans[targetIdx].blockLight4) {
+                outSnap.spans[targetIdx].blockLight4 = haloL[c];
+                if (haloC[c] != 0u) outSnap.spans[targetIdx].flags |= BEDROCK_LOD_LIVE_COL_FLAG_COOL_LIGHT;
+                else                outSnap.spans[targetIdx].flags &= ~BEDROCK_LOD_LIVE_COL_FLAG_COOL_LIGHT;
+            }
         }
     }
     return true;
@@ -3252,7 +3308,7 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             std::lock_guard<std::mutex> llk(g_LiveLodMutex);
             g_LiveLodQueue.clear();
             g_LiveLodQueuedSet.clear();
-            g_LiveLodSentSet.clear();
+            g_LiveLodSubchunkMask.clear();
         }
         g_BlockCacheEpoch.fetch_add(1ull, std::memory_order_acq_rel);
         g_VoxelSliceCache.clear();
@@ -3413,10 +3469,10 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
             if (interop::InteropHost::Instance().WantsLiveChunkSnapshots()) {
                 {
                     std::lock_guard<std::mutex> llk(g_LiveLodMutex);
-                    for (auto it = g_LiveLodSentSet.begin(); it != g_LiveLodSentSet.end(); ) {
-                        if (std::llabs(static_cast<int64_t>(it->cx) - static_cast<int64_t>(camCx)) > 20 ||
-                            std::llabs(static_cast<int64_t>(it->cz) - static_cast<int64_t>(camCz)) > 20) {
-                            it = g_LiveLodSentSet.erase(it);
+                    for (auto it = g_LiveLodSubchunkMask.begin(); it != g_LiveLodSubchunkMask.end(); ) {
+                        if (std::llabs(static_cast<int64_t>(it->first.cx) - static_cast<int64_t>(camCx)) > 20 ||
+                            std::llabs(static_cast<int64_t>(it->first.cz) - static_cast<int64_t>(camCz)) > 20) {
+                            it = g_LiveLodSubchunkMask.erase(it);
                         } else {
                             ++it;
                         }
@@ -3573,6 +3629,8 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 }
                 mBridge->SubmitSubchunkMesh(std::move(mesh));
                 mStreamedCount.fetch_add(1u, std::memory_order_relaxed);
+                // Notify live-LOD subchunk-bitmask tracker so newly streamed upper airship/tree subchunks trigger re-capture!
+                EnqueueLiveLodChunk(key.cx, key.cz, isBlockEdit, key.cy);
             } else if (isBlockEdit) {
                 mBridge->RemoveSubchunk(key.cx, key.cy, key.cz, true);
             }
@@ -3593,12 +3651,14 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
         if (elapsedMs >= ((pendingDirty > 96u) ? 3.6 : 1.2)) break;
     }
 
-    // A2: Throttled live client LevelChunk RAM capture for BedrockLOD (Realms + local, <=6 chunks, <0.18ms/tick)
+    // A1: Throttled live client LevelChunk RAM capture for BedrockLOD (Realms + local, <=6 chunks, <0.25ms/tick)
+    // Reusable thread_local buffer prevents stack overflow and eliminates per-chunk heap allocations.
     if (chunkSrc != nullptr && interop::InteropHost::Instance().WantsLiveChunkSnapshots()) {
         LARGE_INTEGER tLod0{};
         QueryPerformanceCounter(&tLod0);
         const int32_t dimId = static_cast<int32_t>(core::SettingsStore::Instance().Telemetry().activeDimensionId);
-        BedrockLodLiveChunkV1 snap{};
+        static thread_local std::unique_ptr<BedrockLodLiveChunkV1> tlSnap;
+        if (!tlSnap) tlSnap = std::make_unique<BedrockLodLiveChunkV1>();
         for (uint32_t lodDone = 0u; lodDone < 6u; ++lodDone) {
             Chunk2DKey ck{};
             {
@@ -3608,14 +3668,14 @@ void StandaloneChunkStreamer::Tick(const float camPos[3]) noexcept {
                 g_LiveLodQueue.pop_front();
                 g_LiveLodQueuedSet.erase(ck);
             }
-            if (CaptureLiveLodChunkSnapshot(chunkSrc, ck.cx, ck.cz, dimId, mStructs, snap)) {
-                interop::InteropHost::Instance().NotifyLiveChunkSnapshot(snap);
+            if (CaptureLiveLodChunkSnapshot(chunkSrc, ck.cx, ck.cz, dimId, mStructs, *tlSnap)) {
+                interop::InteropHost::Instance().NotifyLiveChunkSnapshot(*tlSnap);
                 std::lock_guard<std::mutex> llk(g_LiveLodMutex);
-                g_LiveLodSentSet.insert(ck);
+                g_LiveLodSubchunkMask[ck] = tlSnap->subchunkMask;
             }
             LARGE_INTEGER tLodNow{};
             QueryPerformanceCounter(&tLodNow);
-            if (static_cast<double>(tLodNow.QuadPart - tLod0.QuadPart) * mQpcToMs >= 0.18) break;
+            if (static_cast<double>(tLodNow.QuadPart - tLod0.QuadPart) * mQpcToMs >= 0.22) break;
         }
     }
 

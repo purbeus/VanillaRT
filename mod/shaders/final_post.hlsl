@@ -384,7 +384,8 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
                     }
                 }
                 effN = normalize(N + procTan);
-                creviceMul = max(1.0 - saturate(crevAcc) * saturate(crevice * 0.44 * min(multScale0, 1.8) * gnFade), 0.62);
+                float minCrevice = (abs(geoN.y) < 0.35) ? 0.84 : 0.62;
+                creviceMul = max(1.0 - saturate(crevAcc) * saturate(crevice * 0.44 * min(multScale0, 1.8) * gnFade), minCrevice);
             }
         }
         float3 dN       = effN - geoN * dot(effN, geoN);
@@ -452,7 +453,8 @@ float3 ApplyTexelSnapAndNormalRelief(float2 uv, float3 hdrHere) {
             float  bevelNdl   = max(dot(effN, L_eff), 0.02);
             float  rawRatio   = bevelNdl * rcp(baseNdl);
             float  boostRatio = 1.0 + (rawRatio - 1.0) * (0.64 + 0.40 * multScale);
-            float  lambertMod = clamp(boostRatio, 0.54, 1.58);
+            float  minLambert = (abs(geoN.y) < 0.35) ? 0.78 : 0.54;
+            float  lambertMod = clamp(boostRatio, minLambert, 1.58);
 
             float  strength   = saturate(0.78 * min(multScale, 1.8)) * gnFade;
             float  bevelMask  = smoothstep(0.008, 0.075, bevelMag);
@@ -538,8 +540,8 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float  luma   = Luminance(irr);
     if (luma <= 1e-5) return hdrHere;
     // Protect vertical 1-block dirt/grass step faces from dark-luma Bayer contour striping
-    float  darkLo   = (abs(N.y) < 0.35) ? 0.045 : 0.015;
-    float  darkHi   = (abs(N.y) < 0.35) ? 0.160 : 0.100;
+    float  darkLo   = (abs(N.y) < 0.35) ? 0.080 : 0.015;
+    float  darkHi   = (abs(N.y) < 0.35) ? 0.260 : 0.100;
     float  darkFade = smoothstep(darkLo, darkHi, luma);
     if (darkFade <= 0.001) return hdrHere;
     float  r  = luma * rcp(1.0 + luma);
@@ -638,9 +640,9 @@ void CSBloomPrefilter(uint3 tid : SV_DispatchThreadID) {
                 float  excessPeak = max(abs(s.r - preH.r), max(abs(s.g - preH.g), abs(s.b - preH.b)));
                 bool   isSkyB     = IsFarSkyDepth(g_Depth0.SampleLevel(g_PointClamp, suv, 0));
                 float  nearWB     = (excessPeak > 0.24 && sPeak > preHPeak + 0.24) ? smoothstep(1.20, 2.50, sPeak) : 0.0;
-                float  farWB      = (isSkyB && addPeakB > 0.12 && sPeak > preHPeak * 1.35 + 0.10) ? smoothstep(0.12, 0.42, addPeakB) : 0.0;
+                float  farWB      = (isSkyB && addPeakB > 0.04 && sPeak > preHPeak * 1.15 + 0.03) ? smoothstep(0.04, 0.22, addPeakB) : 0.0;
                 float  beaconWB   = max(nearWB, farWB);
-                float3 bBloomBase = (nearWB >= farWB) ? s : (preH + fwdAdd * lerp(1.35, 2.20, nightBloomFogW));
+                float3 bBloomBase = (nearWB >= farWB) ? s : (preH + fwdAdd * lerp(1.65, 3.20, nightBloomFogW));
                 float  bPeak      = max(bBloomBase.r, max(bBloomBase.g, bBloomBase.b));
                 float3 bBloomCol  = bBloomBase * ((bPeak > 6.0) ? ((6.0 + (bPeak - 6.0) * 0.25) * rcp(bPeak)) : 1.0);
                 float3 nBloomCol  = s;
@@ -1088,10 +1090,35 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         float nearBeaconW = (!isActorFwd && !isPortalFwd && excessPeak > 0.24 && hdrPeak > prePeak + 0.24)
                             ? smoothstep(1.20, 2.50, hdrPeak)
                             : 0.0;
-                        // A4: Distant BeaconBeam HDR core over opaqueDepth==1.0 (sky/LOD) — catches sub-pixel/pre-exposed white-cyan beams
-                        float farBeaconW  = (isSkyDepth && !isActorFwd && !isPortalFwd && addPeak > 0.12 && hdrPeak > prePeak * 1.35 + 0.10)
-                            ? smoothstep(0.12, 0.42, addPeak)
-                            : 0.0;
+                        // A4/B6.3: Distant BeaconBeam HDR core over opaqueDepth==1.0 (sky/LOD) — catches full-height narrow
+                        // vertical sub-pixel beams against dark night sky & clouds while rejecting wide horizontal clouds!
+                        float farBeaconW = 0.0;
+                        if (isSkyDepth && !isActorFwd && !isPortalFwd && addPeak > 0.025 && hdrPeak > prePeak * 1.12 + 0.020) {
+                            if (addPeak > 0.12 && hdrPeak > prePeak * 1.35 + 0.10) {
+                                farBeaconW = smoothstep(0.12, 0.42, addPeak);
+                            } else {
+                                // Upper-altitude narrow vertical beam check (rejects wide clouds, preserves full-height distant beams!)
+                                int2 szMaxB = int2(g_OutSize) - 1;
+                                int  hOffB  = max(int(g_OutSize.x / 100u), 16);
+                                int  vOffB  = max(int(g_OutSize.y / 120u), 10);
+                                float2 invSB = rcp(max(float2(g_OutSize), float2(1.0, 1.0)));
+                                int2 lPxB = clamp(int2(px) + int2(-hOffB, 0), int2(0, 0), szMaxB);
+                                int2 rPxB = clamp(int2(px) + int2( hOffB, 0), int2(0, 0), szMaxB);
+                                int2 uPxB = clamp(int2(px) + int2(0, -vOffB), int2(0, 0), szMaxB);
+                                int2 dPxB = clamp(int2(px) + int2(0,  vOffB), int2(0, 0), szMaxB);
+                                float3 lAddB = max(g_SrcColor5.Load(int3(lPxB, 0)).rgb - g_Color0.SampleLevel(g_LinearClamp, (float2(lPxB) + 0.5) * invSB, 0).rgb, 0.0);
+                                float3 rAddB = max(g_SrcColor5.Load(int3(rPxB, 0)).rgb - g_Color0.SampleLevel(g_LinearClamp, (float2(rPxB) + 0.5) * invSB, 0).rgb, 0.0);
+                                float3 uAddB = max(g_SrcColor5.Load(int3(uPxB, 0)).rgb - g_Color0.SampleLevel(g_LinearClamp, (float2(uPxB) + 0.5) * invSB, 0).rgb, 0.0);
+                                float3 dAddB = max(g_SrcColor5.Load(int3(dPxB, 0)).rgb - g_Color0.SampleLevel(g_LinearClamp, (float2(dPxB) + 0.5) * invSB, 0).rgb, 0.0);
+                                float  lPkB  = max(lAddB.r, max(lAddB.g, lAddB.b));
+                                float  rPkB  = max(rAddB.r, max(rAddB.g, rAddB.b));
+                                float  uPkB  = max(uAddB.r, max(uAddB.g, uAddB.b));
+                                float  dPkB  = max(dAddB.r, max(dAddB.g, dAddB.b));
+                                if (min(lPkB, rPkB) < addPeak * 0.35 && max(uPkB, dPkB) > addPeak * 0.25) {
+                                    farBeaconW = smoothstep(0.025, 0.14, addPeak);
+                                }
+                            }
+                        }
                         beaconW = max(nearBeaconW, farBeaconW);
                         if (isPortalFwd) {
                             // w89: Multi-layer parallax dimensional Nether portal vortex (16x16 quantized in DitherTracer, smooth in VibrantPT)
@@ -1185,12 +1212,12 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                             }
                             float3 normalFwdCol  = lerp(smokeCol, opaqueCol, opaqueFwdW);
                             float3 nearBeaconCol = hdr * ((hdrPeak > 5.5) ? ((5.5 + (hdrPeak - 5.5) * 0.25) * rcp(hdrPeak)) : 1.0);
-                            float3 farRawCol     = preF + fwdAdd * lerp(2.20, 1.35, dayFwdW);
+                            float3 farRawCol     = preF + fwdAdd * lerp(3.40, 1.65, dayFwdW);
                             float  farPeak       = max(farRawCol.r, max(farRawCol.g, farRawCol.b));
                             float3 farBeaconCol  = farRawCol * ((farPeak > 5.5) ? ((5.5 + (farPeak - 5.5) * 0.25) * rcp(farPeak)) : 1.0);
-                            // Additive/max HDR lift preserves solid bright beacon cores even over bright white clouds!
+                            // Additive/max HDR lift preserves full-height solid bright beacon cores over night sky & bright white clouds!
                             float3 beaconCore    = lerp(farBeaconCol, nearBeaconCol, nearBeaconW);
-                            float3 beaconCol     = max(preF + max(beaconCore - preF, 0.0) * 0.85, max(beaconCore, preF));
+                            float3 beaconCol     = max(preF + max(beaconCore - preF, 0.0), max(beaconCore, preF));
                             savedBeaconCol       = beaconCol;
                             savedBeaconAdd       = max(beaconCol - preF, 0.0);
                             hdr = lerp(normalFwdCol, beaconCol, beaconW);

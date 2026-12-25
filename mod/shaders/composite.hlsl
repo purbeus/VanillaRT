@@ -287,11 +287,12 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                 float3 sDirW     = normalize(g_SunDir.xyz);
                 float  sunVisW   = saturate(g_SunRadiance.w * 4.0);
                 float3 causticRGB = EvalVibrantCaustic16RGB(tHit.worldPos, sDirW, tHit.t, float(g_FrameIndex & 0xFFFFu) * 0.025);
-                // WO-022: Voronoi cellular caustics modulating submerged seafloor radiance before Beer-Lambert absorption
+                // WO-022: Depth-ramped Voronoi caustics + warm shallow turquoise floor (kills shallow neon-cyan glare)
                 float  aboveFres  = 1.0 - max(F.r, max(F.g, F.b));
-                float3 floorColor = (tAlb * tIrr) * (1.0 + causticRGB * (0.45 * g_WaterTuningA.x * sunVisW * outdoorCtx * saturate(aboveFres)));
-                float  shallowMask = smoothstep(0.15, 0.65, tHit.t);
-                transCol = (floorColor + DecodeHitEmissive(tHit.instanceFlags)) * absorb + inScatter * ((1.0 - absorb) * shallowMask);
+                float  causticDep = smoothstep(0.45, 2.20, tHit.t);
+                float3 floorColor = (tAlb * tIrr) * (1.0 + causticRGB * (0.30 * causticDep * g_WaterTuningA.x * sunVisW * outdoorCtx * saturate(aboveFres)));
+                float  shallowMask = smoothstep(0.65, 2.80, tHit.t);
+                transCol = (min(floorColor, float3(1.65, 1.65, 1.65)) + DecodeHitEmissive(tHit.instanceFlags)) * absorb + min(inScatter, float3(0.28, 0.42, 0.48)) * ((1.0 - absorb) * shallowMask);
             } else {
                 float3 deepTint = float3(0.018, 0.062, 0.088) * waterTint;
                 transCol = fromBelow ? EvaluateSkyEx(T, true, skySteps, sunsetW, cloudSss) : (deepTint * max(g_SkyHorizon.rgb * 0.4 + g_SkyZenith.rgb * 0.5, float3(0.03, 0.04, 0.05)));
