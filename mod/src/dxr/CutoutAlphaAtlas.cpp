@@ -207,6 +207,33 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
     mPackedMasks.assign(kWordsPerMask, 0xFFFFFFFFu);
     mMaskCount = 1u;
 
+    // Prefer shared active-pack cutout masks from priority-5 BedrockInjector.dll (BedrockHostApiV2)
+    // to eliminate duplicate .brarchive + WIC decoding and include active user resource packs!
+    if (HMODULE hHost = ::GetModuleHandleW(L"BedrockInjector.dll")) {
+        if (auto fn = reinterpret_cast<PFN_BedrockInjector_QueryHostApiV2>(::GetProcAddress(hHost, "BedrockInjector_QueryHostApiV2"))) {
+            if (const BedrockHostApiV2* apiV2 = fn(BEDROCK_HOST_API_ABI_V2);
+                apiV2 != nullptr && apiV2->GetCutoutMaskBuffer != nullptr && apiV2->LookupCutoutMaskId != nullptr) {
+                const uint32_t* words = nullptr;
+                uint32_t wordCount = 0u, maskCount = 0u;
+                if (apiV2->GetCutoutMaskBuffer(&words, &wordCount, &maskCount) != 0 &&
+                    words != nullptr && wordCount >= kWordsPerMask && maskCount > 1u) {
+                    mPackedMasks.assign(words, words + wordCount);
+                    mMaskCount = maskCount;
+                    mHostApiV2 = apiV2;
+                    if (logFn != nullptr) {
+                        char buf[256]{};
+                        std::snprintf(buf, sizeof(buf),
+                                      "[CUTOUT_ATLAS] Adopted %u shared active-pack cutout masks (%u KB) from BedrockInjector.dll (zero duplicate decode)",
+                                      mMaskCount - 1u,
+                                      static_cast<uint32_t>((mPackedMasks.size() * sizeof(uint32_t) + 1023u) / 1024u));
+                        logFn(buf);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     const std::filesystem::path rpDir = FindResourcePacksDir();
     if (rpDir.empty()) return;
 
@@ -391,7 +418,12 @@ void CutoutAlphaAtlas::InitializeFromHostExe(LogFn logFn) noexcept {
 }
 
 uint32_t CutoutAlphaAtlas::LookupMaskId(std::string_view shortName) const noexcept {
-    if (shortName.empty() || mNameToMaskId.empty()) return 0u;
+    if (shortName.empty()) return 0u;
+    if (mHostApiV2 != nullptr && mHostApiV2->LookupCutoutMaskId != nullptr) {
+        std::string tmp(shortName);
+        return mHostApiV2->LookupCutoutMaskId(tmp.c_str());
+    }
+    if (mNameToMaskId.empty()) return 0u;
     std::string key(shortName);
     if (key.rfind("minecraft:", 0) == 0) key.erase(0, 10);
     if (key.rfind("waxed_", 0) == 0)     key.erase(0, 6);

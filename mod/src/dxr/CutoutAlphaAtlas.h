@@ -1,5 +1,7 @@
 #pragma once
 
+#include "interop/BedrockHostApiV1.h"
+
 #include <atomic>
 #include <cstdint>
 #include <d3d12.h>
@@ -46,6 +48,7 @@ private:
 
     mutable std::mutex                      mMutex;
     bool                                    mCpuInitialized    = false;
+    const BedrockHostApiV2*                 mHostApiV2         = nullptr;
     uint32_t                                mMaskCount         = 0u;
     std::unordered_map<std::string, uint32_t> mNameToMaskId;
     std::vector<uint32_t>                   mPackedMasks; // index 0 = all-ones dummy mask
