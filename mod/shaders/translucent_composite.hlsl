@@ -471,21 +471,30 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float4 relH   = mul(float4(ScreenUvToNdc(outUv), farZ, 1.0), g_InvViewProj);
         float3 skyDir = normalize(relH.xyz * ((abs(relH.w) > 1e-6) ? rcp(relH.w) : 1.0));
         float3 skyCol;
+        float  skyCloudA = 0.0;
         if (quadAllIntSky) {
             skyCol = EvaluateSkyBaseOnlyEx(skyDir, true, skySteps, sunsetW);
             float ca = 0.0; float3 cc = float3(0.0, 0.0, 0.0);
             if (g_BiomeSkyHorizonTint.w <= 0.5 && (WaveGetLaneIndex() & 3u) == 0u) {
                 cc = EvaluateBlockyCloudsEx(skyDir, normalize(g_SunDir.xyz), g_SkyZenith.w, cloudSss, ResolveSkyCrushLevels(skySteps), ca);
             }
-            skyCol = lerp(skyCol, QuadReadLaneAt(cc, 0u), QuadReadLaneAt(ca, 0u));
+            skyCloudA = saturate(QuadReadLaneAt(ca, 0u));
+            skyCol = lerp(skyCol, QuadReadLaneAt(cc, 0u), skyCloudA);
         } else {
-            skyCol = EvaluateSkyEx(skyDir, true, skySteps, sunsetW, cloudSss);
+            skyCol = EvaluateSkyBaseOnlyEx(skyDir, true, skySteps, sunsetW);
+            if (g_BiomeSkyHorizonTint.w <= 0.5) {
+                float ca = 0.0;
+                float3 cc = EvaluateBlockyCloudsEx(skyDir, normalize(g_SunDir.xyz), g_SkyZenith.w, cloudSss, ResolveSkyCrushLevels(skySteps), ca);
+                skyCloudA = saturate(ca);
+                skyCol = lerp(skyCol, cc, skyCloudA);
+            }
         }
         float3 volSky = SampleVolumetricBilateralUv(outUv, 128.0);
         skyCol = skyCol * rcp(1.0 + dot(volSky, float3(0.2126, 0.7152, 0.0722)) * 0.40) + volSky;
         nativeSkyBehind = (any(isnan(skyCol)) || any(isinf(skyCol))) ? float3(0.0, 0.0, 0.0) : clamp(skyCol, 0.0, 64.0);
         hasNativeSky = true;
-        if (!isRainOnly) { g_OutColor0[px] = float4(nativeSkyBehind, 1.0); return; }
+        // Pack exact 3D cloud alpha into [0.0..0.5] in alpha so CSFinalPost can perform true 3D cloud-vs-LOD depth testing!
+        if (!isRainOnly) { g_OutColor0[px] = float4(nativeSkyBehind, skyCloudA * 0.5); return; }
     }
 
     if (!inBounds || (!isRainOnly && c7.a < 0.05)) return;
@@ -736,10 +745,22 @@ void CSTranslucent(uint3 dtid : SV_DispatchThreadID) {
         float3 causticRGB  = EvalVibrantCaustic16RGB(relFloor, sDirC, waterThick, float(g_FrameIndex & 0xFFFFu) * 0.025);
         float  aboveFres   = 1.0 - max(F.r, max(F.g, F.b));
         float3 causticMul  = 1.0 + causticRGB * (0.45 * g_WaterTuningA.x * sunVisC * outdoorCtx * saturate(aboveFres));
-        float  shallowMask = smoothstep(0.15, 0.65, waterThick);
-        float3 transCol    = (bedCol * causticMul) * absorb + inScatter * ((1.0 - absorb) * shallowMask);
+        float  shallowMask = smoothstep(0.35, 1.45, waterThick);
+        // Clamp shallow shoreline refraction/in-scatter smoothly so coastal shelves never flash blocky bright cyan,
+        // and ease bay clarity cleanly toward LOD water across fadeStart..fadeEnd (eliminates 8ch sunset water step!).
+        float3 clampedBed  = min(bedCol * causticMul, float3(2.4, 2.4, 2.4));
+        float3 safeScatter = min(inScatter, float3(0.45, 0.62, 0.70));
+        float3 transCol    = clampedBed * absorb + safeScatter * ((1.0 - absorb) * shallowMask);
+        if (g_ArtStyleC.x > 1.0) {
+            float fadeS  = max(g_ArtStyleC.w, 32.0);
+            float seamT  = smoothstep(fadeS * 0.55, fadeS + 24.0, distToCam);
+            float3 farWaterBody = lerp(float3(0.0012, 0.0025, 0.0050), deepTint * max(bodyLight * 0.65, float3(0.02, 0.03, 0.04)), smoothstep(-0.08, 0.18, g_SunRadiance.w));
+            transCol     = lerp(transCol, farWaterBody, seamT * 0.68);
+        }
         float  omv = 1.0 - ndotv; float omv2 = omv * omv;
         float  reflW = saturate(F.r + (omv2 * omv2) * 0.22 * saturate(g_MaterialParams.y));
+        // Soften reflection/refraction blend on ultra-shallow shoreline (< 0.5m) to prevent bright cyan edge patches
+        reflW = lerp(reflW * 0.65, reflW, smoothstep(0.05, 0.55, waterThick));
         if ((g_CacheFlags & TEXEL_CACHE_FLAG_EYE_IN_WATER) != 0u) {
             float3 surfN  = normalize(-N);
             float  cosUp  = saturate(dot(V, surfN));

@@ -259,19 +259,14 @@ float3 EvaluateSingleCloudDeck(float3 dir, float3 sunDir, float rainStrength, fl
         }
     }
 #endif
-    if (crushLevels >= 3.0) {
-        // World-locked 4x4 Bayer crush on cloud voxel surfaces (faded out on low-luma night clouds to prevent checkerboard grid)
-        float cLum = dot(cloudCol, float3(0.2126, 0.7152, 0.0722));
-        float cW   = smoothstep(0.015, 0.10, cLum);
-        if (cW > 0.001) {
-            int2 cB;
-            if (abs(hitNorm.y) > 0.5)      cB = int2(floor(hitWorldXZ * 1.25));
-            else if (abs(hitNorm.x) > 0.5) cB = int2(floor(float2(hitWorldXZ.y, hitY) * 1.25));
-            else                           cB = int2(floor(float2(hitWorldXZ.x, hitY) * 1.25));
-            cloudCol = lerp(cloudCol, ApplyPerceptualBayerCrushRGB(cloudCol, uint2(cB), crushLevels), cW);
-        }
+    // Smooth feather across outer horizon distance, grazing elevation, AND near-camera cloud-deck altitude
+    // (eliminates razor-sharp rectangular cloud walls when flying near Y=140..220 or looking toward the horizon!)
+    float distFade = exp(-max(tCur - fadeD * 0.40, 0.0) * 0.0024) *
+                     smoothstep(maxD, fadeD * 0.58, tCur) *
+                     smoothstep(0.012, 0.085, abs(dir.y));
+    if (camY >= lp.bottomY - 24.0 && camY <= lp.topY + 24.0) {
+        distFade *= smoothstep(12.0, 76.0, tCur);
     }
-    float distFade = exp(-max(tCur - fadeD * 0.55, 0.0) * 0.0020) * saturate((maxD - tCur) * rcp(max(maxD - fadeD * 0.72, 1.0))) * smoothstep(0.014, 0.048, abs(dir.y));
     float baseOp = saturate(lerp(lp.baseAlpha, lp.rainAlpha, rainStrength));
     float coreOp = isThinCloud ? lerp(baseOp, 0.86, 0.45) : (isHorizEdge ? lerp(baseOp, 0.94, 0.60) : lerp(baseOp, 0.99, 0.82));
     outAlpha = saturate(coreOp * distFade);
@@ -623,19 +618,14 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
             float3 flashSkyCol = lerp(float3(0.48, 0.08, 0.95), float3(0.88, 0.56, 1.00), coreMask);
             endVoid           += flashSkyCol * burst;
         }
-        uint mPhEnd, skyDithEnd, aurEndM; bool cBioEnd;
-        UnpackSkyArtFlags(mPhEnd, skyDithEnd, aurEndM, cBioEnd);
+        // Clean skySteps quantization with fine 1-bit IGN anti-banding only (zero coarse Bayer checkerboard grid!)
         float crushEnd = ResolveSkyCrushLevels(skySteps);
-        if (crushEnd >= 3.0 && skyDithEnd != 2u) {
-            float  endLum   = dot(endVoid, float3(0.2126, 0.7152, 0.0722));
-            float  dithAmtE = (skyDithEnd == 1u) ? 1.0 : 0.55;
-            float  endW     = smoothstep(0.015, 0.10, endLum) * dithAmtE;
-            if (endW > 0.001) {
-                int2   endCell  = SkyScreenBayerCoords(d, skyDithEnd);
-                float  effLvEnd = (skyDithEnd == 1u) ? min(crushEnd, 20.0) : max(crushEnd, 31.0);
-                float3 endCrush = ApplyPerceptualBayerCrushRGB(endVoid, uint2(endCell), effLvEnd);
-                endVoid         = lerp(endVoid, endCrush, endW);
-            }
+        if (crushEnd >= 3.0) {
+            float endLv = max(crushEnd, 24.0);
+            float endIgn = frac(52.9829189 * frac(dot(float2(SkySpherePixelCoords(d, 360.0)), float2(0.06711056, 0.00583715))));
+            float3 eR = max(endVoid, 0.0) * rcp(1.0 + max(endVoid, 0.0));
+            float3 eQ = min(floor(eR * endLv + endIgn) * rcp(endLv), 0.996);
+            endVoid   = lerp(endVoid, eQ * rcp(max(1.0 - eQ, 0.004)), 0.35);
         }
         float  aurLum  = dot(aurEnd, float3(0.2126, 0.7152, 0.0722));
         endVoid       += EvaluateMultiDepthStars(d, 1.0, max(g_SkyTuningA.x, 0.85), 0.0, timeS, aurLum) * 1.15;
@@ -676,15 +666,21 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
     float3 daySky = lerp(lerp(dayZen, dayMid, vGrad), dayHor, hGrad);
     daySky *= (1.0 + VdotSM2 * 0.18 * (1.0 - rain));
 
-    // Smooth sunset / twilight gradient (zero hard horizontal band)
-    float3 twiZen = float3(0.030, 0.032, 0.340);
-    float3 twiMid = float3(0.420, 0.145, 0.460);
-    float3 twiHor = float3(1.420, 0.460, 0.165) * sunsetWarmth;
-    float3 twiSun = float3(1.850, 0.720, 0.140) * sunsetWarmth;
+    // Smooth tamed golden-peach / muted-rose sunset gradient (zero neon-pink clipping!)
+    float3 twiZen = float3(0.036, 0.044, 0.235);
+    float3 twiMid = float3(0.340, 0.190, 0.285);
+    float3 twiHor = float3(1.120, 0.500, 0.215) * sunsetWarmth;
+    float3 twiSun = float3(1.480, 0.680, 0.220) * sunsetWarmth;
     float twiUp1  = pow(max(1.0 - up, 0.0), 1.55);
     float twiUp2  = pow(max(1.0 - up, 0.0), 3.2);
     float3 twiSky = lerp(lerp(twiZen, twiMid, twiUp1), twiHor, twiUp2);
-    twiSky = lerp(twiSky, twiSun, twiUp2 * VdotSM1 * 0.75);
+    twiSky = lerp(twiSky, twiSun, twiUp2 * VdotSM1 * 0.72);
+    // Soft highlight rolloff before saturation so upper sunset sky never clips to flat neon bubblegum-pink
+    float twiPk = max(twiSky.r, max(twiSky.g, twiSky.b));
+    if (twiPk > 1.10) {
+        float tL = dot(twiSky, float3(0.2126, 0.7152, 0.0722));
+        twiSky = lerp(twiSky, float3(tL * 1.18, tL * 0.88, tL * 0.68), saturate((twiPk - 1.10) * 0.35));
+    }
 
     // A4: Softened midnight slate-navy -> gentle horizon mist gradient (zero harsh night horizon shelf)
     float3 nightZen = float3(0.0009, 0.0026, 0.0068);
@@ -703,7 +699,7 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         float earthShad = (1.0 - smoothstep(0.00, 0.095, d.y)) * antiMask;
         float venusArch = smoothstep(0.03, 0.11, d.y) * (1.0 - smoothstep(0.11, 0.28, d.y)) * antiMask;
         skyCol = lerp(skyCol, skyCol * float3(0.55, 0.64, 0.82), saturate(earthShad * 0.68));
-        skyCol += float3(0.36, 0.14, 0.24) * (venusArch * 0.52);
+        skyCol += float3(0.28, 0.16, 0.20) * (venusArch * 0.36);
     }
     // 2. 1.2 Anti-Solar 7-Band ROYGBIV Pixel Rainbow (42 deg primary + Alexander's Dark Band + 51 deg reversed secondary)
     if (g_SkyOpticsA.x > 0.01 && sunEl > 0.01 && sunEl < 0.72 && d.y > 0.0) {
@@ -741,20 +737,15 @@ float3 EvaluateSkyNoCloudsEx(float3 rayDir, float skySteps, float sunsetWarmth) 
         skyCol = lerp(skyCol, underCol, underT * 0.85);
     }
 
-    // A4: Smoothly fade out Bayer crush & skySteps on low-luma night sky (eliminates checkerboard dot grid!)
-    uint mPhD, skyDithMode, aurD; bool cBioD;
-    UnpackSkyArtFlags(mPhD, skyDithMode, aurD, cBioD);
+    // Disable coarse 4x4 Bayer matrix crush on ALL sky pixels (zero screen-door checkerboard grid on sunset/day/night skies!):
+    // Keep clean skySteps quantization with fine 1-bit IGN anti-banding only.
     float crushLv = ResolveSkyCrushLevels(skySteps);
-    if (crushLv >= 3.0 && skyDithMode != 2u) {
-        float  skyLuma   = dot(skyCol, float3(0.2126, 0.7152, 0.0722));
-        float  dithAmt   = (skyDithMode == 1u) ? 1.0 : 0.55;
-        float  darkBlend = smoothstep(0.015, 0.10, skyLuma) * (1.0 - nightF * 0.85) * dithAmt;
-        if (darkBlend > 0.001) {
-            int2   skyCell = SkyScreenBayerCoords(d, skyDithMode);
-            float  effLv   = (skyDithMode == 1u) ? min(crushLv, 20.0) : max(crushLv, 31.0);
-            float3 crushed = ApplyPerceptualBayerCrushRGB(skyCol, uint2(skyCell), effLv);
-            skyCol = lerp(skyCol, crushed, darkBlend);
-        }
+    if (crushLv >= 3.0) {
+        float  skyLv  = max(crushLv, 24.0);
+        float  skyIgn = frac(52.9829189 * frac(dot(float2(SkySpherePixelCoords(d, 360.0)), float2(0.06711056, 0.00583715))));
+        float3 sR     = max(skyCol, 0.0) * rcp(1.0 + max(skyCol, 0.0));
+        float3 sQ     = min(floor(sR * skyLv + skyIgn) * rcp(skyLv), 0.996);
+        skyCol        = lerp(skyCol, sQ * rcp(max(1.0 - sQ, 0.004)), 0.35 * (1.0 - nightF * 0.75));
     }
 
     // Smooth radial 22-degree ice halo + Mie solar/lunar glow added AFTER skySteps quantization (zero bullseye rings!)
@@ -850,26 +841,34 @@ float3 EvaluateSkyWithVanillaCelestialEx(float3 rayDir, float3 vanillaCel, float
     return EvaluateSkyEx(rayDir, true, skySteps, sunsetWarmth, cloudSss);
 }
 
-// Synchronized 2-octave procedural cloud shadow projection (1:1 parity with BedrockLOD EvaluateLodCloudShadow!)
+// Synchronized world-locked cloud shadow projection (1:1 density field parity with EvaluateBlockyCloudsEx & BedrockLOD!)
 float EvaluateCloudShadowFactor(float3 worldPos, float3 sunDir) {
 #ifdef VIBRANTPT_TEXEL_KEY_HLSLI
     if ((g_CacheFlags & TEXEL_CACHE_FLAG_CLOUD_SHADOWS) == 0u || g_BiomeSkyHorizonTint.w > 0.5 ||
         g_SunRadiance.w <= 0.02 || g_VvParityParamsA.x <= 0.005) {
         return 1.0;
     }
-    float  sunY   = max(sunDir.y, 0.22);
-    float  alt    = max(192.0 - worldPos.y, 8.0);
-    float  wind   = g_CloudShapeMotion.x * 0.55;
-    float2 drift  = float2(wind, wind * 0.14);
-    float2 projXZ = worldPos.xz + sunDir.xz * (alt / sunY) + drift;
-    float2 p      = projXZ * 0.0055;
-    float  n1     = CloudValueNoise(p);
-    float  n2     = CloudValueNoise(p * 2.15 + float2(19.3, 7.1));
-    float  dens   = n1 * 0.72 + n2 * 0.28;
-    float  cov    = saturate(g_BiomeCloudParams.x + g_SkyZenith.w * 0.22);
-    float  thr    = lerp(0.76, 0.34, cov);
-    float  occ    = smoothstep(thr - 0.07, thr + 0.14, dens);
-    return 1.0 - occ * saturate(g_VvParityParamsA.x) * 0.62;
+    float distCam  = length(worldPos - g_CameraPos.xyz);
+    float mistFade = 1.0 - smoothstep(260.0, 960.0, distCam);
+    if (mistFade <= 0.005) return 1.0;
+    float  sunY    = max(sunDir.y, 0.22);
+    float  alt1    = clamp(g_BiomeCloudParams.z, 140.0, 250.0);
+    float  alt     = max(alt1 - worldPos.y, 8.0);
+    float  wind    = g_CloudShapeMotion.x * 0.55;
+    float2 drift   = float2(wind, wind * 0.14);
+    float2 projXZ  = worldPos.xz + sunDir.xz * (alt / sunY) + drift;
+    // Exact lower-deck density field from EvaluateBlockyCloudsEx (cellSize=10.0, macro=0.11, detail=0.21, front=0.026)
+    float2 fp      = projXZ * 0.10;
+    float2 cp      = fp * 0.5;
+    float  front   = CloudValueNoise(cp * 0.026 + float2(7.3, -11.4));
+    float  coreD   = CloudValueNoise(cp * 0.11);
+    float  rimD    = CloudValueNoise(fp * 0.21 + float2(19.3, 7.1));
+    float  wNorm   = rcp(max(g_CloudShapeLowerA.x + g_CloudShapeLowerA.y, 0.25));
+    float  dens    = (coreD * g_CloudShapeLowerA.x + rimD * g_CloudShapeLowerA.y) * wNorm + (front - 0.50) * g_CloudShapeMotion.y;
+    float  thBase  = lerp(0.74, 0.34, saturate(g_BiomeCloudParams.x));
+    float  thr     = lerp(thBase, min(thBase, 0.43), saturate(g_SkyZenith.w));
+    float  occ     = smoothstep(thr - 0.05, thr + 0.11, dens);
+    return 1.0 - occ * saturate(g_VvParityParamsA.x) * mistFade * 0.58;
 #else
     return 1.0;
 #endif

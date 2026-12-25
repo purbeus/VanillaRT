@@ -69,6 +69,7 @@ inline constexpr uint32_t kTexelCacheFlagAlpenglow         = 1u << 22u;
 inline constexpr uint32_t kTexelCacheFlagCloudShadows      = 1u << 23u;
 inline constexpr uint32_t kTexelCacheFlagLodWaterRefl      = 1u << 24u;
 inline constexpr uint32_t kTexelCacheFlagDistantTerrainShd = 1u << 25u;
+inline constexpr uint32_t kTexelCacheFlagPreDlssSkyPad     = 1u << 26u;
 constexpr uint32_t kTexelCacheFlagPreDlssShadowSnap = 1u << 10u; // WO-020: opt-in pre-DLSS 16x16 shadow snap (default OFF)
 constexpr uint32_t kTexelCacheFlagD3D12YDown         = 1u << 11u; // w32: native RenderDragon D3D12 top-down UV convention
 constexpr uint32_t kFinalPostFlagD3D12YDown          = 1u << 6u;  // w32: native RenderDragon D3D12 top-down UV + badge flip

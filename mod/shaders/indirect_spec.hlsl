@@ -224,8 +224,19 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     } else if (dimId == 2u) {
         stochIrr += float3(0.010, 0.005, 0.020) * (0.45 * g_WaterTuningB.w) * biomeAmb;
     } else {
-        // Subtle per-biome cave/overhang ambient floor modulation (1.0 = neutral)
-        stochIrr += float3(0.004, 0.005, 0.006) * g_WaterTuningB.w * biomeAmb;
+        // Subtle per-biome cave/overhang ambient floor modulation (1.0 = neutral) + outdoor vertical-face sky hemisphere bounce
+        // Prevents 1-block dirt/grass hill step faces (abs(N.y) < 0.35, ndotl == 0) from crushing into pitch-black contour stripes!
+        float3 baseAmb = float3(0.004, 0.005, 0.006) * g_WaterTuningB.w * biomeAmb;
+        if (!isFoliage && abs(N.y) < 0.35 && skyVis > 0.12) {
+            float dayVert  = smoothstep(-0.06, 0.20, g_SunRadiance.w);
+            float rainVert = saturate(g_SkyZenith.w);
+            float3 vertSky = lerp(g_SkyHorizon.rgb, g_SkyZenith.rgb, 0.35) * (1.0 - 0.35 * rainVert);
+            float3 warmGnd = g_SunRadiance.rgb * (0.045 * dayVert * (1.0 - 0.72 * rainVert));
+            float  vertW   = smoothstep(0.12, 0.45, skyVis) * (1.0 - smoothstep(0.15, 0.35, abs(N.y)));
+            float3 vertFloor = (vertSky * lerp(0.10, 0.24, dayVert) + warmGnd) * vertW;
+            stochIrr = max(stochIrr, vertFloor);
+        }
+        stochIrr += baseAmb;
     }
     // 1.2 Complementary Shadow Tinting (indirect ambient steers toward complement of live sun chroma)
     if (dimId == 0u && g_ArtColorA.y > 0.005 && skyVis > 0.04) {
@@ -389,4 +400,67 @@ void CSIndirectAndSpec(uint3 dtid : SV_DispatchThreadID) {
     radiance = radiance * rcp(1.0 + volL * 0.40) + volCol;
 
     g_OutColor0[px] = float4((any(or(isnan(radiance), isinf(radiance)))) ? float3(0.0, 0.0, 0.0) : clamp(radiance, 0.0, 64.0), 1.0);
+}
+
+// Stage B4c: Pre-DLSS-RR Sky Edge Padding (1-dispatch in-place on render-res colortex0, 0 extra VRAM)
+// Eliminates bright blue/pink sky halos baked by DLSS-RR upscaling into foreground tree/hill/roof silhouettes
+// adjacent to BedrockLOD horizon pixels, while preserving true open sky above peaks!
+[numthreads(8, 8, 1)]
+void CSPreDlssSkyPad(uint3 dtid : SV_DispatchThreadID) {
+    uint2 px = dtid.xy;
+    bool inBounds = (px.x < g_RenderSize.x && px.y < g_RenderSize.y);
+    bool isSky    = false;
+    if (inBounds) {
+        float4 c1      = g_Colortex1.Load(int3(px, 0));
+        float  depth   = g_DepthTex0.Load(int3(px, 0));
+        uint   mFlags  = uint(round(c1.a * 255.0));
+        isSky          = IsSkyPixel(mFlags, depth);
+    }
+    if (WaveActiveAllTrue(!isSky)) return;
+    if (!isSky) return;
+
+    int2 szMax = int2(g_RenderSize) - 1;
+    float3 fgSum = float3(0.0, 0.0, 0.0);
+    float  wSum  = 0.0;
+    [unroll] for (int dy = -2; dy <= 2; ++dy) {
+        [unroll] for (int dx = -2; dx <= 2; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            int2 np = clamp(int2(px) + int2(dx, dy), int2(0, 0), szMax);
+            float4 nc1    = g_Colortex1.Load(int3(np, 0));
+            float  ndepth = g_DepthTex0.Load(int3(np, 0));
+            uint   nFlags = uint(round(nc1.a * 255.0));
+            if (!IsSkyPixel(nFlags, ndepth) && (nFlags & (MAT_FLAG_WATER_TRANSMISSIVE | MAT_FLAG_FIRST_PERSON_HAND)) == 0u) {
+                float w = rcp(float(dx * dx + dy * dy));
+                fgSum  += max(g_OutColor0[uint2(np)].rgb, 0.0) * w;
+                wSum   += w;
+            }
+        }
+    }
+    if (wSum <= 0.0) return;
+
+    // Verify this sky pixel is actually backed by BedrockLOD terrain (never pad open sky above tall trees/peaks!)
+    float3 rayDir = ReconstructUnjitteredDirTexel(px);
+    bool lodBacked = (rayDir.y <= 0.01);
+    if (!lodBacked && rayDir.y < 0.38 && g_LodAtmoParams.z > 0.5) {
+        float clipSize = max(g_LodClipParams.z, 256.0);
+        float invClip  = rcp(clipSize);
+        static const float kCheckD[4] = { 128.0, 260.0, 520.0, 960.0 };
+        [unroll] for (uint ci = 0u; ci < 4u; ++ci) {
+            float3 pW  = g_CameraPos.xyz + rayDir * kCheckD[ci];
+            float2 cuv = (pW.xz - g_LodClipParams.xy) * invClip;
+            if (cuv.x > 0.01 && cuv.x < 0.99 && cuv.y > 0.01 && cuv.y < 0.99) {
+                float rawH = g_LodHeightClipmap.SampleLevel(g_LinearClamp, cuv, 0);
+                if (rawH > 1e-4) {
+                    float mapH = rawH * 1023.0 - 64.0;
+                    if (mapH >= pW.y - 6.0) {
+                        lodBacked = true;
+                    }
+                }
+            }
+        }
+    }
+    if (lodBacked) {
+        float3 padCol = fgSum * rcp(wSum);
+        g_OutColor0[px] = float4((any(or(isnan(padCol), isinf(padCol)))) ? float3(0.0, 0.0, 0.0) : clamp(padCol, 0.0, 64.0), 0.0);
+    }
 }

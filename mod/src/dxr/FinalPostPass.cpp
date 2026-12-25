@@ -765,9 +765,10 @@ void FinalPostPass::Dispatch(
                 horCol[i] = lerpF(horCol[i], bHor, 0.85f * dayFactor * (1.0f - 0.55f * rain));
             }
             // Horizon elevation d.y = 0.02 -> vGrad = 0.98^1.85 ≈ 0.963, hGrad = 0.98^3.4 ≈ 0.934
-            constexpr float kTwiZen[3]{ 0.030f, 0.032f, 0.340f };
-            constexpr float kTwiMid[3]{ 0.420f, 0.145f, 0.460f };
-            const float kTwiHor[3]{ 1.420f * sw, 0.460f * sw, 0.165f * sw };
+            // Tamed warm golden-peach / muted-rose twilight palette (1:1 parity with sky.hlsli)
+            constexpr float kTwiZen[3]{ 0.036f, 0.044f, 0.235f };
+            constexpr float kTwiMid[3]{ 0.340f, 0.190f, 0.285f };
+            const float kTwiHor[3]{ 1.120f * sw, 0.500f * sw, 0.215f * sw };
             constexpr float kNightZen[3]{ 0.0009f, 0.0030f, 0.0076f };
             constexpr float kNightMid[3]{ 0.0042f, 0.0105f, 0.0198f };
             constexpr float kNightHor[3]{ 0.0150f, 0.0275f, 0.0425f };
@@ -827,7 +828,7 @@ void FinalPostPass::Dispatch(
         cb.lodClipParams[3]   = hasLodClip ? 1.0f : 0.0f;
         cb.lodShadowParams[0] = hasLodShad ? lodOutputs->shadowRadiusBlocks : 1280.0f;
         cb.lodShadowParams[1] = hasLodShad ? 1.0f : 0.0f;
-        cb.lodShadowParams[2] = fc.skyHorizon[3];
+        cb.lodShadowParams[2] = std::clamp(baLive[10], 140.0f, 250.0f); // Exact lower cloud deck altitude Y for 3D cloud-vs-LOD depth test
         cb.lodShadowParams[3] = settings.sunsetWarmth;
     }
 

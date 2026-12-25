@@ -598,7 +598,8 @@ void RayQueryLightingPass::Dispatch(
                 (vs.enableAlpenglow        ? abi::kTexelCacheFlagAlpenglow         : 0u) |
                 (vs.enableCloudShadows     ? abi::kTexelCacheFlagCloudShadows      : 0u) |
                 (vs.enableLodWaterReflections ? abi::kTexelCacheFlagLodWaterRefl   : 0u) |
-                (vs.enableDistantTerrainShadowsOnNative ? abi::kTexelCacheFlagDistantTerrainShd : 0u);
+                (vs.enableDistantTerrainShadowsOnNative ? abi::kTexelCacheFlagDistantTerrainShd : 0u) |
+                (vs.lodEdgeDecontaminate   ? abi::kTexelCacheFlagPreDlssSkyPad     : 0u);
             if (vs.renderType == 1) {
                 baseFlags |= abi::kTexelCacheFlagSmoothPt;
                 baseFlags &= ~abi::kTexelCacheFlagBayerBlend;
@@ -740,6 +741,9 @@ void RayQueryLightingPass::Dispatch(
             const float lodRainFogBoost = 1.0f + lodRain * 0.85f;
             const float lodDetNatBlks   = std::clamp(interop::InteropHost::Instance().DetectedNativeDistBlocks(), 96.0f, 1024.0f);
             const float lodUnifiedStart = std::max(48.0f, lodDetNatBlks * 0.40f);
+            if (!lodActive) {
+                tcParams.flags &= ~abi::kTexelCacheFlagPreDlssSkyPad;
+            }
             tcParams.artStyleC[0]       = lodActive ? std::max(interop::InteropHost::Instance().ActiveLodMaxDistBlocks(), 256.0f) : 0.00f;
             tcParams.artStyleC[1]       = lodActive ? (std::max(interop::InteropHost::Instance().ActiveLodFogDensity(), 0.0f) * lodRainFogBoost) : 0.00f;
             tcParams.artStyleC[2]       = lodActive ? lodUnifiedStart : 0.00f;

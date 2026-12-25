@@ -65,7 +65,7 @@ float3 EvaluatePhysicalAtmosphere(
     float  dayW   = smoothstep(-0.08, 0.22, sunEl);
     float  nightW = smoothstep(0.02, -0.14, sunEl);
 
-    // 1. Sunrise / Sunset Alpenglow on elevated mountain ridges (worldY > 76, sunEl in [-0.06, 0.26])
+    // 1. Sunrise / Sunset Alpenglow on elevated mountain ridges (tamed warm peach-amber, never neon pink!)
     float3 col = radiance;
     if (enableAlpenglow && sunEl > -0.06 && sunEl < 0.26 && worldPos.y > 76.0) {
         float alpenBell = smoothstep(-0.06, 0.04, sunEl) * (1.0 - smoothstep(0.10, 0.26, sunEl));
@@ -73,8 +73,8 @@ float3 EvaluatePhysicalAtmosphere(
         float sunFace   = 0.55 + 0.45 * saturate(-dot(rayDir.xz, sunDir.xz));
         float alpenAmt  = alpenBell * ridgeW * sunFace * (1.0 - 0.70 * rain) * outdoorMask;
         float lumC      = dot(col, float3(0.2126, 0.7152, 0.0722));
-        float3 coralGlow = float3(1.18, 0.54, 0.36) * max(lumC * 0.42 + 0.035, 0.025);
-        col += coralGlow * (alpenAmt * 0.48);
+        float3 coralGlow = float3(1.08, 0.60, 0.42) * max(lumC * 0.36 + 0.028, 0.020);
+        col += coralGlow * (alpenAmt * 0.36);
     }
 
     // 2. Rayleigh + Henyey-Greenstein Forward Mie In-Scattering (g = 0.72)
@@ -87,9 +87,15 @@ float3 EvaluatePhysicalAtmosphere(
         float miePhase = EvalHenyeyGreensteinMie(cosS, 0.72);
         float sunVisW  = smoothstep(-0.06, 0.14, sunEl) * (1.0 - 0.68 * rain);
         float sunsetW  = smoothstep(-0.06, 0.05, sunEl) * (1.0 - smoothstep(0.14, 0.42, sunEl));
-        float3 mieTint = lerp(float3(1.00, 0.94, 0.84), float3(1.24, 0.74, 0.44), sunsetW);
+        float3 mieTint = lerp(float3(1.00, 0.94, 0.84), float3(1.14, 0.78, 0.50), sunsetW);
         float  mieScale = saturate(miePhase * 0.38) * sunVisW * (0.35 + 0.65 * saturate(effDist * 0.0035));
-        fogCol += sunRad * mieTint * (mieScale * 0.16);
+        fogCol += sunRad * mieTint * (mieScale * 0.14);
+        // Soft tone compression prevents sunset atmospheric scatter from clipping to neon magenta/pink
+        float fPk = max(fogCol.r, max(fogCol.g, fogCol.b));
+        if (fPk > 1.25) {
+            float fL = dot(fogCol, float3(0.2126, 0.7152, 0.0722));
+            fogCol = lerp(fogCol, float3(fL * 1.12, fL * 0.92, fL * 0.78), saturate((fPk - 1.25) * 0.30));
+        }
         // High-altitude Rayleigh clarity: cool blue zenith shift when looking up through thin air
         float rayleighLift = saturate(rayDir.y * 1.6) * dayW * (1.0 - 0.55 * rain);
         fogCol = lerp(fogCol, max(skyZenith, fogCol * 0.85), rayleighLift * 0.18);

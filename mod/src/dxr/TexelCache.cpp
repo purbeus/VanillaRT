@@ -4,6 +4,7 @@
 
 #include "dxr/CompositeDXIL.h"
 #include "dxr/IndirectSpecDXIL.h"
+#include "dxr/PreDlssSkyPadDXIL.h"
 #include "dxr/VolumetricsDXIL.h"
 #include "dxr/TranslucentCompositeDXIL.h"
 #include "dxr/GlassCompositeDXIL.h"
@@ -229,6 +230,7 @@ bool TexelCache::Initialize(ID3D12Device* device) {
         CreatePSO(mDevice.Get(), mRootSignature.Get(), kVolumetricsDXIL, sizeof(kVolumetricsDXIL), mVolumetricsPSO) &&
         CreatePSO(mDevice.Get(), mRootSignature.Get(), kCompositeDXIL, sizeof(kCompositeDXIL), mCompositePSO) &&
         CreatePSO(mDevice.Get(), mRootSignature.Get(), kIndirectSpecDXIL, sizeof(kIndirectSpecDXIL), mIndirectSpecPSO) &&
+        CreatePSO(mDevice.Get(), mRootSignature.Get(), kPreDlssSkyPadDXIL, sizeof(kPreDlssSkyPadDXIL), mPreDlssSkyPadPSO) &&
         CreatePSO(mDevice.Get(), mRootSignature.Get(), kTranslucentCompositeDXIL, sizeof(kTranslucentCompositeDXIL), mTranslucentPSO) &&
         CreatePSO(mDevice.Get(), mRootSignature.Get(), kGlassCompositeDXIL, sizeof(kGlassCompositeDXIL), mGlassCompositePSO);
     if (!psosOk) {
@@ -342,6 +344,7 @@ void TexelCache::Shutdown() noexcept {
     mCacheTable.Reset();
     mDispatchCmdSig.Reset();
     mDescriptorHeap.Reset();
+    mPreDlssSkyPadPSO.Reset();
     mIndirectSpecPSO.Reset();
     mCompositePSO.Reset();
     mVolumetricsPSO.Reset();
@@ -669,6 +672,16 @@ void TexelCache::Dispatch(
     // Stage B4b: CSIndirectAndSpec -> 1-bounce diffuse GI + glossy reflections + fog/volumetric combine into colortex0
     cmdList->SetPipelineState(mIndirectSpecPSO.Get());
     cmdList->Dispatch(groupsX, groupsY, 1u);
+
+    // Stage B4c: Pre-DLSS-RR Sky Edge Padding (eliminates white/pink sky halo baked by DLSS-RR onto LOD-backed silhouettes)
+    if ((effectiveParams.flags & abi::kTexelCacheFlagPreDlssSkyPad) != 0u && mPreDlssSkyPadPSO) {
+        D3D12_RESOURCE_BARRIER uavC0{};
+        uavC0.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        uavC0.UAV.pResource = frameRes.colortex0;
+        cmdList->ResourceBarrier(1u, &uavC0);
+        cmdList->SetPipelineState(mPreDlssSkyPadPSO.Get());
+        cmdList->Dispatch(groupsX, groupsY, 1u);
+    }
     if (tsHeap != nullptr) cmdList->EndQuery(tsHeap, D3D12_QUERY_TYPE_TIMESTAMP, tsBase + 9u);
 
     // Restore mod_texel_slot to UAV for next frame's CSVisibility

@@ -12,7 +12,7 @@
 
 namespace vibrantpt::interop {
 
-static_assert(sizeof(BedrockLodLiveColV1) == 16u, "BedrockLodLiveColV1 must be exactly 16 bytes");
+static_assert(sizeof(BedrockLodLiveColV1) == 40u, "BedrockLodLiveColV1 must be exactly 40 bytes");
 
 InteropHost& InteropHost::Instance() noexcept {
     static InteropHost* sInst = new InteropHost();

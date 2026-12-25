@@ -93,6 +93,20 @@ float3 GetMaterialFallbackAlbedo(uint matId, uint instFlags) {
     return kMatFallbackAlbedo[min(matId, 63u)];
 }
 
+// Decodes active resource-pack + biome-tinted RGB15 packed in uv.y (>= 3.5) by StandaloneChunkStreamer (zero ABI change).
+float3 DecodePackVertexAlbedo(float2 uv, float3 fallbackAlbedo) {
+    if (uv.y >= 3.5) {
+        uint pk = uint(floor(uv.y)) - 4u;
+        float3 srgb = float3(
+            float((pk >> 10u) & 31u) * (1.0 / 31.0),
+            float((pk >> 5u)  & 31u) * (1.0 / 31.0),
+            float( pk         & 31u) * (1.0 / 31.0)
+        );
+        return clamp(SrgbToLinear(srgb), 0.02, 0.99);
+    }
+    return fallbackAlbedo;
+}
+
 bool IsFoliageMaterial(uint hitInstanceFlags) {
     uint matId = (hitInstanceFlags >> 8u) & 0xFFu;
     return ((hitInstanceFlags & 1u) != 0u) || (matId == 1u) || (matId >= 42u && matId <= 46u);
@@ -146,9 +160,10 @@ float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas
         g_CutoutAlphaMasks.GetDimensions(wordCount, stride);
         uint maxMasks = wordCount >> 3u;
         if (maskId > 0u && maskId < maxMasks) {
-            float2 luv = saturate(float2(frac(uv.x), uv.y));
-            uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
-            uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
+            float  luvV = (uv.y >= 3.5) ? frac(uv.y) : uv.y;
+            float2 luv  = saturate(float2(frac(uv.x), luvV));
+            uint   ix   = min(uint(floor(luv.x * 16.0)), 15u);
+            uint   iy   = min(uint(floor(luv.y * 16.0)), 15u);
             uint   w   = g_CutoutAlphaMasks[maskId * 8u + (iy >> 1u)];
             uint   bit = ((iy & 1u) * 16u) + ix;
             return ((w >> bit) & 1u) != 0u ? 1.0 : 0.0;
@@ -156,7 +171,8 @@ float EvalProceduralCutoutAlpha(float2 uv, float3 hitWorldPos, bool hasRealAtlas
         return 1.0;
     }
     if (uv.x >= 1.5) {
-        float2 luv = saturate(float2(uv.x - 2.0, uv.y));
+        float  luvV = (uv.y >= 3.5) ? frac(uv.y) : uv.y;
+        float2 luv  = saturate(float2(uv.x - 2.0, luvV));
         uint   ix  = min(uint(floor(luv.x * 16.0)), 15u);
         uint   iy  = min(uint(floor(luv.y * 16.0)), 15u);
         int3   blk = int3(floor(hitWorldPos));
@@ -401,13 +417,13 @@ bool TraceClosestHitOpaque(
     }
     uint instFlags = g_InstanceMetadata[instId].instanceFlags;
     uint matId     = FetchHitMaterialId(instId, q.CommittedPrimitiveIndex());
-    float3 fallbackAlbedo = GetMaterialFallbackAlbedo(matId, instFlags);
+    float3 fallbackAlbedo = DecodePackVertexAlbedo(uv, GetMaterialFallbackAlbedo(matId, instFlags));
 
     outHit.valid         = true;
     outHit.t             = q.CommittedRayT();
     outHit.worldPos      = origin + dir * outHit.t;
     outHit.worldNormal   = worldNormal;
-    outHit.albedo        = (hasRealAtlas && uv.x >= 0.0 && uv.x < 1.5 && uv.y >= 0.0)
+    outHit.albedo        = (hasRealAtlas && uv.x >= 0.0 && uv.x < 1.5 && uv.y >= 0.0 && uv.y < 3.5)
         ? clamp(SrgbToLinear(g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).rgb), 0.02, 0.99)
         : fallbackAlbedo;
     outHit.instanceFlags = (instFlags & 0xFFu) | ((matId & 0xFFu) << 8u);
@@ -484,7 +500,7 @@ bool TraceClosestHit(
     th             = (th ^ (th >> 13u)) * 1274126177u;
     float tNoise   = float((th ^ (th >> 16u)) & 0xFFu) * (1.0 / 255.0);
 
-    float3 fallbackAlbedo = GetMaterialFallbackAlbedo(matId, instFlags);
+    float3 fallbackAlbedo = DecodePackVertexAlbedo(uv, GetMaterialFallbackAlbedo(matId, instFlags));
     if (matId != 2u && (matId < 15u || matId > 20u)) {
         fallbackAlbedo *= (0.90 + 0.20 * tNoise);
     }
@@ -493,7 +509,7 @@ bool TraceClosestHit(
     outHit.t             = q.CommittedRayT();
     outHit.worldPos      = origin + dir * outHit.t;
     outHit.worldNormal   = worldNormal;
-    outHit.albedo        = (hasRealAtlas && uv.x >= 0.0 && uv.x < 1.5 && uv.y >= 0.0)
+    outHit.albedo        = (hasRealAtlas && uv.x >= 0.0 && uv.x < 1.5 && uv.y >= 0.0 && uv.y < 3.5)
         ? clamp(SrgbToLinear(g_BlockAtlas.SampleLevel(g_PointClamp, uv, 0).rgb), 0.02, 0.99)
         : fallbackAlbedo;
     outHit.instanceFlags = (instFlags & 0xFFu) | ((matId & 0xFFu) << 8u);

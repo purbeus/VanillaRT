@@ -1,5 +1,6 @@
 #include "standalone/StandaloneChunkStreamer.h"
 #include "core/SettingsStore.h"
+#include "interop/BedrockHostApiV1.h"
 #include "interop/InteropHost.h"
 #include "dxr/CutoutAlphaAtlas.h"
 #include "EmissivePalette.h"
@@ -54,10 +55,83 @@ struct CachedBlockInfo {
     uint8_t ipbrClass     = 0u;
     uint8_t transTintId   = 0u;
     uint16_t cutoutMaskId = 0u; // w66c: 1-based CutoutAlphaAtlas 16x16 WIC bitmask ID (0=procedural fallback)
+    uint32_t packTopRgb24 = 0u; // Active resource-pack RGB24 from BedrockHostApiV2 (0 = fallback to matId)
+    uint32_t packSideRgb24 = 0u;
+    uint8_t  packTintMode = 0u; // 0=none, 1=grass, 2=foliage, 3=water, 4=spruce, 5=birch
     float   radiance[3]{};
     float   radius        = 14.0f;
     uint32_t blockTypeId  = 0u;
 };
+
+struct LiveBiomePalette {
+    uint8_t gr = 145u, gg = 189u, gb = 89u;
+    uint8_t fr = 119u, fg = 171u, fb = 47u;
+    uint8_t waterTintIdx = 0u; // Matches BedrockLOD LivePatchLoop kWaterTintTable[0..11]
+};
+
+bool TryReadChunk3dBiomeQuartsSafe(
+    const void*                 lcPtr,
+    const BedrockStructOffsets& st,
+    int32_t                     sampleY,
+    LiveBiomePalette            outQuarts[16]
+) noexcept;
+
+const BedrockHostApiV2* QueryHostApiV2Streamer() noexcept {
+    static std::atomic<const BedrockHostApiV2*> sCached{ nullptr };
+    if (const auto* p = sCached.load(std::memory_order_acquire)) return p;
+    if (HMODULE hHost = ::GetModuleHandleW(L"BedrockInjector.dll")) {
+        if (auto fn = reinterpret_cast<PFN_BedrockInjector_QueryHostApiV2>(::GetProcAddress(hHost, "BedrockInjector_QueryHostApiV2"))) {
+            if (const BedrockHostApiV2* api = fn(BEDROCK_HOST_API_ABI_V2)) {
+                sCached.store(api, std::memory_order_release);
+                return api;
+            }
+        }
+    }
+    return nullptr;
+}
+
+inline float EncodePackRgb15UvPrefix(uint32_t rgb24, uint8_t tintMode, const LiveBiomePalette& bPal) noexcept {
+    if (rgb24 == 0u) return 0.0f;
+    uint32_t r = (rgb24 >> 16u) & 0xFFu;
+    uint32_t g = (rgb24 >> 8u)  & 0xFFu;
+    uint32_t b =  rgb24         & 0xFFu;
+    const uint32_t maxC = std::max(r, std::max(g, b));
+    const uint32_t minC = std::min(r, std::min(g, b));
+    // Apply biome colormap tint ONLY when texture is grayscale (preserves pre-colored Autumn/custom resource-pack leaves!)
+    if (tintMode != 0u && (maxC - minC) <= 22u) {
+        uint32_t tr = 255u, tg = 255u, tb = 255u;
+        if (tintMode == 1u)      { tr = bPal.gr; tg = bPal.gg; tb = bPal.gb; }
+        else if (tintMode == 2u) { tr = bPal.fr; tg = bPal.fg; tb = bPal.fb; }
+        else if (tintMode == 4u) { tr = 97u;     tg = 153u;    tb = 97u;     } // spruce
+        else if (tintMode == 5u) { tr = 128u;    tg = 167u;    tb = 85u;     } // birch
+        r = (r * tr) / 255u;
+        g = (g * tg) / 255u;
+        b = (b * tb) / 255u;
+    }
+    const uint32_t r5 = std::min<uint32_t>(31u, (r + 4u) >> 3u);
+    const uint32_t g5 = std::min<uint32_t>(31u, (g + 4u) >> 3u);
+    const uint32_t b5 = std::min<uint32_t>(31u, (b + 4u) >> 3u);
+    const uint32_t pk = (r5 << 10u) | (g5 << 5u) | b5;
+    return static_cast<float>(pk + 4u);
+}
+
+inline void TagVertsPackRgb(
+    std::vector<BridgeChunkVertex>& verts,
+    size_t                          startIdx,
+    float                           topPrefix,
+    float                           sidePrefix
+) noexcept {
+    if (topPrefix <= 0.0f && sidePrefix <= 0.0f) return;
+    const size_t n = verts.size();
+    for (size_t i = startIdx; i < n; ++i) {
+        auto& v = verts[i];
+        const int8_t ny = static_cast<int8_t>((v.packedNormalFlags >> 8u) & 0xFFu);
+        const float pref = (ny > 64) ? topPrefix : sidePrefix;
+        if (pref > 0.0f) {
+            v.uv[1] = pref + std::clamp(v.uv[1], 0.01f, 0.99f);
+        }
+    }
+}
 
 using FnRenderChunkBuilderBuild = void(__fastcall*)(
     void* self, void* renderChunkGeometry, bool a3, int a4, bool a5, const void* a6
@@ -147,6 +221,7 @@ void OnSubchunkEvictedFromGpu(int32_t cx, int32_t cy, int32_t cz) noexcept {
 std::atomic<uint64_t>                                   g_BlockCacheEpoch{ 1ull };
 thread_local std::unordered_map<const void*, CachedBlockInfo> g_BlockCache;
 thread_local uint64_t                                   g_BlockCacheLocalEpoch = 0ull;
+thread_local uint32_t                                   g_BlockCachePackEpoch  = 0u;
 
 struct Chunk2DKey {
     int32_t cx = 0;
@@ -847,8 +922,14 @@ bool TryReadBlockRawFields(
 
 CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets& st) noexcept {
     if (blkPtr == nullptr) return {};
+    const BedrockHostApiV2* hostV2 = QueryHostApiV2Streamer();
+    const uint32_t curPackEp = (hostV2 != nullptr && hostV2->GetBlockVisualEpoch != nullptr) ? hostV2->GetBlockVisualEpoch() : 0u;
     const uint64_t curBcEp = g_BlockCacheEpoch.load(std::memory_order_acquire);
-    if (g_BlockCacheLocalEpoch != curBcEp) { g_BlockCache.clear(); g_BlockCacheLocalEpoch = curBcEp; }
+    if (g_BlockCacheLocalEpoch != curBcEp || g_BlockCachePackEpoch != curPackEp) {
+        g_BlockCache.clear();
+        g_BlockCacheLocalEpoch = curBcEp;
+        g_BlockCachePackEpoch  = curPackEp;
+    }
     if (auto it = g_BlockCache.find(blkPtr); it != g_BlockCache.end()) {
         return it->second;
     }
@@ -1408,6 +1489,16 @@ CachedBlockInfo ClassifyBlockRaw(const void* blkPtr, const BedrockStructOffsets&
     }
 
     auto classifyIpbr = [&]() noexcept -> uint8_t {         if (isWaterBlk) return 2u; if ((has("end_portal") && !has("end_portal_frame")) || has("end_gateway")) return 56u; if (has("portal")) return 4u; if (has("tinted_glass")) return 52u; if (has("slime") || has("honey_block")) return 53u; if (has("glass") || has("ice")) return 3u; if (has("frog_spawn") || ((isTrueFoliageCutout || has("leaves") || has("azalea") || has("fern") || has("flower") || has("sapling") || has("kelp") || has("seagrass") || has("moss_carpet")) && !has("with_berries") && !has("glow_berries"))) return 1u;         if (has("rail")) return 29u;         if (has("iron_ore")) return 40u; if (has("nether_gold_ore")) return 48u; if (has("gold_ore")) return 41u;         if (has("copper_ore")) return 42u; if (has("redstone_ore")) return 43u; if (has("lapis_ore")) return 44u;         if (has("emerald_ore")) return 45u; if (has("diamond_ore")) return 46u; if (has("quartz_ore")) return 47u;         if (has("gilded_blackstone")) return 49u; if (has("ancient_debris")) return 50u;         if (has("redstone_block")) return 33u; if (has("lapis_block")) return 34u; if (has("emerald_block")) return 35u;         if (has("amethyst_cluster") || has("amethyst_bud")) return 36u; if (has("glow_lichen")) return 37u;         if (has("enchanting_table") || has("sculk")) return 11u; if (has("dragon_egg")) return 59u; if (has("chorus_flower")) return 12u;         if (has("end_portal_frame") || has("ender_chest") || has("firefly_bush") || has("eyeblossom")) return 13u;         if (has("candle")) return 14u; if (has("crying_obsidian") || has("respawn_anchor")) return 15u;         if (has("brewing_stand")) return 26u; if (has("magma") || has("lava_cauldron") || has("with_berries") || has("glow_berries")) return 16u;         if (has("redstone_torch") || has("powered_repeater") || has("powered_comparator")) return 17u;         if (has("lit_furnace") || has("lit_blast_furnace") || has("lit_smoker") || has("end_rod")) return 18u;         if (isExtinguishedCampfire) return 38u; if (typeName == "minecraft:soul_fire") return 58u; if (typeName == "minecraft:fire") return 57u; if (has("soul_torch") || has("soul_lantern") || has("soul_campfire")) return 19u;         if (has("torch") || has("campfire") || has("jack_o_lantern") || has("lit_pumpkin")) return 20u;         if (has("sea_lantern") || has("conduit") || has("sea_pickle")) return 24u;         if (isCopperBulb) { if (!isLitCopperBulb) return 30u; return (has("weathered_copper_bulb") || has("oxidized_copper_bulb")) ? 54u : 55u; }         if (has("lantern") || has("ochre_froglight") || has("creaking_heart")) return 21u;         if (has("glowstone") || has("redstone_lamp") || has("shroomlight")) return 22u;         if (has("verdant_froglight") || has("pearlescent_froglight")) return 23u; if (has("lava") || has("beacon")) return 25u;         if (has("grate") || has("mob_spawner") || has("trial_spawner") || has("vault")) return 28u;         if (has("iron_block") || has("gold_block") || has("netherite") || has("copper") || has("lightning_rod") || has("raw_iron") || has("raw_gold") || has("anvil") || has("cauldron") || has("hopper") || has("chain") || has("_bars") || has("iron_door") || has("iron_trapdoor") || has("pressure_plate") || has("rail") || has("bell") || has("lodestone") || has("heavy_core") || has("smithing_table") || has("blast_furnace")) return 30u;         if (has("diamond_block") || has("quartz") || has("prismarine") || has("amethyst_block") || has("budding_amethyst")) return 31u;         if (has("polished_") || has("smooth_stone") || has("chiseled_") || has("deepslate_brick") || has("deepslate_tile") || has("reinforced_deepslate") || has("blackstone") || has("smooth_basalt") || has("tuff_brick") || has("obsidian") || has("purpur") || has("glazed_terracotta") || has("stone_block_slab")) return 32u;         if (has("planks") || has("_log") || has("_wood") || has("wooden_") || has("barrel") || has("bookshelf") || has("crafting_table") || has("lectern") || has("composter") || has("note_block") || has("jukebox") || has("chest") || has("oak_") || has("spruce_") || has("birch_") || has("jungle_") || has("acacia_") || has("mangrove_") || has("cherry_") || has("bamboo_") || has("crimson_") || has("warped_")) return 38u;         if (has("wool") || has("carpet") || has("concrete") || has("terracotta") || has("hardened_clay") || has("dirt") || has("podzol") || has("mycelium") || has("grass_block") || has("_path") || has("farmland") || has("mud") || has("moss_block") || has("sand") || has("gravel") || has("clay") || has("snow") || has("hay_block") || has("sponge") || has("netherrack") || has("end_stone")) return 39u;         if (has("banner")) return 0u;         if (has("grass")) return 1u;         return (info.voxelClass != 0u) ? 51u : 0u;     };     info.ipbrClass = classifyIpbr();
+    // Query active resource-pack RGB24 once per unique Block* so DXR TLAS GI bounces & reflections match custom packs 1:1!
+    if (info.voxelClass != 0u && info.voxelClass != 3u && info.voxelClass != 5u &&
+        hostV2 != nullptr && hostV2->QueryBlockVisualByName != nullptr && nameLen > 0u) {
+        BedrockHostBlockVisualV2 packVis{};
+        if (hostV2->QueryBlockVisualByName(nameBuf, &packVis) != 0 && packVis.valid != 0u) {
+            info.packTopRgb24  = packVis.topRgb24;
+            info.packSideRgb24 = packVis.sideRgb24 ? packVis.sideRgb24 : packVis.topRgb24;
+            info.packTintMode  = packVis.tintMode;
+        }
+    }
     if (has("egg")) {
         static std::atomic<uint32_t> sEggDiag{ 0u };
         if (sEggDiag.fetch_add(1u, std::memory_order_relaxed) < 4u && g_LogFn != nullptr) {
@@ -1662,6 +1753,10 @@ bool BuildSubchunkMesh(
         return true; // Empty subchunk (still valid, clears stale mesh if any)
     }
 
+    // Read real 3D biomes across the 4x4 biome quarts once per subchunk for live pack+biome-tinted TLAS GI bounce!
+    LiveBiomePalette subBiomeQuarts[16]{};
+    TryReadChunk3dBiomeQuartsSafe(lcC.get(), st, key.cy * 16 + 8, subBiomeQuarts);
+
     auto resolveDoorBoundsMeta = [&](int x, int y, int z, uint8_t rawMeta) noexcept -> uint8_t {
         const bool isUpper = (rawMeta & 16u) != 0u;
         const CachedBlockInfo comp = sampleNeighborInfo(x, isUpper ? (y - 1) : (y + 1), z);
@@ -1684,6 +1779,17 @@ bool BuildSubchunkMesh(
             for (int z = 0; z < 16; ++z) {
                 const CachedBlockInfo& c = grid[x][y][z];
                 if (c.voxelClass == 0u) continue;
+                const LiveBiomePalette& bPal = subBiomeQuarts[((z >> 2) * 4) + (x >> 2)];
+                const float packTopPref  = (c.voxelClass != 3u && c.voxelClass != 5u) ? EncodePackRgb15UvPrefix(c.packTopRgb24, c.packTintMode, bPal) : 0.0f;
+                const float packSidePref = (c.voxelClass != 3u && c.voxelClass != 5u)
+                    ? EncodePackRgb15UvPrefix(c.packSideRgb24, (c.packTintMode == 1u) ? 0u : c.packTintMode, bPal)
+                    : 0.0f;
+                const size_t opqStart = outMesh.opaqueVerts.size();
+                const size_t cutStart = outMesh.cutoutVerts.size();
+                auto tagBlockVerts = [&]() noexcept {
+                    if (outMesh.opaqueVerts.size() > opqStart) TagVertsPackRgb(outMesh.opaqueVerts, opqStart, packTopPref, packSidePref);
+                    if (outMesh.cutoutVerts.size() > cutStart) TagVertsPackRgb(outMesh.cutoutVerts, cutStart, packTopPref, packSidePref);
+                };
                 if (c.voxelClass == 7u) {
                     if (c.shapeKind == 3u) {
                         // w66c/w76: Full-cube copper grate (Band 4: 6144+id, fallback 12.0 lattice; isolated from doors/trapdoors!)
@@ -1706,6 +1812,7 @@ bool BuildSubchunkMesh(
                             : 10.0f;
                         EmitOrientedTrapdoorCutout(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, panelMeta, c.matIdTop, c.matIdSide, uBase);
                     }
+                    tagBlockVerts();
                     if (waterloggedGrid[x][y][z]) {
                         for (int d = 0; d < 6; ++d) {
                             const CachedBlockInfo nbI = sampleNeighborInfo(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
@@ -1721,6 +1828,7 @@ bool BuildSubchunkMesh(
                     const float fHeight = (c.cutoutMaskId > 0u) ? 1.0f : ((c.shapeMeta != 0u) ? 0.95f : 0.65f);
                     const uint8_t fMat = (c.matIdSide != 0u) ? c.matIdSide : 1u;
                     EmitCrossQuadFlora(outMesh.cutoutVerts, outMesh.cutoutIdx, x, y, z, fHeight, fMat, uBase);
+                    tagBlockVerts();
                     if (waterloggedGrid[x][y][z]) {
                         for (int d = 0; d < 6; ++d) {
                             const CachedBlockInfo nbI = sampleNeighborInfo(x + kDirs[d][0], y + kDirs[d][1], z + kDirs[d][2]);
@@ -1986,6 +2094,7 @@ bool BuildSubchunkMesh(
                         EmitSubBox(outMesh.opaqueVerts, outMesh.opaqueIdx, x, y, z, 0.1875f, 0.0f, 0.1875f, 0.8125f, 0.75f, 0.8125f, c.matIdTop, c.matIdSide, 0u);
                     }
                 }
+                    tagBlockVerts();
                     continue;
                 }
                 if (c.voxelClass == 5u) {
@@ -2024,6 +2133,7 @@ bool BuildSubchunkMesh(
                     }
                     if (waterloggedGrid[x][y][z] && nb == 0u) EmitCubeFace(outMesh.waterVerts, outMesh.waterIdx, x, y, z, d, 2u);
                 }
+                tagBlockVerts();
             }
         }
     }
@@ -2629,14 +2739,9 @@ LiveLodBlockVisual ClassifyBlockForLiveLod(const void* blkPtr, const BedrockStru
     return storeAndReturn(v);
 }
 
-struct LiveBiomePalette {
-    uint8_t gr = 145u, gg = 189u, gb = 89u;
-    uint8_t fr = 119u, fg = 171u, fb = 47u;
-    uint8_t waterTintIdx = 0u; // Matches BedrockLOD LivePatchLoop kWaterTintTable[0..11]
-};
-
 thread_local std::unordered_map<const void*, LiveBiomePalette> g_LiveBiomePtrCache;
 thread_local uint64_t                                          g_LiveBiomePtrCacheEpoch = 0ull;
+thread_local uint32_t                                          g_LiveBiomePackEpoch     = 0u;
 
 LiveBiomePalette ResolveBiomePaletteFromName(std::string_view bn) noexcept {
     auto has = [&](std::string_view sub) noexcept { return bn.find(sub) != std::string_view::npos; };
@@ -2664,18 +2769,23 @@ LiveBiomePalette ResolveBiomePaletteFromName(std::string_view bn) noexcept {
 
 LiveBiomePalette ResolveBiomePaletteFromPtrSafe(const void* biomePtr, const BedrockStructOffsets& st) noexcept {
     if (!vibrantpt::core::IsLikelyUserPtr(biomePtr, 7u)) return LiveBiomePalette{};
+    const BedrockHostApiV2* hostV2 = QueryHostApiV2Streamer();
+    const uint32_t curPackEp = (hostV2 != nullptr && hostV2->GetBlockVisualEpoch != nullptr) ? hostV2->GetBlockVisualEpoch() : 0u;
     const uint64_t ep = g_BlockCacheEpoch.load(std::memory_order_acquire);
-    if (g_LiveBiomePtrCacheEpoch != ep) {
+    if (g_LiveBiomePtrCacheEpoch != ep || g_LiveBiomePackEpoch != curPackEp) {
         g_LiveBiomePtrCache.clear();
         g_LiveBiomePtrCacheEpoch = ep;
+        g_LiveBiomePackEpoch     = curPackEp;
     }
     if (auto it = g_LiveBiomePtrCache.find(biomePtr); it != g_LiveBiomePtrCache.end()) {
         return it->second;
     }
 
     LiveBiomePalette pal{};
+    uint16_t biomeId = 0xFFFFu;
     __try {
         if (vibrantpt::core::IsReadableUserMemory(biomePtr, st.biomeNameDirect + 0x20u, 7u)) {
+            biomeId = *reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(biomePtr) + 0x168u);
             const auto* bpDirect = static_cast<const uint8_t*>(biomePtr) + st.biomeNameDirect;
             const size_t bSize = *reinterpret_cast<const size_t*>(bpDirect + 16u);
             const size_t bRes  = *reinterpret_cast<const size_t*>(bpDirect + 24u);
@@ -2695,6 +2805,22 @@ LiveBiomePalette ResolveBiomePaletteFromPtrSafe(const void* biomePtr, const Bedr
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         pal = LiveBiomePalette{};
+    }
+    // Layer active resource-pack biome grass/foliage colormap from BedrockInjector BlockVisualRegistry!
+    if (biomeId != 0xFFFFu && hostV2 != nullptr && hostV2->QueryBiomeVisualById != nullptr) {
+        BedrockHostBiomeVisualV2 bv{};
+        if (hostV2->QueryBiomeVisualById(biomeId, &bv) != 0) {
+            if (bv.grassRgb24 != 0u) {
+                pal.gr = static_cast<uint8_t>((bv.grassRgb24 >> 16u) & 0xFFu);
+                pal.gg = static_cast<uint8_t>((bv.grassRgb24 >> 8u)  & 0xFFu);
+                pal.gb = static_cast<uint8_t>( bv.grassRgb24         & 0xFFu);
+            }
+            if (bv.foliageRgb24 != 0u) {
+                pal.fr = static_cast<uint8_t>((bv.foliageRgb24 >> 16u) & 0xFFu);
+                pal.fg = static_cast<uint8_t>((bv.foliageRgb24 >> 8u)  & 0xFFu);
+                pal.fb = static_cast<uint8_t>( bv.foliageRgb24         & 0xFFu);
+            }
+        }
     }
     if (g_LiveBiomePtrCache.size() > 512u) g_LiveBiomePtrCache.clear();
     g_LiveBiomePtrCache.emplace(biomePtr, pal);
@@ -2829,20 +2955,50 @@ bool CaptureLiveLodChunkSnapshot(
             const uint32_t colIdx = static_cast<uint32_t>(z * 16 + x);
             const LiveBiomePalette& bPal = biomeQuarts[((z >> 2) * 4) + (x >> 2)];
             BedrockLodLiveColV1 col{};
+            col.waterTopY    = INT16_MIN;
+            col.waterBottomY = INT16_MIN;
 
-            bool hasWater = false, hasSolid = false;
-            int32_t wTop = -64, wBot = -64;
-            int32_t sTop = -64, sBot = -64;
-            uint8_t sFlags = 0u, sBlk = 0u;
-            uint8_t sr = 128u, sg = 128u, sb = 128u;
-            int32_t solidDepth = 0;
+            bool     hasWater   = false;
+            int32_t  wTop       = -64;
+            int32_t  wBot       = -64;
+            uint8_t  solidCount = 0u;
+            bool     inSolid    = false;
+            int32_t  curTop     = -64;
+            int32_t  curBot     = -64;
+            int32_t  curDepth   = 0;
+            int32_t  airGap     = 0;
+            uint8_t  curFlags   = 0u;
+            uint8_t  curBlk     = 0u;
+            uint32_t curRgb24   = 0u;
+
+            auto flushSolidRun = [&]() noexcept {
+                if (!inSolid || solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) {
+                    inSolid = false;
+                    return;
+                }
+                const uint8_t idxS = solidCount++;
+                col.solidTopY[idxS]    = static_cast<int16_t>(std::clamp(curTop, -64, 384));
+                col.solidBottomY[idxS] = static_cast<int16_t>(std::clamp(curBot, -64, curTop));
+                col.solidRgb24[idxS]   = curRgb24;
+                col.solidFlags[idxS]   = curFlags;
+                col.blockLight4[idxS]  = curBlk;
+                inSolid = false;
+            };
 
             for (int32_t wy = yMax; wy >= yMin; --wy) {
                 const int32_t si = (wy >> 4) - kMinSub;
                 const void* s0 = (si >= 0 && si < kNumSub) ? stor0[si] : nullptr;
                 const void* s1 = (si >= 0 && si < kNumSub) ? stor1[si] : nullptr;
                 if (s0 == nullptr && s1 == nullptr) {
-                    if (hasSolid) break;
+                    if (inSolid) {
+                        const int32_t subBottom = wy & ~15;
+                        const int32_t emptyDrop = (wy - subBottom) + 1;
+                        airGap += emptyDrop;
+                        if (airGap >= 2) {
+                            flushSolidRun();
+                            if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
+                        }
+                    }
                     wy = (wy & ~15); // Jump directly to bottom of empty subchunk
                     continue;
                 }
@@ -2854,14 +3010,26 @@ bool CaptureLiveLodChunkSnapshot(
                 }
 
                 if (bv.specialKind == 1u || bv.specialKind == 2u) {
-                    if (!hasSolid && bv.blockLight4 > torchLight[colIdx]) {
+                    if (solidCount == 0u && !inSolid && bv.blockLight4 > torchLight[colIdx]) {
                         torchLight[colIdx] = bv.blockLight4;
                         torchCool[colIdx]  = (bv.specialKind == 2u) ? 1u : 0u;
+                    }
+                    if (inSolid) {
+                        if (++airGap >= 2) {
+                            flushSolidRun();
+                            if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
+                        }
                     }
                     continue;
                 }
                 if (bv.specialKind == 3u) {
-                    if (!hasSolid) pinkPetals[colIdx] = 1u;
+                    if (solidCount == 0u && !inSolid) pinkPetals[colIdx] = 1u;
+                    if (inSolid) {
+                        if (++airGap >= 2) {
+                            flushSolidRun();
+                            if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
+                        }
+                    }
                     continue;
                 }
                 if (bv.flags == 0u && s1 != nullptr) {
@@ -2871,52 +3039,70 @@ bool CaptureLiveLodChunkSnapshot(
                     }
                 }
                 if (bv.flags == 0u) {
-                    if (hasSolid) break;
+                    if (inSolid) {
+                        if (++airGap >= 2) {
+                            flushSolidRun();
+                            if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
+                        }
+                    }
                     continue;
                 }
                 if ((bv.flags & BEDROCK_LOD_LIVE_COL_FLAG_WATER) != 0u) {
+                    if (inSolid) {
+                        flushSolidRun();
+                        if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
+                    }
                     if (!hasWater) { hasWater = true; wTop = wy; }
                     wBot = wy;
                     continue;
                 }
-                if (!hasSolid) {
-                    hasSolid = true;
-                    sTop     = wy;
-                    sBot     = wy;
-                    sFlags   = bv.flags;
-                    sBlk     = bv.blockLight4;
-                    sr = bv.r; sg = bv.g; sb = bv.b;
+
+                if (!inSolid) {
+                    if (solidCount >= BEDROCK_LOD_LIVE_MAX_SOLID_SPANS) break;
+                    uint8_t sr = bv.r, sg = bv.g, sb = bv.b;
                     if (bv.tintMode != 0u) {
                         ApplyLiveBiomeTint(bPal, bv.tintMode, sr, sg, sb);
                     }
-                    solidDepth = 1;
+                    inSolid  = true;
+                    airGap   = 0;
+                    curTop   = wy;
+                    curBot   = wy;
+                    curDepth = 1;
+                    curFlags = bv.flags;
+                    curBlk   = bv.blockLight4;
+                    curRgb24 = (static_cast<uint32_t>(sr) << 16u) | (static_cast<uint32_t>(sg) << 8u) | static_cast<uint32_t>(sb);
                 } else {
-                    sBot = wy;
-                    if (++solidDepth >= 16) break; // Sufficient skirt thickness captured (<0.03ms/chunk!)
+                    airGap = 0;
+                    curBot = wy;
+                    ++curDepth;
+                    // Once we hit a deep grounded terrain column (>= 16 blocks solid), stop scanning underground caves
+                    if (curDepth >= 16) {
+                        flushSolidRun();
+                        break;
+                    }
                 }
+            }
+            if (inSolid) {
+                flushSolidRun();
             }
 
             if (hasWater) {
-                col.waterTopY    = static_cast<int16_t>(std::clamp(wTop, -64, 384));
-                col.waterBottomY = static_cast<int16_t>(std::clamp(wBot, -64, wTop));
-                col.solidFlags  |= BEDROCK_LOD_LIVE_COL_FLAG_WATER;
-                col.reserved     = static_cast<uint8_t>(bPal.waterTintIdx & 0x0Fu);
+                const int32_t cwTop = std::clamp(wTop, -64, 384);
+                const int32_t cwBot = std::clamp(wBot, -64, cwTop);
+                col.waterTopY    = static_cast<int16_t>(cwTop);
+                col.waterBottomY = static_cast<int16_t>(cwBot);
+                col.waterDepth   = static_cast<uint8_t>(std::clamp(cwTop - cwBot + 1, 1, 255));
+                col.waterTintIdx = static_cast<uint8_t>(bPal.waterTintIdx & 0x0Fu);
             }
-            if (hasSolid) {
-                col.solidTopY    = static_cast<int16_t>(std::clamp(sTop, -64, 384));
-                col.solidBottomY = static_cast<int16_t>(std::clamp(sBot, -64, sTop));
-                col.solidRgb24   = (static_cast<uint32_t>(sr) << 16u) | (static_cast<uint32_t>(sg) << 8u) | static_cast<uint32_t>(sb);
-                col.solidFlags  |= sFlags;
-                col.blockLight4  = sBlk;
-            }
-            if (hasWater || hasSolid) ++validCols;
+            col.solidCount = solidCount;
+            if (hasWater || solidCount > 0u) ++validCols;
             outSnap.cols[colIdx] = col;
         }
     }
     // Require at least half the 16x16 chunk to have valid non-placeholder terrain/water before publishing
     if (validCols < 128u) return false;
 
-    // Stamp thin emitters (14..15) + soft 3x3 neighbor halo (12 cardinal / 10 diagonal) + pink_petals onto solid columns
+    // Stamp thin emitters (14..15) + soft 3x3 neighbor halo (12 cardinal / 10 diagonal) + pink_petals onto span 0
     uint8_t haloL[256]{};
     uint8_t haloC[256]{};
     for (int z = 0; z < 16; ++z) {
@@ -2940,20 +3126,20 @@ bool CaptureLiveLodChunkSnapshot(
     }
     for (uint32_t c = 0u; c < 256u; ++c) {
         auto& col = outSnap.cols[c];
-        if ((col.solidFlags & BEDROCK_LOD_LIVE_COL_FLAG_SOLID) == 0u) continue;
+        if (col.solidCount == 0u || (col.solidFlags[0] & BEDROCK_LOD_LIVE_COL_FLAG_SOLID) == 0u) continue;
         if (pinkPetals[c] != 0u) {
-            uint8_t r = static_cast<uint8_t>((col.solidRgb24 >> 16u) & 0xFFu);
-            uint8_t g = static_cast<uint8_t>((col.solidRgb24 >> 8u)  & 0xFFu);
-            uint8_t b = static_cast<uint8_t>( col.solidRgb24         & 0xFFu);
+            uint8_t r = static_cast<uint8_t>((col.solidRgb24[0] >> 16u) & 0xFFu);
+            uint8_t g = static_cast<uint8_t>((col.solidRgb24[0] >> 8u)  & 0xFFu);
+            uint8_t b = static_cast<uint8_t>( col.solidRgb24[0]         & 0xFFu);
             r = static_cast<uint8_t>((int(r) * 35 + 244 * 65) / 100);
             g = static_cast<uint8_t>((int(g) * 35 + 167 * 65) / 100);
             b = static_cast<uint8_t>((int(b) * 35 + 193 * 65) / 100);
-            col.solidRgb24 = (static_cast<uint32_t>(r) << 16u) | (static_cast<uint32_t>(g) << 8u) | static_cast<uint32_t>(b);
+            col.solidRgb24[0] = (static_cast<uint32_t>(r) << 16u) | (static_cast<uint32_t>(g) << 8u) | static_cast<uint32_t>(b);
         }
-        if (haloL[c] > col.blockLight4) {
-            col.blockLight4 = haloL[c];
-            if (haloC[c] != 0u) col.solidFlags |= BEDROCK_LOD_LIVE_COL_FLAG_COOL_LIGHT;
-            else                col.solidFlags &= ~BEDROCK_LOD_LIVE_COL_FLAG_COOL_LIGHT;
+        if (haloL[c] > col.blockLight4[0]) {
+            col.blockLight4[0] = haloL[c];
+            if (haloC[c] != 0u) col.solidFlags[0] |= BEDROCK_LOD_LIVE_COL_FLAG_COOL_LIGHT;
+            else                col.solidFlags[0] &= ~BEDROCK_LOD_LIVE_COL_FLAG_COOL_LIGHT;
         }
     }
     return true;

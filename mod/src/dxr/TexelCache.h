@@ -99,6 +99,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState>   mVolumetricsPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>   mCompositePSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>   mIndirectSpecPSO;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState>   mPreDlssSkyPadPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>   mTranslucentPSO;
     Microsoft::WRL::ComPtr<ID3D12PipelineState>   mGlassCompositePSO;
     Microsoft::WRL::ComPtr<ID3D12CommandSignature> mDispatchCmdSig;

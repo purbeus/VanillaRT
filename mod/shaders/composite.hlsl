@@ -627,6 +627,8 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     if (!isDynEntity && !isFoliage && geoN.y > 0.5 && ndotl > 0.14 && distToCam < 12.0 && max(vis.r, max(vis.g, vis.b)) > 0.05) {
                         vis *= TraceSunContactShadow(relPos, sunDir, distToCam, rng);
                     }
+                    // Preserve outdoor skyExposed BEFORE cloud/distant-mountain shadow attenuation so ambient GI never crushes!
+                    if (max(vis.r, max(vis.g, vis.b)) > 0.05) skyExposed = true;
                     if (!isEndFlash && dimId == 0u && max(vis.r, max(vis.g, vis.b)) > 0.05) {
                         vis *= EvaluateCloudShadowFactor(directWorld, sunDir);
                         if (max(vis.r, max(vis.g, vis.b)) > 0.5) {
@@ -636,7 +638,6 @@ void CSComposite(uint3 dtid : SV_DispatchThreadID) {
                     float sunVisL = dot(vis, float3(0.2126, 0.7152, 0.0722));
                     sunVis = vis;
                     float sunVisMax = max(vis.r, max(vis.g, vis.b));
-                    if (sunVisMax > 0.05) skyExposed = true;
                     if (ndotl > 0.001) {
                         float3 sunContrib = dirRad * vis * (ndotl * cScale);
                         // 1.2 Saturated Shadow Terminators (warm-chroma surge along 0.15..0.75 shadow & grazing terminator)

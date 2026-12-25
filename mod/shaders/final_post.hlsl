@@ -537,7 +537,10 @@ float3 ApplyStageDBayerCrush(float2 uv, float3 hdrHere) {
     float3 irr    = max(hdrHere, 0.0) / alb;
     float  luma   = Luminance(irr);
     if (luma <= 1e-5) return hdrHere;
-    float  darkFade = smoothstep(0.015, 0.10, luma);
+    // Protect vertical 1-block dirt/grass step faces from dark-luma Bayer contour striping
+    float  darkLo   = (abs(N.y) < 0.35) ? 0.045 : 0.015;
+    float  darkHi   = (abs(N.y) < 0.35) ? 0.160 : 0.100;
+    float  darkFade = smoothstep(darkLo, darkHi, luma);
     if (darkFade <= 0.001) return hdrHere;
     float  r  = luma * rcp(1.0 + luma);
     float  lv = max(g_PostGradeB.w, 3.0);
@@ -1185,7 +1188,9 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                             float3 farRawCol     = preF + fwdAdd * lerp(2.20, 1.35, dayFwdW);
                             float  farPeak       = max(farRawCol.r, max(farRawCol.g, farRawCol.b));
                             float3 farBeaconCol  = farRawCol * ((farPeak > 5.5) ? ((5.5 + (farPeak - 5.5) * 0.25) * rcp(farPeak)) : 1.0);
-                            float3 beaconCol     = lerp(farBeaconCol, nearBeaconCol, nearBeaconW);
+                            // Additive/max HDR lift preserves solid bright beacon cores even over bright white clouds!
+                            float3 beaconCore    = lerp(farBeaconCol, nearBeaconCol, nearBeaconW);
+                            float3 beaconCol     = max(preF + max(beaconCore - preF, 0.0) * 0.85, max(beaconCore, preF));
                             savedBeaconCol       = beaconCol;
                             savedBeaconAdd       = max(beaconCol - preF, 0.0);
                             hdr = lerp(normalFwdCol, beaconCol, beaconW);
@@ -1305,7 +1310,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                 float lodWeight = 0.0;
                 if (natSky) {
                     // Distant-Horizons-style crisp opaque sky replacement beyond tight near-clip (ZERO translucent wall!)
-                    float nearClip = max(24.0, fadeStart * 0.48);
+                    float nearClip = max(16.0, fadeStart * 0.35);
                     lodWeight = smoothstep(nearClip, nearClip + 8.0, lodDist);
                 } else if (natDist >= fadeStart && lodDist >= fadeStart * 0.70) {
                     // Crisp IGN stipple dissolve across [fadeStart, fadeEnd] without translucent double-vision ghosting:
@@ -1321,7 +1326,8 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                     float3 lodHdr   = max(g_LodColor.Load(int3(px, 0)).rgb, 0.0);
                     float  fogStart = max(g_LodFogColor.a, 16.0);
                     float  horT     = smoothstep(maxDist * 0.76, maxDist, lodDist);
-                    float3 fogCol   = (g_LodFogColor.a > 0.5) ? g_LodFogColor.rgb : hdr;
+                    // Strictly cloudless atmospheric fog color (NEVER blend hdr clouds into LOD terrain!)
+                    float3 fogCol   = (g_LodFogColor.a > 0.5) ? max(g_LodFogColor.rgb, 0.0) : float3(0.0, 0.0, 0.0);
                     float  farZ     = (g_DepthInverted != 0u) ? 0.001 : 0.999;
                     float3 rayDirP  = normalize(ReconstructRelPos(sampleUv, farZ));
                     float3 lodWorld = g_CamPos.xyz + rayDirP * lodDist;
@@ -1385,6 +1391,30 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         }
                     }
 
+                    // True 3D Cloud-vs-LOD Depth Occlusion:
+                    // Composite procedural clouds in front of an LOD pixel ONLY when t_cloud < lodDist!
+                    // Mountains & tall towers closer than the cloud deck cleanly occlude clouds behind them.
+                    if (dimIdP == 0u && natSky) {
+                        float cloudAltY = clamp(g_LodShadowParams.z, 140.0, 250.0);
+                        float cloudTopY = cloudAltY + 27.0;
+                        float tCloud    = -1.0;
+                        if (g_CamPos.y < cloudAltY && rayDirP.y > 0.002) {
+                            tCloud = (cloudAltY - g_CamPos.y) * rcp(rayDirP.y);
+                        } else if (g_CamPos.y > cloudTopY && rayDirP.y < -0.002) {
+                            tCloud = (cloudTopY - g_CamPos.y) * rcp(rayDirP.y);
+                        } else if (g_CamPos.y >= cloudAltY && g_CamPos.y <= cloudTopY) {
+                            tCloud = 8.0;
+                        }
+                        if (tCloud > 0.0 && tCloud < lodDist) {
+                            float4 skyTap = g_Color0.Load(int3(px, 0));
+                            float  cloudA = (skyTap.a <= 0.52) ? saturate(skyTap.a * 2.0) : 0.0;
+                            if (cloudA > 0.005) {
+                                float depthFadeC = smoothstep(tCloud, tCloud + 48.0, lodDist);
+                                lodHdr = lerp(lodHdr, max(skyTap.rgb, 0.0), cloudA * depthFadeC);
+                            }
+                        }
+                    }
+
                     hdr = lerp(hdr, lodHdr, lodWeight);
                     // A4: Restore bright white-cyan BeaconBeam HDR core cleanly on top of blended+fogged LOD terrain,
                     // while strictly rejecting wide horizontal forward clouds that also sit over isSkyDepth!
@@ -1414,7 +1444,7 @@ void CSFinalPost(uint3 tid : SV_DispatchThreadID) {
                         bool isNarrowHoriz = (min(lPeak, rPeak) < cPeak * 0.35);
                         bool isVertBeam    = (max(uPeak, dPeak) > cPeak * 0.30);
                         if (isNarrowHoriz && isVertBeam) {
-                            float3 beamOverLod = max(hdr * (1.0 - beaconW * 0.55) + savedBeaconAdd, savedBeaconCol * 0.85);
+                            float3 beamOverLod = max(hdr, max(hdr + savedBeaconAdd * 0.85, savedBeaconCol * 0.90));
                             hdr = lerp(hdr, beamOverLod, beaconW);
                         }
                     }

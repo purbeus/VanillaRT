@@ -63,6 +63,7 @@ static const uint TEXEL_CACHE_FLAG_ALPENGLOW           = (1u << 22u);
 static const uint TEXEL_CACHE_FLAG_CLOUD_SHADOWS       = (1u << 23u);
 static const uint TEXEL_CACHE_FLAG_LOD_WATER_REFL      = (1u << 24u);
 static const uint TEXEL_CACHE_FLAG_DISTANT_TERRAIN_SHD = (1u << 25u);
+static const uint TEXEL_CACHE_FLAG_PRE_DLSS_SKY_PAD    = (1u << 26u);
 
 // ============================================================================
 // CONTRACT.md §4.2 Shared Structs (32 bytes each)

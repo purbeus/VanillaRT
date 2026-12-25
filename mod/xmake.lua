@@ -86,6 +86,7 @@ rule("vibrantpt.dxil")
             { "gbuffer_rd_translucent_unpack.hlsl","CSMain",          "cs_6_5", "RenderDragonTranslucentUnpackDXIL.h","kRenderDragonTranslucentUnpackDXIL" },
             { "composite.hlsl",                  "CSComposite",       "cs_6_5", "CompositeDXIL.h",                   "kCompositeDXIL" },
             { "indirect_spec.hlsl",              "CSIndirectAndSpec", "cs_6_5", "IndirectSpecDXIL.h",                "kIndirectSpecDXIL" },
+            { "indirect_spec.hlsl",              "CSPreDlssSkyPad",   "cs_6_5", "PreDlssSkyPadDXIL.h",               "kPreDlssSkyPadDXIL" },
             { "volumetrics.hlsl",                "CSVolumetrics",     "cs_6_5", "VolumetricsDXIL.h",                 "kVolumetricsDXIL" },
             { "translucent_composite.hlsl",      "CSTranslucent",     "cs_6_5", "TranslucentCompositeDXIL.h",        "kTranslucentCompositeDXIL" },
             { "glass_composite.hlsl",            "CSGlassComposite",  "cs_6_5", "GlassCompositeDXIL.h",              "kGlassCompositeDXIL" },
